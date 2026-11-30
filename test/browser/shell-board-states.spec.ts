@@ -1,0 +1,274 @@
+import { expect } from "@playwright/test";
+import { createDatabase } from "#db/client";
+import { test } from "../fixtures/browser-test";
+import { openProjectMenu } from "../fixtures/project-menu";
+import { browserBootstrap } from "../fixtures/server-functions";
+import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+
+test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+test.setTimeout(120_000);
+
+let database: ReturnType<typeof createDatabase>;
+let userID = "";
+const projects: string[] = [];
+
+async function addProject(name: string, slug: string) {
+  const id = crypto.randomUUID();
+  projects.push(id);
+  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
+    VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/shell.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
+  return id;
+}
+
+test.beforeEach(async ({ page }) => {
+  await signIn(page);
+  userID = (await browserBootstrap(page)).session.user.id;
+  database = createDatabase(1);
+});
+
+test.afterEach(async () => {
+  for (const id of projects.splice(0)) await deleteFactoryProject(id, database);
+  await database?.client.end();
+});
+
+test("Wiki opens as a single floating glass window without multi-tab chrome and unavailable links leave no blank window", async ({
+  page,
+}) => {
+  const id = await addProject("Tabs project", "shell-tabs");
+  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
+    VALUES(${crypto.randomUUID()},${id},'First shell ticket','ready',${userID})`;
+  await page.goto(`/projects/${id}`);
+  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  await expect(page.locator(".workspace-tabbar")).toHaveCount(0);
+  await expect(page.locator(".workspace-window-knowledge")).toBeVisible();
+  await page.getByRole("button", { name: /^Home/ }).click();
+  await expect(page.getByRole("region", { name: "Ticket board" })).toBeVisible();
+
+  await page.goto(`/projects/${id}/tickets/${crypto.randomUUID()}`);
+  await expect(
+    page.getByText("This link is unavailable. You may not have access, or the item was removed.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.locator(".workspace-window-ticket")).toBeHidden();
+});
+
+test("Project search keeps arrow keys on results and explains an empty search", async ({
+  page,
+}) => {
+  const ids: string[] = [];
+  for (let index = 0; index < 7; index++)
+    ids.push(await addProject(`Shell Project ${index + 1}`, `shell-search-${index}`));
+  await page.goto(`/projects/${ids[0]}`);
+  await expect(
+    page.getByRole("button", { name: "Shell Project 1, open project menu" }),
+  ).toBeVisible();
+  await openProjectMenu(page);
+  const search = page.getByRole("searchbox", { name: "Search projects" });
+  await expect(search).toBeFocused();
+  await search.fill("Project 3");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("button", { name: /Shell Project 3/ })).toBeFocused();
+  await search.fill("zzz-nothing");
+  await expect(
+    page.getByRole("status").filter({ hasText: 'No Project matches "zzz-nothing".' }),
+  ).toBeVisible();
+});
+
+test("an empty Project offers Ideas + for the first Ticket and surfaces Needs you in the Orchestrator", async ({
+  page,
+}) => {
+  const id = await addProject("Empty board project", "shell-empty");
+  const ticketID = crypto.randomUUID();
+  const conversationID = crypto.randomUUID();
+  await page.goto(`/projects/${id}`);
+  await expect(page.locator('.lane[aria-label="ideas"] .lane-add-ticket')).toBeVisible();
+  await expect(page.locator(".home-bottom-composer-dock .home-brain-dump")).toBeVisible();
+  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
+    VALUES(${ticketID},${id},'Question ticket','ready',${userID})`;
+  await expect(
+    page.getByRole("region", { name: "Ticket board" }).getByText("Question ticket"),
+  ).toBeVisible();
+  await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
+    VALUES(${conversationID},${id},${ticketID},'plan',${userID})`;
+  await database.client`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload)
+    VALUES(${crypto.randomUUID()},${conversationID},1,'question','project-agent','plan','Which flow?',
+      '{"question":{"type":"free-text","prompt":"Which flow?","placeholder":"Answer"}}'::jsonb)`;
+  await expect(page.locator(".dock-orchestrator-badge")).toHaveText("1");
+  await page.locator(".dock-orchestrator-button").click();
+  await expect(
+    page.locator(".orchestrator-action-card").filter({ hasText: "Question ticket" }),
+  ).toBeVisible();
+});
+
+test("the sign-in failure stays inside a short phone viewport", async ({ page }) => {
+  await page.context().clearCookies();
+  await page.setViewportSize({ width: 390, height: 520 });
+  await page.goto("/");
+  await page.getByLabel("Email", { exact: true }).fill("nobody@kabiro.local");
+  await page.getByLabel("Password", { exact: true }).fill("not-the-right-password-1234");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).toBeInViewport();
+});
+
+test("a lasting notice moves the stage below it instead of covering window controls", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const id = await addProject("Notice project", "shell-notice");
+  await page.goto(`/projects/${id}/wiki/${crypto.randomUUID()}`);
+  const notice = page.getByRole("alert").filter({ hasText: "This link is unavailable." });
+  await expect(notice).toBeVisible();
+  const window = page.locator(".workspace-window-knowledge");
+  await expect(window).toBeVisible();
+  const [noticeBox, windowBox] = [await notice.boundingBox(), await window.boundingBox()];
+  expect((windowBox?.y ?? 0) + 1).toBeGreaterThanOrEqual(
+    (noticeBox?.y ?? 0) + (noticeBox?.height ?? 0),
+  );
+});
+
+for (const touch of [false, true]) {
+  test.describe(touch ? "touch" : "narrow", () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: touch, isMobile: touch });
+    test("an error toast sits above the Trash window without covering its header", async ({
+      page,
+    }) => {
+      const id = await addProject("Toast project", "shell-toast");
+      await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by,trashed_at,trashed_by)
+        VALUES(${crypto.randomUUID()},${id},'Removed shell ticket','ready',${userID},now(),${userID})`;
+      await openProjectMenu(page);
+      await page
+        .locator("#project-popover")
+        .getByRole("button")
+        .filter({ hasText: "Toast project" })
+        .click();
+      await expect(
+        page.getByRole("button", { name: "Toast project, open project menu" }),
+      ).toBeVisible();
+      await page.keyboard.press("Control+k");
+      await page.getByRole("option", { name: /Open Trash/ }).click();
+      await expect(page.getByRole("button", { name: "Restore", exact: true })).toBeVisible();
+      await page.route("**/_server/**", (route) =>
+        route.request().method() === "POST" ? route.abort() : route.continue(),
+      );
+      await page.getByRole("button", { name: "Restore", exact: true }).click();
+      const toast = page.locator(".error-toast, .desktop-notices .sync-notice").first();
+      await expect(toast).toBeVisible();
+      const header = page.locator(".workspace-window-trash .desktop-pane-header");
+      await expect(header).toBeVisible();
+      await expect
+        .poll(async () => {
+          const [toastBox, headerBox] = [await toast.boundingBox(), await header.boundingBox()];
+          const bottom = (toastBox?.y ?? 0) + (toastBox?.height ?? 0);
+          return bottom <= (headerBox?.y ?? 0) + 1;
+        })
+        .toBe(true);
+    });
+  });
+}
+
+test("Create project opens a native SettingsDialog modal without hijacking Chat", async ({
+  page,
+}) => {
+  await addProject("Entry project", "shell-entry");
+  await openProjectMenu(page);
+  await expect(page.getByRole("button", { name: "Add project" })).toHaveCount(0);
+  await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
+  await expect(page.getByRole("dialog", { name: "Project setup" })).toBeVisible();
+  await expect(page.getByRole("region", { name: /Project (setup|configuration)/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Project chat" })).toHaveCount(0);
+});
+
+test.describe("touch dock", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  test("mobile Top Dock keeps clean touch targets and zero horizontal overflow", async ({
+    page,
+  }) => {
+    const id = await addProject("Dock project", "shell-dock");
+    await page.goto(`/projects/${id}`);
+    const assistant = page.getByRole("button", { name: /^Factory Assistant/ });
+    await expect(assistant).toBeVisible();
+    const box = await assistant.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(36);
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(36);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
+    ).toBeLessThanOrEqual(1);
+  });
+});
+
+test("an empty Board is keyboard reachable because it scrolls sideways on phones", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const id = await addProject("Empty scroll project", "shell-scroll");
+  await page.goto(`/projects/${id}`);
+  const board = page.getByRole("group", { name: "Ticket stages" });
+  await expect(board).toHaveAttribute("tabindex", "0");
+  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
+    VALUES(${crypto.randomUUID()},${id},'First scroll ticket','ready',${userID})`;
+  await expect(board).toHaveCount(0);
+  await expect(page.locator(".board")).not.toHaveAttribute("tabindex", /.*/);
+});
+
+test("a Project link never flashes the choose-a-Project prompt while Projects load", async ({
+  page,
+}, testInfo) => {
+  const id = await addProject("Deep link project", "shell-deeplink");
+  await page.addInitScript(() => {
+    const prompt = "Choose a Project to open its Ticket board.";
+    const seen = () => {
+      if (document.body?.textContent?.includes(prompt)) {
+        (window as unknown as { promptSeen: boolean }).promptSeen = true;
+      }
+    };
+    new MutationObserver(seen).observe(document, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    for (const visit of ["initial", "reload"]) {
+      if (visit === "initial") await page.goto(`/projects/${id}`);
+      else await page.reload();
+      if (width === 1440)
+        await expect(page.getByRole("button", { name: /Deep link project/ })).toBeVisible();
+      await expect(page).toHaveTitle("Deep link project · Kabiro");
+      await expect(page.getByRole("group", { name: "Ticket stages" })).toBeVisible();
+      expect(
+        await page.evaluate(() => (window as unknown as { promptSeen?: boolean }).promptSeen),
+      ).toBeFalsy();
+      await page.screenshot({
+        path: testInfo.outputPath(`project-link-${width}-${visit}.png`),
+        fullPage: true,
+      });
+    }
+  }
+});
+
+test("an unknown Project link keeps its unavailable notice and retry without choosing a Project", async ({
+  page,
+}, testInfo) => {
+  await addProject("Accessible project", "shell-accessible");
+  const path = `/projects/${crypto.randomUUID()}`;
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.goto(path);
+    const notice = page.getByRole("alert").filter({ hasText: "This link is unavailable." });
+    await expect(notice).toBeVisible();
+    const retry = notice.getByRole("button", { name: "Retry link", exact: true });
+    await expect(retry).toBeEnabled();
+    await retry.click();
+    await expect(notice).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`${path}$`));
+    await expect(page.locator(".desktop-empty")).toBeHidden();
+    await expect(page.getByRole("group", { name: "Ticket stages" })).toHaveCount(0);
+    await expect(page).toHaveTitle("Kabiro");
+    await page.screenshot({
+      path: testInfo.outputPath(`unavailable-project-link-${width}.png`),
+      fullPage: true,
+    });
+  }
+});

@@ -1,0 +1,34 @@
+name: Mirror repository to Codeberg (EU)
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeberg-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push branch and tags to Codeberg mirror
+        env:
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_MIRROR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CODEBERG_TOKEN}" ]]; then
+            echo "CODEBERG_MIRROR_TOKEN secret is not configured yet — skipping Codeberg mirror."
+            exit 0
+          fi
+          git remote add codeberg "https://x-access-token:${CODEBERG_TOKEN}@codeberg.org/kabiro/kabiro.git"
+          git push codeberg HEAD:refs/heads/main --force-with-lease
+          git push codeberg --tags

@@ -1,0 +1,456 @@
+name: Publish distribution images
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to publish or resume
+        required: true
+        type: string
+      overwrite_existing:
+        description: Replace existing beta.1 image tags after the owner approves the correction
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: distribution-${{ github.event.release.tag_name || inputs.release_tag }}
+  cancel-in-progress: false
+env:
+  RELEASE_OVERWRITE: ${{ inputs.overwrite_existing || 'false' }}
+  BUILDKIT_IMAGE: moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+  SBOM_GENERATOR: docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
+  COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v2.5.3@sha256:f1946d0f30fc8e3777b02f2201e02efdba9fe38f4918162f937052fac98e083f
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - name: Validate release tag and consolidated source
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$ ]]
+          if [[ "$RELEASE_OVERWRITE" == true ]]; then
+            test "$RELEASE_TAG" = v0.1.0-beta.1
+          fi
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+          git merge-base --is-ancestor HEAD origin/main
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: release
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yaml
+    with:
+      source_ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+  roles:
+    needs: [release, verify]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE: ${{ needs.release.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      IMAGE_ROOT: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - &install-cosign
+        name: Install pinned Cosign
+        run: |
+          set -euo pipefail
+          docker pull "$COSIGN_IMAGE"
+          container="$(docker create --network=none "$COSIGN_IMAGE")"
+          trap 'docker rm "$container" > /dev/null' EXIT
+          executable="$(docker image inspect "$COSIGN_IMAGE" --format '{{json .Config.Entrypoint}}' | jq -er 'if length == 1 then .[0] | select(startswith("/")) else error("unexpected Cosign entrypoint") end')"
+          directory="$RUNNER_TEMP/kabiro-release-bin"
+          install -d "$directory"
+          docker cp "$container:$executable" "$directory/cosign"
+          chmod 0555 "$directory/cosign"
+          "$directory/cosign" version --json | jq -e '.gitVersion == "v2.5.3"'
+          printf '%s\n' "$directory" >> "$GITHUB_PATH"
+      - name: Build native runtime roles
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$ ]]
+          source scripts/kabiro/release-lib.sh
+          IMAGE_ROOT="${IMAGE_ROOT,,}"
+          REVISION="$(git rev-parse HEAD)"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE" && ! release_overwrite; then
+            echo 'This distribution version is already published. Choose a new version.'
+            exit 1
+          fi
+          docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
+          for role in runtime-host developer-ide browser-tools substrate-runtime starter-work starter-postgres; do
+            image="$IMAGE_ROOT/$role:$RELEASE-$ARCH"
+            reuse=false
+            if release_exists "$image"; then
+              if ! release_overwrite; then
+                release_require_revision "$image" "$REVISION"
+                reuse=true
+              elif [[ "$(release_revision "$image")" == "$REVISION" ]] &&
+                cosign verify --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                  "$IMAGE_ROOT/$role@$(release_digest "$image")" > /dev/null 2>&1; then
+                reuse=true
+              fi
+            fi
+            if [[ "$reuse" == true ]]; then
+              release_require_revision "$image" "$REVISION"
+              echo "Reusing the architecture image from an earlier attempt: $image"
+            else
+              dockerfile=deploy/runtime-host/Dockerfile
+              target=(--target "$role")
+              build_args=()
+              if [[ "$role" == browser-tools ]]; then
+                dockerfile="deploy/$role/Dockerfile"
+                target=()
+              elif [[ "$role" == starter-work ]]; then
+                dockerfile=templates/starter-app/.kabiro/images/work/Dockerfile
+                target=()
+              elif [[ "$role" == starter-postgres ]]; then
+                dockerfile=templates/starter-app/.kabiro/images/postgres/Dockerfile
+                target=()
+              elif [[ "$role" == substrate-runtime ]]; then
+                dockerfile=deploy/substrate/Runtime.Dockerfile
+                target=()
+                tools="$IMAGE_ROOT/runtime-host:$RELEASE-$ARCH"
+                release_require_revision "$tools" "$REVISION"
+                build_args=(
+                  --build-arg "KABIRO_RUNTIME_HOST_IMAGE=$IMAGE_ROOT/runtime-host@$(release_digest "$tools")")
+              fi
+              build=(docker buildx build --platform "linux/$ARCH"
+                --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+                --label "org.opencontainers.image.revision=$REVISION"
+                --label "org.opencontainers.image.version=$RELEASE"
+                --file "$dockerfile" "${target[@]}" "${build_args[@]}" --tag "$image")
+              attest=(--provenance=mode=max "--sbom=generator=$SBOM_GENERATOR")
+              if [[ "$role" == runtime-host || "$role" == developer-ide || "$role" == substrate-runtime || "$role" == starter-work || "$role" == starter-postgres ]]; then
+                "${build[@]}" --provenance=false --sbom=false --load \
+                  --metadata-file "$RUNNER_TEMP/$role-proven.json" .
+                image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+                # Export metadata can omit the config digest. Hash the actual config
+                # of the loaded image that the native proofs will execute instead.
+                proof_archive="$RUNNER_TEMP/$role-proven.tar"
+                docker image save --output "$proof_archive" "$image_id"
+                config_file="$(tar -xOf "$proof_archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("unexpected proof image count") end')"
+                proven_config="sha256:$(tar -xOf "$proof_archive" -- "$config_file" | sha256sum | awk '{print $1}')"
+                rm -- "$proof_archive"
+                [[ "$proven_config" =~ ^sha256:[a-f0-9]{64}$ ]]
+                if [[ "$role" == runtime-host ]]; then
+                  bash scripts/runtime/substrate-image-proof.sh "$image_id"
+                elif [[ "$role" == developer-ide ]]; then
+                  docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                    --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
+                      const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+                      assert.equal(process.getuid(), 1000);
+                      assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
+                      for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
+                        fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
+                    '
+                elif [[ "$role" == substrate-runtime ]]; then
+                  bash scripts/runtime/substrate-image-proof.sh "$image_id"
+                else
+                  bash scripts/runtime/starter-image-proof.sh "$image_id" "$role"
+                fi
+                test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
+                # The proven layers come from the build cache. Publish them with attestations
+                # and refuse any result whose image configuration is not the proven one.
+                "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .
+                # Attestations wrap the native image in an index. Resolve its native
+                # child and compare the real OCI config descriptor, not optional metadata.
+                native_child="$(docker buildx imagetools inspect "$image" --raw | jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else error("unexpected published platform count") end')"
+                published_config="$(docker buildx imagetools inspect "$image@$native_child" --raw | jq -er '.config.digest')"
+                printf 'role=%s proven-config=%s published-config=%s\n' "$role" "$proven_config" "$published_config"
+                test "$published_config" = "$proven_config"
+              else
+                "${build[@]}" "${attest[@]}" --push .
+              fi
+            fi
+            digest="$(release_digest "$image")"
+            release_sign "$IMAGE_ROOT/$role@$digest"
+          done
+  manifests:
+    needs: [release, roles]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.roles.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    outputs:
+      artifacts: ${{ steps.publish.outputs.artifacts }}
+    env:
+      RELEASE: ${{ needs.release.outputs.version }}
+      IMAGE_ROOT: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - *install-cosign
+      - name: Publish multi-architecture role manifests
+        id: publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          source scripts/kabiro/release-lib.sh
+          IMAGE_ROOT="${IMAGE_ROOT,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          artifacts='{}'
+          for role in runtime-host developer-ide browser-tools substrate-runtime starter-work starter-postgres; do
+            image="$IMAGE_ROOT/$role:$RELEASE"
+            for arch in arm64 amd64; do
+              release_require_revision "$image-$arch" "$(git rev-parse HEAD)"
+            done
+            digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
+            release_sign "$IMAGE_ROOT/$role@$digest"
+            artifacts="$(jq -c --arg role "$role" --arg ref "$IMAGE_ROOT/$role@$digest" '. + {($role): $ref}' <<< "$artifacts")"
+          done
+          printf 'artifacts=%s\n' "$artifacts" >> "$GITHUB_OUTPUT"
+  factory:
+    needs: [release, manifests]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.manifests.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: amd64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      RELEASE: ${{ needs.release.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      IMAGE_ROOT: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - *install-cosign
+      - name: Build native Factory with exact runtime references
+        id: build
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KABIRO_RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
+        run: |
+          set -euo pipefail
+          source scripts/kabiro/release-lib.sh
+          IMAGE_ROOT="${IMAGE_ROOT,,}"
+          REVISION="$(git rev-parse HEAD)"
+          image="$IMAGE_ROOT/kabiro:$RELEASE-$ARCH"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE" && ! release_overwrite; then
+            echo 'This distribution version is already published. Choose a new release version.'
+            exit 1
+          fi
+          reuse=false
+          if release_exists "$image"; then
+            if ! release_overwrite; then
+              release_require_revision "$image" "$REVISION"
+              reuse=true
+            elif [[ "$(release_revision "$image")" == "$REVISION" ]] &&
+              cosign verify --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+                "$IMAGE_ROOT/kabiro@$(release_digest "$image")" > /dev/null 2>&1; then
+              if docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
+                --env "EXPECTED_RUNTIME_ARTIFACTS=$KABIRO_RUNTIME_ARTIFACTS" "$image" -e \
+                'const ordered=(v)=>JSON.stringify(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)));if(ordered(await Bun.file("runtime-artifacts.json").json())!==ordered(JSON.parse(process.env.EXPECTED_RUNTIME_ARTIFACTS)))throw new Error("Runtime references changed");'; then
+                reuse=true
+              fi
+            fi
+          fi
+          if [[ "$reuse" == true ]]; then
+            release_require_revision "$image" "$REVISION"
+            echo "Reusing the Factory architecture image from an earlier attempt: $image"
+          else
+            docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
+            docker buildx build --platform "linux/$ARCH" \
+              --provenance=mode=max "--sbom=generator=$SBOM_GENERATOR" --push \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$REVISION" \
+              --label "org.opencontainers.image.version=$RELEASE" \
+              --file deploy/kabiro/Dockerfile --build-arg KABIRO_RUNTIME_ARTIFACTS \
+              --tag "$image" .
+          fi
+          digest="$(release_digest "$image")"
+          printf 'ref=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Start the pushed Factory image
+        env:
+          IMAGE_REF: ${{ steps.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+            --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
+            --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
+            "$IMAGE_REF" /smoke/image-smoke.ts
+      - name: Verify the image's fixed upstream server-function transport
+        env:
+          IMAGE_REF: ${{ steps.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+            --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
+            --volume "$PWD/scripts/kabiro/framework-image-proof.ts:/proof/framework-image-proof.ts:ro" \
+            --volume "$PWD/test/fixtures/framework-transport-security.ts:/proof/framework-transport-security.ts:ro" \
+            "$IMAGE_REF" /proof/framework-image-proof.ts "$IMAGE_REF" \
+            /proof/framework-transport-security.ts \
+            > "$RUNNER_TEMP/framework-security-proof.json"
+      - name: Scan the Factory image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.ref }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/kabiro-security-scan.json
+      - name: Retain image security proof and scan evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kabiro-security-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/framework-security-proof.json
+            ${{ runner.temp }}/kabiro-security-scan.json
+          if-no-files-found: error
+      - name: Sign the Factory architecture image
+        env:
+          IMAGE_REF: ${{ steps.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          source scripts/kabiro/release-lib.sh
+          release_sign "$IMAGE_REF"
+  distribution:
+    needs: [release, factory]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.factory.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    outputs:
+      factory: ${{ steps.publish.outputs.factory }}
+    env:
+      RELEASE: ${{ needs.release.outputs.version }}
+      IMAGE_ROOT: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - *install-cosign
+      - name: Publish the Factory manifest
+        id: publish
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          source scripts/kabiro/release-lib.sh
+          IMAGE_ROOT="${IMAGE_ROOT,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="$IMAGE_ROOT/kabiro:$RELEASE"
+          digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
+          release_sign "$IMAGE_ROOT/kabiro@$digest"
+          printf 'factory=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Factory $RELEASE"
+            echo
+            echo 'Pin this digest in the Helm chart `image` value:'
+            echo
+            echo '```'
+            echo "$IMAGE_ROOT/kabiro@$digest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+  chart:
+    needs: [release, distribution, manifests]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.distribution.result == 'success' && needs.manifests.result == 'success' }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE: ${{ needs.release.outputs.version }}
+      KABIRO_IMAGE: ${{ needs.distribution.outputs.factory }}
+      RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.release_tag }}
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.10.3
+      - *install-cosign
+      - name: Package the chart with the released images
+        run: |
+          set -euo pipefail
+          mise exec -- bun install --frozen-lockfile
+          mkdir dist
+          printf '%s\n' "$RUNTIME_ARTIFACTS" > "$RUNNER_TEMP/runtime-artifacts.json"
+          mise exec -- bun scripts/release/package-chart.ts --version "$RELEASE" \
+            --factory-image "$KABIRO_IMAGE" --artifacts "$RUNNER_TEMP/runtime-artifacts.json" --output dist
+          mise exec -- helm lint "dist/kabiro-$RELEASE.tgz" \
+            --set publicURL=https://kabiro.example --set forgejoPublicURL=https://git.kabiro.example \
+            --set substrate.workspaceConfigurationSecret=native-workspaces \
+            --set substrate.provisionerTokenSecret=native-provisioner
+      - name: Publish and sign the chart
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          printf '%s' "$GHCR_TOKEN" | mise exec -- helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          pushed="$(mise exec -- helm push "dist/kabiro-$RELEASE.tgz" "oci://ghcr.io/$owner/charts" 2>&1)"
+          echo "$pushed"
+          digest="$(sed -n 's/^Digest: //p' <<< "$pushed" | head -n1)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          cosign sign --yes "ghcr.io/$owner/charts/kabiro@$digest"
+          gh release upload "$TAG" "dist/kabiro-$RELEASE.tgz" \
+            "dist/kabiro-runtime-artifacts-$RELEASE.json" \
+            --clobber --repo "$GITHUB_REPOSITORY"

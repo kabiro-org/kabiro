@@ -1,0 +1,91 @@
+{{- $localStatus := "bao status -address=https://127.0.0.1:8200 -ca-cert=/bao/tls/ca.crt >/dev/null; result=$?; test \"$result\" -eq 0 -o \"$result\" -eq 2" -}}
+{{- $openbaoImage := include "kabiro.serviceImage" (dict "root" . "name" "openbao") -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "kabiro.name" . }}-openbao
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "kabiro.name" . }}-openbao
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: openbao
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/component: openbao
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.openbaoTLS)) }}
+        {{- if $existing }}
+        checksum/existing-secrets: {{ $existing }}
+        {{- end }}
+    spec:
+      nodeSelector: {kubernetes.io/os: linux}
+      automountServiceAccountToken: false
+      # The image's openbao account is 100:1000. Its entrypoint is bypassed, so nothing
+      # else chowns the retained raft volume; the first init container does.
+      securityContext:
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        {{- include "kabiro.ownVolume" (dict "image" $openbaoImage "path" "/bao/data" "uid" 100 "gid" 1000) | nindent 8 }}
+      containers:
+        - name: openbao
+          image: {{ $openbaoImage }}
+          command:
+            - /usr/bin/bao
+            - server
+            - -config=/bao/config/config.json
+          securityContext:
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - 'bao status -address=https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200 -ca-cert=/bao/tls/ca.crt >/dev/null; result=$?; test "$result" -eq 0 -o "$result" -eq 2'
+            periodSeconds: 5
+            timeoutSeconds: 5
+          # A sealed OpenBao (exit 2) is alive; only an unreachable listener (exit 1) restarts it.
+          startupProbe:
+            exec:
+              command: [sh, -c, {{ $localStatus | quote }}]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            # A stalled container-exec request must not restart and reseal a
+            # store whose listener is still reachable. Startup and readiness
+            # retain their CA-verified TLS checks above.
+            tcpSocket: {port: 8200}
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.openbao.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /bao/data}
+            - {name: config, mountPath: /bao/config, readOnly: true}
+            - {name: tls, mountPath: /bao/tls, readOnly: true}
+            - {name: temporary, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: "{{ include "kabiro.name" . }}-openbao"}
+        - name: tls
+          secret: {secretName: {{ include "kabiro.openbaoTLSSecret" . | quote }}, defaultMode: 288}
+        - name: temporary
+          emptyDir: {medium: Memory, sizeLimit: 16Mi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        {{- include "kabiro.claim" (dict "root" . "size" .Values.openbaoSize) | nindent 8 }}

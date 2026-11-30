@@ -1,0 +1,199 @@
+export type CommandErrorCode = "invalid" | "conflict" | "not-found" | "unavailable" | "forbidden";
+
+export type CommandErrorReason =
+  | "rate-limited"
+  | "provider-auth"
+  | "provider-quota"
+  | "context-too-long"
+  | "provider-unavailable"
+  | "provider-network"
+  | "coding-allowance"
+  | "stale-request"
+  | "work-changed"
+  | "namespace-collision"
+  | "database-state"
+  | "unreachable";
+
+export type CommandErrorOptions = {
+  reason?: CommandErrorReason;
+  cause?: unknown;
+};
+
+export class CommandError extends Error {
+  readonly reason?: CommandErrorReason;
+
+  constructor(
+    readonly code: CommandErrorCode,
+    message: string,
+    options?: CommandErrorOptions,
+  ) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "CommandError";
+    if (options?.reason !== undefined) this.reason = options.reason;
+  }
+
+  get status() {
+    return { invalid: 400, conflict: 409, "not-found": 404, unavailable: 503, forbidden: 403 }[
+      this.code
+    ];
+  }
+}
+
+export const unreachableMessage =
+  "Factory could not reach the server. Check your connection, then try again.";
+
+/** True when a call failed only because the network or server was briefly unreachable. */
+export function isUnreachable(cause: unknown) {
+  return (
+    (cause instanceof CommandError && cause.reason === "unreachable") ||
+    (cause instanceof Error && cause.message === unreachableMessage)
+  );
+}
+
+/**
+ * Repeats a call while the server is only unreachable. Other failures and an outage that outlasts
+ * `limitMs` surface unchanged, so a brief network loss never reaches the person using Factory.
+ */
+export async function untilReachable<T>(call: () => Promise<T>, limitMs = 60_000, waitMs = 2_000) {
+  const started = performance.now();
+  for (;;) {
+    try {
+      return await call();
+    } catch (cause) {
+      if (!isUnreachable(cause) || performance.now() - started > limitMs) throw cause;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+}
+
+export const genericFailure = "Factory could not complete that action. Try again.";
+export const sessionExpiredMessage =
+  "Your session expired. Reload to sign in again—your drafts are saved.";
+const databaseFailureMessage =
+  "Factory could not confirm its saved state. Check the current status before starting another action.";
+
+const reasonMessages: Record<CommandErrorReason, string> = {
+  "rate-limited":
+    "The model provider is limiting requests right now. Wait a minute, then retry. Your work is safe.",
+  "provider-auth":
+    "The model provider rejected Factory's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
+  "provider-quota":
+    "The model provider reports that the account has no quota left. Ask a System Manager to check the provider account, then retry. Your work is safe.",
+  "context-too-long":
+    "This conversation is too long for the model. Start a new conversation or shorten the request. Your work is safe.",
+  "provider-unavailable":
+    "The model provider is temporarily unavailable. Wait a minute, then retry. Your work is safe.",
+  "provider-network":
+    "Factory lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
+  "coding-allowance":
+    "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
+  "stale-request": "This request no longer matches what was saved. Reload and try again.",
+  "work-changed":
+    "The work changed while this was running. Check its current status, then try again.",
+  "namespace-collision": "Two connected tools have the same name. Disable one of them in Settings.",
+  "database-state": databaseFailureMessage,
+  unreachable: unreachableMessage,
+};
+
+function messageForReason(reason: CommandErrorReason | undefined) {
+  return reason && Object.hasOwn(reasonMessages, reason) ? reasonMessages[reason] : undefined;
+}
+
+// Provider and network failures arrive as codes. Only stored failure text passes through these
+// rules, never a message that quotes a title or other text a person wrote.
+const providerRules: readonly (readonly [RegExp, string])[] = [
+  [
+    /rate_limit_exceeded|exceeded (?:the )?token rate limit|too many requests|\b429\b/i,
+    reasonMessages["rate-limited"],
+  ],
+  [
+    /invalid[_ ]api[_ ]key|incorrect api key|authentication[_ ]error|^unauthorized|(?:^|\b(?:http|status|code|error)[\s:=]*)401\b/i,
+    reasonMessages["provider-auth"],
+  ],
+  [
+    /insufficient[_ ]quota|exceeded your current quota|credit balance is too low/i,
+    reasonMessages["provider-quota"],
+  ],
+  [
+    /context[_ ]length|maximum context|prompt is too long|too many tokens/i,
+    reasonMessages["context-too-long"],
+  ],
+  [
+    /overloaded|service unavailable|internal server error|server_error|(?:^|\b(?:http|status|code|error)[\s:=]*)(?:500|502|503|504|529)\b/i,
+    reasonMessages["provider-unavailable"],
+  ],
+  [
+    /econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out|connection timed out/i,
+    reasonMessages["provider-network"],
+  ],
+  [/^Factory Coding allowance paused subsequent inference\./, reasonMessages["coding-allowance"]],
+];
+
+// Messages written for the server's own bookkeeping. Each rule names the situation in words a
+// person can act on, so identities, commands and changed authority never show.
+const plainRules: readonly (readonly [RegExp, string])[] = [
+  [/server function call failed|^request failed with \d+$/i, genericFailure],
+  [
+    /\b(identity|command)\b.*\b(reused|already used|different input|changed input|belongs to (another|different)|changed|invalid)\b|\baction key already\b|\b(changed input|different input|changed target|changed its original)\b|\bbelongs to (different|another) (input|work|document|request)\b/i,
+    reasonMessages["stale-request"],
+  ],
+  [
+    /\b(authority|ownership)\b.*\b(changed|expired|expiring|revoked)\b|\bno longer owns\b|\blost (execution )?ownership\b|\blease expired\b/i,
+    reasonMessages["work-changed"],
+  ],
+  [/namespace collision/i, reasonMessages["namespace-collision"]],
+  [
+    /\bZero\b.*(?:unable to connect|disconnected|client state|not connected)/i,
+    "Live updates paused. Your drafts are saved and we'll reconnect automatically.",
+  ],
+  [
+    /^(Type|Reference|Syntax|Range)Error\b|\b(?:is not a function|is not iterable|is not defined|Cannot read propert(?:y|ies)|Cannot destructure property|(?:null|undefined) is not an object)\b/i,
+    genericFailure,
+  ],
+];
+
+/** Replaces transport, runtime and bookkeeping error text with a sentence a person can act on. */
+export function plainErrorMessage(message: string, reason?: CommandErrorReason) {
+  const mapped = messageForReason(reason);
+  if (mapped) return mapped;
+  if (/^Failed query:/i.test(message)) return databaseFailureMessage;
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(message))
+    return unreachableMessage;
+  for (const [pattern, replacement] of plainRules) if (pattern.test(message)) return replacement;
+  return message.replace(/\bRuntime Attempt\b/g, "workspace");
+}
+
+/** Plain wording for a stored failure, which can also carry provider codes. */
+export function plainFailureMessage(message: string, reason?: CommandErrorReason) {
+  const mapped = messageForReason(reason);
+  if (mapped) return mapped;
+  if (/^Failed query:/i.test(message)) return databaseFailureMessage;
+  for (const [pattern, replacement] of providerRules) if (pattern.test(message)) return replacement;
+  return plainErrorMessage(message);
+}
+
+/** Plain wording for a thrown error, preferring a typed CommandError reason over regex matching. */
+export function plainErrorFor(cause: unknown): string {
+  if (cause instanceof CommandError) {
+    const mapped = messageForReason(cause.reason);
+    if (mapped) return mapped;
+    return cause.message.trim().length > 0 ? plainErrorMessage(cause.message) : genericFailure;
+  }
+  if (
+    cause instanceof TypeError ||
+    cause instanceof ReferenceError ||
+    cause instanceof SyntaxError ||
+    cause instanceof RangeError
+  ) {
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(cause.message))
+      return unreachableMessage;
+    return genericFailure;
+  }
+  if (cause instanceof Error) {
+    return cause.message.trim().length > 0 ? plainErrorMessage(cause.message) : genericFailure;
+  }
+  if (typeof cause === "string" && cause.trim().length > 0) {
+    return plainErrorMessage(cause);
+  }
+  return genericFailure;
+}

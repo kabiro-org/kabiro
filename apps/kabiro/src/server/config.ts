@@ -1,0 +1,148 @@
+import { z } from "zod";
+import { projectImportOrigins } from "#project-domain/setup";
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+const DEFAULT_IDENTITY_ALLOWED_ORIGINS = ["https://login.microsoftonline.com"] as const;
+
+function parseCommaList(raw: string | undefined): string[] {
+  return (
+    raw
+      ?.split(",")
+      .map((value) => value.trim())
+      .filter(Boolean) ?? []
+  );
+}
+
+const urlOriginSchema = z.string().transform((value, ctx) => {
+  try {
+    return new URL(value).origin;
+  } catch {
+    ctx.addIssue({ code: "custom", message: `Invalid URL: ${value}` });
+    return z.NEVER;
+  }
+});
+
+export type ServerConfig = {
+  readonly factoryHost: string;
+  readonly factoryPort: string;
+  readonly factoryOrigin: string;
+  readonly startupID: string;
+  readonly forge: {
+    readonly apiURL: string;
+    readonly owner: string;
+    readonly token: string;
+    readonly adminToken?: string;
+    readonly transportOrigin: string;
+    readonly publicOrigin: string;
+    readonly discoveryURL: string;
+  };
+  readonly identityAllowedOrigins: readonly string[];
+  readonly modelAllowedOrigins: readonly string[];
+  readonly gitImportOrigins: ReturnType<typeof projectImportOrigins>;
+  readonly wiki: {
+    readonly receiverURL: string;
+    readonly webhookSecret?: string;
+  };
+  readonly planningCacheURL: string;
+  readonly planningCacheEpoch?: string;
+  readonly fallbackModelConfigured: boolean;
+  readonly voiceTranscription?: {
+    readonly url: string;
+    readonly realtimeURL?: string;
+    readonly model: string;
+    readonly apiKey?: string;
+    readonly mode: "cluster" | "external";
+  };
+  readonly helmRelease?: string;
+};
+
+/**
+ * Parses and validates Factory's server startup environment once at boot.
+ * Preserves exact startup invariants (loopback auth guard, required Forgejo settings).
+ */
+export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const factoryHost = env["KABIRO_HOST"] ?? "127.0.0.1";
+  const factoryPort = env["KABIRO_PORT"] ?? "3000";
+  const factoryOrigin = urlOriginSchema.parse(env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000");
+
+  const forgeAPIURL = env["KABIRO_FORGEJO_API_URL"];
+  if (!forgeAPIURL) {
+    throw new Error("Configure the Factory Forgejo API before starting the server");
+  }
+  const forgeOwner = env["KABIRO_FORGEJO_OWNER"];
+  const forgeToken = env["KABIRO_FORGEJO_TOKEN"];
+  if (!forgeOwner || !forgeToken) {
+    throw new Error("Configure the Factory Forgejo owner and token before starting the server");
+  }
+  const forgeAdminToken = env["KABIRO_FORGEJO_ADMIN_TOKEN"];
+  const forgeTransportOrigin = urlOriginSchema.parse(forgeAPIURL);
+  const forgePublicOrigin = urlOriginSchema.parse(env["KABIRO_FORGEJO_PUBLIC_URL"] ?? forgeAPIURL);
+
+  if (
+    !LOOPBACK_HOSTS.has(factoryHost) &&
+    (!env["KABIRO_AUTH_SECRET"] || !env["KABIRO_ADMIN_PASSWORD"])
+  ) {
+    throw new Error(
+      "KABIRO_AUTH_SECRET and KABIRO_ADMIN_PASSWORD are required outside a loopback listener",
+    );
+  }
+
+  const startupID = env["KABIRO_STARTUP_ID"] ?? crypto.randomUUID();
+  const planningCacheURL =
+    env["KABIRO_ZERO_CACHE_PUBLIC_URL"] ?? env["KABIRO_ZERO_CACHE_URL"] ?? "http://127.0.0.1:4948";
+  const planningCacheEpoch = env["KABIRO_PLANNING_CACHE_EPOCH"];
+  const webhookSecret = env["KABIRO_WIKI_WEBHOOK_SECRET"];
+  const helmRelease = env["KABIRO_HELM_RELEASE"];
+  const rawVoiceURL = env["KABIRO_VOICE_TRANSCRIPTION_URL"]?.trim();
+  const rawVoiceRealtimeURL = env["KABIRO_VOICE_REALTIME_URL"]?.trim();
+  const voiceTranscription = rawVoiceURL
+    ? {
+        url: new URL(rawVoiceURL).toString(),
+        ...(rawVoiceRealtimeURL ? { realtimeURL: new URL(rawVoiceRealtimeURL).toString() } : {}),
+        model: env["KABIRO_VOICE_TRANSCRIPTION_MODEL"]?.trim() || "Systran/faster-whisper-base",
+        ...(env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"]?.trim()
+          ? { apiKey: env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"].trim() }
+          : {}),
+        mode:
+          env["KABIRO_VOICE_TRANSCRIPTION_MODE"] === "external"
+            ? ("external" as const)
+            : ("cluster" as const),
+      }
+    : undefined;
+
+  return {
+    factoryHost,
+    factoryPort,
+    factoryOrigin,
+    startupID,
+    forge: {
+      apiURL: forgeAPIURL,
+      owner: forgeOwner,
+      token: forgeToken,
+      ...(forgeAdminToken ? { adminToken: forgeAdminToken } : {}),
+      transportOrigin: forgeTransportOrigin,
+      publicOrigin: forgePublicOrigin,
+      discoveryURL:
+        env["KABIRO_FORGE_DISCOVERY_URL"] ??
+        `${factoryOrigin}/api/auth/.well-known/openid-configuration`,
+    },
+    identityAllowedOrigins: [
+      ...DEFAULT_IDENTITY_ALLOWED_ORIGINS,
+      ...parseCommaList(env["KABIRO_IDENTITY_ALLOWED_ORIGINS"]),
+    ],
+    modelAllowedOrigins: parseCommaList(env["KABIRO_MODEL_ALLOWED_ORIGINS"]),
+    gitImportOrigins: projectImportOrigins(env["KABIRO_GIT_IMPORT_ORIGINS"]),
+    wiki: {
+      receiverURL:
+        env["KABIRO_WIKI_WEBHOOK_URL"] ??
+        env["KABIRO_BASE_URL"] ??
+        `http://127.0.0.1:${factoryPort}`,
+      ...(webhookSecret ? { webhookSecret } : {}),
+    },
+    planningCacheURL,
+    ...(planningCacheEpoch ? { planningCacheEpoch } : {}),
+    fallbackModelConfigured: Boolean(env["KABIRO_MODEL_BASE_URL"] && env["KABIRO_MODEL_API_KEY"]),
+    ...(voiceTranscription ? { voiceTranscription } : {}),
+    ...(helmRelease ? { helmRelease } : {}),
+  };
+}

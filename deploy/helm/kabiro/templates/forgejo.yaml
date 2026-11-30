@@ -1,0 +1,107 @@
+{{- $gitHosts := list "github.com" "gitlab.com" "codeberg.org" -}}
+{{- range .Values.gitAllowedOrigins -}}
+{{- if not (regexMatch "^https://[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$" .) -}}
+{{- fail "gitAllowedOrigins must contain exact public HTTPS origins without paths, ports or credentials." -}}
+{{- end -}}
+{{- $gitHosts = append $gitHosts (trimPrefix "https://" .) -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "kabiro.name" . }}-forgejo
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "kabiro.name" . }}-forgejo
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: forgejo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/component: forgejo
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+    spec:
+      nodeSelector: {kubernetes.io/os: linux}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: forgejo
+          image: {{ include "kabiro.serviceImage" (dict "root" . "name" "forgejo") | quote }}
+          securityContext:
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          env:
+            - {name: FORGEJO____APP_NAME, value: "Kabiro Git"}
+            - {name: FORGEJO__database__DB_TYPE, value: sqlite3}
+            - {name: FORGEJO__database__PATH, value: /var/lib/gitea/data/forgejo.db}
+            - {name: FORGEJO__security__INSTALL_LOCK, value: "true"}
+            - {name: FORGEJO__service__DISABLE_REGISTRATION, value: "true"}
+            - {name: FORGEJO__service__REQUIRE_SIGNIN_VIEW, value: "true"}
+            - {name: FORGEJO__service__ENABLE_TIMETRACKING, value: "false"}
+            - {name: FORGEJO__service__DEFAULT_ALLOW_CREATE_ORGANIZATION, value: "false"}
+            - {name: FORGEJO__service_0x2E_explore__DISABLE_USERS_PAGE, value: "true"}
+            - {name: FORGEJO__service_0x2E_explore__DISABLE_ORGANIZATIONS_PAGE, value: "true"}
+            - {name: FORGEJO__repository__DISABLED_REPO_UNITS, value: "repo.issues,repo.ext_issues,repo.wiki,repo.ext_wiki,repo.projects,repo.packages"}
+            - {name: FORGEJO__repository__DISABLE_STARS, value: "true"}
+            - {name: FORGEJO__repository__DISABLE_FORKS, value: "true"}
+            - {name: FORGEJO__repository__ENABLE_PUSH_CREATE_USER, value: "false"}
+            - {name: FORGEJO__repository__ENABLE_PUSH_CREATE_ORG, value: "false"}
+            - {name: FORGEJO__packages__ENABLED, value: "false"}
+            - {name: FORGEJO__oauth2_client__ACCOUNT_LINKING, value: disabled}
+            - {name: FORGEJO__oauth2_client__ENABLE_AUTO_REGISTRATION, value: "false"}
+            - {name: FORGEJO__oauth2__DEFAULT_APPLICATIONS, value: "git-credential-oauth,git-credential-manager"}
+            - {name: FORGEJO__server__DISABLE_SSH, value: "true"}
+            - {name: FORGEJO__server__LFS_START_SERVER, value: "false"}
+            - {name: FORGEJO__server__HTTP_PORT, value: "3000"}
+            - {name: FORGEJO__server__ROOT_URL, value: "{{ include "kabiro.forgeURL" . }}/"}
+            - {name: FORGEJO__other__SHOW_FOOTER_VERSION, value: "false"}
+            - {name: FORGEJO__other__SHOW_FOOTER_TEMPLATE_LOAD_TIME, value: "false"}
+            - {name: FORGEJO__other__SHOW_FOOTER_POWERED_BY, value: "false"}
+            - {name: FORGEJO__webhook__ALLOWED_HOST_LIST, value: "{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc"}
+            - {name: FORGEJO__migrations__ALLOWED_DOMAINS, value: {{ join "," (uniq $gitHosts) | quote }}}
+            - {name: FORGEJO__migrations__ALLOW_LOCALNETWORKS, value: "false"}
+            - {name: FORGEJO__migrations__ALLOW_UNENCRYPTED, value: "false"}
+            # Forgejo 17 uses wildcard matches here, not CIDRs. Explicitly allowed
+            # hostnames must not resolve to private, loopback or link-local IPs.
+            - {name: FORGEJO__migrations__BLOCKED_DOMAINS, value: "localhost,*.localhost,0.*,10.*,127.*,169.254.*,172.1[6-9].*,172.2[0-9].*,172.3[01].*,192.168.*,100.6[4-9].*,100.[7-9][0-9].*,100.1[01][0-9].*,100.12[0-7].*,::,::1,fc*:*,fd*:*,fe[89ab]*:*"}
+          # First start runs database migrations.
+          startupProbe:
+            httpGet: {path: /api/healthz, port: 3000}
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: 3000}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /api/healthz, port: 3000}
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.forgejo.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: config, mountPath: /etc/gitea}
+            - {name: temporary, mountPath: /tmp}
+      volumes:
+        - name: temporary
+          emptyDir: {sizeLimit: 4Gi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        {{- include "kabiro.claim" (dict "root" . "size" .Values.forgejoSize) | nindent 8 }}
+    - metadata:
+        name: config
+      spec:
+        {{- include "kabiro.claim" (dict "root" . "size" "64Mi") | nindent 8 }}

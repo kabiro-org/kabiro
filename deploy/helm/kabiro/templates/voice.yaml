@@ -1,0 +1,160 @@
+{{- if .Values.voice.enabled }}
+{{- $image := default (include "kabiro.serviceImage" (dict "root" . "name" "voice")) .Values.voice.image }}
+{{- $name := printf "%s-voice" (include "kabiro.name" .) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-cache
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  {{- include "kabiro.claim" (dict "root" . "size" .Values.voice.cacheSize) | nindent 2 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: voice
+  ports:
+    - name: http
+      port: {{ .Values.voice.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.voice.replicas | default 1 }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: voice
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/component: voice
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {kubernetes.io/os: linux}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      {{- if .Values.voice.allowModelDownloadEgress }}
+      initContainers:
+        - name: preload-model
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          command:
+            - python3
+            - -c
+            - "import os; from speaches.executors.whisper.utils import model_registry; model_registry.download_model_files_if_not_exist(os.environ['KABIRO_VOICE_MODEL'])"
+          env:
+            - name: KABIRO_VOICE_MODEL
+              value: {{ .Values.voice.model | quote }}
+            - name: HOME
+              value: "/var/lib/voice-cache"
+            - name: HF_HOME
+              value: "/var/lib/voice-cache/hf"
+            - name: XDG_CACHE_HOME
+              value: "/var/lib/voice-cache/xdg"
+          resources:
+            {{- toYaml .Values.voice.resources | nindent 12 }}
+          volumeMounts:
+            - {name: cache, mountPath: /var/lib/voice-cache}
+            - {name: temporary, mountPath: /tmp}
+      {{- end }}
+      containers:
+        - name: voice
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.voice.port }}
+          env:
+            - name: UVICORN_HOST
+              value: "0.0.0.0"
+            - name: UVICORN_PORT
+              value: {{ .Values.voice.port | quote }}
+            - name: LOOPBACK_HOST_URL
+              value: "http://127.0.0.1:{{ .Values.voice.port }}"
+            - name: ENABLE_UI
+              value: "false"
+            - name: WHISPER__INFERENCE_DEVICE
+              value: "cpu"
+            - name: WHISPER__COMPUTE_TYPE
+              value: "int8"
+            - name: WHISPER__CPU_THREADS
+              value: "2"
+            - name: WHISPER__TTL
+              value: "-1"
+            - name: OMP_NUM_THREADS
+              value: "2"
+            - name: ORT_NUM_THREADS
+              value: "2"
+            - name: HOME
+              value: "/var/lib/voice-cache"
+            - name: HF_HOME
+              value: "/var/lib/voice-cache/hf"
+            - name: XDG_CACHE_HOME
+              value: "/var/lib/voice-cache/xdg"
+            {{- if not .Values.voice.allowModelDownloadEgress }}
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            {{- end }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.voice.resources | nindent 12 }}
+          volumeMounts:
+            - {name: cache, mountPath: /var/lib/voice-cache}
+            - {name: temporary, mountPath: /tmp}
+      volumes:
+        - name: cache
+          persistentVolumeClaim: {claimName: "{{ $name }}-cache"}
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+{{- end }}

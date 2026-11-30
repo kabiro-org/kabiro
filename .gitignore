@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+.env
+.env.*
+!.env.example
+*.log
+*.tsbuildinfo
+__pycache__/
+.DS_Store
+/.kabiro/
+.impeccable/
+.tanstack/
+deploy/theia-ide/browser-app/gen-esbuild.browser.mjs
+deploy/theia-ide/browser-app/gen-esbuild.node.mjs

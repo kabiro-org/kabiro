@@ -1,0 +1,18 @@
+{
+  "globalFlags": [
+    "-log-format",
+    "json",
+    "--alsologtostderr",
+    "--tar-timestamp-resolution=nanoseconds"
+  ],
+  "commands": {
+    "create": { "globalFlags": ["--cpu-num-from-quota"] },
+    "start": { "globalFlags": ["-allow-connected-on-save"] },
+    "restore": {
+      "globalFlags": ["--cpu-num-from-quota"],
+      "subcommandFlags": ["-background", "-detach"]
+    },
+    "delete": { "subcommandFlags": ["-force"] },
+    "list": { "subcommandFlags": ["-quiet"] }
+  }
+}

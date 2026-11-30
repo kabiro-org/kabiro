@@ -1,0 +1,101 @@
+{{- if include "kabiro.postgresEnabled" . }}
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "kabiro.name" . }}-postgres
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "kabiro.name" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/component: postgres
+    spec:
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
+      automountServiceAccountToken: false
+      # The official image runs postgres as uid 999 (its data directory is already owned by it).
+      # OnRootMismatch avoids a recursive fsGroup chmod that would make PGDATA group-writable,
+      # which PostgreSQL refuses to start with.
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: {{ include "kabiro.serviceImage" (dict "root" . "name" "postgres") | quote }}
+          # Detect lost Pod connections, including idle advisory-lock owners.
+          # Healthy idle sessions and long-running native work have no idle expiry.
+          args:
+            - postgres
+            - -c
+            - wal_level=logical
+            - -c
+            - max_connections=200
+            - -c
+            - tcp_keepalives_idle=30
+            - -c
+            - tcp_keepalives_interval=10
+            - -c
+            - tcp_keepalives_count=3
+            - -c
+            - tcp_user_timeout=60000
+            - -c
+            - client_connection_check_interval=1000
+            - -c
+            - idle_session_timeout=0
+          env:
+            - {name: POSTGRES_DB, value: kabiro}
+            - {name: POSTGRES_USER, value: kabiro}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
+          securityContext:
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          startupProbe:
+            exec:
+              command: [pg_isready, -U, factory, -d, factory, -t, "3"]
+            timeoutSeconds: 5
+            periodSeconds: 2
+            failureThreshold: 150
+          readinessProbe:
+            tcpSocket: {port: 5432}
+            timeoutSeconds: 5
+            periodSeconds: 2
+          # A busy container runtime can stall ExecSync while PostgreSQL still
+          # serves connections. Check the listener without spawning a process.
+          # Startup above still verifies PostgreSQL's own readiness.
+          livenessProbe:
+            tcpSocket: {port: 5432}
+            timeoutSeconds: 10
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: socket, mountPath: /var/run/postgresql}
+            - {name: temporary, mountPath: /tmp}
+      volumes:
+        - name: socket
+          emptyDir: {medium: Memory, sizeLimit: 8Mi}
+        - name: temporary
+          emptyDir: {sizeLimit: 256Mi}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        {{- include "kabiro.claim" (dict "root" . "size" .Values.databaseSize) | nindent 8 }}
+{{- end }}

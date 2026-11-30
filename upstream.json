@@ -1,0 +1,102 @@
+{
+  "kubectl": {
+    "version": "1.35.10",
+    "image": "registry.k8s.io/kubectl:v1.35.10@sha256:4e1d541a3d62f74637974e4c71f3cea91b9a36ffd059ab45e355648898783837"
+  },
+  "mkcert": {
+    "version": "1.4.4",
+    "sha256": {
+      "amd64": "6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52",
+      "arm64": "b98f2cc69fd9147fe4d405d859c57504571adec0d3611c3eefd04107c7ac00d0"
+    }
+  },
+  "garage": {
+    "version": "2.3.0"
+  },
+  "openbao": {
+    "version": "2.7.1"
+  },
+  "rclone": {
+    "version": "1.74.1",
+    "note": "Mirrors the object store and copies backup sets in the Helm chart's backup CronJob. The shared service index digest (amd64 and arm64) is owned by deploy/helm/kabiro/image-pins.json."
+  },
+  "sqlite": {
+    "version": "3.54.1",
+    "source": "https://www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz",
+    "sha256": "926ef8d3eab93fbf6e06011901273eec076b25594a4e1cdadd50c987f4f6d64e",
+    "sha3_256": "b6ced585c750916b1052667239a12c25a7ff34e7f06e1e6e01ecb0427657d9c4"
+  },
+  "node": {
+    "version": "24.22.3",
+    "image": "docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc"
+  },
+  "nodeDevelopment": {
+    "version": "24.22.3",
+    "image": "docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54"
+  },
+  "go": {
+    "version": "1.27.4",
+    "image": "docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd",
+    "testImage": "docker.io/library/golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea"
+  },
+  "theia": {
+    "version": "1.77.0",
+    "source": "https://github.com/eclipse-theia/theia/tree/v1.77.0",
+    "lockfile": "deploy/theia-ide/package-lock.json"
+  },
+  "openCode": {
+    "version": "2.3.2"
+  },
+  "openCodeServer": {
+    "version": "2.3.2",
+    "integrity": "sha512-WWmNiyW3YPNKngsQty5/tJdIblzE45Hqa5VKtPbpAyWv7YvjB0gSDFIvWm1obVLnmX3b8gGOjd76WQiN4wl5mQ==",
+    "lockfile": "deploy/opencode-server/bun.lock",
+    "bunImage": "docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18",
+    "bun": {
+      "arm64": {
+        "glibc": {
+          "name": "@oven/bun-linux-aarch64",
+          "integrity": "sha512-4BXmsSKnjOrlGWqZV4x/oWa7AVoR+B6lCXddMzOAXBIm3t50eslg9wb66gmtW1AamEQ1l1CDvmmruysEhqOWMg=="
+        },
+        "musl": {
+          "name": "@oven/bun-linux-aarch64-musl",
+          "integrity": "sha512-XCNc+WvvMAdNNb+OWTogpy+N9wm62fkVeEVLb6how0RZhW5LPi6c7BlkeVCuWps7XjEl2saFpHFa20/1E+PAHg=="
+        }
+      },
+      "amd64": {
+        "glibc": {
+          "name": "@oven/bun-linux-x64",
+          "integrity": "sha512-IWX9BELoGHAUtMonkeSaNaZwXzRk+oDw6Mk+HBFXd3KHYIBNBsIGRupMZPcgNoDbJpLu6gAJjIoIVPZtt1aJ1g=="
+        },
+        "musl": {
+          "name": "@oven/bun-linux-x64-musl",
+          "integrity": "sha512-10QoW/YfTgnURaGEaHpJCiXjLI2e5iTtfVDaA5JKcyUzaa1cq6cVUY9/Uq5XkYzvtRjHLRe9Oj/lTDIQcxy8HQ=="
+        }
+      }
+    }
+  },
+  "openCodeClient": {
+    "version": "2.3.2",
+    "integrity": "sha512-zwlR1Q0MQxpLJU4tILaaNyHrexNQpTbquy4Lv4i5lwkSba5MMuhK0tsPmGhyLIrqAyY+sY1qI75dOzOpsCJK7Q=="
+  },
+  "ffmpeg": {
+    "version": "5.1.9",
+    "debianPackage": "7:5.1.9-0+deb12u1"
+  },
+  "chromeDevToolsMcp": {
+    "version": "1.13.0",
+    "integrity": "sha512-Yf4qhS0+2oo7c+gOySMDHQt4ZL/yKXG2Mxxzjk0gcArINtcQ3tLiQVzAW6g2nsyQzAGhkcLwWWBAtlx3Bg+Spg==",
+    "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/b1e35e3ab1774664dfc66a2cb813a392535fe160"
+  },
+  "browserBundle": {
+    "version": "1.65.1",
+    "image": "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
+  },
+  "forgejoRunner": {
+    "version": "13.2.0",
+    "sha256": {
+      "amd64": "fadaec897f5e6641c363f87ecaf75f866f99c81b7097ec6b433e4c48123fcad1",
+      "arm64": "9d3d462ee83e4e629f959faeacceb20eed2f25290bddea402e65ace46a31afd9"
+    }
+  }
+}

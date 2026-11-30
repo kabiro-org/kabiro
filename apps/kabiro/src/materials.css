@@ -1,0 +1,369 @@
+/* Central Apple Liquid Glass Material & Interactive Motion System.
+   Provides Tailwind v4 @utility optical surfaces plus the unified pointer-responsive
+   lift/specular motion layer. All reduced-transparency & fallback behavior is
+   driven automatically by tokens.css. */
+
+:root[data-theme-switching="true"],
+:root[data-theme-switching="true"] [data-background] {
+  --duration-fast: 0s;
+  --duration-normal: 0s;
+  --duration-slow: 0s;
+}
+
+@keyframes glass-materialize {
+  from {
+    opacity: 0;
+    translate: 0 -6px;
+    scale: var(--motion-menu-scale);
+  }
+}
+
+/* Reusable Tailwind v4 Optical Surface Utilities */
+@utility glass-chrome {
+  border: 1px solid var(--glass-border);
+  background-color: var(--material-chrome);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-control);
+  backdrop-filter: var(--backdrop-chrome);
+}
+
+@utility glass-popover {
+  padding: var(--popover-padding);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--popover-radius);
+  color: var(--color-ink);
+  background-color: var(--material-popover);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: var(--backdrop-popover);
+  animation: glass-materialize var(--duration-fast) var(--ease-enter);
+}
+
+@utility glass-menu {
+  padding: var(--menu-padding);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--menu-radius);
+  color: var(--color-ink);
+  background-color: var(--material-popover);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: var(--backdrop-popover);
+  animation: glass-materialize var(--duration-fast) var(--ease-enter);
+}
+
+@utility glass-document-popover {
+  border: 1px solid var(--glass-border);
+  background-color: var(--material-document-popover);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: var(--backdrop-popover);
+}
+
+@utility glass-dialog {
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--popover-radius);
+  color: var(--color-ink);
+  background-color: var(--material-popover);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-window);
+  backdrop-filter: var(--backdrop-popover);
+}
+
+@utility glass-window {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-window);
+  color: var(--color-ink);
+  background-color: var(--material-window);
+  box-shadow: var(--shadow-window);
+  backdrop-filter: var(--backdrop-window);
+}
+
+@utility glass-card {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  color: var(--color-ink);
+  background-color: var(--material-card);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: var(--backdrop-card);
+}
+
+@layer components {
+  /* 1. Floating Popovers, Menus & Toolbars — elevated Liquid Glass with specular rim */
+  .floating-menu,
+  .ticket-action-menu,
+  .workspace-tab-menu,
+  .specification-command-menu,
+  .chat-skill-picker,
+  .sync-notice,
+  .workspace-tabbar-actions > .copy-feedback-error,
+  .workspace-dock .dock-switcher,
+  .runtime-context-popover,
+  .conversation-menu,
+  .chat-object-picker,
+  .chat-thread-switcher,
+  .running-tasks-popover {
+    border: 1px solid var(--glass-border);
+    background-color: var(--material-popover);
+    background-image: var(--glass-sheen);
+    box-shadow: var(--shadow-float);
+    backdrop-filter: var(--backdrop-popover);
+  }
+
+  .selection-toolbar,
+  .ticket-editor-voice-anchor,
+  .editor-source-status,
+  .runtime-app-notice,
+  .editor-recovery,
+  .wiki-search-dialog,
+  .knowledge-page-menu,
+  .page-organization-menu,
+  .document-table-menu,
+  .knowledge-navigation[data-navigation-open="true"] {
+    border: 1px solid var(--glass-border);
+    background-color: var(--material-document-popover);
+    background-image: var(--glass-sheen);
+    box-shadow: var(--shadow-float);
+    backdrop-filter: var(--backdrop-popover);
+  }
+
+  /* 2. Native Modal Dialogs — luminous Liquid Glass sheets */
+  dialog.settings-dialog,
+  .ticket-create-dialog,
+  .epic-editor,
+  .epic-folder,
+  .command-palette {
+    border: 1px solid var(--glass-border);
+    background-image: var(--glass-sheen);
+    box-shadow: var(--shadow-window);
+    backdrop-filter: var(--backdrop-popover);
+  }
+
+  dialog.settings-dialog {
+    background-color: var(--material-popover);
+  }
+
+  /* 3. Top Dock & Floating Chrome Controls — crisp translucent glass pills */
+  .top-dock-pill,
+  .dock-icon-pill,
+  .dock-project-trigger,
+  .dock-avatar-trigger,
+  .board-utility-button,
+  .board-new-epic,
+  .home-brain-dump,
+  .home-dump-spotlight,
+  .home-history-bar,
+  .home-dump-interim-pill {
+    border-color: var(--glass-border);
+    backdrop-filter: var(--backdrop-chrome);
+  }
+
+  .top-dock-pill,
+  .home-brain-dump {
+    border-color: var(--glass-border-strong);
+  }
+
+  /* 4. Windows, Cards & Workspace Surfaces — calm optical Liquid Glass */
+  .workspace-window,
+  .tiled-split-pane:not(.is-solo-board),
+  .signin-form,
+  .ticket-archive {
+    border-color: var(--glass-border);
+    box-shadow: var(--shadow-window);
+    backdrop-filter: var(--backdrop-window);
+  }
+
+  .ticket-card,
+  .epic-stack {
+    border-color: var(--glass-border);
+    box-shadow: var(--shadow-card);
+    backdrop-filter: var(--backdrop-card);
+  }
+
+  .lane-heading {
+    border-color: var(--glass-border);
+    box-shadow: var(--shadow-control);
+    backdrop-filter: var(--backdrop-chrome);
+  }
+}
+
+/* 5. Subtle Liquid Glass Interactive Motion (HIG Lift + Whisper Specular Sheen)
+   Unlayered so gentle pointer-following sheen and magnetic lift compose cleanly
+   over @layer utilities without overpowering content, cards, or dropdown menus. */
+[data-glass-interactive="lift"],
+.dock-icon-pill,
+.dock-project-trigger,
+.dock-avatar-trigger,
+.dock-ticket-pill,
+.home-dump-send,
+.home-dump-spotlight-chip,
+.board-utility-button,
+.lane-add-ticket,
+.primary-button,
+.quiet-button,
+.danger-button,
+.stage-drop-pill,
+.chat-starter-chip {
+  transition:
+    translate 260ms var(--ease-glass-spring),
+    scale 260ms var(--ease-glass-spring),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+
+.ticket-card,
+.epic-stack {
+  transition:
+    translate 220ms var(--ease-glass-spring),
+    scale 220ms var(--ease-glass-spring),
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    box-shadow 180ms var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :is(
+    [data-glass-interactive="lift"],
+    .dock-icon-pill,
+    .dock-project-trigger,
+    .dock-avatar-trigger,
+    .dock-ticket-pill,
+    .home-dump-send,
+    .home-dump-spotlight-chip,
+    .board-utility-button,
+    .lane-add-ticket,
+    .primary-button,
+    .quiet-button,
+    .danger-button,
+    .stage-drop-pill,
+    .chat-starter-chip
+  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]):not([role="menuitem"]):not(
+    .translate-none
+  ) {
+    translate: var(--glass-mx, 0px) calc(var(--glass-my, 0px) - 0.5px);
+    scale: var(--glass-lift-scale);
+    transition:
+      translate 65ms ease-out,
+      scale 180ms var(--ease-glass-spring),
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard),
+      box-shadow 120ms ease-out,
+      opacity var(--duration-fast) var(--ease-standard);
+  }
+
+  :is(
+    [data-glass-interactive="lift"],
+    .dock-icon-pill,
+    .dock-project-trigger,
+    .dock-avatar-trigger,
+    .dock-ticket-pill,
+    .home-dump-spotlight-chip,
+    .board-utility-button,
+    .quiet-button,
+    .danger-button,
+    .chat-starter-chip
+  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]):not(
+    [data-active="true"]
+  ):not([role="menuitem"]):not(.translate-none) {
+    border-color: var(--glass-border-strong);
+    background-image:
+      radial-gradient(
+        var(--glass-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 20%),
+        var(--glass-specular-glow-strong) 0%,
+        transparent 68%
+      ),
+      var(--glass-sheen-hover);
+  }
+
+  :is(
+    .primary-button,
+    .home-dump-send,
+    .dock-orchestrator-button[data-active="true"]
+  )[data-glass-hover="true"]:not(:disabled):not([aria-disabled="true"]) {
+    background-image:
+      radial-gradient(
+        var(--glass-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 20%),
+        rgb(255 255 255 / 22%) 0%,
+        transparent 68%
+      ),
+      var(--material-primary-sheen-hover);
+  }
+
+  /* Whisper-quiet specular sheen on dock pill, board cards, and bottom composer */
+  :is(
+    [data-glass-interactive="highlight"],
+    [data-glass-interactive="sheen"],
+    .top-dock-pill,
+    .ticket-card,
+    .epic-stack,
+    .home-brain-dump
+  )[data-glass-hover="true"] {
+    background-image:
+      radial-gradient(
+        var(--glass-card-sheen-size) circle at var(--glass-px, 50%) var(--glass-py, 0%),
+        var(--glass-specular-glow) 0%,
+        transparent 70%
+      ),
+      var(--glass-sheen);
+  }
+
+  :is(.ticket-card, .epic-stack)[data-glass-hover="true"]:not([data-dragging="true"]) {
+    translate: 0 -1px;
+  }
+}
+
+:is(
+  [data-glass-interactive="lift"],
+  .dock-icon-pill,
+  .dock-project-trigger,
+  .dock-avatar-trigger,
+  .dock-ticket-pill,
+  .home-dump-send,
+  .home-dump-spotlight-chip,
+  .board-utility-button,
+  .lane-add-ticket,
+  .primary-button,
+  .quiet-button,
+  .danger-button,
+  .chat-starter-chip
+):active:not(:disabled):not([aria-disabled="true"]) {
+  translate: calc(var(--glass-mx, 0px) * 0.35) calc(var(--glass-my, 0px) * 0.35);
+  scale: var(--glass-press-scale);
+  transition-duration: 70ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    [data-glass-interactive="lift"],
+    .dock-icon-pill,
+    .dock-project-trigger,
+    .dock-avatar-trigger,
+    .dock-ticket-pill,
+    .home-dump-send,
+    .home-dump-spotlight-chip,
+    .board-utility-button,
+    .lane-add-ticket,
+    .primary-button,
+    .quiet-button,
+    .danger-button,
+    .stage-drop-pill,
+    .chat-starter-chip,
+    .ticket-card,
+    .epic-stack
+  ):is(:hover, :active, [data-glass-hover="true"]) {
+    translate: none;
+    scale: 1;
+  }
+}
+
+/* Native dialog backdrops cannot inherit custom-property transitions reliably in all engines */
+@media (prefers-reduced-transparency: reduce) {
+  dialog::backdrop {
+    backdrop-filter: none;
+  }
+}

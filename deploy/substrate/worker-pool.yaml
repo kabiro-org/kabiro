@@ -1,0 +1,45 @@
+# Reference multi-node Substrate v1.0.0 WorkerPool for production clusters.
+#
+# Recommended 2-pool cluster topology:
+#   1. Control/System node pool: runs Factory, Postgres, Zero, Forgejo, OpenBao,
+#      Garage, Voice, and ate-system (no untrusted project code).
+#   2. Runtime worker node pool: dedicated autoscaled nodes (e.g. 8-16 vCPU,
+#      32-64 GiB RAM) tainted with `kabiro.org/role=runtime:NoSchedule` and
+#      labeled `kabiro.org/role=runtime`.
+#
+# Actors from different Projects safely share this multi-replica WorkerPool —
+# never dedicate a Node or WorkerPool per Project. Adjust `replicas` (or scale
+# with HPA/Karpenter) and set `workerBudget` to ~80% of one runtime node.
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: factory-workers
+  namespace: ate-system
+  labels:
+    kabiro.org/pool: shared
+spec:
+  replicas: 2
+  sandboxConfigName: gvisor
+  workerBudget:
+    cpuMillicores: 6000
+    memoryBytes: 25769803776 # 24 GiB per worker node (on 32 GiB nodes)
+  template:
+    metadata:
+      labels:
+        kabiro.org/pool: shared
+    spec:
+      nodeSelector:
+        kubernetes.io/os: linux
+        kabiro.org/role: runtime
+      tolerations:
+        - key: kabiro.org/role
+          operator: Equal
+          value: runtime
+          effect: NoSchedule
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  kabiro.org/pool: shared

@@ -1,0 +1,93 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/coverage",
+      "!**/node_modules",
+      "!.kabiro",
+      "!templates/starter-app/.output",
+      "!templates/starter-app/.tanstack",
+      "!templates/starter-app/src/routeTree.gen.ts",
+      "!deploy/helm/kabiro/templates",
+      "!templates/release/chart/templates",
+      "!apps/kabiro/src/routeTree.gen.ts",
+      "!apps/kabiro/.tanstack",
+      "!**/.impeccable",
+      "!deploy/theia-ide/kabiro-ide-extension/lib",
+      "!deploy/theia-ide/browser-app/lib",
+      "!deploy/theia-ide/browser-app/src-gen",
+      "!deploy/theia-ide/browser-app/esbuild.mjs",
+      "!deploy/theia-ide/browser-app/gen-esbuild.browser.mjs",
+      "!deploy/theia-ide/browser-app/gen-esbuild.node.mjs",
+      "!test-results",
+      "!playwright-report"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "complexity": { "useLiteralKeys": "off" }
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": { "source": { "organizeImports": "on" } }
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    }
+  },
+  "markdown": { "formatter": { "enabled": false } },
+  "yaml": { "formatter": { "enabled": false } },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/kabiro/src/**/*.{ts,tsx,mts,cts}", "packages/*/src/**/*.{ts,tsx,mts,cts}"],
+      "linter": {
+        "rules": {
+          "style": { "noCommonJs": "error" }
+        }
+      }
+    },
+    {
+      "includes": ["test/browser/**/*.spec.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@playwright/test": {
+                    "importNames": ["test", "*", "default"],
+                    "message": "Import test from ../fixtures/browser-test so structural diagnostics fail the case."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["deploy/theia-ide/kabiro-ide-extension/src/**/*.ts"],
+      "javascript": { "parser": { "unsafeParameterDecoratorsEnabled": true } }
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+name: Verify Factory
+# Runs for release publication (called from images.yaml) and on demand.
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      source_ref:
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.10.3
+      - name: Read the Connector toolchain pin
+        id: tools
+        run: |
+          set -euo pipefail
+          go="$(mise exec -- bun -e 'console.log((await Bun.file("upstream.json").json()).go.version)')"
+          printf 'go=%s\n' "$go" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: ${{ steps.tools.outputs.go }}
+          cache-dependency-path: services/runtime-connector/go.sum
+      - name: Install locked dependencies
+        run: mise exec -- bun install --frozen-lockfile
+      - name: Prepare the pinned browser
+        run: mise exec -- bun --bun ./node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Prepare identity fixture trust on the disposable runner
+        run: mise exec -- mkcert -install
+      - name: Prove private database and container callbacks before the full suite
+        run: mise exec -- bun run test:controllers /planning-cache-network.test.ts
+      - name: Lint and render the Helm chart against the Kubernetes schemas
+        run: |
+          set -euo pipefail
+          zeros="$(printf '0%.0s' {1..64})"
+          chart=(deploy/helm/kabiro --namespace factory
+            --values deploy/helm/kabiro/values.local.yaml
+            --set "image=ghcr.io/example/kabiro@sha256:$zeros"
+            --set forgejoPublicURL=https://git.kabiro.test
+            --set substrate.workspaceConfigurationSecret=native-workspaces
+            --set substrate.provisionerTokenSecret=native-provisioner)
+          mise exec -- helm lint "${chart[@]}"
+          mise exec -- helm template factory "${chart[@]}" \
+            | mise exec -- kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0
+      # Same policy as the local gate: one retry for a timing flake, none for a repeated failure.
+      - name: Check source, Connector and owned controllers
+        env:
+          KABIRO_CONTROLLER_RETRIES: "1"
+        run: mise exec -- bun run check:integration
+      - name: Check owned UI journeys
+        env:
+          KABIRO_BROWSER_RETRIES: "1"
+        run: mise exec -- bun run test:browser
+  factory-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - name: Build the Factory image without publishing it
+        run: docker build --file deploy/kabiro/Dockerfile --tag kabiro-image-check .
+      - name: Start the Factory image
+        run: |
+          docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+            --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
+            --env KABIRO_SMOKE_ARTIFACTS=optional \
+            --volume "$PWD/scripts/kabiro/image-smoke.ts:/smoke/image-smoke.ts:ro" \
+            kabiro-image-check /smoke/image-smoke.ts

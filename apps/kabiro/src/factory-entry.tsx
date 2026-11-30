@@ -1,0 +1,141 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Errored,
+  Loading,
+  lazy,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
+import { defaultDesktopBackgroundKey } from "#interface-domain/background";
+import { loadBootstrap } from "./bootstrap/client";
+import { plainErrorFor } from "./command-error";
+import { projectIDFromPathname, readCachedDesktopBackground } from "./desktop/background-cache";
+import { t } from "./i18n/client";
+import { MCPAuthorization, mcpAuthorizationQuery } from "./mcp/authorization";
+import { SignIn } from "./sign-in";
+import { resolvedTheme } from "./theme";
+import { installGlassMotion } from "./ui/glass-motion";
+
+const AuthenticatedFactory = lazy(async () => ({
+  default: (await import("./factory")).AuthenticatedFactory,
+}));
+
+export function Factory() {
+  resolvedTheme();
+  onCleanup(installGlassMotion());
+  const authorization = mcpAuthorizationQuery(window.location.href);
+  // Preload the main workspace chunk in parallel with bootstrap to avoid a 2-step reload waterfall.
+  if (!authorization) void import("./factory");
+  const bootstrap = createMemo(() => loadBootstrap());
+  const [error, setError] = createSignal("");
+  let bootBackoffMS = 1_500;
+  const authenticated = () => {
+    const value = bootstrap();
+    return value?.session ? { ...value, session: value.session } : undefined;
+  };
+  const opening = (cause?: () => unknown, retry?: () => void) => {
+    const [showSlowNotice, setShowSlowNotice] = createSignal(false);
+    if (!cause) {
+      const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
+      onCleanup(() => clearTimeout(slowTimer));
+    }
+    const message = cause
+      ? () => {
+          const err = cause();
+          console.error("[factory] Unhandled UI error:", err);
+          return err instanceof Error ? plainErrorFor(err) : t("common.factoryOpenError");
+        }
+      : undefined;
+    if (cause && retry) {
+      createEffect(
+        () => cause(),
+        (err) => {
+          const text = err instanceof Error ? err.message : String(err ?? "");
+          if (
+            /failed to fetch dynamically imported module|importing a module script failed|updating|new version|server function/i.test(
+              text,
+            )
+          ) {
+            try {
+              const key = "kabiro:chunk-reload";
+              const last = Number(window.sessionStorage.getItem(key) ?? "0");
+              if (Date.now() - last > 15_000) {
+                window.sessionStorage.setItem(key, String(Date.now()));
+                window.location.reload();
+                return;
+              }
+            } catch {
+              // Fall back to timed retry if sessionStorage is unavailable.
+            }
+          }
+          const delay = bootBackoffMS;
+          bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
+          const timer = setTimeout(retry, delay);
+          return () => clearTimeout(timer);
+        },
+      );
+    }
+    const cachedBackground =
+      readCachedDesktopBackground(projectIDFromPathname(window.location.pathname)) ??
+      defaultDesktopBackgroundKey;
+    return (
+      <main
+        class="loading relative isolate grid min-h-screen place-items-center overflow-hidden font-mono text-sm font-medium tracking-[var(--tracking-label)] uppercase"
+        data-background={cachedBackground}
+      >
+        <h1 class="sr-only">{t("common.brandName")}</h1>
+        <Show
+          when={message}
+          fallback={
+            <>
+              <span class="sr-only" role="status">
+                {t("common.openingFactory")}
+              </span>
+              <Show when={showSlowNotice()}>
+                <span class="glass-chrome relative z-10 rounded-pill px-5 py-3 text-sm font-medium text-ink animate-[glass-materialize_180ms_var(--ease-enter)]">
+                  {t("common.openingFactory")}
+                </span>
+              </Show>
+            </>
+          }
+        >
+          <div class="loading-error glass-chrome relative z-10 grid max-w-[min(28rem,calc(100vw-var(--space-8)))] justify-items-center gap-3 rounded-lg p-5 text-center font-sans text-md leading-[1.6] font-normal tracking-normal text-ink normal-case [&>p]:m-0">
+            <p role="alert">{message?.()}</p>
+            <p role="status">{t("common.reconnectingAutomatically")}</p>
+          </div>
+        </Show>
+      </main>
+    );
+  };
+  return (
+    <Errored fallback={(cause, retry) => opening(cause, retry)}>
+      <Loading fallback={opening()}>
+        <Switch>
+          <Match when={!bootstrap()?.session}>
+            <SignIn
+              companySignIn={bootstrap()?.identity.companySignIn ?? false}
+              error={error()}
+              setError={setError}
+              background={
+                bootstrap()?.uiPreference.desktopBackgroundKey ?? defaultDesktopBackgroundKey
+              }
+            />
+          </Match>
+          <Match when={authenticated()}>
+            {(value) =>
+              authorization ? (
+                <MCPAuthorization query={authorization} userName={value().session.user.name} />
+              ) : (
+                <AuthenticatedFactory {...value()} />
+              )
+            }
+          </Match>
+        </Switch>
+      </Loading>
+    </Errored>
+  );
+}

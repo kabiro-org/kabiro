@@ -1,0 +1,272 @@
+/* Arbitrary user-HTML prose, TipTap/ProseMirror content, and highlight.js syntax tokens.
+   Wrapped in @layer components so Tailwind utilities compose cleanly on top. */
+@layer components {
+  .markdown-body h1 {
+    margin: 0 0 var(--space-3);
+    color: var(--color-ink);
+    font: italic var(--weight-regular) var(--text-2xl) / 1.15 var(--font-display);
+    letter-spacing: var(--tracking-tight);
+  }
+
+  .markdown-body h2,
+  .markdown-body h3 {
+    margin: var(--space-5) 0 var(--space-1-5);
+    color: var(--color-ink);
+    font: 500 var(--text-lg) / var(--leading-label) var(--font-interface);
+  }
+
+  .markdown-body p,
+  .markdown-body ul,
+  .markdown-body ol,
+  .markdown-body blockquote {
+    margin: var(--space-2) 0;
+  }
+
+  .markdown-body blockquote {
+    margin-inline: 0;
+    padding-inline-start: var(--space-3);
+    border-inline-start: 2px solid var(--line-default);
+    color: var(--color-ink-muted);
+  }
+
+  .markdown-body code,
+  .markdown-body pre {
+    font-family: var(--font-technical);
+  }
+
+  .markdown-body pre {
+    overflow: auto;
+    padding: var(--space-3);
+    border: 1px solid var(--line-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--material-code);
+    font-size: var(--text-sm);
+  }
+
+  .markdown-body pre:has(.reader-code-controls) {
+    position: relative;
+    padding-top: var(--space-8);
+  }
+
+  .markdown-body table {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+
+  .markdown-body :is(th, td) {
+    padding: var(--space-1-5) var(--space-2);
+    border: 1px solid var(--line-subtle);
+    text-align: left;
+  }
+
+  .markdown-body input[type="checkbox"] {
+    width: auto;
+    padding: 0;
+    accent-color: var(--color-river-deep);
+  }
+
+  .markdown-body li:has(> input[type="checkbox"], > p > input[type="checkbox"]) {
+    list-style: none;
+  }
+
+  .reader-code-controls {
+    position: absolute;
+    top: var(--space-1);
+    right: var(--space-2);
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--color-ink-muted);
+    font: var(--text-xs) var(--font-interface);
+  }
+
+  .reader-code-controls button {
+    border: 0;
+    border-radius: var(--radius-xs);
+    padding: var(--space-1) var(--space-2);
+    color: inherit;
+    background: transparent;
+    font: inherit;
+  }
+
+  .reader-code-controls button:hover {
+    color: var(--color-ink);
+    background: var(--material-accent);
+  }
+
+  .markdown-body .hljs-keyword,
+  .markdown-body .hljs-selector-tag,
+  .markdown-body .hljs-literal {
+    color: var(--color-river-deep);
+  }
+
+  .markdown-body .hljs-string,
+  .markdown-body .hljs-title,
+  .markdown-body .hljs-attr {
+    color: var(--color-success);
+  }
+
+  .markdown-body .hljs-number,
+  .markdown-body .hljs-built_in {
+    color: var(--color-warning);
+  }
+
+  .markdown-body .hljs-comment {
+    color: var(--color-ink-muted);
+  }
+
+  .tiptap table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  .tiptap :is(td, th) {
+    min-width: var(--space-12);
+    padding: var(--space-2);
+    border: 1px solid var(--line-default);
+    text-align: left;
+  }
+
+  .rich-editor-host .ProseMirror {
+    white-space: pre-wrap;
+  }
+
+  .rich-editor-host .tiptap :is(pre, .tableWrapper) {
+    margin-top: var(--space-8);
+  }
+
+  .rich-editor-host .tiptap pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .rich-editor-host .tiptap table {
+    display: table;
+    max-width: none;
+    overflow: visible;
+  }
+
+  .rich-editor-host .tiptap :is(td, th) {
+    overflow-wrap: break-word;
+  }
+
+  .rich-editor-host .tableWrapper {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .tiptap ul[data-type="taskList"] {
+    list-style: none;
+    padding-left: 0;
+  }
+
+  .tiptap ul[data-type="taskList"] > li {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-2);
+  }
+
+  .tiptap ul[data-type="taskList"] input {
+    width: auto;
+  }
+
+  .tiptap ul[data-type="taskList"] > li > label {
+    flex: none;
+  }
+
+  .tiptap ul[data-type="taskList"] > li > div {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .tiptap ul[data-type="taskList"] > li > div > p {
+    margin: 0;
+  }
+
+  .inline-editor-surface {
+    position: relative;
+    border-radius: var(--radius-xs);
+    outline: 0;
+    cursor: text;
+    transition:
+      background-color var(--duration-fast) var(--ease-standard),
+      box-shadow var(--duration-fast) var(--ease-standard);
+  }
+
+  .inline-editor-surface:hover:not(:focus) {
+    background: var(--material-card-hover);
+  }
+
+  .inline-editor-surface:focus {
+    outline: none;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .tiptap.inline-editor-surface[data-empty="true"]::before,
+  .inline-editor-surface > p:only-child:empty::before {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    content: attr(data-placeholder);
+    color: var(--color-ink-faint);
+    pointer-events: none;
+  }
+
+  .markdown-body a {
+    color: var(--color-river-deep);
+    text-underline-offset: var(--space-1);
+  }
+
+  .ticket-citation-ref {
+    display: inline-block;
+    margin-inline-start: 0.15em;
+    padding: 0 0.25em;
+    border-radius: var(--radius-pill);
+    background: var(--material-metadata);
+    color: var(--color-ink-muted);
+    font: var(--weight-medium) 0.72em / 1.3 var(--font-technical);
+    vertical-align: super;
+  }
+
+  .markdown-body .attachment-inline,
+  .rich-editor-host .attachment-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-1-5);
+    border: 1px solid var(--line-subtle);
+    border-radius: var(--radius-xs);
+    background: var(--material-code);
+    color: var(--color-ink);
+    font-size: var(--text-xs);
+    text-decoration: none;
+  }
+
+  .markdown-body .mention-token,
+  .rich-editor-host .mention-token {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--space-1);
+    border-radius: var(--radius-xs);
+    background: var(--material-accent);
+    color: var(--color-river-deep);
+    font-weight: var(--weight-medium);
+  }
+
+  .knowledge-document,
+  .ticket-document {
+    width: 100%;
+    max-width: var(--document-width);
+    margin: 0 auto;
+    padding: var(--document-padding-block) var(--document-padding-inline) var(--document-tail-space);
+  }
+
+  .knowledge-document[hidden],
+  .ticket-document[hidden] {
+    display: none;
+  }
+}

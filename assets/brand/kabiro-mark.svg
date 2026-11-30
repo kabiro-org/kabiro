@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>Kabiro</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4B6F74"/>
+      <stop offset="100%" stop-color="#284247"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0.24" cy="0.16" r="0.82">
+      <stop offset="0%" stop-color="#F7F5EF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#F7F5EF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#sheen)"/>
+  <rect x="12" y="12" width="488" height="488" rx="100" stroke="#F7F5EF" stroke-opacity="0.16" stroke-width="4"/>
+  <!-- Optically balanced geometric K -->
+  <path d="M148 128H212V236L314 128H386L275 246L392 384H318L233 281L212 302V384H148V128Z" fill="#F7F5EF"/>
+  <!-- Compass / forge spark nestled cleanly in right opening -->
+  <path d="M372 220L384 244L408 256L384 268L372 292L360 268L336 256L360 244L372 220Z" fill="#E3C98D"/>
+</svg>

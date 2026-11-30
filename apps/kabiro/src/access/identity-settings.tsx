@@ -1,0 +1,315 @@
+import { createEffect, createSignal, For, Show } from "solid-js";
+import { z } from "zod";
+import { identityConfiguration } from "#identity-domain/configuration";
+import { protocolRequest } from "../api-client";
+import { plainErrorMessage } from "../command-error";
+import { t } from "../i18n/client";
+import {
+  activateIdentityConfiguration,
+  getIdentityConfiguration,
+  saveIdentityConfiguration,
+} from "../server-functions/access";
+import { type ServerValue, serverCall } from "../server-functions/result";
+
+export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
+  const [current, setCurrent] =
+    createSignal<ServerValue<ReturnType<typeof getIdentityConfiguration>>>();
+  const [mode, setMode] = createSignal("local");
+  const [issuer, setIssuer] = createSignal("");
+  const [days, setDays] = createSignal(7);
+  const [showDirectory, setShowDirectory] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [notice, setNotice] = createSignal("");
+  let pendingCommandID = crypto.randomUUID();
+  let lastInput = "";
+  async function load() {
+    const view = await serverCall(getIdentityConfiguration({ data: [] }));
+    setCurrent(view);
+    setMode(view.mode);
+    setIssuer(view.issuer ?? "");
+    setDays(view.sessionDays);
+  }
+  async function act(operation: () => Promise<void>) {
+    if (busy()) return;
+    setBusy(true);
+    setError("");
+    try {
+      await operation();
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("settingsCore.identityUpdateFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  createEffect(
+    () => undefined,
+    () => {
+      void act(load);
+    },
+  );
+  async function save(form: HTMLFormElement) {
+    const values = new FormData(form);
+    const configuration = identityConfiguration.parse({
+      mode: mode(),
+      sessionDays: days(),
+      ...(mode() === "oidc"
+        ? {
+            issuer: issuer(),
+            clientID: values.get("clientID"),
+            clientSecret: values.get("clientSecret"),
+            domain: values.get("domain"),
+            ...(values.get("directoryToken")
+              ? { directoryToken: values.get("directoryToken") }
+              : {}),
+            directorySubjectClaim: values.get("directorySubjectClaim") || "oid",
+          }
+        : {}),
+    });
+    const input = JSON.stringify({ version: current()?.version ?? 0, configuration });
+    if (input !== lastInput) {
+      pendingCommandID = crypto.randomUUID();
+      lastInput = input;
+    }
+    const result = await serverCall(
+      saveIdentityConfiguration({
+        data: [
+          {
+            commandID: pendingCommandID,
+            version: current()?.version ?? 0,
+            configuration,
+          },
+        ],
+      }),
+    );
+    setCurrent(result);
+    for (const field of form.querySelectorAll<HTMLInputElement>('input[type="password"]'))
+      field.value = "";
+    lastInput = "";
+    setNotice(
+      mode() === "local"
+        ? t("settingsCore.identitySavedLocal")
+        : t("settingsCore.identitySavedOidc"),
+    );
+  }
+  async function check(commandID: string) {
+    props.beforeCompanySignIn?.();
+    const result = await protocolRequest(z.object({ url: z.url() }), "/api/auth/sign-in/sso", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        setupCommandID: commandID,
+        providerId: "company",
+        callbackURL: location.origin,
+      }),
+    });
+    location.assign(result.url);
+  }
+  async function activate(commandID: string) {
+    const result = await serverCall(activateIdentityConfiguration({ data: [commandID] }));
+    setCurrent(result);
+    setNotice(t("settingsCore.identityActivated"));
+  }
+  return (
+    <section aria-label={t("settingsCore.identitySectionAria")}>
+      <p class="model-settings-note">{t("settingsCore.identityNote")}</p>
+      <Show when={current()}>
+        {(value) => (
+          <form
+            class="mt-3 grid gap-3 min-w-0"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              void act(() => save(form));
+            }}
+          >
+            <label class="control-field">
+              {t("settingsCore.identityMethodLabel")}
+              <select
+                value={mode()}
+                disabled={busy()}
+                onChange={(event) => setMode(event.currentTarget.value)}
+              >
+                <option value="local">{t("settingsCore.identityMethodLocal")}</option>
+                <option value="oidc">{t("settingsCore.identityMethodOidc")}</option>
+              </select>
+            </label>
+            <Show when={mode() === "oidc"}>
+              <label class="control-field">
+                {t("settingsCore.identityIssuerLabel")}
+                <input
+                  name="issuer"
+                  type="url"
+                  value={issuer()}
+                  required
+                  disabled={busy()}
+                  placeholder="https://login.microsoftonline.com/tenant-id/v2.0"
+                  onInput={(event) => setIssuer(event.currentTarget.value)}
+                />
+                <small class="text-ink-muted text-xs">{t("settingsCore.identityIssuerHint")}</small>
+              </label>
+              <label class="control-field">
+                {t("settingsCore.identityClientIdLabel")}
+                <input
+                  name="clientID"
+                  value={value().clientID ?? ""}
+                  required
+                  disabled={busy()}
+                  autocomplete="off"
+                />
+              </label>
+              <label class="control-field">
+                {t("settingsCore.identityClientSecretLabel")}
+                <input
+                  name="clientSecret"
+                  type="password"
+                  required={value().mode !== "oidc"}
+                  minlength={16}
+                  disabled={busy()}
+                  placeholder={
+                    value().mode === "oidc" ? t("settingsCore.identityClientSecretPlaceholder") : ""
+                  }
+                  autocomplete="new-password"
+                />
+                <small class="text-ink-muted text-xs">
+                  {t("settingsCore.identityClientSecretHint")}
+                </small>
+              </label>
+              <label class="control-field">
+                {t("settingsCore.identityDomainLabel")}
+                <input
+                  name="domain"
+                  value={value().domain ?? ""}
+                  required
+                  disabled={busy()}
+                  placeholder={t("settingsCore.identityDomainPlaceholder")}
+                />
+              </label>
+              <p class="model-settings-note">
+                {t("settingsCore.identityCallbackLabel")}{" "}
+                <code class="wrap-anywhere">{location.origin}/api/auth/sso/callback/company</code>
+              </p>
+              <label class="control-check">
+                <input
+                  type="checkbox"
+                  checked={showDirectory()}
+                  disabled={busy()}
+                  onChange={(event) => setShowDirectory(event.currentTarget.checked)}
+                />
+                {t("settingsCore.identityScimToggle")}
+              </label>
+              <Show when={showDirectory()}>
+                <div class="access-directory-fields grid gap-3 p-4 border border-line-subtle rounded-md bg-card shadow-card">
+                  <label class="control-field">
+                    {t("settingsCore.identityScimTokenLabel")}
+                    <input
+                      name="directoryToken"
+                      type="password"
+                      minlength={32}
+                      disabled={busy()}
+                      autocomplete="new-password"
+                    />
+                  </label>
+                  <label class="control-field">
+                    {t("settingsCore.identityScimClaimLabel")}
+                    <input name="directorySubjectClaim" value="oid" disabled={busy()} />
+                  </label>
+                  <p class="model-settings-note">
+                    {t("settingsCore.identityScimNote", { origin: location.origin })}
+                  </p>
+                </div>
+              </Show>
+            </Show>
+            <label class="control-field">
+              {t("settingsCore.identitySessionDurationLabel")}
+              <input
+                name="sessionDays"
+                type="number"
+                min={1}
+                max={30}
+                value={days()}
+                onInput={(event) => setDays(Number(event.currentTarget.value))}
+                disabled={busy()}
+              />
+              <small class="text-ink-muted text-xs">
+                {t("settingsCore.identitySessionDurationHint")}
+              </small>
+            </label>
+            <button
+              type="submit"
+              class="primary-button"
+              disabled={busy() || !value().storeConfigured}
+            >
+              {busy() ? t("common.saving") : t("settingsCore.identitySaveButton")}
+            </button>
+            <Show when={!value().storeConfigured}>
+              <p class="model-settings-note">{t("settingsCore.identityStoreNotConfigured")}</p>
+            </Show>
+          </form>
+        )}
+      </Show>
+      <For each={current()?.candidates}>
+        {(candidate) => (
+          <div class="access-list m-0 grid gap-2 py-3 px-4 border border-line-subtle rounded-md bg-card shadow-card">
+            <p>
+              {candidate.mode === "oidc"
+                ? candidate.issuer
+                : t("settingsCore.identityCandidateLocal")}
+            </p>
+            <Show
+              when={candidate.state === "saved"}
+              fallback={
+                <p class="model-settings-note">{t("settingsCore.identityCandidatePending")}</p>
+              }
+            >
+              <Show
+                when={candidate.mode === "oidc" && !candidate.tested}
+                fallback={
+                  <button
+                    type="button"
+                    class="primary-button"
+                    disabled={busy()}
+                    onClick={() => void act(() => activate(candidate.commandID))}
+                  >
+                    {t("settingsCore.identityActivateButton")}
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  class="primary-button"
+                  disabled={busy()}
+                  onClick={() => void act(() => check(candidate.commandID))}
+                >
+                  {t("settingsCore.identityCheckButton")}
+                </button>
+              </Show>
+            </Show>
+          </div>
+        )}
+      </For>
+      <Show when={notice()}>
+        <p role="status" class="model-settings-note">
+          {notice()}
+        </p>
+      </Show>
+      <Show when={error()}>
+        <p role="alert" class="error">
+          {error()}
+        </p>
+        <button
+          type="button"
+          class="quiet-button mt-2"
+          disabled={busy()}
+          onClick={() => void act(load)}
+        >
+          {t("settingsCore.identityReloadButton")}
+        </button>
+      </Show>
+    </section>
+  );
+}

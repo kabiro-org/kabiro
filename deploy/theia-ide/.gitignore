@@ -1,0 +1,5 @@
+node_modules/
+browser-app/lib/
+browser-app/src-gen/
+browser-app/gen-esbuild.*
+kabiro-ide-extension/lib/

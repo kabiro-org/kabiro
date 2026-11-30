@@ -1,0 +1,16 @@
+.git
+.kabiro
+core.[0-9]*
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/coverage
+**/*.log
+**/*.tsbuildinfo
+playwright-report
+test-results
+deploy/theia-ide/*/lib
+deploy/theia-ide/browser-app/src-gen
+deploy/theia-ide/browser-app/gen-esbuild*.mjs

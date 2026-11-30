@@ -1,0 +1,561 @@
+import type { ServerWebSocket } from "bun";
+import type { VoiceTranscriptionConfig } from "./routes";
+
+const DEFAULT_MAX_CONCURRENT_STREAMS = 4;
+const DEFAULT_MAX_STREAM_SECONDS = 180;
+const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+const DEFAULT_COMMIT_TIMEOUT_MS = 15_000;
+export const VOICE_STREAM_MAX_FRAME_BYTES = 64 * 1024;
+const MAX_PROMPT_CHARS = 500;
+const LANGUAGE_PATTERN = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
+const EMPTY_BUFFER_ERROR_PATTERN = /buffer too small|empty|no audio|buffer is empty/i;
+const UNSUPPORTED_SESSION_FIELD_PATTERN = /specifying `session\.[^`]+` is not supported/i;
+
+export type VoiceStreamSocketData = {
+  readonly kind: "voice-stream";
+  readonly userID: string;
+  readonly language?: string;
+  readonly prompt?: string;
+};
+
+export interface VoiceStreamUpstreamSocket {
+  readonly readyState: number;
+  send(data: string | ArrayBuffer | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "open", listener: () => void): void;
+  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  addEventListener(type: "error", listener: (event: unknown) => void): void;
+  addEventListener(
+    type: "close",
+    listener: (event: { code?: number; reason?: string }) => void,
+  ): void;
+}
+
+export interface VoiceStreamHandlerOptions {
+  readonly config: VoiceTranscriptionConfig | undefined;
+  readonly maxConcurrent?: number;
+  readonly maxSeconds?: number;
+  readonly idleTimeoutMS?: number;
+  readonly commitTimeoutMS?: number;
+  readonly createWebSocket?: (
+    url: string,
+    options: { headers: Record<string, string> },
+  ) => VoiceStreamUpstreamSocket;
+}
+
+export interface VoiceStreamHandler {
+  readonly enabled: boolean;
+  open(socket: ServerWebSocket<VoiceStreamSocketData>): void;
+  message(
+    socket: ServerWebSocket<VoiceStreamSocketData>,
+    data: string | Uint8Array | ArrayBuffer | Buffer,
+  ): void;
+  close(socket: ServerWebSocket<VoiceStreamSocketData>): void;
+}
+
+type BunWebSocketConstructor = typeof WebSocket & {
+  new (url: string, options?: { headers?: Record<string, string> }): WebSocket;
+};
+
+function defaultCreateWebSocket(
+  url: string,
+  options: { headers: Record<string, string> },
+): VoiceStreamUpstreamSocket {
+  const Ctor = WebSocket as BunWebSocketConstructor;
+  return new Ctor(url, { headers: options.headers }) as unknown as VoiceStreamUpstreamSocket;
+}
+
+export function normalizeVoiceLanguage(raw: string | null | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !LANGUAGE_PATTERN.test(trimmed)) return undefined;
+  return trimmed.split("-")[0];
+}
+
+export function normalizeVoicePrompt(raw: string | null | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, MAX_PROMPT_CHARS);
+}
+
+/**
+ * Resolves the OpenAI-Realtime-compatible WebSocket transcription URL from
+ * VoiceTranscriptionConfig (explicit realtimeURL or derived from HTTP url).
+ */
+export function deriveVoiceRealtimeURL(
+  config: VoiceTranscriptionConfig,
+  params?: { readonly language?: string },
+): string {
+  const url = config.realtimeURL ? new URL(config.realtimeURL) : new URL(config.url);
+  if (!config.realtimeURL) {
+    if (url.protocol === "http:") url.protocol = "ws:";
+    else if (url.protocol === "https:") url.protocol = "wss:";
+    url.pathname = url.pathname.replace(/\/(?:v1\/)?audio\/transcriptions\/?$/, "/v1/realtime");
+  }
+  url.searchParams.set("intent", "transcription");
+  url.searchParams.set("model", config.model);
+  const language = normalizeVoiceLanguage(params?.language);
+  if (language) url.searchParams.set("language", language);
+  return url.toString();
+}
+
+function decodeTextPayload(raw: unknown): string | undefined {
+  if (typeof raw === "string") return raw;
+  if (raw instanceof Uint8Array) return new TextDecoder().decode(raw);
+  if (raw instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(raw));
+  return undefined;
+}
+
+function parseJSONRecord(raw: unknown): Record<string, unknown> | undefined {
+  const text = decodeTextPayload(raw);
+  if (!text) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface StreamSession {
+  closed: boolean;
+  released: boolean;
+  upstreamReady: boolean;
+  hasUncommittedAudio: boolean;
+  committing: boolean;
+  explicitCommitPending: boolean;
+  inFlightTranscriptions: number;
+  upstream: VoiceStreamUpstreamSocket | undefined;
+  maxDurationTimer: ReturnType<typeof setTimeout> | undefined;
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
+  commitTimer: ReturnType<typeof setTimeout> | undefined;
+  resetIdleTimer: () => void;
+  cleanup: (closeUpstream?: boolean, closeBrowser?: { code: number; reason: string }) => void;
+}
+
+export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): VoiceStreamHandler {
+  const config = options.config;
+  const maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT_STREAMS;
+  const maxSeconds = options.maxSeconds ?? DEFAULT_MAX_STREAM_SECONDS;
+  const idleTimeoutMS = options.idleTimeoutMS ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const commitTimeoutMS = options.commitTimeoutMS ?? DEFAULT_COMMIT_TIMEOUT_MS;
+  const createWebSocket = options.createWebSocket ?? defaultCreateWebSocket;
+
+  let activeStreams = 0;
+  const sessions = new WeakMap<ServerWebSocket<VoiceStreamSocketData>, StreamSession>();
+
+  function safeSend(
+    socket: ServerWebSocket<VoiceStreamSocketData>,
+    payload: Record<string, unknown>,
+  ) {
+    try {
+      socket.send(JSON.stringify(payload));
+    } catch {
+      /* Socket may already be closing. */
+    }
+  }
+
+  function safeClose(socket: ServerWebSocket<VoiceStreamSocketData>, code: number, reason: string) {
+    try {
+      socket.close(code, reason);
+    } catch {
+      /* Socket may already be closed. */
+    }
+  }
+
+  function open(socket: ServerWebSocket<VoiceStreamSocketData>) {
+    if (!config) {
+      safeSend(socket, {
+        type: "error",
+        code: "voice.not_configured",
+        message:
+          "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
+      });
+      safeClose(socket, 1011, "Voice not configured");
+      return;
+    }
+
+    if (activeStreams >= maxConcurrent) {
+      safeSend(socket, {
+        type: "error",
+        code: "voice.stream_busy",
+        message: "Too many active voice streams. Wait a moment and try again.",
+      });
+      safeClose(socket, 1013, "Voice stream busy");
+      return;
+    }
+
+    activeStreams += 1;
+
+    const session: StreamSession = {
+      closed: false,
+      released: false,
+      upstreamReady: false,
+      hasUncommittedAudio: false,
+      committing: false,
+      explicitCommitPending: false,
+      inFlightTranscriptions: 0,
+      upstream: undefined,
+      maxDurationTimer: undefined,
+      idleTimer: undefined,
+      commitTimer: undefined,
+      resetIdleTimer: () => {},
+      cleanup: () => {},
+    };
+
+    const cleanup = (closeUpstream = true, closeBrowser?: { code: number; reason: string }) => {
+      if (session.maxDurationTimer !== undefined) {
+        clearTimeout(session.maxDurationTimer);
+        session.maxDurationTimer = undefined;
+      }
+      if (session.idleTimer !== undefined) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+      }
+      if (session.commitTimer !== undefined) {
+        clearTimeout(session.commitTimer);
+        session.commitTimer = undefined;
+      }
+      if (!session.released) {
+        session.released = true;
+        activeStreams = Math.max(0, activeStreams - 1);
+      }
+      session.closed = true;
+      sessions.delete(socket);
+      const upstream = session.upstream;
+      session.upstream = undefined;
+      if (closeUpstream && upstream) {
+        try {
+          upstream.close(1000, "closed");
+        } catch {
+          /* Upstream may already be closed. */
+        }
+      }
+      if (closeBrowser) {
+        safeClose(socket, closeBrowser.code, closeBrowser.reason);
+      }
+    };
+
+    const resetIdleTimer = () => {
+      if (session.closed) return;
+      if (session.idleTimer !== undefined) clearTimeout(session.idleTimer);
+      session.idleTimer = setTimeout(() => {
+        if (session.closed) return;
+        safeSend(socket, {
+          type: "error",
+          code: "voice.stream_disconnected",
+          message: "Live voice stream disconnected.",
+        });
+        cleanup(true, { code: 1000, reason: "Idle timeout" });
+      }, idleTimeoutMS);
+    };
+
+    session.cleanup = cleanup;
+    session.resetIdleTimer = resetIdleTimer;
+    sessions.set(socket, session);
+
+    session.maxDurationTimer = setTimeout(() => {
+      if (session.closed) return;
+      safeSend(socket, {
+        type: "error",
+        code: "voice.stream_timeout",
+        message: "Voice stream reached the maximum duration.",
+      });
+      cleanup(true, { code: 1000, reason: "Max duration reached" });
+    }, maxSeconds * 1000);
+
+    resetIdleTimer();
+
+    const language = normalizeVoiceLanguage(socket.data.language);
+    const prompt = normalizeVoicePrompt(socket.data.prompt);
+    const upstreamURL = deriveVoiceRealtimeURL(config, language ? { language } : undefined);
+    const headers: Record<string, string> = {};
+    if (config.apiKey) headers["Authorization"] = `Bearer ${config.apiKey}`;
+    if (config.mode === "external") headers["OpenAI-Beta"] = "realtime=v1";
+
+    let upstream: VoiceStreamUpstreamSocket;
+    try {
+      upstream = createWebSocket(upstreamURL, { headers });
+    } catch {
+      safeSend(socket, {
+        type: "error",
+        code: "voice.service_unreachable",
+        message: "Could not reach the voice transcription service.",
+      });
+      cleanup(false, { code: 1011, reason: "Upstream error" });
+      return;
+    }
+
+    session.upstream = upstream;
+
+    upstream.addEventListener("open", () => {
+      if (session.closed) {
+        try {
+          upstream.close(1000, "closed");
+        } catch {}
+        return;
+      }
+      const inputAudioTranscription: Record<string, string> = { model: config.model };
+      if (language) inputAudioTranscription["language"] = language;
+      if (prompt) inputAudioTranscription["prompt"] = prompt;
+
+      const sessionConfig: Record<string, unknown> = {
+        input_audio_transcription: inputAudioTranscription,
+        turn_detection: {
+          type: "server_vad",
+          threshold: 0.5,
+          prefix_padding_ms: config.mode === "external" ? 300 : 0,
+          silence_duration_ms: 550,
+          create_response: false,
+        },
+        ...(config.mode === "external" ? { input_audio_format: "pcm16" } : {}),
+      };
+
+      try {
+        upstream.send(
+          JSON.stringify({
+            type: "session.update",
+            session: sessionConfig,
+          }),
+        );
+      } catch {
+        safeSend(socket, {
+          type: "error",
+          code: "voice.service_unreachable",
+          message: "Could not reach the voice transcription service.",
+        });
+        cleanup(true, { code: 1011, reason: "Upstream send failed" });
+        return;
+      }
+
+      session.upstreamReady = true;
+      resetIdleTimer();
+      safeSend(socket, { type: "ready" });
+    });
+
+    upstream.addEventListener("message", (event) => {
+      if (session.closed) return;
+      const msg = parseJSONRecord(event.data);
+      if (!msg || typeof msg["type"] !== "string") return;
+      resetIdleTimer();
+
+      switch (msg["type"]) {
+        case "input_audio_buffer.speech_started": {
+          safeSend(socket, { type: "speech_started" });
+          break;
+        }
+        case "input_audio_buffer.speech_stopped": {
+          safeSend(socket, { type: "speech_stopped" });
+          break;
+        }
+        case "input_audio_buffer.committed": {
+          session.hasUncommittedAudio = false;
+          if (session.explicitCommitPending) {
+            session.explicitCommitPending = false;
+          } else {
+            session.inFlightTranscriptions += 1;
+          }
+          break;
+        }
+        case "conversation.item.input_audio_transcription.delta": {
+          const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
+          const text = typeof msg["delta"] === "string" ? msg["delta"] : "";
+          if (text) safeSend(socket, { type: "delta", itemId, text });
+          break;
+        }
+        case "conversation.item.input_audio_transcription.completed": {
+          const itemId = typeof msg["item_id"] === "string" ? msg["item_id"] : "";
+          const transcript = typeof msg["transcript"] === "string" ? msg["transcript"].trim() : "";
+          session.inFlightTranscriptions = Math.max(0, session.inFlightTranscriptions - 1);
+          if (transcript) {
+            safeSend(socket, { type: "final", itemId, text: transcript });
+          }
+          if (session.committing && session.inFlightTranscriptions === 0) {
+            safeSend(socket, { type: "done" });
+            cleanup(true, { code: 1000, reason: "Done" });
+          }
+          break;
+        }
+        case "error": {
+          const errorObj =
+            typeof msg["error"] === "object" && msg["error"] !== null
+              ? (msg["error"] as Record<string, unknown>)
+              : undefined;
+          const errorMessage =
+            typeof errorObj?.["message"] === "string"
+              ? errorObj["message"]
+              : typeof msg["message"] === "string"
+                ? msg["message"]
+                : "Voice transcription service could not process the audio clip.";
+          const errorCode = typeof errorObj?.["code"] === "string" ? errorObj["code"] : "";
+          if (UNSUPPORTED_SESSION_FIELD_PATTERN.test(errorMessage)) {
+            break;
+          }
+          const isEmptyBuffer = EMPTY_BUFFER_ERROR_PATTERN.test(`${errorCode} ${errorMessage}`);
+          if (isEmptyBuffer) {
+            session.explicitCommitPending = false;
+            session.inFlightTranscriptions = Math.max(0, session.inFlightTranscriptions - 1);
+            if (session.committing && session.inFlightTranscriptions === 0) {
+              safeSend(socket, { type: "done" });
+              cleanup(true, { code: 1000, reason: "Done" });
+            }
+            break;
+          }
+          safeSend(socket, {
+            type: "error",
+            code: "voice.invalid_audio",
+            message: errorMessage,
+          });
+          if (session.committing) {
+            cleanup(true, { code: 1011, reason: "Upstream error" });
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    });
+
+    upstream.addEventListener("error", () => {
+      if (session.closed) return;
+      if (!session.upstreamReady) {
+        safeSend(socket, {
+          type: "error",
+          code: "voice.service_unreachable",
+          message: "Could not reach the voice transcription service.",
+        });
+      } else {
+        safeSend(socket, {
+          type: "error",
+          code: "voice.stream_disconnected",
+          message: "Live voice stream disconnected.",
+        });
+      }
+      cleanup(false, { code: 1011, reason: "Upstream error" });
+    });
+
+    upstream.addEventListener("close", () => {
+      if (session.closed) return;
+      if (session.committing) {
+        safeSend(socket, { type: "done" });
+        cleanup(false, { code: 1000, reason: "Done" });
+        return;
+      }
+      if (!session.upstreamReady) {
+        safeSend(socket, {
+          type: "error",
+          code: "voice.service_unreachable",
+          message: "Could not reach the voice transcription service.",
+        });
+      } else {
+        safeSend(socket, {
+          type: "error",
+          code: "voice.stream_disconnected",
+          message: "Live voice stream disconnected.",
+        });
+      }
+      cleanup(false, { code: 1011, reason: "Upstream closed" });
+    });
+  }
+
+  function message(
+    socket: ServerWebSocket<VoiceStreamSocketData>,
+    data: string | Uint8Array | ArrayBuffer | Buffer,
+  ) {
+    const session = sessions.get(socket);
+    if (!session || session.closed) return;
+    session.resetIdleTimer();
+
+    if (typeof data === "string") {
+      const msg = parseJSONRecord(data);
+      if (!msg || typeof msg["type"] !== "string") return;
+
+      if (msg["type"] === "cancel") {
+        session.cleanup(true, { code: 1000, reason: "Cancelled" });
+        return;
+      }
+
+      if (msg["type"] === "commit") {
+        if (session.committing) return;
+        session.committing = true;
+
+        if (session.hasUncommittedAudio && session.upstreamReady && session.upstream) {
+          session.hasUncommittedAudio = false;
+          session.explicitCommitPending = true;
+          session.inFlightTranscriptions += 1;
+          try {
+            session.upstream.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+          } catch {
+            safeSend(socket, { type: "done" });
+            session.cleanup(true, { code: 1000, reason: "Done" });
+            return;
+          }
+          session.commitTimer = setTimeout(() => {
+            if (session.closed) return;
+            safeSend(socket, { type: "done" });
+            session.cleanup(true, { code: 1000, reason: "Commit timeout" });
+          }, commitTimeoutMS);
+          return;
+        }
+
+        if (session.inFlightTranscriptions > 0 && session.upstreamReady && session.upstream) {
+          session.commitTimer = setTimeout(() => {
+            if (session.closed) return;
+            safeSend(socket, { type: "done" });
+            session.cleanup(true, { code: 1000, reason: "Commit timeout" });
+          }, commitTimeoutMS);
+          return;
+        }
+
+        safeSend(socket, { type: "done" });
+        session.cleanup(true, { code: 1000, reason: "Done" });
+        return;
+      }
+
+      return;
+    }
+
+    if (session.committing) return;
+
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+    if (bytes.byteLength === 0) return;
+    if (bytes.byteLength > VOICE_STREAM_MAX_FRAME_BYTES) {
+      safeSend(socket, {
+        type: "error",
+        code: "voice.clip_too_large",
+        message: "Audio frame exceeds maximum size.",
+      });
+      session.cleanup(true, { code: 1009, reason: "Frame too large" });
+      return;
+    }
+
+    if (!session.upstreamReady || !session.upstream) return;
+
+    const audio = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+    try {
+      session.upstream.send(JSON.stringify({ type: "input_audio_buffer.append", audio }));
+      session.hasUncommittedAudio = true;
+    } catch {
+      safeSend(socket, {
+        type: "error",
+        code: "voice.stream_disconnected",
+        message: "Live voice stream disconnected.",
+      });
+      session.cleanup(true, { code: 1011, reason: "Upstream send failed" });
+    }
+  }
+
+  function close(socket: ServerWebSocket<VoiceStreamSocketData>) {
+    const session = sessions.get(socket);
+    if (session) session.cleanup(true);
+  }
+
+  return {
+    enabled: Boolean(config),
+    open,
+    message,
+    close,
+  };
+}

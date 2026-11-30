@@ -1,0 +1,51 @@
+{{- if (default (dict) .Values.podDisruptionBudget).enabled }}
+{{- range $component := list "kabiro" "zero" "forgejo" "openbao" }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kabiro.name" $ }}-{{ $component }}
+  labels:
+    {{- include "kabiro.labels" $ | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+      app.kubernetes.io/component: {{ $component | quote }}
+{{- end }}
+{{- if include "kabiro.postgresEnabled" . }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kabiro.name" . }}-postgres
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: postgres
+{{- end }}
+{{- end }}
+{{- $sm := default (dict) (default (dict) .Values.metrics).serviceMonitor }}
+{{- if $sm.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "kabiro.name" . }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: kabiro-internal
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ default "30s" $sm.interval | quote }}
+{{- end }}

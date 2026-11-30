@@ -1,0 +1,90 @@
+{{- $_ := required "substrate.workspaceConfigurationSecret is required: Factory has only native Substrate execution" .Values.substrate.workspaceConfigurationSecret }}
+{{- $_ := required "substrate.provisionerTokenSecret is required for native Workspace provisioning" .Values.substrate.provisionerTokenSecret }}
+{{- with .Values.starterImages }}
+{{- if not (and (kindIs "map" .) (eq (len .) 3)) }}
+{{- fail "starterImages requires exactly platform, development and postgres" }}
+{{- end }}
+{{- if not (has .platform (list "linux/arm64" "linux/amd64")) }}
+{{- fail "starterImages.platform must select linux/arm64 or linux/amd64" }}
+{{- end }}
+{{- range $key := list "development" "postgres" }}
+{{- $image := required (printf "starterImages.%s requires a published image" $key) (get $.Values.starterImages $key) }}
+{{- if not (regexMatch "^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$" $image) }}
+{{- fail (printf "starterImages.%s requires an immutable @sha256 image" $key) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kabiro.name" . }}-config
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+data:
+  HOME: "/tmp/kabiro-home"
+  KUBECONFIG: "/tmp/kabiro-kubernetes/config.json"
+  KABIRO_KUBERNETES_CONTEXT: "kabiro"
+  NODE_ENV: {{ ternary "development" "production" .Values.development | quote }}
+  KABIRO_HOST: "0.0.0.0"
+  KABIRO_PORT: "3000"
+  KABIRO_BASE_URL: {{ include "kabiro.publicURL" . | quote }}
+  KABIRO_AUTH_COOKIE_PREFIX: "kabiro-{{ printf "%s/%s" .Release.Namespace .Release.Name | sha256sum | trunc 16 }}"
+  KABIRO_FORGEJO_PUBLIC_URL: {{ include "kabiro.forgeURL" . | quote }}
+  KABIRO_INTERNAL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
+  KABIRO_WIKI_WEBHOOK_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
+  KABIRO_AUTH_BACKCHANNEL_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000"
+  KABIRO_FORGE_DISCOVERY_URL: "http://{{ include "kabiro.name" . }}-internal.{{ .Release.Namespace }}.svc:3000/api/auth/.well-known/openid-configuration"
+  KABIRO_FORGEJO_API_URL: "http://{{ include "kabiro.name" . }}-forgejo.{{ .Release.Namespace }}.svc:3000/api/v1/"
+  KABIRO_GIT_IMPORT_ORIGINS: {{ join "," (uniq (concat (list "https://github.com" "https://gitlab.com" "https://codeberg.org") .Values.gitAllowedOrigins)) | quote }}
+  KABIRO_ZERO_CACHE_URL: "http://{{ include "kabiro.name" . }}-zero.{{ .Release.Namespace }}.svc:4848"
+  KABIRO_ZERO_CACHE_PUBLIC_URL: {{ include "kabiro.zeroBrowserURL" . | quote }}
+  KABIRO_OPENBAO_URL: "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200"
+  KABIRO_OPENBAO_CA_FILE: "/run/kabiro/openbao/ca.crt"
+  KABIRO_REGISTRY_CA_FILE: {{ ternary "/run/kabiro/registry/ca.crt" "/etc/ssl/certs/ca-certificates.crt" (not (empty .Values.registryCASecret)) | quote }}
+  KABIRO_STATE_DIRECTORY: "/var/lib/kabiro"
+  {{- if include "kabiro.objectStorageEnabled" . }}
+  KABIRO_OBJECT_S3_ENDPOINT: "http://{{ include "kabiro.name" . }}-objects.{{ .Release.Namespace }}.svc:3900"
+  KABIRO_OBJECT_S3_BUCKET: "kabiro"
+  KABIRO_OBJECT_S3_REGION: "garage"
+  {{- else }}
+  {{- $extOS := default (dict) .Values.externalObjectStorage }}
+  KABIRO_OBJECT_S3_ENDPOINT: {{ required "Set externalObjectStorage.endpoint when objectStorage.enabled is false" $extOS.endpoint | quote }}
+  KABIRO_OBJECT_S3_BUCKET: {{ required "Set externalObjectStorage.bucket when objectStorage.enabled is false" $extOS.bucket | quote }}
+  KABIRO_OBJECT_S3_REGION: {{ default "us-east-1" $extOS.region | quote }}
+  {{- end }}
+  KABIRO_ATTACHMENT_FILE_BYTES: {{ .Values.attachments.fileBytes | quote }}
+  KABIRO_ATTACHMENT_MESSAGE_BYTES: {{ .Values.attachments.messageBytes | quote }}
+  KABIRO_STORAGE_CLASS: {{ .Values.storageClass | quote }}
+  KABIRO_ADMIN_EMAIL: {{ .Values.adminEmail | quote }}
+  KABIRO_MODEL_ALLOWED_ORIGINS: {{ join "," .Values.modelAllowedOrigins | quote }}
+  KABIRO_FORGEJO_OWNER: "kabiro-mutation"
+  KABIRO_FORGEJO_POD: "{{ include "kabiro.name" . }}-forgejo-0"
+  KABIRO_HELM_RELEASE: {{ .Release.Name | quote }}
+  {{- with .Values.starterImages }}
+  KABIRO_STARTER_IMAGES: {{ toJson . | quote }}
+  {{- end }}
+  {{- if .Values.voice.enabled }}
+  KABIRO_VOICE_TRANSCRIPTION_URL: "http://{{ include "kabiro.name" . }}-voice.{{ .Release.Namespace }}.svc:{{ .Values.voice.port }}/v1/audio/transcriptions"
+  KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}
+  KABIRO_VOICE_TRANSCRIPTION_MODE: "cluster"
+  {{- else if .Values.voice.externalURL }}
+  KABIRO_VOICE_TRANSCRIPTION_URL: {{ .Values.voice.externalURL | quote }}
+  KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}
+  KABIRO_VOICE_TRANSCRIPTION_MODE: "external"
+  {{- end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kabiro.name" . }}-openbao
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+data:
+  config.json: |
+    {
+      "storage": {"raft": {"path": "/bao/data", "node_id": "kabiro"}},
+      "api_addr": "https://{{ include "kabiro.name" . }}-openbao.{{ .Release.Namespace }}.svc:8200",
+      "cluster_addr": "https://127.0.0.1:8201",
+      "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_cert_file": "/bao/tls/tls.crt", "tls_key_file": "/bao/tls/tls.key"}},
+      "ui": false
+    }

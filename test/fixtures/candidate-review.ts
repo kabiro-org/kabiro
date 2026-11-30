@@ -1,0 +1,135 @@
+import { candidateReviewPermissions } from "#conversation-domain/candidate-review";
+import type { createDatabase } from "#db/client";
+import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
+import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
+import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
+import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
+import { buildModelID, fixture } from "./change-agent-turns";
+import { seedMonitoringDelegation } from "./monitoring";
+
+export async function candidateReviewFixture(
+  canonical?: string,
+  database?: ReturnType<typeof createDatabase>,
+  autofix = false,
+  environmentSetup?: Parameters<typeof fixture>[5],
+) {
+  let monitoring: Awaited<ReturnType<typeof seedMonitoringDelegation>> | undefined;
+  const owned = await fixture(
+    canonical,
+    undefined,
+    database,
+    undefined,
+    autofix
+      ? async (sql, context) => {
+          monitoring = await seedMonitoringDelegation(sql, context);
+          return monitoring;
+        }
+      : undefined,
+    environmentSetup,
+  );
+  await owned.database
+    .client`UPDATE kabiro.project SET repository_url='https://owned-build.factory.invalid/owned/review.git' WHERE id=${owned.projectID}`;
+  const turns = createAgentTurnStore(owned.database);
+  const initial = await createChangeAdmission(owned.database, buildModelID).admit(
+    owned.changeID,
+    owned.userID,
+    { kind: "change-start", commandId: crypto.randomUUID() },
+  );
+  const owner = await turns.claimPending(initial.turn.id);
+  if (!owner?.ownerToken) throw new Error("Missing owned initial lease");
+  await owned.writers.prepareAgent(owned.changeID, initial.turn.id);
+  await turns.beginDispatch(initial.turn.id, owner.ownerToken);
+  await turns.settle(
+    initial.turn.id,
+    owner.ownerToken,
+    "completed",
+    "Owned implementation completed",
+  );
+  const commit = "d".repeat(40);
+  const verificationID = crypto.randomUUID();
+  const reviewID = crypto.randomUUID();
+  await owned.database.client`UPDATE kabiro.change_agent_session SET
+    implementation_session_id=opencode_session_id,implementation_session_confirmed_at=native_session_confirmed_at,
+    active_turn_id=${initial.turn.id}
+    WHERE change_id=${owned.changeID}`;
+  await owned.database.client`INSERT INTO kabiro.change_commit_operation(
+    id,change_id,runtime_attempt_id,sequence,branch_name,expected_parent_sha,commit_sha,
+    observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
+    SELECT ${initial.turn.id},id,runtime_attempt_id,1,branch_name,base_sha,${commit},
+      ${commit},'Owned review candidate',${crypto.randomUUID()},'succeeded',created_by,now()
+    FROM kabiro.change WHERE id=${owned.changeID}`;
+  await owned.database
+    .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,
+    action_run_id,created_by,state,summary,completed_at)
+    VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now())`;
+  await owned.database
+    .client`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by)
+    VALUES(${reviewID},${verificationID},${owned.changeID},${commit},${"a".repeat(40)},${owned.userID})`;
+  async function activeReview(targetID: string = reviewID) {
+    const accepted = await createReviewAdmission(owned.database)(
+      owned.changeID,
+      targetID,
+      owned.userID,
+    );
+    const turn = await turns.claimPending(accepted.turn.id);
+    if (!turn?.ownerToken) throw new Error("Missing owned review lease");
+    await owned.writers.prepareAgent(owned.changeID, turn.id);
+    const [intent] = await owned.database.client<{ session: string }[]>`
+      SELECT session_id AS session FROM kabiro.change_agent_turn_intent WHERE turn_id=${turn.id}`;
+    if (!intent) throw new Error("Missing owned review intent");
+    await owned.database
+      .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${turn.id}`;
+    await owned.database.client`UPDATE kabiro.change_agent_session SET active_turn_id=${turn.id},
+      opencode_session_id=${intent.session},state='starting' WHERE change_id=${owned.changeID}`;
+    await turns.beginDispatch(turn.id, turn.ownerToken);
+    // This retained running review must exist in the native peer too. An ID
+    // pattern alone is not proof that its Session was ever created.
+    await createOpenCodeClient((request, path) =>
+      owned.hub.request(owned.attemptID, "opencode", request, path),
+    ).session.create({
+      id: intent.session,
+      location: { directory: "/workspace/project" },
+      model: { id: buildModelID, providerID: "factory" },
+      permissions: candidateReviewPermissions,
+    });
+    await turns.markRunning(turn.id, turn.ownerToken, async (sql) => {
+      await sql`UPDATE kabiro.change_agent_session SET state='working' WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
+    });
+    return { ...turn, ownerToken: turn.ownerToken, sessionID: intent.session };
+  }
+  // Injected Forge readers still require the owned Project's configured binding.
+  const previousOwner = process.env["KABIRO_FORGEJO_OWNER"];
+  process.env["KABIRO_FORGEJO_OWNER"] = "owned";
+  function restoreEnvironment() {
+    owned.restoreEnvironment();
+    if (previousOwner === undefined) delete process.env["KABIRO_FORGEJO_OWNER"];
+    else process.env["KABIRO_FORGEJO_OWNER"] = previousOwner;
+  }
+  return {
+    ...owned,
+    restoreEnvironment,
+    async dispose() {
+      try {
+        await owned.dispose();
+      } finally {
+        restoreEnvironment();
+      }
+    },
+    monitoring,
+    turns,
+    initial: initial.turn,
+    commit,
+    verificationID,
+    reviewID,
+    activeReview,
+    async review(targetID: string = reviewID) {
+      return (
+        await owned.database.client<
+          { state: string; result: unknown; evidence: unknown[]; turnID: string | null }[]
+        >`
+        SELECT state,result,evidence,turn_id AS "turnID" FROM kabiro.candidate_review WHERE id=${targetID}`
+      )[0];
+    },
+  };
+}

@@ -1,0 +1,167 @@
+import { For, Show } from "solid-js";
+import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import { t } from "../i18n/client";
+import { Icon } from "../icon";
+import { adjacentScenario, reviewTime, timedScenarios } from "./playback";
+
+export function ReviewPlayerControls(props: {
+  time: number;
+  duration: number;
+  paused: boolean;
+  ready: boolean;
+  fullscreen: boolean;
+  scenarios: VisualReview["scenarios"];
+  feedback: ReviewFeedback[];
+  recordingID: string;
+  onPlay(): void;
+  onSeek(seconds: number): void;
+  onFeedback(item: ReviewFeedback): void;
+  onFullscreen(): void;
+}) {
+  const progress = () =>
+    props.duration > 0 ? Math.min(100, (props.time / props.duration) * 100) : 0;
+  const position = (seconds: number) =>
+    `${Math.min(99, Math.max(1, (seconds / (props.duration || 1)) * 100))}%`;
+  const jump = (direction: -1 | 1) => {
+    const chapter = adjacentScenario(props.scenarios, props.time, direction);
+    if (chapter) props.onSeek(chapter.startedMs / 1000);
+    else if (direction === -1) props.onSeek(0);
+  };
+  const timeline = () => (
+    <div class="review-timeline flex-1 min-w-12 relative h-10 mx-2 @max-[24rem]/review-recording:-order-1 @max-[24rem]/review-recording:basis-full @max-[24rem]/review-recording:mx-2">
+      <div
+        class="review-timeline-track absolute inset-x-0 top-2 h-1 rounded-pill bg-line-default pointer-events-none"
+        aria-hidden="true"
+      >
+        <span
+          class="block h-full rounded-[inherit] bg-river-deep"
+          style={{ width: `${progress()}%` }}
+        />
+        <For each={timedScenarios(props.scenarios)}>
+          {(scenario) => (
+            <i
+              class="absolute w-[2px] h-2 -top-0.5 bg-paper outline-1 outline-line-default"
+              style={{ left: position(scenario.startedMs / 1000) }}
+            />
+          )}
+        </For>
+      </div>
+      <input
+        type="range"
+        class="absolute top-0 inset-x-0 w-full h-5 m-0 p-0 border-0 appearance-none bg-transparent cursor-pointer accent-river-deep pointer-coarse:-top-3 pointer-coarse:h-11 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:bg-transparent [&::-moz-range-track]:h-1 [&::-moz-range-track]:bg-transparent [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:-mt-1 [&::-webkit-slider-thumb]:border-0 [&::-webkit-slider-thumb]:rounded-pill [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:bg-river-deep [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:rounded-pill [&::-moz-range-thumb]:bg-river-deep"
+        min="0"
+        max={props.duration || 1}
+        step="0.1"
+        value={Math.min(props.time, props.duration)}
+        aria-label={t("workspace.playerTimelineAria")}
+        aria-valuetext={t("workspace.playerTimelineValue", {
+          current: reviewTime(props.time, true),
+          total: reviewTime(props.duration),
+        })}
+        disabled={!props.ready}
+        onInput={(event) => props.onSeek(Number(event.currentTarget.value))}
+      />
+      <div class="review-timeline-feedback absolute top-4 inset-x-0 h-5 pointer-events-none">
+        <For each={props.feedback}>
+          {(item, index) => {
+            const moment = () => {
+              const annotation = item.annotation;
+              return annotation?.source === "recording" &&
+                annotation.recordingId === props.recordingID
+                ? { seconds: annotation.timestampMs / 1000 }
+                : undefined;
+            };
+            const isThread = () => item.kind === "thread" && item.state !== "resolved";
+            return (
+              <Show when={moment()}>
+                {(time) => (
+                  <button
+                    type="button"
+                    class={`review-timeline-marker ${isThread() ? "is-thread" : ""} absolute grid place-items-center size-6 min-h-6 p-0 border-0 shadow-none bg-transparent -translate-x-1/2 cursor-pointer pointer-events-auto`}
+                    style={{ left: position(time().seconds) }}
+                    aria-label={t("workspace.playerFeedbackMarkerAria", {
+                      index: index() + 1,
+                      time: reviewTime(time().seconds, true),
+                    })}
+                    title={t("workspace.playerFeedbackMarkerTitle", {
+                      time: reviewTime(time().seconds, true),
+                      body: item.messages[0]?.body ?? t("workspace.reviewFeedbackHeading"),
+                    })}
+                    disabled={!props.ready}
+                    onClick={() => props.onFeedback(item)}
+                  >
+                    <span
+                      class={
+                        isThread()
+                          ? "size-1.5 rounded-[1px] rotate-45 bg-warning"
+                          : "size-1.5 rounded-pill bg-river-deep"
+                      }
+                    />
+                  </button>
+                )}
+              </Show>
+            );
+          }}
+        </For>
+      </div>
+    </div>
+  );
+  return (
+    <fieldset class="review-player-controls border-0 m-0 pt-2 px-0 pb-0 min-w-0">
+      <legend class="sr-only">{t("workspace.playerControlsLegend")}</legend>
+      <div class="review-transport flex items-center gap-1 min-w-0 @max-[24rem]/review-recording:flex-wrap @max-[24rem]/review-recording:gap-y-0 @max-[24rem]/review-recording:gap-x-1">
+        <button
+          type="button"
+          class="bare-icon review-play size-8 flex-none pointer-coarse:size-[var(--touch-target)]"
+          aria-label={props.paused ? t("workspace.playerPlayAria") : t("workspace.playerPauseAria")}
+          title={props.paused ? t("workspace.playerPlay") : t("common.pause")}
+          disabled={!props.ready}
+          onClick={props.onPlay}
+        >
+          <Icon name={props.paused ? "play" : "pause"} />
+        </button>
+        <button
+          type="button"
+          class="bare-icon size-8 flex-none pointer-coarse:size-[var(--touch-target)]"
+          aria-label={t("workspace.playerPrevScenario")}
+          title={t("workspace.playerPrevScenario")}
+          disabled={!props.ready || props.time <= 0}
+          onClick={() => jump(-1)}
+        >
+          <Icon name="skip-back" />
+        </button>
+        <button
+          type="button"
+          class="bare-icon size-8 flex-none pointer-coarse:size-[var(--touch-target)]"
+          aria-label={t("workspace.playerNextScenario")}
+          title={t("workspace.playerNextScenario")}
+          disabled={!props.ready || !adjacentScenario(props.scenarios, props.time, 1)}
+          onClick={() => jump(1)}
+        >
+          <Icon name="skip-forward" />
+        </button>
+        {timeline()}
+        <span
+          class="review-clock ms-1 text-xs whitespace-nowrap tabular-nums @max-[24rem]/review-recording:ms-2 [&>span]:text-ink-muted"
+          aria-live="off"
+        >
+          {reviewTime(props.time)} <span>/ {reviewTime(props.duration)}</span>
+        </span>
+        <button
+          type="button"
+          class="bare-icon review-fullscreen size-8 flex-none ms-1 @max-[24rem]/review-recording:ms-auto pointer-coarse:size-[var(--touch-target)]"
+          aria-label={
+            props.fullscreen ? t("workspace.playerExitFullScreen") : t("workspace.playerFullScreen")
+          }
+          title={
+            props.fullscreen ? t("workspace.playerExitFullScreen") : t("workspace.playerFullScreen")
+          }
+          disabled={!props.ready}
+          onClick={props.onFullscreen}
+        >
+          <Icon name="fullscreen" />
+        </button>
+      </div>
+    </fieldset>
+  );
+}

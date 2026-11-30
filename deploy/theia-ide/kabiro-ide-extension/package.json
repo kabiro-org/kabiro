@@ -1,0 +1,47 @@
+{
+  "name": "kabiro-ide-extension",
+  "private": true,
+  "version": "0.0.0",
+  "files": [
+    "lib",
+    "src"
+  ],
+  "imports": {
+    "#factory-jsonrpc": {
+      "browser": "vscode-jsonrpc/browser",
+      "default": "vscode-jsonrpc/node"
+    }
+  },
+  "dependencies": {
+    "@shikijs/langs": "4.6.0",
+    "@shikijs/themes": "4.6.0",
+    "@theia/core": "1.77.0",
+    "@theia/editor": "1.77.0",
+    "@theia/file-search": "1.77.0",
+    "@theia/filesystem": "1.77.0",
+    "@theia/markers": "1.77.0",
+    "@theia/monaco": "1.77.0",
+    "@theia/monaco-editor-core": "1.108.201",
+    "@theia/navigator": "1.77.0",
+    "@theia/search-in-workspace": "1.77.0",
+    "@theia/workspace": "1.77.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "monaco-editor": "npm:@theia/monaco-editor-core@1.108.201",
+    "y-monaco": "0.1.6",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33",
+    "vscode-jsonrpc": "10.0.1"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3"
+  },
+  "scripts": {
+    "build": "rm -rf lib && tsc && cp src/browser/factory-ide.css lib/browser/factory-ide.css"
+  },
+  "theiaExtensions": [
+    {
+      "frontend": "lib/browser/factory-ide-frontend-module"
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{{- $services := list
+  (dict "name" "factory" "port" 3000)
+  (dict "name" "forgejo" "port" 3000)
+  (dict "name" "zero" "port" 4848)
+  (dict "name" "openbao" "port" 8200) -}}
+{{- if include "kabiro.postgresEnabled" . -}}
+{{- $services = append $services (dict "name" "postgres" "port" 5432) -}}
+{{- end -}}
+{{- range $service := $services }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kabiro.name" $ }}-{{ $service.name }}
+  labels:
+    {{- include "kabiro.labels" $ | nindent 4 }}
+spec:
+  {{- if eq $service.name "openbao" }}
+  # Bootstrap must reach the encrypted store while it is still sealed.
+  publishNotReadyAddresses: true
+  {{- end }}
+  selector:
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/component: {{ $service.name }}
+  ports:
+    - name: {{ if eq $service.name "postgres" }}postgres{{ else if eq $service.name "openbao" }}https{{ else }}http{{ end }}
+      port: {{ $service.port }}
+      targetPort: {{ $service.port }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kabiro.name" . }}-internal
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+    app.kubernetes.io/component: kabiro-internal
+spec:
+  # OIDC bootstrap and Zero may connect before public installation readiness.
+  # This Service is never exposed by the chart's public Ingress.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/component: kabiro
+  ports:
+    - {name: http, port: 3000, targetPort: 3000}

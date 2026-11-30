@@ -1,0 +1,246 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "kabiro.name" . }}-state
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  {{- include "kabiro.claim" (dict "root" . "size" .Values.stateSize) | nindent 2 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kabiro.name" . }}
+  labels:
+    {{- include "kabiro.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1200
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: kabiro
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+        app.kubernetes.io/component: kabiro
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+        {{- if (default (dict) .Values.maintenance).fenceOnUpgrade }}
+        kabiro.org/upgrade-revision: {{ .Release.Revision | quote }}
+        {{- end }}
+        {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials .Values.existingSecrets.objects .Values.existingSecrets.openbaoTLS .Values.substrate.workspaceConfigurationSecret)) }}
+        {{- if $existing }}
+        checksum/existing-secrets: {{ $existing }}
+        {{- end }}
+    spec:
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
+      serviceAccountName: {{ include "kabiro.name" . }}
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+      # No fsGroup: kubelet would add group read and write to every retained state file, and
+      # Factory refuses an OpenBao token file that is group-accessible. This container chowns the
+      # fresh claim once instead. Existing correctly owned Source and bootstrap
+      # files remain unchanged; this is not an old-runtime adoption path.
+      initContainers:
+        - name: own-state
+          image: {{ include "kabiro.image" . }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              marker=/var/lib/kabiro/.owner-uid-1000
+              chmod 0700 /var/lib/kabiro
+              test -e "$marker" && exit 0
+              chown -R 1000:1000 /var/lib/kabiro
+              : > "$marker"
+              chown 1000:1000 "$marker"
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN, DAC_OVERRIDE, FOWNER]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 250m, memory: 64Mi}
+          volumeMounts:
+            - {name: state, mountPath: /var/lib/kabiro}
+        {{- if include "kabiro.managedIngressTLS" . }}
+        # Renew an expired leaf before a cold installation starts, not just on the daily schedule.
+        - name: ensure-ingress-tls
+          image: {{ include "kabiro.image" . }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [bun, scripts/kubernetes/ingress-tls.ts]
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          env:
+            - name: KABIRO_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - {name: KABIRO_HELM_RELEASE, value: {{ .Release.Name | quote }}}
+            - {name: KABIRO_INGRESS_TLS_SECRET, value: "{{ include "kabiro.name" . }}-ingress-tls"}
+            - {name: KABIRO_INGRESS_TLS_HOSTS, value: {{ include "kabiro.ingressHosts" . | quote }}}
+            - {name: KABIRO_INGRESS_TLS_STATE_DIRECTORY, value: /var/lib/kabiro/ingress-tls}
+          resources:
+            requests: {cpu: 10m, memory: 64Mi}
+            limits: {cpu: "1", memory: 128Mi}
+          volumeMounts:
+            - {name: ingress-ca, mountPath: /run/kabiro/ingress-ca, readOnly: true}
+            - {name: temporary, mountPath: /tmp}
+            - {name: state, mountPath: /var/lib/kabiro}
+        {{- end }}
+      containers:
+        - name: factory
+          image: {{ include "kabiro.image" . }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: [bun, scripts/kubernetes/start.ts]
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- include "kabiro.containerSecurity" . | nindent 12 }}
+          envFrom:
+            - configMapRef: {name: "{{ include "kabiro.name" . }}-config"}
+          env:
+            - name: KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION
+              value: /run/kabiro/substrate-configuration/configuration.json
+            - name: KABIRO_OBJECT_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.objectsSecret" . | quote }}, key: access-key-id}
+            - name: KABIRO_OBJECT_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.objectsSecret" . | quote }}, key: secret-access-key}
+            - name: KABIRO_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - name: KABIRO_SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef: {fieldPath: spec.serviceAccountName}
+            {{- if include "kabiro.postgresEnabled" . }}
+            - name: KABIRO_DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
+            - name: DATABASE_URL
+              value: "postgresql://factory:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/factory"
+            {{- else }}
+            {{- $extDB := default (dict) .Values.externalDatabase }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set externalDatabase.existingSecret when postgres.enabled is false" $extDB.existingSecret | quote }}
+                  key: {{ default "url" $extDB.urlKey | quote }}
+            {{- end }}
+            - name: KABIRO_AUTH_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: auth-secret}
+            - name: KABIRO_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: admin-password}
+            - name: KABIRO_WIKI_WEBHOOK_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: webhook-secret}
+            {{- if .Values.voice.apiKeySecret }}
+            - name: KABIRO_VOICE_TRANSCRIPTION_API_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.voice.apiKeySecret | quote }}, key: api-key}
+            {{- end }}
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "rm -f /tmp/kabiro-ready.json && sleep 3"]
+          readinessProbe:
+            httpGet:
+              path: /health/ready?installation=complete
+              port: 3000
+            periodSeconds: 2
+            timeoutSeconds: 5
+          startupProbe:
+            httpGet:
+              path: /health/ready?installation=complete
+              port: 3000
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 600
+          # Runs only after the startup probe above, so a long first bootstrap is not restarted.
+          # /health/ready without `installation` answers 200 whenever the server is serving.
+          livenessProbe:
+            httpGet:
+              path: /health/ready
+              port: 3000
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: state, mountPath: /var/lib/kabiro}
+            - {name: temporary, mountPath: /tmp}
+            - {name: openbao-tls, mountPath: /run/kabiro/openbao, readOnly: true}
+            - {name: substrate-configuration, mountPath: /run/kabiro/substrate-configuration, readOnly: true}
+            - {name: substrate-control, mountPath: /run/kabiro/substrate-control, readOnly: true}
+            - {name: substrate-provisioner, mountPath: /run/kabiro/substrate-provisioner, readOnly: true}
+            {{- if .Values.registryCASecret }}
+            - {name: registry-ca, mountPath: /run/kabiro/registry, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: substrate-configuration
+          {{- include "kabiro.substrateConfigurationVolume" . | nindent 10 }}
+        - name: substrate-provisioner
+          secret:
+            secretName: {{ required "substrate.provisionerTokenSecret is required for native Workspace provisioning" .Values.substrate.provisionerTokenSecret | quote }}
+            items: [{key: token, path: token}]
+        - name: substrate-control
+          projected:
+            defaultMode: 292
+            sources:
+              - podCertificate:
+                  signerName: podidentity.podcert.ate.dev/identity
+                  keyType: ECDSAP256
+                  credentialBundlePath: credential-bundle.pem
+              - serviceAccountToken:
+                  audience: api.ate-system.svc
+                  expirationSeconds: 600
+                  path: token
+              - clusterTrustBundle:
+                  signerName: servicedns.podcert.ate.dev/identity
+                  labelSelector:
+                    matchLabels:
+                      podcert.ate.dev/canarying: live
+                  path: ca.pem
+        - name: state
+          persistentVolumeClaim: {claimName: "{{ include "kabiro.name" . }}-state"}
+        - name: temporary
+          emptyDir: {sizeLimit: 1Gi}
+        - name: openbao-tls
+          secret:
+            secretName: {{ include "kabiro.openbaoTLSSecret" . }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- if include "kabiro.managedIngressTLS" . }}
+        - name: ingress-ca
+          secret:
+            secretName: {{ include "kabiro.name" . }}-ingress-ca
+            items: [{key: ca.crt, path: ca.crt}, {key: ca.key, path: ca.key}]
+        {{- end }}
+        {{- if .Values.registryCASecret }}
+        - name: registry-ca
+          secret:
+            secretName: {{ .Values.registryCASecret }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}

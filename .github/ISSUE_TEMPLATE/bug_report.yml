@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a reproducible defect in Kabiro
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Install chart version ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kabiro version / Helm chart version
+      placeholder: v0.1.0-beta.1
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment (Kubernetes version, arch, Substrate version)
+      placeholder: Kubernetes 1.35, linux/arm64, Substrate v1.0.0

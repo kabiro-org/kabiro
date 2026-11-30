@@ -1,0 +1,87 @@
+name: Check Kabiro source
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: source-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dco:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Developer Certificate of Origin (Signed-off-by)
+        run: |
+          set -euo pipefail
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          missing=0
+          for commit in $(git rev-list --no-merges "${base}..${head}"); do
+            if ! git log -1 --format=%B "$commit" | grep -qE '^Signed-off-by: .+ <.+@.+>$'; then
+              echo "::error::Commit $commit is missing a Signed-off-by trailer (run: git commit -s)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+        with:
+          version: 2026.10.3
+      - name: Read the Go toolchain pin
+        id: tools
+        run: |
+          set -euo pipefail
+          go="$(mise exec -- bun -e 'console.log((await Bun.file("upstream.json").json()).go.version)')"
+          printf 'go=%s\n' "$go" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: ${{ steps.tools.outputs.go }}
+          cache-dependency-path: |
+            services/runtime-connector/go.sum
+            services/substrate-control/go.sum
+      - name: Install locked dependencies
+        run: mise exec -- bun install --frozen-lockfile
+      - name: Check documentation
+        run: mise exec -- bun run check:docs
+      - name: Check database and planning schema drift
+        run: |
+          mise exec -- bun run db:check
+          mise exec -- bun run zero:check
+      - name: Check formatting
+        run: mise exec -- bun run format:check
+      - name: Check lint and architecture
+        run: mise exec -- bun run lint
+      # The existing typecheck owner installs locked Starter dependencies and compiles
+      # only the Theia extension needed by support tests. No browser bundle or image.
+      - name: Prepare development adapters and check types
+        run: mise exec -- bun run typecheck
+      - name: Lint and validate Helm chart against Kubernetes schemas
+        run: |
+          set -euo pipefail
+          zeros="$(printf '0%.0s' {1..64})"
+          chart=(deploy/helm/kabiro --namespace kabiro
+            --values deploy/helm/kabiro/values.local.yaml
+            --set "image=ghcr.io/example/kabiro@sha256:$zeros"
+            --set forgejoPublicURL=https://git.kabiro.test
+            --set substrate.workspaceConfigurationSecret=native-workspaces
+            --set substrate.provisionerTokenSecret=native-provisioner)
+          mise exec -- helm lint "${chart[@]}"
+          mise exec -- helm template kabiro "${chart[@]}" \
+            | mise exec -- kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0
+      - name: Run unit tests
+        run: mise exec -- bun run test:unit
+      - name: Check runtime Connector (host)
+        run: mise exec -- bun run connector:check:host
+      - name: Check Substrate control
+        run: mise exec -- bun run substrate:check
