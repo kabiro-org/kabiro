@@ -18,6 +18,8 @@ Import your repository with a native `.kabiro/actor-template.json`, define and a
 
 Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Substrate** (gVisor + native ActorTemplates) as its sole execution runtime. See [qualification scope](deploy/substrate/README.md#qualification-scope) for the live ARM product path versus component and packaging checks. **Apache-2.0. No telemetry.**
 
+> **Why “Kabiro”?** Named after *Kabeirô* (sea nymph and consort of Hephaestus, god of the forge) and the *Kabeiroi* of Greek antiquity — divine master smiths and protectors of seafarers. Kabiro unites both principles for software engineering: **disciplined craft** inside isolated build environments and **safe navigation** through clear governance and human approval gates.
+
 [Quickstart](#quickstart) · [Features](#features) · [Local agents via MCP](#local-agents-via-mcp) · [Architecture](#architecture) · [Commands and test lanes](#commands-and-test-lanes) · [Install](#install)
 
 <picture>
