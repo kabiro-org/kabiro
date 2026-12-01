@@ -161,7 +161,7 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
       const name = value.slice(0, value.indexOf("="));
       return (
         /^[A-Za-z0-9._~-]+$/.test(name) &&
-        !/^(?:__Host-|__Secure-)?(?:factory[._-]|better-auth[._-]|theia-connection-token)/i.test(
+        !/^(?:__Host-|__Secure-)?(?:kabiro[._-]|factory[._-]|better-auth[._-]|theia-connection-token)/i.test(
           name,
         )
       );
@@ -205,7 +205,7 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     const name = pair.slice(0, pair.indexOf("="));
     if (
       !/^[A-Za-z0-9._~-]+$/.test(name) ||
-      /^(?:__Host-|(?:__Secure-)?(?:factory[._-]|better-auth[._-]|theia-connection-token))/i.test(
+      /^(?:__Host-|(?:__Secure-)?(?:kabiro[._-]|factory[._-]|better-auth[._-]|theia-connection-token))/i.test(
         name,
       )
     )

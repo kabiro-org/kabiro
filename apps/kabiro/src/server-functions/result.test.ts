@@ -50,6 +50,6 @@ test("an expired session reads as a sign-in instruction, not a generic failure",
     status: 500,
   });
   await expect(serverCall(Promise.reject(outage))).rejects.toMatchObject({
-    message: "Factory could not complete that action. Try again.",
+    message: "Kabiro could not complete that action. Try again.",
   });
 });

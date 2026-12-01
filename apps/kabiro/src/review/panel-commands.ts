@@ -1,6 +1,7 @@
 import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
+import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import {
   createReviewFeedback,
@@ -275,7 +276,7 @@ export async function submitReviewFeedback(ctx: PanelCommandContext, event: Subm
           if (frozen.context.source === "recording") throw cause;
           ctx.setBanner((prev) => ({
             ...prev,
-            notice: "Context image could not save. The Preview anchor is retained.",
+            notice: t("workspace.reviewContextImageFailed"),
           }));
         }
       }

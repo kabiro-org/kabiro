@@ -1,6 +1,5 @@
 export type SupportedLocale = "en" | "de";
 export type LocalePreference = "system" | SupportedLocale;
-export type DictationLanguagePreference = "auto" | SupportedLocale;
 
 export const SUPPORTED_LOCALES = ["en", "de"] as const satisfies readonly SupportedLocale[];
 

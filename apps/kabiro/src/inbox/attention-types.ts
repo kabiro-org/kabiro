@@ -50,7 +50,7 @@ export type InboxQueryContext = {
 };
 
 const ZOD_FAILURE_REPLACEMENT =
-  "Factory encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
+  "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
 
 function sanitizeZodFailure(message: string): string {
   const trimmed = message.trim();

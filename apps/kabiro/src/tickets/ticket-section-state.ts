@@ -1,5 +1,6 @@
 import { ticketProgress } from "#interface-domain/ticket-progress";
 import type { TechnicalDesignRevision } from "../change/contracts";
+import { t } from "../i18n/client";
 import { technicalDesignStale } from "./ticket-state-helpers";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
@@ -140,13 +141,13 @@ export function resolveTicketProgressBanner(options: {
       workspace.dependencies.prerequisites
         .filter((item) => !item.delivered)
         .map((item) => item.title)
-        .join(", ") || "prerequisite Delivery";
+        .join(", ") || t("tickets.bannerPrereqFallback");
     return {
       kind: "waiting",
       hasActionReasonId,
       message:
         workspace.current.implementationOrder.reason ??
-        `Implementation queued. Waiting for ${waitingFor}. It will start automatically.`,
+        t("tickets.bannerBuildQueued", { waitingFor }),
     };
   }
   if (workspace.current.implementationOrder?.state === "blocked") {
@@ -154,23 +155,21 @@ export function resolveTicketProgressBanner(options: {
       kind: "blocked",
       hasActionReasonId,
       message:
-        workspace.current.implementationOrder.reason ??
-        "Queued implementation needs attention. Review the current scope and commission it again.",
+        workspace.current.implementationOrder.reason ?? t("tickets.bannerBuildQueuedBlocked"),
     };
   }
   if (options.technicalDirty) {
     return {
       kind: "technical-dirty",
       hasActionReasonId: true,
-      message:
-        "Save design or Discard edits in the Technical design chapter before using Implement. Saving does not start work.",
+      message: t("tickets.bannerTechnicalDirty"),
     };
   }
   if (options.hasProposal && !workspace.planningBusy) {
     return {
       kind: "proposal-review",
       hasActionReasonId,
-      message: "Review this proposal. Your edits stay private until you confirm.",
+      message: t("tickets.bannerProposalReview"),
     };
   }
   if (options.requirementsIncomplete && !workspace.planningBusy && !workspace.awaitingAnswer) {
@@ -189,8 +188,7 @@ export function resolveTicketProgressBanner(options: {
     return {
       kind: "progress",
       hasActionReasonId,
-      message:
-        "Technical planning is unfinished. Implement is ready for the saved specification, or continue technical planning.",
+      message: t("tickets.bannerTechPlanningUnfinished"),
     };
   }
   const explainsPlanningReason = Boolean(

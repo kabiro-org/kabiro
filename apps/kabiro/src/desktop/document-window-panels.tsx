@@ -229,7 +229,9 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
               }}
               onOpenIDE={() => void model.openTicketIDE()}
               onOpenPreview={
-                model.selectedChange() && model.ticketPreviewTarget(model.selectedChange()?.id)
+                model.selectedChange() &&
+                (model.ticketPreviewTarget(model.selectedChange()?.id) ||
+                  (model.canDevelopProject() && model.selectedChange()?.state === "active"))
                   ? () => void model.openTicketPreview()
                   : undefined
               }

@@ -61,7 +61,7 @@ async function withVerification(
     );
     const libc = options.libc ?? "glibc";
     for (const candidate of ["glibc", "musl"]) {
-      const directory = join(tools, "opt/factory/language-tools", candidate);
+      const directory = join(tools, "opt/kabiro/language-tools", candidate);
       await mkdir(join(directory, "lib"), { recursive: true });
       // These owned executables stand in for the two mounted ABIs and delegate
       // only the supervisor JavaScript to real host Node. PATH Node is a tripwire.

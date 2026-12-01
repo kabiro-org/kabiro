@@ -298,7 +298,13 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
         return;
       }
       const inputAudioTranscription: Record<string, string> = { model: config.model };
-      if (language) inputAudioTranscription["language"] = language;
+      if (language) {
+        inputAudioTranscription["language"] = language;
+      } else if (config.mode === "cluster") {
+        // Speaches initializes Realtime sessions with language="en"; sending ""
+        // clears it so faster-whisper auto-detects the spoken language.
+        inputAudioTranscription["language"] = "";
+      }
       if (prompt) inputAudioTranscription["prompt"] = prompt;
 
       const sessionConfig: Record<string, unknown> = {

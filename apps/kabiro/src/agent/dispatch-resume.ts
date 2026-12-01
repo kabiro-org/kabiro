@@ -23,7 +23,7 @@ import { confirmSettledOpenCodeInput } from "./opencode-adapter";
 import { activeCodingPausePredicate } from "./turn-lifecycle";
 
 const RESUME_CONTINUATION_PROMPT =
-  "Continue the already commissioned implementation from the retained checkout. Factory paused the previous turn at its Coding allowance. Preserve existing changes, complete the remaining work and run the repository checks. Do not commit or push; Factory handles that after successful completion.";
+  "Continue the already commissioned implementation from the retained checkout. Kabiro paused the previous turn at its Coding allowance. Preserve existing changes, complete the remaining work and run the repository checks. Do not commit or push; Kabiro handles that after successful completion.";
 
 export type ResumePausedTurnDeps = {
   database: Database;

@@ -1,1 +1,5 @@
-export { type createOpenCodeClient, listOpenCodeSessionTree } from "./opencode-adapter";
+export {
+  createOpenCodeClient,
+  listOpenCodeSessionTree,
+  readOpenCodeWorkspace,
+} from "./opencode-adapter";

@@ -1,6 +1,7 @@
 import { createMemo } from "solid-js";
 import { ticketBoardStatus } from "#interface-domain/ticket-board";
 import type { RequirementProposal, TechnicalDesignRevision } from "../change/contracts";
+import { t } from "../i18n/client";
 import type { ReviewActions } from "../review/panel";
 import type { TicketHeaderAction } from "./ticket-action-bar";
 import {
@@ -16,7 +17,7 @@ import {
 } from "./ticket-workspace-types";
 
 export const INCOMPLETE_REQUIREMENTS_REASON =
-  "Add a summary and at least one acceptance criterion to enable Implement.";
+  "Add a summary and at least one acceptance criterion to enable Build.";
 
 export type TicketPrimaryActionContext = {
   ticketState: TicketView["state"];
@@ -118,20 +119,20 @@ export function createTicketWorkspaceActions(options: {
         !options.proposal(),
     );
   const implementationDisabledReason = () => {
-    if (options.props.pending) return "Finishing the current Ticket action.";
-    if (options.props.planningBusy) return "Wait for Planning to finish.";
-    if (options.technicalDirty()) return "Save or discard your technical design edits.";
+    if (options.props.pending) return t("tickets.actionReasonFinishing");
+    if (options.props.planningBusy) return t("tickets.actionReasonPlanningBusy");
+    if (options.technicalDirty()) return t("tickets.actionReasonTechnicalDirty");
     if (options.props.current.technicalDesignPresent && !options.props.canDevelop)
-      return "A developer must review and approve the technical design.";
+      return t("tickets.actionReasonTechnicalDevReview");
     if (technicalDesignStale(options.technical(), options.props.latestRevision?.id))
-      return "Update the technical design for the current product specification.";
-    if (options.hasChanges()) return "Waiting for your requirements to save.";
+      return t("tickets.actionReasonTechnicalStale");
+    if (options.hasChanges()) return t("tickets.actionReasonSavingReqs");
     if (
       options.currentDocument() &&
       options.currentDocument()?.requirementRevisionId !== options.props.latestRevision?.id
     )
-      return "Complete the current requirements before starting implementation.";
-    if (!options.props.implementationAvailable) return "Connect a Coding model in Settings first.";
+      return t("tickets.actionReasonCompleteReqs");
+    if (!options.props.implementationAvailable) return t("tickets.actionReasonNoCodingModel");
     return undefined;
   };
   const implementationDisabled = () => Boolean(implementationDisabledReason());
@@ -147,8 +148,8 @@ export function createTicketWorkspaceActions(options: {
   const visibleDisabledReason = () => {
     if (!canImplement() || options.props.codingOptionsOpen) return undefined;
     const reason = implementationDisabledReason();
-    return reason === "Finishing the current Ticket action." ||
-      reason === "Waiting for your requirements to save."
+    return reason === t("tickets.actionReasonFinishing") ||
+      reason === t("tickets.actionReasonSavingReqs")
       ? undefined
       : reason;
   };
@@ -175,9 +176,9 @@ export function createTicketWorkspaceActions(options: {
           ? "Continue technical planning"
           : options.props.clarificationAction.label,
         title: continueTechnical
-          ? "Prepares the optional technical design for the saved product specification without restarting the product Interview."
+          ? t("tickets.actionTipContinueTechnical")
           : options.props.canDevelop && options.props.onFullPlanning
-            ? "Clarifies the product requirements, then prepares the technical design after you confirm them."
+            ? t("tickets.actionTipClarifyAndDesign")
             : undefined,
         disabled:
           options.hasChanges() ||
@@ -238,8 +239,8 @@ export function createTicketWorkspaceActions(options: {
         id: "confirm",
         label: options.proposal()?.fullPlanning ? "Confirm product spec" : "Confirm answers",
         title: options.proposal()?.fullPlanning
-          ? "Apply the proposed product specification to this Ticket and prepare the technical design in the background."
-          : "Apply these proposed requirements to this Ticket without starting implementation.",
+          ? t("tickets.actionTipConfirmProductSpec")
+          : t("tickets.actionTipConfirmAnswers"),
         disabled:
           options.props.pending ||
           options.saving() ||
@@ -274,7 +275,7 @@ export function createTicketWorkspaceActions(options: {
         id: "implement",
         label: "Implement",
         disabled: true,
-        title: INCOMPLETE_REQUIREMENTS_REASON,
+        title: t("tickets.incompleteRequirementsReason"),
         describedBy: "ticket-action-reason",
         run: () => {},
       });
@@ -345,7 +346,10 @@ export function createTicketWorkspaceActions(options: {
         id: "revision",
         label: `${review.revision.sending ? "Requesting revision…" : "Request revision"} · ${review.revision.count} ${review.revision.count === 1 ? "Thread" : "Threads"}`,
         disabled: options.props.pending || review.revision.disabled,
-        title: `Revise ${review.revision.count} eligible open ${review.revision.count === 1 ? "Thread" : "Threads"}. Comments and Threads awaiting recheck are excluded.`,
+        title:
+          review.revision.count === 1
+            ? t("tickets.actionTipRequestRevisionOne", { count: review.revision.count })
+            : t("tickets.actionTipRequestRevisionOther", { count: review.revision.count }),
         run: review.revision.request,
       });
     if (!ticket.trashedAt && options.props.change?.state === "delivered")
@@ -384,7 +388,9 @@ export function createTicketWorkspaceActions(options: {
     canImplement,
     implementationDisabled,
     requirementsIncomplete,
-    incompleteReason: INCOMPLETE_REQUIREMENTS_REASON,
+    get incompleteReason() {
+      return t("tickets.incompleteRequirementsReason");
+    },
     visibleDisabledReason,
     canInterview,
     headerActions,

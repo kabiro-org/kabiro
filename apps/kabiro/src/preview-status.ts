@@ -1,3 +1,4 @@
+import { t } from "./i18n/client";
 import type { AppPreview, RuntimeAttempt } from "./runtime/contracts";
 
 export type PreviewStatusInput = {
@@ -30,15 +31,17 @@ export function boundedCause(cause: string, limit = 240) {
 }
 
 function appName(app: PreviewStatusInput["app"]) {
-  return app?.port ? `the App on port ${app.port}` : "the App";
+  return app?.port
+    ? t("workspace.previewAppOnPort", { port: app.port })
+    : t("workspace.previewAppGeneric");
 }
 
 export function appProcessCause(process: AppPreview["process"]) {
   if (!process) return undefined;
   if (process.state === "failed" || process.state === "stopped")
     return process.exitCode === undefined
-      ? "The App process is not running."
-      : `The App process exited with code ${process.exitCode}.`;
+      ? t("workspace.previewProcessNotRunning")
+      : t("workspace.previewProcessExited", { code: process.exitCode });
   return undefined;
 }
 
@@ -54,62 +57,65 @@ export function previewStatus(input: PreviewStatusInput): PreviewStatus {
       (attempt?.failure
         ? boundedCause(attempt.failure)
         : attempt && starting.includes(attempt.state)
-          ? "The environment is still starting."
+          ? t("workspace.previewStillStarting")
           : input.unreachable
-            ? `Factory could not get an answer from ${appName(app)}. It may still be starting, or its health check may be failing.`
-            : "Factory refused the Preview request. Reload the view; if it persists, reopen the Preview.");
+            ? t("workspace.previewNoAnswer", { app: appName(app) })
+            : t("workspace.previewRefused"));
     // An unknown restore outcome stays untouched: reloading cannot settle it.
     if (attempt?.state === "resuming" && attempt.failure)
       return {
-        headline: "Could not open Preview.",
+        headline: t("workspace.previewCouldNotOpen"),
         cause,
-        detail:
-          "We couldn't confirm whether the paused preview resumed, so we left it untouched. Your files are safe.",
+        detail: t("workspace.previewRestoreUnknownDetail"),
       };
     return {
-      headline: "Could not open Preview.",
+      headline: t("workspace.previewCouldNotOpen"),
       cause,
       detail: processCause
-        ? "Reload this view in a moment. Main Preview restarts a crashed app automatically. In your own workspace, restart it from the IDE."
-        : "Retry with Reload view.",
+        ? t("workspace.previewReloadCrashDetail")
+        : t("workspace.previewReloadRetryDetail"),
     };
   }
   if (attempt?.computeWait)
     return {
-      headline:
-        "Waiting for an available workspace. The preview starts automatically when space is available.",
+      headline: t("workspace.runtimeWaitingForWorkspace"),
     };
   if (attempt && starting.includes(attempt.state))
     return {
-      headline: "Starting preview…",
-      detail: "Factory opens the preview as soon as the app is reachable.",
+      headline: t("workspace.previewStartingHeadline"),
+      detail: t("workspace.previewStartingDetail"),
     };
   // Opening a paused Workspace resumes it. Its App has not been asked yet.
   if (attempt && asleep.includes(attempt.state))
     return {
-      headline: "Resuming preview…",
-      detail: "Factory opens the preview as soon as the app is reachable.",
+      headline: t("workspace.previewResumingHeadline"),
+      detail: t("workspace.previewStartingDetail"),
     };
   if (processCause)
     return {
-      headline: app?.port ? `Waiting for the App on port ${app.port}…` : "Waiting for the App…",
+      headline: app?.port
+        ? t("workspace.previewWaitingPort", { port: app.port })
+        : t("workspace.previewWaitingGeneric"),
       cause: processCause,
     };
   if (input.waited >= delayedAfter)
     return {
       headline: app?.port
-        ? `The App on port ${app.port} has not answered yet. You can keep waiting.`
-        : "Preview is taking longer to open. You can keep waiting.",
-      detail: "Factory keeps waiting. Reload the view to try again.",
+        ? t("workspace.previewDelayedPort", { port: app.port })
+        : t("workspace.previewDelayedGeneric"),
+      detail: t("workspace.previewDelayedDetail"),
     };
-  if (!app?.port) return { headline: "Opening Preview…" };
+  if (!app?.port) return { headline: t("workspace.previewOpeningHeadline") };
   return {
-    headline: `Waiting for the App on port ${app.port}…`,
-    detail: "Environment is running. Waiting for the app to respond…",
+    headline: t("workspace.previewWaitingPort", { port: app.port }),
+    detail: t("workspace.previewEnvRunningWaiting"),
   };
 }
 
 export function appResponseNotice(status: number | undefined, app: PreviewStatusInput["app"]) {
   if (!status || status < 500) return undefined;
-  return `The App${app?.port ? ` on port ${app.port}` : ""} answered HTTP ${status}. This is the App's own response, so Factory reached it. Check the App's process output or restart it from the IDE.`;
+  return t("workspace.previewAppHttpNotice", {
+    portSuffix: app?.port ? ` (:${app.port})` : "",
+    status,
+  });
 }

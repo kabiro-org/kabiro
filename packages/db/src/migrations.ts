@@ -53,7 +53,7 @@ export function baselineDigest(source: string) {
     .update(parts[0] ?? "")
     .digest("hex");
   const registered = parts[1]?.match(
-    /^INSERT INTO factory\.schema_migration\(version,source_digest\) VALUES\(1,'([a-f0-9]{64})'\);\nCOMMIT;\n$/,
+    /^INSERT INTO kabiro\.schema_migration\(version,source_digest\) VALUES\(1,'([a-f0-9]{64})'\);\nCOMMIT;\n$/,
   );
   if (parts.length !== 2 || registered?.[1] !== digest)
     throw new Error("Factory native baseline registration differs from its exact SQL source");

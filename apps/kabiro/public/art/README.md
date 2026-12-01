@@ -1,6 +1,6 @@
 # Desktop artwork and attribution
 
-Factory bundles optimized derivatives of six public-domain paintings. The application stores
+Kabiro bundles optimized derivatives of six public-domain paintings. The application stores
 one stable local artwork key per Project, shared with all its members. New Projects receive a
 random choice among the least-used artworks in their creator's accessible Projects. Project
 managers can change that choice. The application does not hotlink these source images.

@@ -238,7 +238,7 @@ test("project registration refuses an unconfirmed default branch without persist
   await expect(f.service.register(userID, input)).rejects.toMatchObject({
     code: "unavailable",
     message:
-      "Factory could not confirm the repository default branch. Check Forgejo access and try again.",
+      "Kabiro could not confirm the repository default branch. Check Forgejo access and try again.",
   });
   expect(f.branchReads).toHaveLength(1);
   expect(f.queries.filter(({ query }) => query.startsWith("insert into"))).toHaveLength(0);

@@ -1,5 +1,6 @@
 import type { EnvironmentSettingsView, EnvironmentWrite } from "#project-domain/environment";
 import { plainErrorMessage } from "../command-error";
+import { t } from "../i18n/client";
 import {
   discardEnvironmentSave,
   getEnvironment,
@@ -24,7 +25,9 @@ export async function runLoadEnvironment(
       phase: {
         kind: "load-error",
         message:
-          cause instanceof Error ? plainErrorMessage(cause.message) : "Could not load environment",
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("settingsCore.envLoadError"),
       },
     };
   }
@@ -44,7 +47,7 @@ export async function runDiscardEnvironmentSave(
     return {
       ok: true,
       value,
-      phase: { kind: "ready", notice: "Pending save discarded. Existing settings are unchanged." },
+      phase: { kind: "ready", notice: t("settingsCore.envDiscardNotice") },
     };
   } catch {
     return {
@@ -52,7 +55,7 @@ export async function runDiscardEnvironmentSave(
       phase: {
         kind: "ready",
         pendingRetry: currentRetry,
-        error: "Could not discard the pending save. Reload to check its result.",
+        error: t("settingsCore.envDiscardError"),
       },
     };
   }
@@ -73,7 +76,7 @@ export async function runSaveEnvironment(
       value,
       phase: {
         kind: "ready",
-        notice: "Saved. Restart existing compute to apply runtime variable changes.",
+        notice: t("settingsCore.envSaveNotice"),
       },
     };
   } catch (cause) {
@@ -88,7 +91,9 @@ export async function runSaveEnvironment(
         kind: "ready",
         pendingRetry: keepRetry ? input : undefined,
         error:
-          cause instanceof Error ? plainErrorMessage(cause.message) : "Could not save environment",
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : t("settingsCore.envSaveError"),
       },
     };
   }

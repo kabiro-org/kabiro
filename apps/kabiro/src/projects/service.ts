@@ -146,7 +146,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           if (!defaultBranch)
             throw new CommandError(
               "unavailable",
-              "Factory could not confirm the repository default branch. Check Forgejo access and try again.",
+              "Kabiro could not confirm the repository default branch. Check Forgejo access and try again.",
             );
           const { input } = admission;
           if (defaultBranch !== input.defaultBranch)

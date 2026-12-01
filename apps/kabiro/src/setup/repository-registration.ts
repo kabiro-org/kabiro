@@ -236,7 +236,7 @@ export function createRepositoryRegistration(options: {
               await updateActiveDraftState(db, row.setupID, row.userID, {
                 state: "checking",
                 error:
-                  "Repository creation is still unconfirmed. Factory keeps checking without repeating creation or import.",
+                  "Repository creation is still unconfirmed. Kabiro keeps checking without repeating creation or import.",
               });
               return;
             }
@@ -276,14 +276,14 @@ export function createRepositoryRegistration(options: {
       await updateRepositoryIntentState(db, row.commandID, {
         state: ambiguous ? "uncertain" : "failed",
         error: ambiguous
-          ? "Repository setup is unconfirmed. Factory is checking without repeating creation or import."
+          ? "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import."
           : "Repository setup could not finish. Check the repository access and try again.",
         completed: !ambiguous,
       });
       await updateActiveDraftState(db, row.setupID, row.userID, {
         state: ambiguous ? "checking" : "failed",
         error: ambiguous
-          ? "Repository setup is unconfirmed. Factory is checking without repeating creation or import."
+          ? "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import."
           : "Repository setup could not finish. Check repository access.",
         excludeCreated: true,
       });

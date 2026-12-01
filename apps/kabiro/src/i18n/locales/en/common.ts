@@ -4,8 +4,6 @@ export const commonEn = {
   languageSystem: "System",
   languageEn: "English",
   languageDe: "Deutsch",
-  dictationLanguageLabel: "Voice dictation",
-  dictationLanguageAuto: "Auto",
 
   // Shared actions
   save: "Save",
@@ -72,8 +70,8 @@ export const commonEn = {
 
   // Brand & App Shell
   brandName: "Kabiro",
-  openingFactory: "Opening Factory",
-  factoryOpenError: "Factory could not open.",
+  openingFactory: "Opening Kabiro",
+  factoryOpenError: "Kabiro could not open.",
   reconnectingAutomatically: "Reconnecting automatically…",
   navigationOpenLinkError: "Could not open this link. Try again.",
   navToggleAria: "{{ title }}, {{ label }}",
@@ -97,12 +95,12 @@ export const commonEn = {
   // Sign-in
   signInHeroTitle: "From idea to running software.",
   signInHeroSubtitle: "Plan the work, direct the agent, inspect the result.",
-  signInStepClarify: "Clarify",
+  signInStepClarify: "Plan",
   signInStepBuild: "Build",
   signInStepReview: "Review",
-  signInStepMerge: "Merge",
+  signInStepMerge: "Publish",
   signInEyebrow: "Account access",
-  signInCopy: "Open your Factory workspace.",
+  signInCopy: "Open your Kabiro workspace.",
   signInCompanyOpening: "Opening company sign-in…",
   signInCompanyContinue: "Continue with company account",
   signInCompanyFailed: "Company sign-in failed",
@@ -110,7 +108,7 @@ export const commonEn = {
   signingIn: "Signing in…",
   signInFailed: "Sign in failed",
   signInManagedEmergencyNotice: "Local password sign-in is reserved for emergency admin access.",
-  signInManagedAdminNotice: "Use the account provided by your Factory administrator.",
+  signInManagedAdminNotice: "Use the account provided by your Kabiro administrator.",
 
   // Desktop chrome, Dock & Tabbar
   desktopEmptyMessage: "Choose a Project to open its Ticket board.",

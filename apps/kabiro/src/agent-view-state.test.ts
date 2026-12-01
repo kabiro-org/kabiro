@@ -64,11 +64,11 @@ test("the panel identifies independent review without claiming source changes or
   const reviewing = { ...loaded, turn };
   expect(buildAgentStatus(reviewing)).toBe("Reviewing");
   expect(buildAgentHint(reviewing)).toContain("Product code is read-only");
-  expect(buildAgentEmptyMessage(reviewing)).toContain("Independent review");
+  expect(buildAgentEmptyMessage(reviewing)).toContain("Auto-review");
   expect(buildAgentStatus({ ...reviewing, state: "committed" })).toBe("Review finished");
   expect(
     buildAgentHint({ ...reviewing, state: "failed", turn: { ...turn, state: "failed" } }),
-  ).toContain("Retry independent review");
+  ).toContain("Retry review");
 });
 
 test("a status-only refresh keeps admitted input while a stopped Workspace is not described as a live outage", () => {
@@ -92,7 +92,7 @@ test("startup Stop offers Start rather than a nonexistent Session resume", () =>
   const view: AgentView = { ...loaded, state: "stopped", sessionAvailable: false };
   expect(buildAgentNeedsStart(view)).toBe(true);
   expect(buildAgentHint(view)).toBe(
-    "Stopped before Build started. Start implementation when ready.",
+    "Stopped before building started. Start building when you're ready.",
   );
   expect(buildAgentNeedsStart({ ...view, sessionAvailable: true })).toBe(false);
 });
@@ -155,10 +155,8 @@ test("a stopped Sandbox does not turn a retained failed Build into Project resea
 test("interrupted connection does not claim work is observed running or restart it", () => {
   const view: AgentView = { ...loaded, runtimeConnected: false };
   expect(buildAgentStatus(view)).toBe("Reconnecting");
-  expect(buildAgentHint(view)).toBe(
-    "Connection interrupted. Waiting for the same Build. Work is not restarted.",
-  );
-  expect(buildAgentStatus({ ...view, runtimeConnected: true })).toBe("Working");
+  expect(buildAgentHint(view)).toBe("Connection interrupted — reconnecting to the same build.");
+  expect(buildAgentStatus({ ...view, runtimeConnected: true })).toBe("Building");
 });
 
 test("keeps the same Change's activity while publishing its actual terminal status", () => {
@@ -205,19 +203,21 @@ test("pending Stop overrides every session state without promising resume", () =
     "committed",
   ] as const) {
     const pending: AgentView = { ...loaded, state, stopPending: true };
-    expect(buildAgentStatus(pending)).toBe("Stop unconfirmed");
-    expect(buildAgentHint(pending)).toBe("Stop saved. Build waits for confirmation.");
+    expect(buildAgentStatus(pending)).toBe("Stop pending");
+    expect(buildAgentHint(pending)).toBe("Stop requested — waiting for confirmation.");
   }
 });
 
 test("only a confirmed stopped session shows the resume hint", () => {
   const stopped: AgentView = { ...loaded, state: "stopped" };
   expect(buildAgentStatus(stopped)).toBe("Stopped");
-  expect(buildAgentHint(stopped)).toBe("Stopped. Your next message resumes the session.");
-  expect(buildAgentStatus(loaded)).toBe("Working");
-  expect(buildAgentStatus(unavailable)).toBe("Submitted for verification");
+  expect(buildAgentHint(stopped)).toBe(
+    "Stopped. Send a message whenever you're ready to continue.",
+  );
+  expect(buildAgentStatus(loaded)).toBe("Building");
+  expect(buildAgentStatus(unavailable)).toBe("Submitted for checks");
   expect(buildAgentHint(unavailable)).toBe(
-    "Changes submitted. Checks and your review will confirm it's ready to deliver.",
+    "Changes submitted. Checks and review will confirm it's ready to publish.",
   );
 });
 
@@ -231,21 +231,23 @@ test("an unresolved commit is never ordinary input waiting or a promise to resum
       lastError: "Commit outcome not confirmed",
     },
   };
-  expect(buildAgentStatus(view)).toBe("Commit unconfirmed");
-  expect(buildAgentHint(view)).toBe("Commit outcome unconfirmed. New Build waits for recovery.");
+  expect(buildAgentStatus(view)).toBe("Commit pending");
+  expect(buildAgentHint(view)).toBe(
+    "Could not confirm the commit yet. Next build waits for recovery.",
+  );
   expect(buildAgentStatus({ ...view, state: "stopped" })).toBe("Stopped");
   expect(buildAgentHint({ ...view, state: "stopped" })).not.toContain("resumes");
-  expect(buildAgentStatus({ ...view, stopPending: true })).toBe("Stop unconfirmed");
+  expect(buildAgentStatus({ ...view, stopPending: true })).toBe("Stop pending");
   const saving: AgentView = {
     ...view,
     commitOperation: { id: crypto.randomUUID(), state: "push-intended" },
   };
-  expect(buildAgentStatus(saving)).toBe("Saving commit");
+  expect(buildAgentStatus(saving)).toBe("Saving changes");
 });
 
 test("submitted source does not invite another initial implementation or duplicate its status hint", () => {
   expect(buildAgentEmptyMessage(unavailable)).toBe(
-    "Review the submitted changes, or describe a correction.",
+    "Review the submitted changes, or describe a tweak.",
   );
   expect(buildAgentEmptyMessage(unavailable)).not.toBe(buildAgentHint(unavailable));
   expect(buildAgentEmptyMessage({ ...unavailable, stopPending: true })).not.toContain("Resume");

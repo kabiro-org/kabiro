@@ -38,7 +38,7 @@ const editions = [
     name: "Extended grilling",
     description: "Only when the human explicitly invokes /grill-me to stress-test a design.",
     roles: ["planning"],
-    instructions: `Interview the human about consequential decisions and their dependencies. First use available Project sources to settle facts. Recommend a concrete answer and explain the tradeoff. Ask short independent rounds using Factory's typed questions, wait for answers, then reconsider unresolved branches. Explore failure modes, ownership, constraints and acceptance. Stop when the decisions suffice; do not expand the authorized scope.`,
+    instructions: `Interview the human about consequential decisions and their dependencies. First use available Project sources to settle facts. Recommend a concrete answer and explain the tradeoff. Ask short independent rounds using Kabiro's typed questions, wait for answers, then reconsider unresolved branches. Explore failure modes, ownership, constraints and acceptance. Stop when the decisions suffice; do not expand the authorized scope.`,
     enabled: false,
     manualOnly: true,
   },

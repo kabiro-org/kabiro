@@ -86,7 +86,9 @@ describe("Window focus, title, background picker and lifecycle helpers", () => {
     expect(shouldRestoreWorkspaceFocus(true, false, true)).toBe(false);
     expect(shouldRestoreWorkspaceFocus(false, true, false)).toBe(false);
 
-    expect(selectWorkspaceFocusSelector("ticket-draft")).toBe('[aria-label="Ticket title"]');
+    expect(selectWorkspaceFocusSelector("ticket-draft")).toBe(
+      '.ticket-inline-title, [aria-label="Ticket title"]',
+    );
     expect(selectWorkspaceFocusSelector("ticket")).toBe("article.ticket-document:not([hidden])");
     expect(selectWorkspaceFocusSelector("knowledge")).toBeNull();
     expect(selectWorkspaceFocusSelector(undefined)).toBeNull();

@@ -81,8 +81,8 @@ for (const width of [1440, 390]) {
     await page.keyboard.press("Escape");
     if (width <= 760) {
       await page.getByRole("button", { name: "Ticket actions", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Ask AI to clarify", exact: true }).click();
-    } else await page.getByRole("button", { name: "Ask AI to clarify", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Refine with AI", exact: true }).click();
+    } else await page.getByRole("button", { name: "Refine with AI", exact: true }).click();
     await expect(page.getByLabel("Fixture action")).toHaveText("Full planning commissioned");
     await expect(page.getByLabel("Fixture commands")).toHaveText(
       JSON.stringify({ work: 1, saves: 0, approvals: 0 }),
@@ -95,7 +95,7 @@ test("Contributor clarification remains product-only and does not commission tec
   page,
 }) => {
   await page.goto(`${origin}/ticket-planning.html?empty&contributor`);
-  await page.getByRole("button", { name: "Ask AI to clarify", exact: true }).click();
+  await page.getByRole("button", { name: "Refine with AI", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("Product interview commissioned");
   await expect(page.getByRole("navigation", { name: "Ticket chapters" })).toHaveCount(0);
 });
@@ -119,12 +119,11 @@ for (const width of [1440, 390]) {
     await expect(page.getByLabel("Ticket progress", { exact: true })).toContainText(
       "Technical planning is unfinished",
     );
-    await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await expect(page.getByRole("navigation", { name: "Ticket chapters" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Ask AI to clarify", exact: true })).toHaveCount(
-      0,
-      { timeout: 1_500 },
-    );
+    await expect(page.getByRole("button", { name: "Refine with AI", exact: true })).toHaveCount(0, {
+      timeout: 1_500,
+    });
     if (width <= 760) {
       await page.getByRole("button", { name: "Ticket actions", exact: true }).click();
       await page
@@ -137,7 +136,7 @@ for (const width of [1440, 390]) {
     await expect(page.getByLabel("Fixture commands")).toHaveText(
       JSON.stringify({ work: 1, saves: 0, approvals: 0 }),
     );
-    await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
     await page.screenshot({ path: `${directory}/continue-technical-${width}.png`, fullPage: true });
   });
 }
@@ -200,7 +199,7 @@ test("saving a retained diagram through the existing editor needs no new plannin
   await expect(page.getByLabel("Fixture action")).toHaveText("Technical design saved");
   await nav.getByRole("button", { name: "Architecture", exact: true }).click();
   await expect(page.getByRole("img", { name: /The new export command/ })).toBeVisible();
-  await expect(page.getByText("Diagram not rendered.", { exact: false })).toHaveCount(0);
+  await expect(page.getByText("Diagram could not be rendered.", { exact: false })).toHaveCount(0);
   await expect(page.getByLabel("Fixture commands")).toHaveText(
     JSON.stringify({ work: 0, saves: 1, approvals: 0 }),
   );
@@ -211,7 +210,7 @@ test("a prerequisite queues one implementation order and cancellation starts no 
 }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await page.goto(`${origin}/ticket-planning.html?prerequisite`);
-  const queue = page.getByRole("button", { name: "Queue implementation", exact: true });
+  const queue = page.getByRole("button", { name: "Queue build", exact: true });
   await expect(queue).toBeEnabled();
   await queue.click();
   await expect(page.getByLabel("Ticket progress", { exact: true })).toContainText(
@@ -238,9 +237,7 @@ for (const width of [1440, 768, 390]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto(`${origin}/ticket-planning.html`);
     const ticketDocument = page.getByRole("article", { name: "Ticket document", exact: true });
-    await expect(
-      ticketDocument.getByRole("heading", { name: "Product", exact: true }),
-    ).toBeVisible();
+    await expect(ticketDocument.getByRole("heading", { name: "Spec", exact: true })).toBeVisible();
     await expect(ticketDocument.getByRole("tab")).toHaveCount(0);
     await page.screenshot({ path: `${directory}/ticket-${width}.png`, fullPage: true });
     await ticketDocument.getByRole("button", { name: /add person$/i }).click();
@@ -302,7 +299,7 @@ for (const device of [
       else await nav.getByRole("button", { name: "Architecture", exact: true }).click();
       const architecture = page.getByRole("region", { name: "Architecture", exact: true });
       await expect(architecture.getByRole("status")).toHaveText(
-        "Diagram not rendered. The technical design and diagram source are retained.",
+        "Diagram could not be rendered. Your technical design and diagram source are safe.",
       );
       await expect(architecture.getByRole("img")).toHaveCount(0);
       await expect(
@@ -344,14 +341,14 @@ for (const width of [1440, 390]) {
     await page.goto(`${origin}/ticket-planning.html`);
     const technical = page.getByRole("region", { name: "Technical design", exact: true });
     const heading = technical.locator(".ticket-chapter-heading");
-    const implement = page.getByRole("button", { name: "Implement", exact: true });
+    const implement = page.getByRole("button", { name: "Build", exact: true });
     const navigate = async (chapter: string) => {
       const nav = page.getByRole("navigation", { name: "Ticket chapters" });
       if (width <= 760) await nav.getByLabel("Ticket chapter").selectOption(`ticket-${chapter}`);
       else
         await nav
           .getByRole("button", {
-            name: chapter === "technical" ? "Technical design" : "Product",
+            name: chapter === "technical" ? "Technical design" : "Spec",
             exact: true,
           })
           .click();
@@ -368,7 +365,7 @@ for (const width of [1440, 390]) {
     await expect(page.getByText("Editing technical design", { exact: true })).toBeVisible();
     await expect(page.getByText("Ready to implement", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("status", { name: "Ticket progress" })).toContainText(
-      "Save design or Discard edits in the Technical design chapter",
+      "Save or discard your technical design edits before building",
     );
     const save = heading.getByRole("button", { name: "Save design", exact: true });
     const discard = heading.getByRole("button", { name: "Discard edits", exact: true });
@@ -379,7 +376,7 @@ for (const width of [1440, 390]) {
     );
     await expect(heading.getByRole("button", { name: "Replan", exact: true })).toHaveCount(0);
     await page.screenshot({ path: `${directory}/editing-actions-${width}.png`, fullPage: true });
-    const proposed = page.getByLabel("Proposed changes", { exact: true });
+    const proposed = page.getByLabel("Planned changes", { exact: true });
     const original = await proposed.inputValue();
     await proposed.fill("A private change that should be discarded, not commissioned.");
     await navigate("product");
@@ -422,7 +419,7 @@ test("chapter save preserves form submission and locks actions until the save se
   await page.goto(`${origin}/ticket-planning.html?defer-save`);
   await page.getByRole("button", { name: "Edit design", exact: true }).click();
   const technical = page.getByRole("region", { name: "Technical design", exact: true });
-  const proposed = page.getByLabel("Proposed changes", { exact: true });
+  const proposed = page.getByLabel("Planned changes", { exact: true });
   await proposed.fill("Retain this revision while the save is in flight.");
   await page.getByLabel("Diagram 1 title", { exact: true }).press("Enter");
   const saving = technical.getByRole("button", { name: "Saving design…", exact: true });
@@ -431,7 +428,7 @@ test("chapter save preserves form submission and locks actions until the save se
     technical.getByRole("button", { name: "Discard edits", exact: true }),
   ).toBeDisabled();
   await expect(proposed).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await technical.locator("form").evaluate((form) => {
     (form as HTMLFormElement).requestSubmit();
   });
@@ -440,7 +437,7 @@ test("chapter save preserves form submission and locks actions until the save se
   );
   await page.getByRole("button", { name: "Finish fixture save", exact: true }).click();
   await expect(saving).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
   await expect(page.getByText("Ready to implement", { exact: true })).toHaveCount(0);
   await expect(page.getByLabel("Fixture design approved")).toHaveText("false");
 });
@@ -451,14 +448,14 @@ test("technical drafts survive failed saves and are not overwritten by reading",
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto(`${origin}/ticket-planning.html?fail`);
   await page.getByRole("button", { name: "Edit design", exact: true }).click();
-  const proposed = page.getByLabel("Proposed changes", { exact: true });
+  const proposed = page.getByLabel("Planned changes", { exact: true });
   await proposed.fill("A human-reviewed technical approach that remains in the private draft.");
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Save design", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Your draft is retained");
   await expect(page.getByRole("alert")).toBeInViewport();
   await expect(page.getByText("Editing technical design", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await expect(page.getByLabel("Fixture design approved")).toHaveText("false");
   await expect(page.getByLabel("Fixture commands")).toHaveText(
     JSON.stringify({ work: 0, saves: 1, approvals: 0 }),
@@ -466,14 +463,14 @@ test("technical drafts survive failed saves and are not overwritten by reading",
   await page.screenshot({ path: `${directory}/retained-draft-error.png`, fullPage: true });
   await page.reload();
   await page.getByRole("button", { name: "Edit design", exact: true }).click();
-  await expect(page.getByLabel("Proposed changes", { exact: true })).toHaveValue(
+  await expect(page.getByLabel("Planned changes", { exact: true })).toHaveValue(
     "A human-reviewed technical approach that remains in the private draft.",
   );
   await page.goto(`${origin}/ticket-planning.html`);
   await page.getByRole("button", { name: "Edit design", exact: true }).click();
   await page.getByRole("button", { name: "Save design", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("Technical design saved");
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
 });
 
 for (const { width, count } of [
@@ -534,26 +531,26 @@ for (const { width, count } of [
       await page.goto(`${origin}/ticket-planning.html?review`);
       const label = `${count} ${count === 1 ? "Thread" : "Threads"}`;
       const revision = page.getByRole("button", {
-        name: `Request revision · ${label}`,
+        name: `Request changes (${count})`,
         exact: true,
       });
       await expect(revision).toBeVisible();
       await expect(revision).toBeEnabled();
       await expect(
-        page.getByText(`${count + 2} open Threads block Delivery`, { exact: true }),
+        page.getByText(`${count + 2} open threads block publishing`, { exact: true }),
       ).toBeVisible();
       await expect(
         page.getByText("Comments and Threads awaiting recheck are excluded from the revision.", {
           exact: true,
         }),
       ).toBeVisible();
-      await expect(page.getByRole("button", { name: "Deliver", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
       const nav = page.getByRole("navigation", { name: "Ticket chapters" });
       if (width <= 760) {
         await nav.getByLabel("Ticket chapter").selectOption("ticket-product");
         await nav.getByLabel("Ticket chapter").selectOption("ticket-review");
       } else {
-        await nav.getByRole("button", { name: "Product", exact: true }).click();
+        await nav.getByRole("button", { name: "Spec", exact: true }).click();
         await nav.getByRole("button", { name: "Review", exact: true }).click();
       }
       await revision.scrollIntoViewIfNeeded();
@@ -574,11 +571,11 @@ for (const { width, count } of [
       );
       gate.resolve();
       await expect(sending).toHaveCount(0);
-      await expect(page.getByRole("button", { name: /^Request revision/ })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /^Request changes/ })).toHaveCount(0);
       await expect(
-        page.getByText(`${count + 2} open Threads block Delivery`, { exact: true }),
+        page.getByText(`${count + 2} open threads block publishing`, { exact: true }),
       ).toBeVisible();
-      await expect(page.getByRole("button", { name: "Deliver", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
       ).toBeLessThanOrEqual(1);
@@ -658,7 +655,7 @@ test("chapter marks expose labels on hover and focus and track manual scrolling"
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto(`${origin}/ticket-planning.html`);
   const nav = page.getByRole("navigation", { name: "Ticket chapters" });
-  const product = nav.getByRole("button", { name: "Product", exact: true });
+  const product = nav.getByRole("button", { name: "Spec", exact: true });
   const technical = nav.getByRole("button", { name: "Technical design", exact: true });
   await expect(nav.locator(".is-current")).toHaveCount(1);
   await expect(product).toHaveClass("is-current");
@@ -726,11 +723,9 @@ test("stale scope, contributors and manual tickets keep their authority boundari
   page,
 }) => {
   await page.goto(`${origin}/ticket-planning.html?stale`);
-  await expect(page.getByText("Technical design out of date", { exact: true })).toBeVisible();
-  await expect(
-    page.getByText("The product specification changed.", { exact: false }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByText("Technical design needs update", { exact: true })).toBeVisible();
+  await expect(page.getByText("The spec changed.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await page
     .getByRole("navigation", { name: "Ticket chapters" })
     .getByRole("button", { name: "Technical design", exact: true })
@@ -740,25 +735,25 @@ test("stale scope, contributors and manual tickets keep their authority boundari
   await page.goto(`${origin}/ticket-planning.html?contributor`);
   await expect(page.getByRole("heading", { name: "Technical design", exact: true })).toHaveCount(0);
   await expect(page.getByRole("img")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Plan product & tech", exact: true })).toHaveCount(
     0,
   );
   await page.screenshot({ path: `${directory}/contributor-product-only.png`, fullPage: true });
   await page.goto(`${origin}/ticket-planning.html?empty`);
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "Plan technical design", exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Ask AI to clarify", exact: true }).click();
+  await page.getByRole("button", { name: "Refine with AI", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("Full planning commissioned");
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeDisabled();
   await expect(page.getByLabel("Ticket progress", { exact: true })).toContainText(
     "Planning is in progress.",
   );
   await page.screenshot({ path: `${directory}/technical-planning-pending.png`, fullPage: true });
   await page.goto(`${origin}/ticket-planning.html?empty&unresolved`);
-  await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
   await expect(
     page.getByRole("button", { name: "Continue technical planning", exact: true }),
   ).toBeVisible();
@@ -770,7 +765,7 @@ test("chapter controls work from the keyboard and unsafe diagram edits stay in t
   await page.setViewportSize({ width: 1440, height: 960 });
   await page.goto(`${origin}/ticket-planning.html`);
   const navigation = page.getByRole("navigation", { name: "Ticket chapters" });
-  await navigation.getByRole("button", { name: "Product", exact: true }).focus();
+  await navigation.getByRole("button", { name: "Spec", exact: true }).focus();
   await page.keyboard.press("Tab");
   await expect(
     navigation.getByRole("button", { name: "Technical design", exact: true }),

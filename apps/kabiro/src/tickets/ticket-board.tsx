@@ -41,7 +41,7 @@ const BOARD_STATUS_KEYS: Readonly<Record<string, TranslationKey>> = {
   Idea: "tickets.statusIdea",
 };
 
-function localizeBoardStatus(status: string): string {
+export function localizeBoardStatus(status: string): string {
   const key = BOARD_STATUS_KEYS[status];
   return key ? t(key) : status;
 }

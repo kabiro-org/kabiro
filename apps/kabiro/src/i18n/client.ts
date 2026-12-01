@@ -9,14 +9,13 @@ import {
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { enDictionary, type FactoryDictionary } from "./locales/en/index";
-import type { DictationLanguagePreference, LocalePreference, SupportedLocale } from "./types";
+import type { LocalePreference, SupportedLocale } from "./types";
 
 export { SUPPORTED_LOCALES } from "./types";
-export type { DictationLanguagePreference, LocalePreference, SupportedLocale };
+export type { LocalePreference, SupportedLocale };
 export { type RichTextTags, richText };
 
 export const LOCALE_STORAGE_KEY = "kabiro:locale";
-export const DICTATION_LANGUAGE_STORAGE_KEY = "kabiro:voice-language";
 
 type SectionKey<S extends keyof FactoryDictionary> =
   `${S & string}.${keyof FactoryDictionary[S] & string}`;
@@ -52,12 +51,6 @@ export function isSupportedLocale(value: unknown): value is SupportedLocale {
 
 export function isLocalePreference(value: unknown): value is LocalePreference {
   return value === "system" || isSupportedLocale(value);
-}
-
-export function isDictationLanguagePreference(
-  value: unknown,
-): value is DictationLanguagePreference {
-  return value === "auto" || isSupportedLocale(value);
 }
 
 export function normalizeLocaleTag(tag: string | undefined | null): SupportedLocale {
@@ -115,35 +108,6 @@ export function writeStoredLocalePreference(
   }
 }
 
-export function readStoredDictationLanguage(
-  storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
-): DictationLanguagePreference {
-  if (!storage) return "auto";
-  try {
-    const raw = storage.getItem(DICTATION_LANGUAGE_STORAGE_KEY);
-    return isDictationLanguagePreference(raw) ? raw : "auto";
-  } catch {
-    return "auto";
-  }
-}
-
-export function writeStoredDictationLanguage(
-  preference: DictationLanguagePreference,
-  storage: Pick<Storage, "setItem" | "removeItem"> | undefined = typeof window !== "undefined"
-    ? window.localStorage
-    : undefined,
-): void {
-  if (!storage) return;
-  try {
-    if (preference === "auto") storage.removeItem(DICTATION_LANGUAGE_STORAGE_KEY);
-    else storage.setItem(DICTATION_LANGUAGE_STORAGE_KEY, preference);
-  } catch {
-    /* Ignore storage quota or private browsing failures. */
-  }
-}
-
 export function applyLocaleToDocument(
   resolved: SupportedLocale,
   preference: LocalePreference,
@@ -167,8 +131,6 @@ const [localePreferenceSignal, setLocalePreferenceSignal] =
 const [systemLocaleSignal, setSystemLocaleSignal] =
   createSignal<SupportedLocale>(initialSystemLocale);
 const [activeDictionarySignal, setActiveDictionarySignal] = createSignal<FlatStringDict>(enFlat);
-const [dictationLanguageSignal, setDictationLanguageSignal] =
-  createSignal<DictationLanguagePreference>(readStoredDictationLanguage());
 
 export async function loadLocaleDictionary(locale: SupportedLocale): Promise<FlatStringDict> {
   const cached = loadedDictionaries.get(locale);
@@ -244,15 +206,6 @@ export function setLocalePreference(preference: LocalePreference): Promise<void>
   const nextResolved = resolveLocalePreference(preference, systemLocaleSignal());
   applyLocaleToDocument(nextResolved, preference);
   return syncDictionaryFor(nextResolved);
-}
-
-export function dictationLanguagePreference(): DictationLanguagePreference {
-  return dictationLanguageSignal();
-}
-
-export function setDictationLanguagePreference(preference: DictationLanguagePreference): void {
-  setDictationLanguageSignal(preference);
-  writeStoredDictationLanguage(preference);
 }
 
 const rawTranslator = translator(

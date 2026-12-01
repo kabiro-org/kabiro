@@ -232,7 +232,7 @@ export function MarkdownEditor(props: {
         <div
           class={`editor-voice-anchor pointer-events-none absolute top-1 right-1 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto${editorVoiceActive() ? " is-active pointer-events-auto bg-document-popover opacity-100 shadow-control" : ""}`}
           role="toolbar"
-          aria-label={t("common.dictationLanguageLabel")}
+          aria-label={t("voice.ariaInput")}
           ref={editorVoiceHost}
           onMouseDown={(event) => event.preventDefault()}
         >

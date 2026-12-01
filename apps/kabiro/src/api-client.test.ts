@@ -9,7 +9,7 @@ test("shows a readable recovery error for an invalid successful response", async
     await expect(
       protocolRequest(z.object({ id: z.string() }), "/api/auth/sign-in/sso"),
     ).rejects.toThrow(
-      "Factory returned an unexpected response. Retry, or reload Factory if this continues.",
+      "Kabiro returned an unexpected response. Retry, or reload Kabiro if this continues.",
     );
   } finally {
     fetch.mockRestore();
@@ -185,7 +185,7 @@ test("lost upload confirmation and malformed success both require explicit recov
       await expect(promise).rejects.toThrow(
         outcome === "network"
           ? "Upload confirmation was lost. Retry the same file request."
-          : "Factory returned an unexpected response.",
+          : "Kabiro returned an unexpected response.",
       );
     }
     expect(fixture.requests).toHaveLength(2);

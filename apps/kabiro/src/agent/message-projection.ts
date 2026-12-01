@@ -123,9 +123,12 @@ function isFactoryBootstrapMessage(message: { text: string; metadata?: Record<st
     message.metadata?.["factoryBootstrap"] === true ||
     (message.text.startsWith("Implement the approved ticket: ") &&
       message.text.includes("\nApproved specification:\n") &&
-      message.text.endsWith(
-        "Do not commit or push; the Factory does that after you finish successfully.",
-      ))
+      (message.text.endsWith(
+        "Do not commit or push; Kabiro does that after you finish successfully.",
+      ) ||
+        message.text.endsWith(
+          "Do not commit or push; the Factory does that after you finish successfully.",
+        )))
   );
 }
 

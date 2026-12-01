@@ -256,7 +256,7 @@ export async function executeBrowserCall(
               ...result.content,
               {
                 type: "text" as const,
-                text: "Factory opened a fresh browser after confirmed cleanup. Previous cookies and UI state were not restored. Inspect browser_snapshot before another action; do not replay any unconfirmed mutation.",
+                text: "Kabiro opened a fresh browser after confirmed cleanup. Previous cookies and UI state were not restored. Inspect browser_snapshot before another action; do not replay any unconfirmed mutation.",
               },
             ],
           }

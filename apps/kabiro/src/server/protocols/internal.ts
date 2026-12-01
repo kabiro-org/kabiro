@@ -83,12 +83,13 @@ export function createInternalProtocol(services: InternalServices) {
         const [, commandID, capability] = personalGitSource;
         if (!validRuntimeSourceCapability(`personal-git:${commandID}`, capability))
           return new Response("Not found", { status: 404 });
-        const repository = await personalGitRepository(database, commandID);
-        if (!repository) return new Response("Not found", { status: 404 });
+        const target = await personalGitRepository(database, commandID);
+        if (!target) return new Response("Not found", { status: 404 });
         return await serveRuntimeRepository(
           request,
-          repository,
+          target.repository,
           `/internal/personal-git/${commandID}/${capability}`,
+          { allowPush: target.allowPush },
         );
       }
       const runtimeSource = url.pathname.match(

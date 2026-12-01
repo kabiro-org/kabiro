@@ -115,7 +115,7 @@ export function createImplementationOrders(
                 );
             } else {
               const unconfirmed =
-                "Implementation start is unconfirmed. Factory will reconcile this retained order.";
+                "Implementation start is unconfirmed. Kabiro will reconcile this retained order.";
               await db
                 .update(operation)
                 .set({

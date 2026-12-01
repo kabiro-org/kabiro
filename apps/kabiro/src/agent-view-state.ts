@@ -1,4 +1,5 @@
 import type { AgentView } from "./agent/contracts";
+import { t } from "./i18n/client";
 
 export type AgentSnapshot = { changeID: string; view: AgentView };
 
@@ -15,58 +16,68 @@ export function createAgentReadFence() {
   };
 }
 
-const agentStatusLabels = {
-  idle: "Ready to build",
-  starting: "Starting",
-  working: "Working",
-  waiting: "Needs input",
-  stopped: "Stopped",
-  failed: "Failed",
-  committed: "Submitted for verification",
-} satisfies Record<AgentView["state"], string>;
+function agentStatusLabel(state: AgentView["state"]): string {
+  switch (state) {
+    case "idle":
+      return t("desktop.agentStatusIdle");
+    case "starting":
+      return t("desktop.agentStatusStarting");
+    case "working":
+      return t("desktop.agentStatusWorking");
+    case "waiting":
+      return t("desktop.agentStatusWaiting");
+    case "stopped":
+      return t("desktop.agentStatusStopped");
+    case "failed":
+      return t("desktop.agentStatusFailed");
+    case "committed":
+      return t("desktop.agentStatusCommitted");
+  }
+}
 
 export function buildAgentStatus(view: AgentView) {
-  if (view.stopPending) return "Stop unconfirmed";
-  if (view.state === "stopped") return "Stopped";
+  if (view.stopPending) return t("desktop.agentStatusStopUnconfirmed");
+  if (view.state === "stopped") return t("desktop.agentStatusStopped");
   if (view.commitOperation)
-    return view.commitOperation.lastError ? "Commit unconfirmed" : "Saving commit";
-  if (view.state === "working" && !view.runtimeConnected) return "Reconnecting";
+    return view.commitOperation.lastError
+      ? t("desktop.agentStatusCommitUnconfirmed")
+      : t("desktop.agentStatusSavingCommit");
+  if (view.state === "working" && !view.runtimeConnected)
+    return t("desktop.agentStatusReconnecting");
   if (view.turn?.purpose === "review") {
-    if (view.state === "working") return "Reviewing";
-    if (view.state === "starting") return "Preparing review";
-    if (view.state === "committed") return "Review finished";
+    if (view.state === "working") return t("desktop.agentStatusReviewing");
+    if (view.state === "starting") return t("desktop.agentStatusPreparingReview");
+    if (view.state === "committed") return t("desktop.agentStatusReviewFinished");
   }
-  return agentStatusLabels[view.state];
+  return agentStatusLabel(view.state);
 }
 
 export function buildAgentHint(view: AgentView) {
-  if (view.stopPending) return "Stop saved. Build waits for confirmation.";
+  if (view.stopPending) return t("desktop.agentHintStopPending");
   if (view.turn?.purpose === "review") {
     if (view.state === "working")
       return view.runtimeConnected
-        ? "Independently checking the submitted version. Product code is read-only."
-        : "Reconnecting to the same independent review. Work is not restarted.";
-    if (view.state === "committed")
-      return "Independent review finished. Check its findings before Delivery.";
+        ? t("desktop.agentHintReviewWorking")
+        : t("desktop.agentHintReviewReconnecting");
+    if (view.state === "committed") return t("desktop.agentHintReviewFinished");
     if (view.state === "failed" && view.turn.state !== "uncertain")
-      return "Review did not finish. Retry independent review, or send a correction to implementation.";
+      return t("desktop.agentHintReviewFailed");
   }
   if (view.commitOperation)
     return view.commitOperation.lastError
-      ? "Commit outcome unconfirmed. New Build waits for recovery."
-      : "Saving source changes. New work waits for this commit.";
+      ? t("desktop.agentHintCommitUnconfirmed")
+      : t("desktop.agentHintSavingCommit");
   if (view.state === "working")
     return view.runtimeConnected
-      ? "Working in the Ticket Workspace"
-      : "Connection interrupted. Waiting for the same Build. Work is not restarted.";
+      ? t("desktop.agentHintWorking")
+      : t("desktop.agentHintWorkingReconnecting");
   if (view.state === "stopped" && !view.sessionAvailable)
-    return "Stopped before Build started. Start implementation when ready.";
-  if (view.state === "stopped") return "Stopped. Your next message resumes the session.";
-  if (view.state === "committed")
-    return "Changes submitted. Checks and your review will confirm it's ready to deliver.";
+    return t("desktop.agentHintStoppedBeforeStart");
+  if (view.state === "stopped") return t("desktop.agentHintStoppedResumable");
+  if (view.state === "committed") return t("desktop.agentHintCommitted");
   if (view.state === "failed" && !buildAgentNeedsStart(view))
-    return "The last run failed. Send a message to continue from the current code.";
-  return agentStatusLabels[view.state];
+    return t("desktop.agentHintFailedContinuable");
+  return agentStatusLabel(view.state);
 }
 
 export function buildAgentNeedsStart(view: AgentView) {
@@ -84,18 +95,25 @@ export function buildAgentNeedsStart(view: AgentView) {
 }
 
 export function buildAgentEmptyMessage(view: AgentView) {
-  if (view.stopPending) return "Stopping… this run won't restart automatically.";
-  if (view.commitOperation) return "Waiting for changes to finish submitting.";
-  if (view.turn?.purpose === "review") return "Independent review activity will appear here.";
-  return {
-    idle: "Ask about the project, or start implementation of this approved ticket.",
-    starting: "Preparing implementation. Activity will appear here.",
-    working: "Implementation activity will appear here.",
-    waiting: "Review this turn's result before continuing.",
-    failed: "Review the implementation issue above before retrying.",
-    stopped: "Your code is saved. Resume when you're ready.",
-    committed: "Review the submitted changes, or describe a correction.",
-  }[view.state];
+  if (view.stopPending) return t("desktop.agentEmptyStopPending");
+  if (view.commitOperation) return t("desktop.agentEmptyCommit");
+  if (view.turn?.purpose === "review") return t("desktop.agentEmptyReview");
+  switch (view.state) {
+    case "idle":
+      return t("desktop.agentEmptyIdle");
+    case "starting":
+      return t("desktop.agentEmptyStarting");
+    case "working":
+      return t("desktop.agentEmptyWorking");
+    case "waiting":
+      return t("desktop.agentEmptyWaiting");
+    case "failed":
+      return t("desktop.agentEmptyFailed");
+    case "stopped":
+      return t("desktop.agentEmptyStopped");
+    case "committed":
+      return t("desktop.agentEmptyCommitted");
+  }
 }
 
 export function buildAgentActivityStopped(view: AgentView) {

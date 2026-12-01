@@ -54,7 +54,7 @@ test.each(
     expect(text).toBe(
       input.turnState === "running"
         ? "The approved requirements are being implemented. Checks and independent review follow submission. No action needed."
-        : "Factory is preparing the implementation. Approved requirements and existing code are retained. No action needed.",
+        : "Kabiro is preparing the implementation. Approved requirements and existing code are retained. No action needed.",
     );
   },
 );

@@ -15,7 +15,7 @@ export type ExecutionRead = z.output<typeof reviewExecutionArgumentsInput>;
 const sensitiveName =
   /password|passwd|secret|token|authorization|cookie|credential|(?:^|_)pass(?:$|_)|(?:^|_)key(?:$|_)|private.?key|api.?key|subscription.?key|access.?key/i;
 const limits =
-  "Factory receipts and retained, runtime-owned native history, not an exhaustive external-network, tamper-proof or out-of-band write audit. Native outputs, reasoning and prompts are withheld. Redacted, missing or truncated inputs remain unknown. Receipts do not replace immutable-source or actual App checks.";
+  "Kabiro receipts and retained, runtime-owned native history, not an exhaustive external-network, tamper-proof or out-of-band write audit. Native outputs, reasoning and prompts are withheld. Redacted, missing or truncated inputs remain unknown. Receipts do not replace immutable-source or actual App checks.";
 
 // Redact the complete value before pagination, including a secret crossing a
 // returned chunk boundary. Do not copy native tool outputs or reasoning.

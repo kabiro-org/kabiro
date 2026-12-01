@@ -1,3 +1,4 @@
+import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
 import { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { LabelProviderContribution } from "@theia/core/lib/browser/label-provider";
 import { ApplicationShellOptions } from "@theia/core/lib/browser/shell/application-shell";
@@ -39,7 +40,11 @@ import { FactoryWorkspaceTree } from "./factory-workspace-tree";
 import { FactoryWorkspaceWidget } from "./factory-workspace-widget";
 import { FactoryWriterContribution } from "./factory-writer";
 import "./factory-ide.css";
-import { FactoryGitContribution, FactoryGitWidget, factoryGitWidgetID } from "./factory-git-widget";
+import {
+  FactoryGitResourceResolver,
+  FactoryScmContribution,
+  factoryGitScheme,
+} from "./factory-scm-provider";
 
 // After a network loss Theia closes its pending requests with this reason and reconnects by itself.
 // Nobody awaits those requests, so the rejections would only surface as uncaught page errors.
@@ -144,13 +149,15 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
   bind(FactoryComputeStatusContribution).toSelf().inSingletonScope();
   bind(FrontendApplicationContribution).toService(FactoryComputeStatusContribution);
 
-  bind(FactoryGitWidget).toSelf();
-  bind(WidgetFactory)
-    .toDynamicValue((context) => ({
-      id: factoryGitWidgetID,
-      createWidget: () => context.container.get(FactoryGitWidget),
-    }))
-    .inSingletonScope();
-  bindViewContribution(bind, FactoryGitContribution);
-  bind(FrontendApplicationContribution).toService(FactoryGitContribution);
+  bind(FactoryGitResourceResolver).toSelf().inSingletonScope();
+  bind<ResourceResolver>(ResourceResolver).toDynamicValue(({ container }) => ({
+    resolve(uri) {
+      if (uri.scheme !== factoryGitScheme) throw new Error("Not a Factory Git resource");
+      return container.get(FactoryGitResourceResolver).resolve(uri);
+    },
+  }));
+  bind(FactoryScmContribution).toSelf().inSingletonScope();
+  bind(FrontendApplicationContribution).toService(FactoryScmContribution);
+  bind(CommandContribution).toService(FactoryScmContribution);
+  bind(MenuContribution).toService(FactoryScmContribution);
 });

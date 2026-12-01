@@ -174,7 +174,7 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
   await expect(projectTrigger).not.toHaveAttribute("data-glass-hover", "true");
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
-  for (const lane of ["Ideas", "Requirements", "Implementation", "Review"]) {
+  for (const lane of ["Ideas", "Specs", "Building", "Review"]) {
     await expect(page.getByText(lane, { exact: true })).toBeVisible();
   }
   await expect(

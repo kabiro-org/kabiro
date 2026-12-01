@@ -18,22 +18,22 @@ describe("plainErrorMessage", () => {
       "could not reach the server",
     );
     expect(plainErrorMessage("Server function call failed with status 500")).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorMessage("TypeError: x is undefined")).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorMessage("a is not a function")).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorMessage("Cannot read properties of undefined (reading 'id')")).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorFor(new TypeError("Failed to construct 'URL': Invalid URL"))).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorFor(new RangeError("Maximum call stack size exceeded"))).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(
       plainErrorMessage("Zero was unable to connect for 60 seconds and was disconnected"),
@@ -48,7 +48,7 @@ describe("plainErrorMessage", () => {
     const raw =
       'Failed query: select "owner_token" from "kabiro"."agent_turn" where "owner_token" = $1\nparams: private-lease-529,private-key';
     const expected =
-      "Factory could not confirm its saved state. Check the current status before starting another action.";
+      "Kabiro could not confirm its saved state. Check the current status before starting another action.";
     expect(plainErrorMessage(raw)).toBe(expected);
     expect(plainFailureMessage(raw)).toBe(expected);
   });
@@ -133,7 +133,7 @@ describe("plainErrorMessage for server bookkeeping", () => {
   });
   test("replaces internal terms and bare status text", () => {
     expect(plainErrorMessage("Request failed with 502")).toBe(
-      "Factory could not complete that action. Try again.",
+      "Kabiro could not complete that action. Try again.",
     );
     expect(plainErrorMessage("MCP tool namespace collision")).toContain("same name");
     expect(plainErrorMessage("This Runtime Attempt is not connected.")).toBe(
@@ -158,7 +158,7 @@ describe("plainFailureMessage for stored failures", () => {
     expect(plainFailureMessage(raw)).not.toContain("rate_limit_exceeded");
     expect(
       plainFailureMessage(
-        "Factory Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
+        "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
       ),
     ).toBe(
       "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
@@ -181,7 +181,7 @@ describe("CommandError typed reasons and plainErrorFor", () => {
     "rate-limited":
       "The model provider is limiting requests right now. Wait a minute, then retry. Your work is safe.",
     "provider-auth":
-      "The model provider rejected Factory's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
+      "The model provider rejected Kabiro's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
     "provider-quota":
       "The model provider reports that the account has no quota left. Ask a System Manager to check the provider account, then retry. Your work is safe.",
     "context-too-long":
@@ -189,7 +189,7 @@ describe("CommandError typed reasons and plainErrorFor", () => {
     "provider-unavailable":
       "The model provider is temporarily unavailable. Wait a minute, then retry. Your work is safe.",
     "provider-network":
-      "Factory lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
+      "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
     "coding-allowance":
       "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
     "stale-request": "This request no longer matches what was saved. Reload and try again.",
@@ -198,7 +198,7 @@ describe("CommandError typed reasons and plainErrorFor", () => {
     "namespace-collision":
       "Two connected tools have the same name. Disable one of them in Settings.",
     "database-state":
-      "Factory could not confirm its saved state. Check the current status before starting another action.",
+      "Kabiro could not confirm its saved state. Check the current status before starting another action.",
     unreachable: unreachableMessage,
   };
 

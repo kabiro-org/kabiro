@@ -1,8 +1,55 @@
 import type { JSX } from "@solidjs/web";
 import { children, For } from "solid-js";
 import { useAttachmentPending } from "../attachments/ui";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
+
+const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
+  Deliver: "tickets.actionDeliver",
+  "Open IDE": "tickets.actionOpenIDE",
+  "Open Live Preview": "tickets.actionOpenLivePreview",
+  "Add feedback": "tickets.actionAddFeedback",
+  Implement: "tickets.actionImplement",
+  "Queue implementation": "tickets.actionQueueImplementation",
+  "Queue Implementation": "tickets.actionQueueImplementation",
+  "Ask AI to clarify": "tickets.actionAskAiToClarify",
+  "Clarify further with AI": "tickets.actionClarifyFurtherWithAi",
+  "Continue clarification": "tickets.actionContinueClarification",
+  "Clarification in progress": "tickets.actionClarificationInProgress",
+  "Clarification paused": "tickets.actionClarificationPaused",
+  "Continue technical planning": "tickets.actionContinueTechnicalPlanning",
+  "Stop implementation": "tickets.actionStopImplementation",
+  Restore: "tickets.actionRestore",
+  "Confirm product spec": "tickets.actionConfirmProductSpec",
+  "Confirm answers": "tickets.actionConfirmAnswers",
+  "Cancel queued implementation": "tickets.actionCancelQueuedImplementation",
+  "Resume implementation": "tickets.actionResumeImplementation",
+  "Resume checks": "tickets.actionResumeChecks",
+  "Retry checks": "tickets.actionRetryChecks",
+  "Retry review": "tickets.actionRetryReview",
+  "Retry Main Preview": "tickets.actionRetryMainPreview",
+  "Open Epic": "tickets.actionOpenEpic",
+  "Create follow-up": "tickets.actionCreateFollowUp",
+};
+
+export function localizeTicketActionLabel(label: string): string {
+  const key = TICKET_ACTION_KEYS[label];
+  if (key) return t(key);
+  const revision = /^(Requesting revision…|Request revision) · (\d+) Threads?$/.exec(label);
+  if (revision) {
+    const count = Number(revision[2]);
+    const requesting = revision[1] === "Requesting revision…";
+    const revisionKey: TranslationKey = requesting
+      ? count === 1
+        ? "tickets.actionRequestingRevisionOne"
+        : "tickets.actionRequestingRevisionOther"
+      : count === 1
+        ? "tickets.actionRequestRevisionOne"
+        : "tickets.actionRequestRevisionOther";
+    return t(revisionKey, { count });
+  }
+  return label;
+}
 
 export type TicketHeaderAction = {
   id: string;
@@ -50,7 +97,7 @@ export function TicketActionBar(props: {
             aria-describedby={action().describedBy}
             onClick={() => action().run()}
           >
-            {action().label}
+            {localizeTicketActionLabel(action().label)}
           </button>
         )}
       </For>

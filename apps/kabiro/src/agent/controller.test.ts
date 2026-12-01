@@ -345,7 +345,7 @@ describe("Change Agent activity projection", () => {
             "Approved specification:",
             '{"summary":"Hide bootstrap prompts"}',
             "",
-            "Work only in the current checkout. Run the repository's local checks. Do not commit or push; the Factory does that after you finish successfully.",
+            "Work only in the current checkout. Run the repository's local checks. Do not commit or push; Kabiro does that after you finish successfully.",
           ].join("\n"),
         },
       ],

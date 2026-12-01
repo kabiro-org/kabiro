@@ -203,3 +203,81 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 		t.Fatal("Pull changed local commits")
 	}
 }
+
+func TestPersonalGitStageUnstageDiscardShowBranchesAndStash(t *testing.T) {
+	assignment, initial := personalRepository(t)
+	commitFile(t, assignment.WorkspaceFolder, "app.txt", "modified\n")
+	commitFile(t, assignment.WorkspaceFolder, "extra.txt", "untracked\n")
+
+	// Show HEAD content
+	rawShow, err := callPersonalGit(t, assignment, personalGitRequest{Action: "show", Branch: "main", Path: "app.txt", Ref: "HEAD"})
+	if err != nil || !strings.Contains(rawShow, "initial") {
+		t.Fatalf("show HEAD failed: %s %v", rawShow, err)
+	}
+
+	// Stage only app.txt and verify commit only commits staged file
+	rawStage, err := callPersonalGit(t, assignment, personalGitRequest{Action: "stage", Branch: "main", Path: "app.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status personalGitStatus
+	if json.Unmarshal([]byte(rawStage), &status) != nil || len(status.Files) != 2 {
+		t.Fatalf("unexpected staged status: %s", rawStage)
+	}
+	// Unstage app.txt
+	if _, err := callPersonalGit(t, assignment, personalGitRequest{Action: "unstage", Branch: "main", Path: "app.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	// Re-stage app.txt and commit only staged
+	if _, err := callPersonalGit(t, assignment, personalGitRequest{Action: "stage", Branch: "main", Path: "app.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	rawCommit, err := callPersonalGit(t, assignment, personalGitRequest{
+		Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Staged only",
+		AuthorName: "Developer", AuthorEmail: "dev@factory.invalid",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if json.Unmarshal([]byte(rawCommit), &status) != nil || len(status.Files) != 1 || status.Files[0].Path != "extra.txt" {
+		t.Fatalf("expected extra.txt to remain untracked after staged-only commit: %s", rawCommit)
+	}
+
+	// Discard untracked file
+	rawDiscard, err := callPersonalGit(t, assignment, personalGitRequest{
+		Action: "discard", Branch: "main", ExpectedHead: status.Head, Path: "extra.txt",
+	})
+	if err != nil || json.Unmarshal([]byte(rawDiscard), &status) != nil || len(status.Files) != 0 {
+		t.Fatalf("discard untracked failed: %s %v", rawDiscard, err)
+	}
+
+	// BaseFiles comparison against initial SHA
+	rawBase, err := callPersonalGit(t, assignment, personalGitRequest{Action: "status", Branch: "main", BaseSha: initial})
+	if err != nil || json.Unmarshal([]byte(rawBase), &status) != nil || len(status.BaseFiles) != 1 || status.BaseFiles[0].Path != "app.txt" {
+		t.Fatalf("baseFiles missing app.txt: %s %v", rawBase, err)
+	}
+
+	// Branch create and switch
+	rawBranch, err := callPersonalGit(t, assignment, personalGitRequest{
+		Action: "branch-create", Branch: "main", ExpectedHead: status.Head, TargetBranch: "feat/quick",
+	})
+	if err != nil || json.Unmarshal([]byte(rawBranch), &status) != nil || status.Branch != "feat/quick" {
+		t.Fatalf("branch-create failed: %s %v", rawBranch, err)
+	}
+
+	// Stash push & pop
+	commitFile(t, assignment.WorkspaceFolder, "app.txt", "wip\n")
+	rawStash, err := callPersonalGit(t, assignment, personalGitRequest{
+		Action: "stash-push", Branch: "main", ExpectedHead: status.Head, Message: "Quick WIP",
+	})
+	if err != nil || json.Unmarshal([]byte(rawStash), &status) != nil || len(status.Files) != 0 || len(status.Stashes) != 1 {
+		t.Fatalf("stash-push failed: %s %v", rawStash, err)
+	}
+	rawPop, err := callPersonalGit(t, assignment, personalGitRequest{
+		Action: "stash-pop", Branch: "main", ExpectedHead: status.Head,
+	})
+	status = personalGitStatus{}
+	if err != nil || json.Unmarshal([]byte(rawPop), &status) != nil || len(status.Files) != 1 || len(status.Stashes) != 0 {
+		t.Fatalf("stash-pop failed: %s %v", rawPop, err)
+	}
+}

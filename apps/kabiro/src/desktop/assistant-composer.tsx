@@ -12,6 +12,7 @@ import { ChatSkillPicker } from "../skills/chat-picker";
 import { CopyButton } from "../ui/feedback";
 import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
 import type { AssistantPanelModel, InterviewReplyTarget } from "./assistant-panel-model";
+import { activeIDEFile } from "./ide-coding-bridge";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker, insertTicketIntoComposer } from "./orchestrator-objects";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
@@ -165,6 +166,16 @@ function HistoricalCodingNotice(props: { model: AssistantPanelModel }) {
 function BuildComposerSection(props: { model: AssistantPanelModel }) {
   const drop = createComposerTicketDrop(props.model);
   let buildTextarea: HTMLTextAreaElement | undefined;
+  const [dismissedFile, setDismissedFile] = createSignal<string | undefined>(undefined);
+  const attachedIDEFile = createMemo(() => {
+    const file = activeIDEFile();
+    if (!file?.path || dismissedFile() === file.path) return undefined;
+    return file;
+  });
+  const attachedIDEFileName = () => {
+    const path = attachedIDEFile()?.path;
+    return path ? (path.split("/").pop() ?? path) : "";
+  };
   const reviewTicketID = () => {
     const next = props.model.nextInboxItem?.();
     return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
@@ -211,7 +222,16 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
             if (!props.model.canPromptBuild()) {
               event.preventDefault();
               void props.model.startAgent();
-            } else void props.model.promptAgent(event);
+            } else {
+              const file = attachedIDEFile();
+              if (file && buildTextarea?.value.trim()) {
+                const prefix = `[Active file: ${file.path}]\n`;
+                if (!buildTextarea.value.startsWith(prefix)) {
+                  buildTextarea.value = `${prefix}${buildTextarea.value}`;
+                }
+              }
+              void props.model.promptAgent(event);
+            }
           }}
           onReset={(event) => {
             const input = event.currentTarget.querySelector("textarea");
@@ -227,6 +247,26 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
             >
               {t("desktop.dropTicketToReference")}
             </span>
+          </Show>
+          <Show when={props.model.canPromptBuild() ? attachedIDEFile() : undefined}>
+            {(file) => (
+              <div class="col-span-full flex items-center gap-1.5 mb-1">
+                <span
+                  class="inline-flex items-center gap-1 h-6 px-2 border border-line-subtle rounded-pill bg-glass-subtle text-ink-muted text-[11px] font-mono"
+                  title={file().path}
+                >
+                  <span>@{attachedIDEFileName()}</span>
+                  <button
+                    type="button"
+                    class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer"
+                    aria-label={`Remove ${attachedIDEFileName()} context`}
+                    onClick={() => setDismissedFile(file().path)}
+                  >
+                    ×
+                  </button>
+                </span>
+              </div>
+            )}
           </Show>
           <Show when={props.model.canPromptBuild()}>
             <TextareaAttachments

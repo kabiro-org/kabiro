@@ -12,7 +12,7 @@ test("a queued update says it is waiting, not working", () => {
 
 test("an update with nothing published says so and reports elapsed time", () => {
   const text = wikiGenerationProgress({ state: "running", pageCount: 0 }, 3 * 60_000);
-  expect(text).toContain("No pages are published yet");
+  expect(text).toContain("No pages published yet");
   expect(text).toContain("Running for 3 minutes");
 });
 

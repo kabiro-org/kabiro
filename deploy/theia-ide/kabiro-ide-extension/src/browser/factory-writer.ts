@@ -60,6 +60,22 @@ export class FactoryWriterContribution implements FrontendApplicationContributio
     if (event instanceof CustomEvent && typeof event.detail?.workspaceID === "string")
       this.#editing.queue(event.detail.workspaceID, "edit");
   };
+  readonly #idleTakeoverRequest = (event: Event) => {
+    const workspaceID = this.#workspaceID;
+    if (
+      workspaceID &&
+      event instanceof CustomEvent &&
+      typeof event.detail?.workspaceID === "string" &&
+      event.detail.workspaceID === workspaceID &&
+      !factoryWriteContext.allows(workspaceID) &&
+      !factoryWriteContext.agentActiveFor(workspaceID) &&
+      this.#actionKind === "takeover"
+    ) {
+      void this.#read(true);
+    }
+  };
+  #lastAgentActive = false;
+  #lastState = "";
   constructor(
     @inject(StatusBar) private readonly statusBar: StatusBar,
     @inject(EditorManager) private readonly editors: EditorManager,
@@ -69,6 +85,22 @@ export class FactoryWriterContribution implements FrontendApplicationContributio
     for (const widget of this.editors.all) this.#observeEditor(widget);
     this.#editorSubscriptions.push(this.editors.onCreated((widget) => this.#observeEditor(widget)));
     window.addEventListener("factory:editing-activity", this.#terminalInput);
+    window.addEventListener("factory:request-idle-takeover", this.#idleTakeoverRequest);
+    this.#editorSubscriptions.push(
+      this.editors.onActiveEditorChanged((widget) => {
+        if (!widget || widget.editor.uri.scheme !== workspaceScheme) return;
+        const workspaceID = widget.editor.uri.authority;
+        if (
+          workspaceID === this.#workspaceID &&
+          !factoryWriteContext.allows(workspaceID) &&
+          !this.#lastAgentActive &&
+          (this.#lastState === "agent" || this.#lastState === "agent-preparing") &&
+          this.#actionKind === "takeover"
+        ) {
+          void this.#read(true);
+        }
+      }),
+    );
     this.#editorSubscriptions.push(
       observeFactoryRuntimeUse(document, () => factoryRuntimeContext.use()),
     );
@@ -192,8 +224,24 @@ export class FactoryWriterContribution implements FrontendApplicationContributio
         workState !== "completed" &&
         workState !== "stopped" &&
         workState !== "failed";
+      this.#lastAgentActive = agentActive;
+      this.#lastState = value.state;
       factoryWriteContext.confirm(workspaceID, value.canWrite, agentActive);
       factoryRuntimeContext.setWritable(workspaceID, value.canWrite);
+      // Seamless implicit handover: if the agent is idle and the user is focused in an editor,
+      // automatically claim write access without interrupting with a modal dialog.
+      if (
+        !takeOver &&
+        !value.canWrite &&
+        !agentActive &&
+        value.state === "agent" &&
+        this.editors.activeEditor?.editor.uri.scheme === workspaceScheme &&
+        this.editors.activeEditor.editor.uri.authority === workspaceID
+      ) {
+        this.#busy = false;
+        void this.#read(true);
+        return;
+      }
       const observed =
         "epoch" in value && typeof value.epoch === "number" ? value.epoch : undefined;
       const idle =
@@ -249,7 +297,9 @@ export class FactoryWriterContribution implements FrontendApplicationContributio
             ? this.#requested
               ? "Editing requested"
               : "Request editing"
-            : "Take over editing";
+            : agentActive
+              ? "Pause agent & edit"
+              : "Take over editing";
       if (takeOver && value.canWrite) {
         factoryRuntimeContext.select(workspaceID);
         factoryRuntimeContext.setWritable(workspaceID, true);

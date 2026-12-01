@@ -43,7 +43,7 @@ for (const scenario of ["grounded", "ungrounded", "missing", "exhausted"] as con
           (tool: { function: { name: string } }) => tool.function.name === "find_application_code",
         );
         if (discovery) {
-          expect(discovery.function.description).toContain("filename filter, not semantic");
+          expect(discovery.function.description).toContain("filename search, not semantic");
           expect(discovery.function.parameters.properties.query.description).toContain(
             "Literal file path or filename fragment only",
           );

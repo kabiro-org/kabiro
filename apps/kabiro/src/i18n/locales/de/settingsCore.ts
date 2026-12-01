@@ -6,8 +6,8 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   navGroupAiAgents: "KI & Agents",
   navGroupProject: "Projekt · {{ name }}",
   navGroupAdministration: "Administration",
-  navEnvironments: "Environments",
-  navInputsDelivery: "Eingänge & Auslieferung",
+  navEnvironments: "Umgebungen",
+  navInputsDelivery: "Signale & Veröffentlichung",
   navReleases: "Releases",
   navAccounts: "Konten",
   navMembers: "Mitglieder",
@@ -27,7 +27,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   openingSettings: "Einstellungen werden geöffnet…",
 
   // Shared settings labels
-  authorityFactoryAdmin: "Factory-Admin",
+  authorityFactoryAdmin: "Kabiro-Admin",
   thisProjectFallback: "dieses Projekt",
   unsavedChanges: "Ungespeicherte Änderungen",
   applyToDraft: "In Entwurf übernehmen",
@@ -56,11 +56,11 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
     "Gespeichert. Aktiviere die Konfiguration, um diese Sitzungsrichtlinie zu nutzen.",
   identitySavedOidc: "Sicher gespeichert. Prüfe die Unternehmens-Anmeldung vor dem Aktivieren.",
   identityActivated: "Anmeldekonfiguration aktiviert. Hintergrund-Agents laufen weiter.",
-  identitySectionAria: "Factory-Anmeldekonfiguration",
+  identitySectionAria: "Kabiro-Anmeldekonfiguration",
   identityNote:
     "Ein Identity-Provider für diese Installation. Die Anmeldung vergibt keine Projektmitgliedschaft.",
   identityMethodLabel: "Anmeldemethode",
-  identityMethodLocal: "Verwaltete Factory-Konten",
+  identityMethodLocal: "Verwaltete Kabiro-Konten",
   identityMethodOidc: "Unternehmens-OIDC / Microsoft Entra ID",
   identityIssuerLabel: "Issuer-URL",
   identityIssuerHint:
@@ -116,7 +116,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   profileSectionAria: "Kontoprofil",
   profileTitle: "Profil",
   profileDescription: "Dein Anzeigename und Avatar im Top Dock und in Aktivitäten.",
-  profilePhotoHint: "PNG, JPEG oder WebP. Wird mit deinem Factory-Konto gespeichert.",
+  profilePhotoHint: "PNG, JPEG oder WebP. Wird mit deinem Kabiro-Konto gespeichert.",
   profileSaveButton: "Profil speichern",
   profileUploadPhotoAria: "Profilfoto hochladen",
   profileChangePhoto: "Foto ändern",
@@ -129,7 +129,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   securityEndSessionsFailed: "Sitzungen konnten nicht beendet werden",
   securitySignOutFailed: "Abmelden fehlgeschlagen",
   securitySignInTitle: "Anmeldung",
-  securitySignInDescription: "Authentifizierungsrichtlinie für diese Factory-Installation.",
+  securitySignInDescription: "Authentifizierungsrichtlinie für diese Kabiro-Installation.",
   securityCompanySso: "Unternehmens-SSO",
   securityPolicySummary:
     "{{ method }} · Browser-Sitzungen verlängern sich bei Aktivität um {{ days }} Tage.",
@@ -170,7 +170,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   accessConfirmEndSessions: "Browser-Sitzungen beenden? Agents laufen weiter.",
   accessKeepAccess: "Zugriff behalten",
   accessAddAccountSubtitle:
-    "Erstelle ein verwaltetes Factory-Konto. Teile das Initialpasswort vertraulich.",
+    "Erstelle ein verwaltetes Kabiro-Konto. Teile das Initialpasswort vertraulich.",
   accessNameLabel: "Name",
   accessEmailLabel: "E-Mail",
   accessInitialPasswordLabel: "Initialpasswort",
@@ -200,7 +200,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   // Models — scopes & authority
   modelsAgentSettingsAria: "Agent-Einstellungen",
   modelsScopeLabel: "Modell-Bereich",
-  modelsScopeFactoryDefaults: "Factory-Standards",
+  modelsScopeFactoryDefaults: "Kabiro-Standards",
   modelsScopeFactoryDefaultsHint: "Installationsweite Standards und API-Verbindungen",
   modelsScopeProjectHint: "Gemeinsame Standards für dieses Projekt",
   modelsScopePersonal: "Meine Überschreibungen",
@@ -241,7 +241,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsCheckStoppedError:
     "Prüfung gestoppt. Aktualisiere den Zugriffsstatus, bevor du eine neue Prüfung startest.",
   modelsCheckFailed: "Modell konnte nicht geprüft werden",
-  modelsFactoryAria: "Factory-Modelle",
+  modelsFactoryAria: "Kabiro-Modelle",
   modelsLoadingConnections: "Verbindungen werden geladen…",
   modelsDefaultsNote:
     "Standards gelten für neue Arbeit. Bestehende Changes behalten ihr Modell und Reasoning. Speichern & prüfen führt einen kleinen Modellaufruf aus.",
@@ -282,11 +282,11 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
     "Der Provider erlaubt dieses Modell für den Key nicht oder kennt es nicht. Wähle ein anderes Modell.",
   modelsProbeRateLimited: "Der Provider drosselt diesen Key. Warte kurz und prüfe erneut.",
   modelsProbeUnsupported:
-    "Das Modell hat geantwortet, unterstützt aber keine Tool-Aufrufe mit strukturierter Ausgabe, die Factory benötigt.",
+    "Das Modell hat geantwortet, unterstützt aber keine Tool-Aufrufe mit strukturierter Ausgabe, die Kabiro benötigt.",
   modelsProbeUnavailableCustom:
-    "Factory konnte {{ origin }} nicht erreichen. Prüfe, ob der Endpunkt aus dem Cluster erreichbar ist. Ein Betreiber muss diese Origin außerdem unter modelAllowedOrigins in den Helm-Werten eintragen.",
+    "Kabiro konnte {{ origin }} nicht erreichen. Prüfe, ob der Endpunkt aus dem Cluster erreichbar ist. Ein Betreiber muss diese Origin außerdem unter modelAllowedOrigins in den Helm-Werten eintragen.",
   modelsProbeUnavailableDefault:
-    "Factory konnte den Provider nicht erreichen. Prüfe erneut. Bleibt das Problem bestehen, prüfe den ausgehenden Netzwerkzugriff dieser Installation.",
+    "Kabiro konnte den Provider nicht erreichen. Prüfe erneut. Bleibt das Problem bestehen, prüfe den ausgehenden Netzwerkzugriff dieser Installation.",
   modelsProbeTimeout: "Der Provider hat nicht rechtzeitig geantwortet. Prüfe erneut.",
   modelsProbeStopped: "Die Prüfung wurde gestoppt. Nichts wurde gespeichert.",
   modelsProbeSuperseded:
@@ -303,7 +303,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsProjectDefaultsTitle: "Projekt-Modellstandards",
   modelsPersonalOverridesTitle: "Persönliche Modell-Überschreibungen",
   modelsProjectDefaultsDescription:
-    "Standardmodelle für dieses Projekt. Leere Werte erben von Factory.",
+    "Standardmodelle für dieses Projekt. Leere Werte erben von Kabiro.",
   modelsPersonalOverridesDescription:
     "Deine bevorzugten Modelle für neue Arbeit. Leere Werte folgen den geerbten Standards.",
   modelsSettingsSaved: "Modelleinstellungen gespeichert.",
@@ -312,10 +312,10 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsRoleConfigAria: "{{ role }} Konfiguration",
   modelsSourcePersonal: "Meine Auswahl",
   modelsSourceProject: "Projekt-Standard",
-  modelsSourceFactory: "Factory-Standard",
+  modelsSourceFactory: "Kabiro-Standard",
   modelsSourceLine: "· {{ source }}",
   modelsSourceUnavailableLine: "· {{ source }} · nicht verfügbar",
-  modelsLockedByFactory: "Durch Factory-Richtlinie gesperrt",
+  modelsLockedByFactory: "Durch Kabiro-Richtlinie gesperrt",
   modelsUseInheritedDefault: "Geerbten Standard verwenden",
   modelsNoLongerPermitted: "{{ model }} · nicht mehr zulässig",
   modelsResetRoleAria: "{{ role }} zurücksetzen",
@@ -325,7 +325,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
     "Wähle, welche Modelle Developer in diesem Projekt auswählen können. Klicke auf Modelle speichern, um Änderungen zu übernehmen.",
   modelsAllowPersonalOverrides: "Persönliche Überschreibungen erlauben",
   modelsPermittedModels: "Zulässige Modelle",
-  modelsResetRoleRules: "{{ role }}-Regeln auf Factory-Standards zurücksetzen",
+  modelsResetRoleRules: "{{ role }}-Regeln auf Kabiro-Standards zurücksetzen",
   modelsPolicyPlanningOn: "Planung: Überschreibungen an",
   modelsPolicyPlanningLocked: "Planung: gesperrt",
   modelsPolicyBuildOn: "Build: Überschreibungen an",
@@ -399,10 +399,10 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupImportNote:
     "Das ursprüngliche Repository wird nicht synchronisiert. Das temporäre Token wird geschützt gespeichert und nach dem Import entfernt.",
   setupStarterNote:
-    "Funktionierende Registrierung, Anmeldung und leere geschützte Startseite. Keine Demo-Funktionen zum Entfernen.",
+    "Sofort startklar mit Anmeldung, Registrierung und geschützter Startseite — ganz ohne Ballast.",
   setupIncludeDemoTicketsLabel: "Demo-Tickets einbinden",
   setupIncludeDemoTicketsHint:
-    "Legt Beispiel-Tickets in Ideas, Requirements, Implementation und Review inklusive zweier echter Beispiel-Branches an.",
+    "Legt Beispiel-Tickets in Ideen, Konzepte, In Arbeit und Review inklusive zweier echter Beispiel-Branches an.",
   setupSavingDraft: "Entwurf wird gespeichert…",
   setupDraftRetained: "Entwurf gespeichert",
   setupCreateProject: "Projekt erstellen",
@@ -446,9 +446,9 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   envActionsAria: "Environment-Aktionen",
   envImportButton: ".env importieren",
   envAddVariable: "Variable hinzufügen",
-  envScopeLabel: "Environment",
-  envDevelopment: "Development",
-  envMainPreview: "Main Preview",
+  envScopeLabel: "Umgebung",
+  envDevelopment: "Entwicklung",
+  envMainPreview: "Live-App",
   envAuthorityManager: "Projekt-Manager",
   envAuthorityViewOnly: "Nur Ansicht",
   envAuthorityManagerDetail:
@@ -526,6 +526,15 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   envAvailableTo: "Verfügbar für",
   envAccessNote:
     "Runtime-Werte können von deiner Anwendung und ihrem Coding-Agent gelesen werden. Verifikationszugriff ist optional. Für Paket-Authentifizierung verwende Runtime-Variablen mit deiner Repository-Konfiguration.",
+  envLoadError: "Environment konnte nicht geladen werden",
+  envDiscardNotice:
+    "Ausstehendes Speichern verworfen. Bestehende Einstellungen bleiben unverändert.",
+  envDiscardError:
+    "Ausstehendes Speichern konnte nicht verworfen werden. Lade neu, um den Stand zu prüfen.",
+  envSaveNotice:
+    "Gespeichert. Starte laufende Workspaces neu, um Änderungen an Laufzeitvariablen zu übernehmen.",
+  envSaveError: "Environment konnte nicht gespeichert werden",
+  envImportError: "Prüfe eingefügte Variablennamen, Anführungszeichen und doppelte Einträge.",
 
   // Usage & contract prices
   usageBucketInput: "Input",
@@ -564,7 +573,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageSummaryMemory: "{{ count }} MiB",
   usageSummaryFinishReserve: "{{ percent }} % Abschlussreserve",
   usageActiveProjectFallback: "Aktives Projekt",
-  usageScopeFactory: "Factory",
+  usageScopeFactory: "Kabiro",
   usageScopeLabel: "Nutzungsbereich",
   usageAuthorityFactoryDetail: "Installationsweite Nutzung, Budgets und Vertragspreise.",
   usageAuthorityLoadingDetail: "Nutzungsbereich wird geladen…",
@@ -619,7 +628,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageShowingFirstSixteen: "Zeigt die ersten sechzehn laufenden Sandboxes.",
   usageOptionalLimitsTitle: "Optionale Limits",
   usageOptionalLimitsSubtitleProject:
-    "Leere Werte lassen Limits deaktiviert oder erben von Factory. Das Senken von Limits entfernt niemals zugewiesene Arbeit.",
+    "Leere Werte lassen Limits deaktiviert oder erben von Kabiro. Das Senken von Limits entfernt niemals zugewiesene Arbeit.",
   usageOptionalLimitsSubtitleFactory:
     "Leere Werte lassen Limits deaktiviert. Das Senken von Limits entfernt niemals zugewiesene Arbeit.",
   usageInheritPlaceholder: "Erben",

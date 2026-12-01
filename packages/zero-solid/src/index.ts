@@ -38,7 +38,7 @@ import { createQuerySelection } from "./query-selection";
 
 type AnyZero = Zero<BaseDefaultSchema, CustomMutatorDefs | undefined, BaseDefaultContext>;
 type PreloadOptions = Parameters<AnyZero["preload"]>[1];
-const ZeroContext = createContext<Accessor<AnyZero | undefined>>();
+const ZeroContext = createContext<Accessor<AnyZero | undefined> | null>(null);
 
 export function ZeroProvider<
   S extends BaseDefaultSchema = DefaultSchema,
@@ -156,7 +156,7 @@ export function useZeroQuery<
   query: Accessor<QueryOrQueryRequest<TTable, TInput, TOutput, S, TReturn, C> | null>,
   options?: MaterializeOptions,
 ) {
-  const zero = useContext(ZeroContext) as Accessor<Zero<S, undefined, C> | undefined> | undefined;
+  const zero = useContext(ZeroContext) as Accessor<Zero<S, undefined, C> | undefined> | null;
   const { data, clear, publish } = createQueryData<HumanReadable<TReturn>>();
   const [completeness, setCompleteness] = createSignal<ResultType>("unknown");
   const [error, setError] = createSignal<ErroredQuery>();

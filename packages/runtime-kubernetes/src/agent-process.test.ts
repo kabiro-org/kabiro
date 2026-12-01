@@ -16,7 +16,7 @@ test("native Coding starts from the read-only tools mount, not injected executab
     });
     expect(await initialized.exited).toBe(0);
     for (const libc of ["glibc", "musl"]) {
-      const directory = join(tools, "opt/factory/opencode", libc);
+      const directory = join(tools, "opt/kabiro/opencode", libc);
       await mkdir(directory, { recursive: true });
       await writeFile(
         join(directory, "bun"),
@@ -58,7 +58,7 @@ printf '%s\\n' "$1" "$OPENCODE_DB"
     ]);
     expect({ exit, error }).toEqual({ exit: 0, error: "" });
     expect(output.trim().split("\n")).toEqual([
-      join(tools, "opt/factory/opencode/server/server.mjs"),
+      join(tools, "opt/kabiro/opencode/server/server.mjs"),
       join(workspace, ".git/factory-opencode.db"),
     ]);
   } finally {

@@ -1,4 +1,4 @@
-# Factory Helm Chart
+# Kabiro Helm Chart
 
 This chart installs Kabiro on an existing Kubernetes cluster using **pinned official Substrate** as its sole execution runtime. By default it runs as one self-contained appliance (PostgreSQL, Zero, Forgejo, OpenBao, Garage S3, Voice) with optional overrides for managed PostgreSQL and S3.
 

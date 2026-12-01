@@ -142,7 +142,7 @@ export function shouldRestoreWorkspaceFocus(
 }
 
 export function selectWorkspaceFocusSelector(view: WorkspaceView | undefined): string | null {
-  if (view === "ticket-draft") return '[aria-label="Ticket title"]';
+  if (view === "ticket-draft") return '.ticket-inline-title, [aria-label="Ticket title"]';
   if (view === "ticket") return "article.ticket-document:not([hidden])";
   return null;
 }

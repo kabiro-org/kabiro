@@ -13,9 +13,9 @@ import { fixtureValue } from "../fixtures/value";
 const directory = ".kabiro/test-results/ticket-delivery-states";
 const cache = resolve(".kabiro/test-results/vite", `ticket-delivery-${crypto.randomUUID()}`);
 const actions = [
-  "Deliver",
+  "Publish",
   "Retry review",
-  "Retry Main Preview",
+  "Retry live preview",
   "Resume checks",
   "Retry checks",
   "Create follow-up",
@@ -109,8 +109,8 @@ for (const width of [1440, 390]) {
         await expect(page.getByRole("status", { name: "Ticket progress" })).not.toContainText(
           "Waiting for",
         );
-      if (state.primary === "Deliver")
-        await expect(page.getByRole("button", { name: "Deliver", exact: true })).toBeEnabled();
+      if (state.primary === "Publish")
+        await expect(page.getByRole("button", { name: "Publish", exact: true })).toBeEnabled();
       await page.locator(".ticket-checks > summary").click();
       await expect(page.locator(".ticket-check-details")).toBeVisible();
       if (state.detail)
@@ -119,7 +119,7 @@ for (const width of [1440, 390]) {
         await expect(page.locator(".ticket-document")).not.toContainText("needs attention");
       if (!state.capacityWait)
         await expect(page.locator(".ticket-check-details")).not.toContainText(
-          "Factory will start checks automatically when capacity is available.",
+          "Checks will start automatically as soon as capacity opens up.",
         );
       for (const finding of fixtureValue(state.delivery["reviewFindings"] ?? [], "findings") as {
         title: string;
@@ -135,13 +135,13 @@ for (const width of [1440, 390]) {
 
 test("the primary Delivery action reports exactly one command", async ({ page }) => {
   await open(page, "deliverable", 1440);
-  await page.getByRole("button", { name: "Deliver", exact: true }).click();
+  await page.getByRole("button", { name: "Publish", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("deliver");
   await open(page, "review-incomplete", 1440);
   await page.getByRole("button", { name: "Retry review", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("retry-review");
   await open(page, "promotion-failed", 1440);
-  await page.getByRole("button", { name: "Retry Main Preview", exact: true }).click();
+  await page.getByRole("button", { name: "Retry live preview", exact: true }).click();
   await expect(page.getByLabel("Fixture action")).toHaveText("retry-promotion");
   for (const name of ["checks-paused", "checks-retryable"]) {
     await open(page, name, 1440);

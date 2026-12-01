@@ -1209,3 +1209,151 @@
     height: 10rem;
   }
 }
+
+/* Guarantee homogeneous Liquid Glass dark-mode styling across Theia SCM, explorer,
+   inputs, tabs, notifications, terminal chrome and status bar so Theia feels like
+   one native Kabiro surface (never flashing light-theme strips). */
+html:root[data-factory-theme="dark"] {
+  --theia-foreground: #e7ece7;
+  --theia-descriptionForeground: #929d93;
+  --theia-editor-background: #131917;
+  --theia-editor-foreground: #e7ece7;
+  --theia-sideBar-background: rgb(16 22 20 / 76%);
+  --theia-sideBar-foreground: #d5ddd6;
+  --theia-sideBar-border: rgb(255 255 255 / 7%);
+  --theia-sideBarTitle-foreground: #a9b5ab;
+  --theia-sideBarSectionHeader-background: rgb(255 255 255 / 4%);
+  --theia-sideBarSectionHeader-foreground: #dce4dd;
+  --theia-sideBarSectionHeader-border: rgb(255 255 255 / 6%);
+  --theia-activityBar-background: rgb(13 18 16 / 84%);
+  --theia-activityBar-foreground: #7ec4cc;
+  --theia-activityBar-inactiveForeground: #7c887e;
+  --theia-activityBar-border: rgb(255 255 255 / 7%);
+  --theia-input-background: rgb(255 255 255 / 5%);
+  --theia-input-foreground: #f3f5f1;
+  --theia-input-border: rgb(255 255 255 / 11%);
+  --theia-input-placeholderForeground: #7d8a80;
+  --theia-button-background: #3b6b70;
+  --theia-button-foreground: #f3f5f1;
+  --theia-button-hoverBackground: #4a8288;
+  --theia-button-secondaryBackground: rgb(255 255 255 / 7%);
+  --theia-button-secondaryForeground: #e2e7e1;
+  --theia-list-activeSelectionBackground: rgb(126 196 204 / 16%);
+  --theia-list-activeSelectionForeground: #f3f5f1;
+  --theia-list-inactiveSelectionBackground: rgb(255 255 255 / 7%);
+  --theia-list-hoverBackground: rgb(255 255 255 / 5%);
+  --theia-panel-background: rgb(16 22 20 / 82%);
+  --theia-panel-border: rgb(255 255 255 / 7%);
+  --theia-panelTitle-activeForeground: #f3f5f1;
+  --theia-panelTitle-inactiveForeground: #889489;
+  --theia-statusBar-background: rgb(13 18 16 / 88%);
+  --theia-statusBar-foreground: #a9b5ab;
+  --theia-statusBar-border: rgb(255 255 255 / 7%);
+  --theia-notifications-background: #171f1c;
+  --theia-notifications-foreground: #e7ece7;
+  --theia-notifications-border: rgb(255 255 255 / 10%);
+  --theia-badge-background: #3b6b70;
+  --theia-badge-foreground: #f3f5f1;
+  --theia-gitDecoration-modifiedResourceForeground: #d8ba7c;
+  --theia-gitDecoration-addedResourceForeground: #79c99e;
+  --theia-gitDecoration-deletedResourceForeground: #f28b7e;
+  --theia-gitDecoration-untrackedResourceForeground: #79c99e;
+  --theia-gitDecoration-renamedResourceForeground: #7ec4cc;
+}
+
+/* Homogeneous Kabiro chrome for SCM, sidebar headers, bottom tabs and notifications */
+.theia-sidepanel-title,
+.theia-ViewContainer .theia-header {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.04em;
+  border-color: var(--theia-sideBar-border);
+}
+
+.theia-scm-view-container .theia-scm-input-message-container {
+  padding: 8px 10px 6px;
+}
+
+.theia-scm-view-container .theia-scm-input-message,
+.theia-scm-input-message-container textarea {
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.theia-scm-action-button-container button,
+.theia-scm-view-container .theia-button {
+  border-radius: 7px;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 500;
+}
+
+html:root[data-factory-theme="dark"] .theia-sidepanel-title,
+html:root[data-factory-theme="dark"] .theia-ViewContainer .theia-header,
+html:root[data-factory-theme="dark"] .theia-ViewContainer .part > .theia-header {
+  background: rgb(255 255 255 / 3.5%);
+  color: var(--theia-sideBarSectionHeader-foreground);
+  border-bottom: 1px solid rgb(255 255 255 / 6%);
+}
+
+html:root[data-factory-theme="dark"] .theia-scm-view-container,
+html:root[data-factory-theme="dark"] .theia-scm-view-container .theia-scm-input-message-container,
+html:root[data-factory-theme="dark"] .theia-scm-view-container .part {
+  background: transparent;
+}
+
+html:root[data-factory-theme="dark"] .theia-scm-view-container .theia-scm-input-message,
+html:root[data-factory-theme="dark"] .theia-scm-input-message-container textarea {
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  border: 1px solid var(--theia-input-border);
+}
+
+html:root[data-factory-theme="dark"] .theia-TreeNode {
+  color: var(--theia-sideBar-foreground);
+}
+
+html:root[data-factory-theme="dark"] .theia-TreeNode.theia-mod-selected {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-bottom,
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-centers {
+  background: rgb(14 20 18 / 88%);
+  border-bottom: 1px solid rgb(255 255 255 / 7%);
+}
+
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab,
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab {
+  background: transparent;
+  color: var(--theia-panelTitle-inactiveForeground);
+}
+
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab.lm-mod-current,
+html:root[data-factory-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-current {
+  color: var(--theia-panelTitle-activeForeground);
+}
+
+html:root[data-factory-theme="dark"] .theia-notification-list-item,
+html:root[data-factory-theme="dark"] .theia-notification-toasts .theia-notification-list-item {
+  background: var(--theia-notifications-background);
+  color: var(--theia-notifications-foreground);
+  border: 1px solid var(--theia-notifications-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
+}
+
+html:root[data-factory-theme="dark"] .factory-console-service-card,
+html:root[data-factory-theme="dark"] .factory-console-sidebar button {
+  background: rgb(255 255 255 / 5%);
+  color: #e7ece7;
+  border-color: rgb(255 255 255 / 9%);
+}
+
+html:root[data-factory-theme="dark"] #theia-statusBar {
+  background: var(--theia-statusBar-background);
+  color: var(--theia-statusBar-foreground);
+  border-top: 1px solid rgb(255 255 255 / 7%);
+}

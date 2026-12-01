@@ -104,6 +104,7 @@ describe("Ticket board stages", () => {
       };
       expect(ticketBoardStage(input)).toBe("review");
       expect(ticketBoardStatus(input)).not.toBe("Implementation");
+      if (state === "completed") expect(ticketBoardStatus(input)).toBe("Verified");
     },
   );
 

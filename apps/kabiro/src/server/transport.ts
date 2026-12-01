@@ -159,7 +159,7 @@ export function startFactoryTransport(application: FactoryTransportServices) {
           return json(
             {
               error:
-                "Factory is being updated. Your saved work is retained. Try again after maintenance.",
+                "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
             },
             503,
             { "retry-after": "30" },

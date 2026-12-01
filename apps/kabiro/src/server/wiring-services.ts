@@ -180,6 +180,7 @@ export async function wireServices({
         sharing: runtime.workspaceSharing,
         collaboration: runtime.workspaceCollaboration,
         submission: runtime.workspaceSubmission,
+        personalCoding: runtime.personalCoding,
         database,
       }),
       knowledge: createKnowledgeService({

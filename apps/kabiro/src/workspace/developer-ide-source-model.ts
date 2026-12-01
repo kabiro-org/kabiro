@@ -1,5 +1,6 @@
 import type { WorkspaceSourceState } from "#workspace-domain/source";
 import { plainErrorMessage } from "../command-error";
+import { t } from "../i18n/client";
 import type { WorkspaceSourceView } from "./contracts";
 import { TERMINAL_STATES } from "./developer-ide-model";
 
@@ -81,7 +82,7 @@ export function beginSourceCheck(
     workspaceID,
     state: "state" in prev ? prev.state : undefined,
     checks: check,
-    checkMessage: `File access check ${check}: checking the current Source…`,
+    checkMessage: t("workspace.ideSourceCheckRunning", { check }),
   };
 }
 
@@ -117,9 +118,7 @@ export function applySourceObserved(
         kind: "unavailable",
         workspaceID,
         state: source.state,
-        error: plainErrorMessage(
-          source.failure ?? "Workspace files are stopped. Reopen this Workspace to prepare them.",
-        ),
+        error: plainErrorMessage(source.failure ?? t("workspace.ideSourceStopped")),
         checks: prev.checks,
         checkMessage: prev.checkMessage,
       },
@@ -170,12 +169,10 @@ export function applySourceChecked(
       },
     };
   }
-  const checkMessage = `File access check ${check}: still unavailable. No work was restarted.`;
+  const checkMessage = t("workspace.ideSourceCheckUnavailable", { check });
   const error =
     plainErrorMessage(source.failure ?? "") ||
-    (TERMINAL_STATES.has(source.state)
-      ? "Workspace file access is stopped or failed. Keep your editor buffer."
-      : "");
+    (TERMINAL_STATES.has(source.state) ? t("workspace.ideSourceStoppedOrFailed") : "");
   if (error) {
     return {
       retryObservation: false,
@@ -241,10 +238,11 @@ export function sourceErrorMessage(phase: SourcePhase): string {
 }
 
 export function sourceWaitDetailMessage(state: WorkspaceSourceState | undefined): string {
-  if (state === "paused") return "Selecting your Workspace; current file access may resume compute";
-  if (state === "ready") return "Selecting Workspace files in the editor";
-  if (state === "preparing" || state === "create-intended") return "File access is still preparing";
-  return "Checking file access";
+  if (state === "paused") return t("workspace.ideSourceWaitPaused");
+  if (state === "ready") return t("workspace.ideSourceWaitReady");
+  if (state === "preparing" || state === "create-intended")
+    return t("workspace.ideSourceWaitPreparing");
+  return t("workspace.ideSourceWaitChecking");
 }
 
 export function sourceAccessMessage(message: string) {

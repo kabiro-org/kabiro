@@ -122,21 +122,27 @@ export async function serveRuntimeRepository(
   request: Request,
   repositoryURL: string,
   prefix: string,
+  options?: { allowPush?: boolean },
 ) {
   const repository = new URL(repositoryURL);
   const requestURL = new URL(request.url);
   const requestedSuffix = requestURL.pathname.slice(prefix.length);
-  if (
-    !(
-      (requestedSuffix === "/info/refs" &&
-        request.method === "GET" &&
-        requestURL.search === "?service=git-upload-pack") ||
-      (requestedSuffix === "/git-upload-pack" &&
+  const isUploadPack =
+    (requestedSuffix === "/info/refs" &&
+      request.method === "GET" &&
+      requestURL.search === "?service=git-upload-pack") ||
+    (requestedSuffix === "/git-upload-pack" &&
+      request.method === "POST" &&
+      requestURL.search === "");
+  const isReceivePack =
+    Boolean(options?.allowPush) &&
+    ((requestedSuffix === "/info/refs" &&
+      request.method === "GET" &&
+      requestURL.search === "?service=git-receive-pack") ||
+      (requestedSuffix === "/git-receive-pack" &&
         request.method === "POST" &&
-        requestURL.search === "")
-    )
-  )
-    return new Response(null, { status: 403 });
+        requestURL.search === ""));
+  if (!isUploadPack && !isReceivePack) return new Response(null, { status: 403 });
   if (repository.protocol !== "file:") {
     const configured = configuredRepository(repositoryURL);
     const target = new URL(

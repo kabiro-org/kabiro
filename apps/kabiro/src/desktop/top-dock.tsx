@@ -5,12 +5,9 @@ import { emptyResponseSchema, protocolRequest } from "../api-client";
 import { desktopBackgrounds } from "../artworks";
 import { plainErrorMessage } from "../command-error";
 import {
-  type DictationLanguagePreference,
-  dictationLanguagePreference,
   formatPlural,
-  type LocalePreference,
+  isLocalePreference,
   localePreference,
-  setDictationLanguagePreference,
   setLocalePreference,
   t,
 } from "../i18n/client";
@@ -650,68 +647,28 @@ export function TopDock(props: {
                   </For>
                 </div>
               </fieldset>
-              <fieldset
-                class="dock-language-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0"
-                aria-label={t("common.languageLabel")}
-              >
-                <legend class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+              <div class="dock-language-section flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                <label
+                  for="dock-language-select"
+                  class="text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase"
+                >
                   {t("common.languageLabel")}
-                </legend>
-                <div class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1">
-                  <For
-                    each={
-                      [
-                        { id: "system", label: () => t("common.languageSystem") },
-                        { id: "en", label: () => t("common.languageEn") },
-                        { id: "de", label: () => t("common.languageDe") },
-                      ] as readonly { id: LocalePreference; label: () => string }[]
-                    }
-                  >
-                    {(option) => (
-                      <button
-                        type="button"
-                        class="dock-appearance-option inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active"
-                        aria-pressed={localePreference() === option.id ? "true" : "false"}
-                        onClick={() => void setLocalePreference(option.id)}
-                      >
-                        {option.label()}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </fieldset>
-              <fieldset
-                class="dock-dictation-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0"
-                aria-label={t("common.dictationLanguageLabel")}
-              >
-                <legend class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                  {t("common.dictationLanguageLabel")}
-                </legend>
-                <div class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1">
-                  <For
-                    each={
-                      [
-                        { id: "auto", label: () => t("common.dictationLanguageAuto") },
-                        { id: "en", label: () => "EN" },
-                        { id: "de", label: () => "DE" },
-                      ] as readonly { id: DictationLanguagePreference; label: () => string }[]
-                    }
-                  >
-                    {(option) => (
-                      <button
-                        type="button"
-                        class="dock-appearance-option inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active"
-                        aria-pressed={
-                          dictationLanguagePreference() === option.id ? "true" : "false"
-                        }
-                        onClick={() => setDictationLanguagePreference(option.id)}
-                      >
-                        {option.label()}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </fieldset>
+                </label>
+                <select
+                  id="dock-language-select"
+                  aria-label={t("common.languageLabel")}
+                  class="dock-language-select h-7 min-h-7 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] py-0 pl-2 pr-6 text-xs font-medium text-ink shadow-none"
+                  value={localePreference()}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (isLocalePreference(value)) void setLocalePreference(value);
+                  }}
+                >
+                  <option value="system">{t("common.languageSystem")}</option>
+                  <option value="en">{t("common.languageEn")}</option>
+                  <option value="de">{t("common.languageDe")}</option>
+                </select>
+              </div>
               <Show
                 when={
                   model.selectedProject() &&

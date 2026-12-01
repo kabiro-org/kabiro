@@ -16,6 +16,17 @@ export type ActivityNavigationRequest = {
   truncated?: boolean;
 };
 
+export type ActiveFileMessage = {
+  type: "factory:active-file";
+  workspaceID: string;
+  path?: string;
+};
+
+export type SubmitTicketMessage = {
+  type: "factory:submit-ticket";
+  workspaceID: string;
+};
+
 export function developmentPreviewMessage(value: unknown): DevelopmentPreviewMessage | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as Partial<DevelopmentPreviewMessage>;

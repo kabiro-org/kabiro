@@ -211,17 +211,15 @@ export async function prepareWorkspaceProvisionPlan(options: {
         }
       : {}),
   }));
-  const agent = changeID
-    ? await agentConfiguration(
-        database,
-        changeID,
-        options.secret,
-        attemptID,
-        generation,
-        process.env["KABIRO_BROWSER_TOOLS_IMAGE"] ?? null,
-        config,
-      )
-    : undefined;
+  const agent = await agentConfiguration(
+    database,
+    changeID ?? null,
+    options.secret,
+    attemptID,
+    generation,
+    process.env["KABIRO_BROWSER_TOOLS_IMAGE"] ?? null,
+    config,
+  );
   if (agent) {
     channels.push({
       name: "agent",
@@ -247,7 +245,7 @@ export async function prepareWorkspaceProvisionPlan(options: {
     branch,
     sourceHandoff: Boolean(sources),
     ...(sources ? { inputStop: { version: 1, openCodeVersion: upstream.openCode.version } } : {}),
-    ...(agent ? { browserToolsImage: agent.browserToolsImage } : {}),
+    ...(agent?.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
   });
   const intent: WorkspaceProvision["intent"] = {
     configuration: config,

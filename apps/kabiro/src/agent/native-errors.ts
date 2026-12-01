@@ -7,7 +7,11 @@ export function bounded(value: string, limit: number) {
 export function readableError(value: unknown, context?: "tool" | "browser") {
   const raw = rawError(value);
   const failure = plainFailureMessage(raw);
-  if (!context || raw.startsWith("Factory Coding allowance paused subsequent inference."))
+  if (
+    !context ||
+    raw.startsWith("Factory Coding allowance paused subsequent inference.") ||
+    raw.startsWith("Kabiro Coding allowance paused subsequent inference.")
+  )
     return failure;
   const plain = plainErrorMessage(raw);
   // Tool transport/status codes do not establish a model-provider failure. Keep
@@ -21,8 +25,8 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
       ))
   ) {
     return context === "browser"
-      ? "Factory could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation."
-      : "Factory could not confirm the tool result. Check the tool connection and its current state before another action.";
+      ? "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation."
+      : "Kabiro could not confirm the tool result. Check the tool connection and its current state before another action.";
   }
   return plain;
 }

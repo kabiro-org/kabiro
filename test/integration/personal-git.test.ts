@@ -65,9 +65,10 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
             expect(callback.pathname).toStartWith(
               `/internal/personal-git/${operation.operationId}/`,
             );
-            expect(await personalGitRepository(database, operation.operationId)).toBe(
-              "https://owned-build.factory.invalid/owned/owned-build.git",
-            );
+            expect(await personalGitRepository(database, operation.operationId)).toEqual({
+              repository: "https://owned-build.factory.invalid/owned/owned-build.git",
+              allowPush: false,
+            });
           }
         }
         if (mode === "lost") throw new Error("Owned response lost");

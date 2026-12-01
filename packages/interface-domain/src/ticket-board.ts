@@ -62,6 +62,7 @@ export function ticketBoardStatus(input: TicketBoardInput): string {
   if (input.changeState === "cancelling") return "Cancelling";
   if (
     input.buildTurnPurpose === "review" &&
+    input.buildTurnState !== "completed" &&
     ["active", "starting", "failed"].includes(input.changeState ?? "")
   ) {
     if (["failed", "stopped", "uncertain"].includes(input.buildTurnState ?? ""))
@@ -72,7 +73,7 @@ export function ticketBoardStatus(input: TicketBoardInput): string {
     return "Change starting";
   }
   if (input.changeState === "failed") return "Change failed";
-  if (input.buildTurnPurpose === "review") {
+  if (input.buildTurnPurpose === "review" && input.buildTurnState !== "completed") {
     return ["failed", "stopped", "uncertain"].includes(input.buildTurnState ?? "")
       ? "Review needs attention"
       : "Independent review";

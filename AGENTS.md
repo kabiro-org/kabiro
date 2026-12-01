@@ -1,6 +1,6 @@
-# Working in Factory
+# Working in Kabiro
 
-These instructions govern development of Factory itself. Admitted Project agents follow the
+These instructions govern development of Kabiro itself. Admitted Project agents follow the
 separate [runtime coding policy](deploy/opencode-server/config/AGENTS.md).
 
 ## Scope and workflow
@@ -18,9 +18,9 @@ separate [runtime coding policy](deploy/opencode-server/config/AGENTS.md).
 
 ## Architecture and product boundaries
 
-- **Runtime**: Factory owns product authority and execution intent; pinned official Substrate owns
+- **Runtime**: Kabiro owns product authority and execution intent; pinned official Substrate owns
   Actor lifecycle and snapshots. Use native ActorTemplates, direct Project containers and the
-  Factory Runtime Connector. Prefer native `MEMORY` snapshots with `ROOTFS` cold fallback; never
+  Runtime Connector. Prefer native `MEMORY` snapshots with `ROOTFS` cold fallback; never
   promise RAM continuity without restore evidence.
 - **Workspace lifecycle**: A Workspace retains its native Actor and canonical files after first
   Source admission. Pause is native durable Suspend; continuing uses native Resume. Do not copy or
@@ -28,7 +28,7 @@ separate [runtime coding policy](deploy/opencode-server/config/AGENTS.md).
   Destructive removal and Coding cancellation are separate explicit operations. File access may
   wake paused compute, never inference; App health must not gate Source or UI interaction.
 - **Stack**: Greenfield development — remove obsolete paths instead of adding compatibility layers.
-  Keep vendor/framework types behind Factory adapters and out of domain modules. Use Solid 2,
+  Keep vendor/framework types behind Kabiro adapters and out of domain modules. Use Solid 2,
   OpenCode 2 via `@opencode/client`, Zero for planning mutations/cached reads, and authenticated
   server commands for runtime lifecycle and decisions.
 - **Durability**: Persist intent before external creates with deterministic identity, idempotency

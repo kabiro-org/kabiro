@@ -3,13 +3,24 @@ import {
   type EnvironmentWrite,
   parseEnvironmentPaste,
 } from "#project-domain/environment";
+import { t } from "../i18n/client";
 
 export const grants = ["runtime", "verification"] as const;
 export type EnvironmentGrant = (typeof grants)[number];
 
+export function grantLabel(grant: EnvironmentGrant): string {
+  return grant === "runtime"
+    ? t("settingsCore.envGrantRuntime")
+    : t("settingsCore.envGrantVerification");
+}
+
 export const grantLabels: Record<EnvironmentGrant, string> = {
-  runtime: "Runtime",
-  verification: "Verification",
+  get runtime() {
+    return t("settingsCore.envGrantRuntime");
+  },
+  get verification() {
+    return t("settingsCore.envGrantVerification");
+  },
 };
 
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
@@ -170,7 +181,7 @@ export function previewEnvironmentImport(state: EnvImportState): EnvImportState 
       ...state,
       result: {
         kind: "error",
-        message: "Check the pasted variable names, quotes and duplicate entries.",
+        message: t("settingsCore.envImportError"),
       },
     };
   }

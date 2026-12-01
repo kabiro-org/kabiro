@@ -1,5 +1,6 @@
 import type { WriterView } from "../agent/contracts";
 import { plainErrorMessage } from "../command-error";
+import { t } from "../i18n/client";
 import { writerStatusText } from "../writer-status-label";
 
 export type AvailableWorkspace = {
@@ -152,33 +153,28 @@ export function actionUnavailableReason(
   workspaceID: string | undefined,
   snap: WorkspaceAccessSnapshot,
 ): string {
-  if (!workspaceID) return "Choose a Workspace to check file access.";
-  if (snap.kind === "loading")
-    return "Workspace access is not confirmed. Writing authority has not changed.";
+  if (!workspaceID) return t("workspace.sharingReasonChooseWorkspace");
+  if (snap.kind === "loading") return t("workspace.sharingReasonAccessUnconfirmed");
   if (snap.kind === "error") {
-    if (!snap.collaboration)
-      return "Workspace access is not confirmed. Writing authority has not changed.";
+    if (!snap.collaboration) return t("workspace.sharingReasonAccessUnconfirmed");
     if (snap.collaboration.kind !== "ticket") return "";
-    return "Editing status unavailable. Writing authority has not changed.";
+    return t("workspace.sharingReasonEditingStatusUnavailable");
   }
   if (snap.kind === "personal") return "";
   const current = snap.writer;
-  if (!current) return "Editing status unavailable. Writing authority has not changed.";
-  if (current.stopPending) return "Agent Stop is unconfirmed. Check Stop in this Ticket.";
+  if (!current) return t("workspace.sharingReasonEditingStatusUnavailable");
+  if (current.stopPending) return t("workspace.sharingReasonStopPending");
   if (current.state === "agent" || current.state === "agent-preparing")
-    return `${writerStatusText(current)}. Shared editing and submission need a confirmed human writer.`;
-  if (current.state === "handoff")
-    return "Editing handoff is not confirmed. Writing authority has not changed.";
+    return t("workspace.sharingReasonNeedsHumanWriter", { status: writerStatusText(current) });
+  if (current.state === "handoff") return t("workspace.sharingReasonHandoffUnconfirmed");
   if (current.state !== "human" || !current.canWrite)
-    return "Take over editing in this Ticket before enabling shared editing or submitting saved source.";
-  if (!snap.source)
-    return "File access is unavailable. Keep your editor buffer and retry the file access check.";
-  if (snap.source.state === "paused")
-    return "Source is retained in paused compute. Open current files to resume it before shared editing or submission. Your editor buffers are kept.";
+    return t("workspace.sharingReasonTakeOverFirst");
+  if (!snap.source) return t("workspace.sharingReasonFileAccessUnavailable");
+  if (snap.source.state === "paused") return t("workspace.sharingReasonPausedCompute");
   if (snap.source.state !== "ready" || snap.source.failure)
     return snap.computeState === "starting" || snap.computeState === "resuming"
-      ? "Compute is starting or resuming. File access is not ready; keep your editor buffer."
-      : "File access is not ready. The current Source may still be starting or unreachable; keep your editor buffer.";
+      ? t("workspace.sharingReasonComputeStarting")
+      : t("workspace.sharingReasonFileAccessNotReady");
   return "";
 }
 
@@ -189,22 +185,23 @@ export function submissionUnavailableReason(
   const unavailable = actionUnavailableReason(workspaceID, snap);
   if (unavailable) return unavailable;
   return snap.kind === "ticket" && snap.computeState !== "ready"
-    ? "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action."
+    ? t("workspace.sharingReasonWorkspaceMustRun")
     : "";
 }
 
 export function workspaceStatusText(snap: WorkspaceAccessSnapshot): string {
   if (snap.kind === "loading" || (snap.kind === "error" && !snap.collaboration))
-    return "Checking Workspace access…";
+    return t("workspace.sharingCheckingAccess");
   if (
     (snap.kind === "ticket" && !snap.writer) ||
     (snap.kind === "error" && snap.collaboration?.kind === "ticket")
   )
-    return "Editing status unavailable";
+    return t("workspace.sharingEditingStatusUnavailable");
   const current = snap.collaboration;
   return current?.collaborative
-    ? current.participants.map((peer) => peer.name).join(", ") || "Shared editing enabled"
-    : "Private editing";
+    ? current.participants.map((peer) => peer.name).join(", ") ||
+        t("workspace.sharingSharedEditingEnabled")
+    : t("workspace.sharingPrivateEditing");
 }
 
 export type WorkspaceAccessReaders = {
@@ -256,7 +253,7 @@ export async function refreshWorkspaceAccess(options: {
             options.onListingError(
               cause instanceof Error
                 ? plainErrorMessage(cause.message)
-                : "Workspace listing is unavailable.",
+                : t("workspace.sharingListingUnavailable"),
             );
         })
     : Promise.resolve();
@@ -264,8 +261,7 @@ export async function refreshWorkspaceAccess(options: {
     let observedCollaboration: CollaborationState | undefined;
     try {
       const value = await readers.readCollaboration(workspaceID, signal);
-      if (value.workspaceID !== workspaceID)
-        throw new Error("Workspace access changed. Check the selected Workspace again.");
+      if (value.workspaceID !== workspaceID) throw new Error(t("workspace.sharingAccessChanged"));
       observedCollaboration = value;
       if (value.kind === "ticket") {
         if (isCurrent()) {

@@ -370,7 +370,7 @@ test("membership updates normalize email and use typed conflict updates under ex
   const saved = await createMembershipCommands(fixture.database).change({
     projectID,
     actorID,
-    target: { email: "TARGET@FACTORY.LOCAL", role: "product-contributor", manageProject: true },
+    target: { email: "TARGET@KABIRO.LOCAL", role: "product-contributor", manageProject: true },
   });
   expect(saved).toEqual({ userId: targetID, role: "product-contributor", manageProject: true });
   fixture.assertComplete(1);

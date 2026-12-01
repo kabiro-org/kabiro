@@ -14,6 +14,7 @@ import { workspaceTabRuntimeURL } from "../workspace-tabs";
 import { browserWarmupEnvironment, scheduleWarmup } from "../workspace-warmup";
 import type { SplitPaneSlot } from "./desktop-space-state";
 import type { DocumentWindowModel } from "./document-window-model";
+import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
 
@@ -181,6 +182,26 @@ export function DesktopRuntimePanes(props: {
     );
   });
 
+  // Keep IDE <-> Coding Agent bridge in 1:1 sync while the IDE pane is visible.
+  createEffect(
+    () => [props.paneVisible("ide"), resolvedIDETab(), doc.changes()] as const,
+    ([visible, tab, changes]) => {
+      if (!visible) {
+        setActiveIDEContext(undefined);
+        return;
+      }
+      const change = tab?.changeID
+        ? changes.find((candidate) => candidate.id === tab.changeID)
+        : undefined;
+      setActiveIDEContext({
+        workspaceID: tab?.workspaceID,
+        kind: change ? "ticket" : "personal",
+        ticketID: change?.ticketId,
+        label: change ? ticketReference(change.ticketId) : t("desktop.myWorkspace"),
+      });
+    },
+  );
+
   const ideExternalURL = () => {
     const tab = resolvedIDETab();
     return tab ? workspaceTabRuntimeURL(tab) : undefined;
@@ -283,7 +304,7 @@ export function DesktopRuntimePanes(props: {
     if (target.appChannel && target.appChannel !== "app") {
       return target.appChannel.replace(/^app-/, "").replaceAll("-", " ");
     }
-    return title === "My Workspace" ? "App" : title;
+    return title === "My Workspace" || title === t("desktop.myWorkspace") ? "App" : title;
   };
 
   const selectedPreviewTarget = createMemo(() => {
@@ -428,6 +449,10 @@ export function DesktopRuntimePanes(props: {
     setPinnedIDETargetID(target.id);
     const shouldActivate = doc.activeWorkspaceTab()?.view === "ide";
     void doc.openIDETarget(target, { activate: shouldActivate });
+    if (target.changeId) {
+      const change = doc.changes().find((candidate) => candidate.id === target.changeId);
+      if (change) doc.selectTicket(change.ticketId);
+    }
   }
 
   function selectPreviewTarget(targetID: string) {
@@ -597,6 +622,19 @@ export function DesktopRuntimePanes(props: {
               onFocusServiceLogsHandled={(id) =>
                 setIDEFocusLogs((current) => (current?.id === id ? undefined : current))
               }
+              onActiveFile={(workspaceID, path) =>
+                setActiveIDEFile(path ? { workspaceID, path } : undefined)
+              }
+              onSubmitTicket={() => {
+                const changeID = resolvedIDETab()?.changeID;
+                const change = changeID
+                  ? doc.changes().find((candidate) => candidate.id === changeID)
+                  : undefined;
+                if (change) {
+                  doc.selectTicket(change.ticketId);
+                  doc.setTicketChatOpen(true);
+                }
+              }}
             />
           </Show>
         </div>

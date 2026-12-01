@@ -40,7 +40,7 @@ export class CommandError extends Error {
 }
 
 export const unreachableMessage =
-  "Factory could not reach the server. Check your connection, then try again.";
+  "Kabiro could not reach the server. Check your connection, then try again.";
 
 /** True when a call failed only because the network or server was briefly unreachable. */
 export function isUnreachable(cause: unknown) {
@@ -66,17 +66,17 @@ export async function untilReachable<T>(call: () => Promise<T>, limitMs = 60_000
   }
 }
 
-export const genericFailure = "Factory could not complete that action. Try again.";
+export const genericFailure = "Kabiro could not complete that action. Try again.";
 export const sessionExpiredMessage =
   "Your session expired. Reload to sign in again—your drafts are saved.";
 const databaseFailureMessage =
-  "Factory could not confirm its saved state. Check the current status before starting another action.";
+  "Kabiro could not confirm its saved state. Check the current status before starting another action.";
 
 const reasonMessages: Record<CommandErrorReason, string> = {
   "rate-limited":
     "The model provider is limiting requests right now. Wait a minute, then retry. Your work is safe.",
   "provider-auth":
-    "The model provider rejected Factory's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
+    "The model provider rejected Kabiro's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
   "provider-quota":
     "The model provider reports that the account has no quota left. Ask a System Manager to check the provider account, then retry. Your work is safe.",
   "context-too-long":
@@ -84,7 +84,7 @@ const reasonMessages: Record<CommandErrorReason, string> = {
   "provider-unavailable":
     "The model provider is temporarily unavailable. Wait a minute, then retry. Your work is safe.",
   "provider-network":
-    "Factory lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
+    "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
   "coding-allowance":
     "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
   "stale-request": "This request no longer matches what was saved. Reload and try again.",
@@ -126,7 +126,10 @@ const providerRules: readonly (readonly [RegExp, string])[] = [
     /econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out|connection timed out/i,
     reasonMessages["provider-network"],
   ],
-  [/^Factory Coding allowance paused subsequent inference\./, reasonMessages["coding-allowance"]],
+  [
+    /^(?:Factory|Kabiro) Coding allowance paused subsequent inference\./,
+    reasonMessages["coding-allowance"],
+  ],
 ];
 
 // Messages written for the server's own bookkeeping. Each rule names the situation in words a

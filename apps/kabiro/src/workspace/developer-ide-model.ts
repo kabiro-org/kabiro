@@ -1,5 +1,6 @@
 import type { DeveloperIDEState } from "#workspace-domain/developer-ide";
 import { isUnreachable } from "../command-error";
+import { t } from "../i18n/client";
 
 export type EditorAttachment = { epoch: number; url: string };
 
@@ -181,21 +182,20 @@ export function editorIsSlow(phase: EditorPhase): boolean {
 }
 
 export function editorPlaceholderMessage(phase: EditorPhase): string {
-  if (phase.kind === "restarting") return "Restarting your editor…";
+  if (phase.kind === "restarting") return t("workspace.ideRestartingEditor");
   if (phase.kind === "failed") return phase.message;
   if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
-    return "Reconnecting…";
-  return "Preparing your editor…";
+    return t("workspace.ideReconnectingShort");
+  return t("workspace.idePreparingEditor");
 }
 
 export function editorFrameOverlayMessage(phase: EditorPhase): string {
-  if (phase.kind === "restarting") return "Restarting your editor…";
+  if (phase.kind === "restarting") return t("workspace.ideRestartingEditor");
   if (phase.kind === "failed") return phase.message;
   if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
-    return "Reconnecting…";
-  if (phase.kind === "loading-frame" && phase.slow)
-    return "Your editor is still opening. You can wait or retry the connection.";
-  return "Opening your editor…";
+    return t("workspace.ideReconnectingShort");
+  if (phase.kind === "loading-frame" && phase.slow) return t("workspace.ideEditorStillOpening");
+  return t("workspace.ideOpeningEditor");
 }
 
 export async function tolerant<T>(

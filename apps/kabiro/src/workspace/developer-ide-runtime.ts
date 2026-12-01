@@ -151,23 +151,35 @@ export function createDeveloperIDERuntime(
       authorized: EditorAuthorization,
     ): Promise<Response | undefined> {
       const gitRoute = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|commit|fetch|pull)$/,
+        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
       );
       if (gitRoute?.[1] && gitRoute[2]) {
         if (request.method !== "POST") return new Response(null, { status: 405 });
-        const source = await workspace(gitRoute[1], authorized.grant.userID);
-        if (source.kind !== "personal")
-          throw new CommandError("forbidden", "Git controls are for your personal Workspace");
-        if (gitRoute[2] === "status")
-          return json(await git.read(gitRoute[1], authorized.grant.userID));
-        if (gitRoute[2] === "diff") {
+        const action = gitRoute[2];
+        await workspace(gitRoute[1], authorized.grant.userID);
+        if (action === "status") return json(await git.read(gitRoute[1], authorized.grant.userID));
+        if (action === "diff") {
           const input = z
-            .strictObject({ path: z.string().min(1).max(4096) })
+            .strictObject({
+              path: z.string().min(1).max(4096),
+              scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
+            })
             .parse(await request.json());
-          return json(await git.read(gitRoute[1], authorized.grant.userID, input.path));
+          return json(
+            await git.diff(gitRoute[1], authorized.grant.userID, input.path, input.scope),
+          );
+        }
+        if (action === "show") {
+          const input = z
+            .strictObject({
+              path: z.string().min(1).max(4096),
+              ref: z.string().min(1).max(128).optional(),
+            })
+            .parse(await request.json());
+          return json(await git.show(gitRoute[1], authorized.grant.userID, input.path, input.ref));
         }
         return json(
-          await git.mutate(gitRoute[1], authorized.grant.userID, gitRoute[2], await request.json()),
+          await git.mutate(gitRoute[1], authorized.grant.userID, action, await request.json()),
         );
       }
       const writer = suffix.match(

@@ -130,7 +130,7 @@ export function createSetupInspectionConfirmer(deps: {
             baseBranch: current.branch,
             headBranch: branchName,
             expectedHeadSha: commit,
-            title: "Configure Project for Factory",
+            title: "Configure Project for Kabiro",
             body: "Exact human-confirmed Project setup. No application code changes.",
           });
           if (pull.baseSha !== value.sourceCommit)

@@ -249,7 +249,7 @@ export function createDeveloperIDEController(
         return false;
       }
       const unavailableFailure =
-        "Editor resources are unavailable. Factory is checking the recorded intent.";
+        "Editor resources are unavailable. Kabiro is checking the recorded intent.";
       await drizzleTransaction(sql)
         .update(operation)
         .set({

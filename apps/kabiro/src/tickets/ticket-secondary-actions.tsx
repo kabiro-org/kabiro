@@ -6,7 +6,7 @@ import { Icon } from "../icon";
 import { bindPopoverKeyboard } from "../popover-keyboard";
 import type { Epic } from "../projects/contracts";
 import { forgejoSsoURL } from "../source-review";
-import type { TicketHeaderAction } from "./ticket-action-bar";
+import { localizeTicketActionLabel, type TicketHeaderAction } from "./ticket-action-bar";
 import type { TicketDependencyPickerProps } from "./ticket-dependencies";
 
 type ActionView = "actions" | "epic" | "dependency" | "diagnostics" | "request";
@@ -171,7 +171,7 @@ export function TicketSecondaryActions(props: {
                         action().run();
                       }}
                     >
-                      <span>{action().label}</span>
+                      <span>{localizeTicketActionLabel(action().label)}</span>
                     </button>
                   )}
                 </For>

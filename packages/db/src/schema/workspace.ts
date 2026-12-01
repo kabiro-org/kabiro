@@ -5,6 +5,7 @@ import {
   check,
   customType,
   foreignKey,
+  jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
   text,
@@ -18,6 +19,7 @@ import { change } from "./delivery";
 import { workspaceKind } from "./enums";
 import { factorySchema } from "./namespaces";
 import { project } from "./projects";
+import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
@@ -156,5 +158,41 @@ export const workspaceSharedDocument = factorySchema.table(
       sql`${table.syncState} = ANY (ARRAY['clean'::text, 'dirty'::text, 'conflict'::text])`,
     ),
     check("workspace_shared_document_y_state_check", sql`octet_length(${table.yState}) <= 8388608`),
+  ],
+);
+
+export const workspaceCodingSession = factorySchema.table(
+  "workspace_coding_session",
+  {
+    workspaceId: uuid("workspace_id").primaryKey().notNull(),
+    runtimeAttemptId: uuid("runtime_attempt_id"),
+    opencodeSessionId: text("opencode_session_id").notNull(),
+    state: text("state").$type<"idle" | "working" | "failed">().default("idle").notNull(),
+    activePromptId: text("active_prompt_id"),
+    modelId: text("model_id"),
+    modelConnection: jsonb("model_connection"),
+    codingReasoning: text("coding_reasoning"),
+    lastError: text("last_error"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [developmentWorkspace.id],
+      name: "workspace_coding_session_workspace_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.runtimeAttemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "workspace_coding_session_runtime_attempt_id_fkey",
+    }).onDelete("set null"),
+    check(
+      "workspace_coding_session_state_check",
+      sql`${table.state} = ANY (ARRAY['idle'::text, 'working'::text, 'failed'::text])`,
+    ),
+    check(
+      "workspace_coding_session_session_id_check",
+      sql`(${table.opencodeSessionId} ~~ 'ses%'::text) AND (length(${table.opencodeSessionId}) <= 200)`,
+    ),
   ],
 );

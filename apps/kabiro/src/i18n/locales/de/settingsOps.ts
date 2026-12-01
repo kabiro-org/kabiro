@@ -10,7 +10,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   scopeProject: "Projekt",
   scopeThisProject: "Dieses Projekt",
   scopeThisProjectLower: "dieses Projekt",
-  scopeFactory: "Factory",
+  scopeFactory: "Kabiro",
   backToLibrary: "Zurück zur Bibliothek",
   resumeDraft: "Entwurf fortsetzen",
   discardDraft: "Entwurf verwerfen",
@@ -23,8 +23,8 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   clearFilters: "Filter zurücksetzen",
   scopeProjectNamed: "Projekt · {{ name }}",
   scopeProjectHint: "Gemeinsame Standards für dieses Projekt",
-  authorityFactoryLabel: "Factory-Standards verwalten",
-  authorityFactoryDetail: "Änderungen gelten für alle in Factory, sofern nicht überschrieben.",
+  authorityFactoryLabel: "Kabiro-Standards verwalten",
+  authorityFactoryDetail: "Änderungen gelten für alle in Kabiro, sofern nicht überschrieben.",
   authorityProjectLabel: "Projektstandards verwalten",
   authorityProjectDetail: "Gemeinsame Standards für {{ project }}.",
   authorityPersonalLabel: "Persönliche Auswahl",
@@ -32,7 +32,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   availabilityForYou: "Für dich",
   availabilityForYouInProject: "Für dich in {{ project }}",
   availabilityProjectDefaults: "Standards für {{ project }}",
-  availabilityFactoryDefaults: "Standards für alle in Factory",
+  availabilityFactoryDefaults: "Standards für alle in Kabiro",
   optionEnable: "Aktivieren",
   optionDisable: "Deaktivieren",
   optionRequired: "Erforderlich",
@@ -194,7 +194,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsErrSaveFailed: "Skill konnte nicht gespeichert werden",
   skillsEditorAria: "Skill-Editor",
   skillsAvailableTo: "Verfügbar für",
-  skillsScopeEveryone: "Alle in Factory",
+  skillsScopeEveryone: "Alle in Kabiro",
   skillsSaveVersionNote:
     "Beim Speichern entsteht eine exakte Version. Aktiviere sie danach für neue Arbeit. Eine persönliche Version, die in gemeinsamer Projektarbeit genutzt wird, kann von Mitarbeitenden eingesehen werden.",
   skillsEditorOptionsAria: "Dateien, Quelle und Optionen",
@@ -217,16 +217,16 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
 
   // MCP authorization
   mcpAuthConfirmError:
-    "Factory konnte diese Autorisierung nicht bestätigen. Über diese Seite wurde nichts freigegeben.",
+    "Kabiro konnte diese Autorisierung nicht bestätigen. Über diese Seite wurde nichts freigegeben.",
   mcpAuthMissingRedirect: "Die Autorisierung enthält keine bestätigte Weiterleitung.",
   mcpAuthGenericError: "Die MCP-Autorisierung konnte nicht abgeschlossen werden.",
-  mcpAuthHeroTitle: "Dein Agent. Factory-Compute.",
+  mcpAuthHeroTitle: "Dein Agent. Kabiro-Compute.",
   mcpAuthHeroDesc:
     "Verbinde einen lokalen Coding-Client mit deinen autorisierten Entwicklungs-Workspaces.",
-  mcpAuthFormTitle: "Mit Factory verbinden",
+  mcpAuthFormTitle: "Mit Kabiro verbinden",
   mcpAuthSignedInAs: "Angemeldet als {{ user }}.",
   mcpAuthLoading: "Angeforderter Zugriff wird geladen…",
-  mcpAuthRequesting: "{{ name }} fordert Zugriff über Factory MCP an.",
+  mcpAuthRequesting: "{{ name }} fordert Zugriff über Kabiro MCP an.",
   mcpAuthReadAccessDesc:
     "Der Client kann die Projekte und Workspaces lesen, auf die dein Konto Zugriff hat. Projektberechtigungen gelten weiterhin.",
   mcpAuthAllowDevTools:
@@ -376,9 +376,9 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpEditorAuthNone: "Keine Authentifizierung",
   mcpEditorAvailableFor: "Verfügbar für",
   mcpEditorSaveIn: "Speichern in",
-  mcpEditorFactoryLibrary: "Factory-Bibliothek",
+  mcpEditorFactoryLibrary: "Kabiro-Bibliothek",
   mcpEditorMonitoringSharedHelp:
-    "Mit {{ project }} für Klärung und Umsetzung geteilt. Andere Arbeit bleibt unverändert.",
+    "Mit {{ project }} zum Ausarbeiten und Bauen geteilt. Andere Arbeit bleibt unverändert.",
   mcpEditorSaveConnection: "Verbindung speichern",
   mcpEditorSaveDefinition: "Definition speichern",
 
@@ -415,7 +415,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringEditInput: "Input bearbeiten",
   monitoringNewInput: "Neuer Input",
   monitoringEditorSubtitle:
-    "Gib diesem Webhook eine Aufgabe. Factory klärt eingehende Anfragen und bereitet Anforderungen automatisch vor.",
+    "Gib diesem Webhook eine Aufgabe. Kabiro arbeitet eingehende Anfragen aus und erstellt automatisch Konzepte.",
   monitoringConfigAria: "Input-Konfiguration",
   monitoringDraftWrongProject:
     "Dieser Entwurf gehört zu {{ project }}. Kehre zu diesem Projekt zurück, um ihn zu speichern.",
@@ -439,10 +439,10 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringAutofixDesc:
     "Standardmäßig warten vorbereitete Tickets auf menschliche Freigabe. Du kannst begrenzte Anwendungs-Fixes und Delivery explizit delegieren.",
   monitoringAutofixEligibility:
-    "Nur quellengestützte Anwendungsfehler sind zulässig. Verifizierung und unabhängiges Review bleiben erforderlich. Delivery merged in den konfigurierten Standard-Branch und deployt nicht in Produktion.",
+    "Nur quellengestützte Anwendungsfehler sind zulässig. Prüfungen und Auto-Review bleiben erforderlich. Die Veröffentlichung merged in den konfigurierten Standard-Branch und deployt nicht in Produktion.",
   monitoringAutofixNeedSource: "Verbinde eine Lese-Quelle, bevor du Autofix aktivierst.",
   monitoringAutofixAuthorize:
-    "Ich autorisiere Factory, zulässige Fixes umzusetzen und nach Prüfungen sowie unabhängigem Review automatisch auszuliefern.",
+    "Ich autorisiere Kabiro, zulässige Fixes zu bauen und nach Prüfungen sowie Auto-Review automatisch zu veröffentlichen.",
   monitoringAutofixRequiresAccess: "Autofix erfordert Projektverwaltungs- und Entwicklerrechte.",
   monitoringSaveAndEnableBtn: "Speichern & aktivieren",
   monitoringCreateInputBtn: "Input erstellen",
@@ -454,7 +454,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringConfiguredListAria: "Konfigurierte Inputs",
   monitoringEmptyTitle: "Gib externen Anfragen einen festen Eingang",
   monitoringEmptyBody:
-    "Erstelle einen benannten Webhook für Feedback, Monitoring-Alarme oder deinen eigenen Agenten. Factory klärt Anfragen; die Umsetzung erfordert weiterhin eine Freigabe, sofern sie nicht explizit delegiert wurde.",
+    "Erstelle einen benannten Webhook für Feedback, Monitoring-Alarme oder deinen eigenen Agenten. Kabiro arbeitet Anfragen aus; das Bauen erfordert weiterhin eine Freigabe, sofern es nicht explizit delegiert wurde.",
   monitoringRowAria: "Input {{ name }}",
   monitoringProjectContext: "Projektkontext",
   monitoringDelegationHuman: "Menschliche Freigabe zur Umsetzung",
@@ -568,7 +568,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseConfirmPublishTitle: "{{ version }} veröffentlichen?",
   releaseRefCommit: "Release-Commit",
   releaseConfirmPublishWarning:
-    "Externe Systeme können diese Version automatisch deployen. Factory wartet nicht auf sie und kann ihre Änderungen nicht rückgängig machen.",
+    "Externe Systeme können diese Version automatisch deployen. Kabiro wartet nicht auf sie und kann ihre Änderungen nicht rückgängig machen.",
   releaseRequestingPublish: "Veröffentlichung wird angefordert…",
   releasePublishVersionBtn: "Version {{ version }} veröffentlichen",
   releaseEditVersionBtn: "Version bearbeiten",
@@ -666,7 +666,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorTokenHelp:
     "Forgejo speichert das Token in der Git-Konfiguration des Quell-Repositories, nicht in OpenBao. Forgejo verschlüsselt es nicht. Schütze dessen Speicher und Backups.",
   mirrorConfirmOverwrite:
-    "Dieses Ziel ist ein dedizierter Mirror. Factory darf dessen Git-Refs überschreiben und löschen.",
+    "Dieses Ziel ist ein dedizierter Mirror. Kabiro darf dessen Git-Refs überschreiben und löschen.",
   mirrorAddBtn: "Mirror hinzufügen",
   mirrorStatusUnavailable: "Mirror-Status ist nicht verfügbar.",
   mirrorOperationUnconfirmed: "Mirror-Vorgang ist unbestätigt.",
@@ -681,7 +681,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorLoading: "Mirrors werden geladen…",
   mirrorRefreshToLoad: "Aktualisieren, um den Mirror-Status zu laden.",
   mirrorPendingStatus:
-    "Ein Mirror-Vorgang ist unbestätigt. Aktualisiere, um das Ergebnis zu prüfen. Factory wiederholt ihn nicht automatisch.",
+    "Ein Mirror-Vorgang ist unbestätigt. Aktualisiere, um das Ergebnis zu prüfen. Kabiro wiederholt ihn nicht automatisch.",
   mirrorPendingHelp:
     "Behalte nach der Prüfung in Forgejo die beobachtete Konfiguration bei und schließe diesen Hinweis. Der Vorgang wird dabei nicht wiederholt.",
   mirrorAcknowledgedNotice: "Hinweis bestätigt. Der Vorgang wurde nicht wiederholt.",

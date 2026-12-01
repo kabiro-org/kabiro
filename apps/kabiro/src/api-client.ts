@@ -30,7 +30,7 @@ function parseResponse<TSchema extends z.ZodType>(
   const parsed = schema.safeParse(value);
   if (!parsed.success)
     throw new Error(
-      "Factory returned an unexpected response. Retry, or reload Factory if this continues.",
+      "Kabiro returned an unexpected response. Retry, or reload Kabiro if this continues.",
     );
   return parsed.data;
 }

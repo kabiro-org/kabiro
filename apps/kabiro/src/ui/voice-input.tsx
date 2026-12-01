@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import { dictationLanguagePreference, resolvedLocale, t, translateErrorCode } from "../i18n/client";
+import { resolvedLocale, t, translateErrorCode } from "../i18n/client";
 import { Icon } from "../icon";
 import {
   canStreamPcmAudio,
@@ -157,9 +157,6 @@ function micAccessErrorMessage(cause: unknown): string {
 }
 
 function resolveBrowserSpeechLanguage(): string {
-  const preference = dictationLanguagePreference();
-  if (preference === "de") return "de-DE";
-  if (preference === "en") return "en-US";
   if (resolvedLocale() === "de") return "de-DE";
   return (typeof navigator !== "undefined" && navigator.language) || "en-US";
 }
@@ -494,10 +491,6 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const wsURL = new URL(`${proto}//${window.location.host}/api/voice/stream`);
-    const langPref = dictationLanguagePreference();
-    if (langPref !== "auto") {
-      wsURL.searchParams.set("language", langPref);
-    }
     if (props.contextHint) {
       wsURL.searchParams.set("prompt", props.contextHint);
     }
@@ -732,10 +725,6 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
           ? "ogg"
           : "webm";
       form.append("file", blob, `dictation.${extension}`);
-      const langPref = dictationLanguagePreference();
-      if (langPref !== "auto") {
-        form.append("language", langPref);
-      }
       if (props.contextHint) {
         form.append("prompt", props.contextHint);
       }

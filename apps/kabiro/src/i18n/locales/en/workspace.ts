@@ -1,6 +1,6 @@
 export const workspaceEn = {
   // Developer IDE Workspace
-  ideTitle: "Factory IDE",
+  ideTitle: "Kabiro IDE",
   ideRefreshingAccess: "Refreshing editor access automatically…",
   ideOpeningYourWorkspace: "Opening your workspace…",
   ideOpeningWorkspace: "Opening Workspace…",
@@ -11,6 +11,11 @@ export const workspaceEn = {
   ideStartingWorkspace: "Starting workspace…",
   ideReconnectingEditor: "Reconnecting editor…",
   ideReconnectingFiles: "Reconnecting workspace files…",
+  ideRestartingEditor: "Restarting your editor…",
+  idePreparingEditor: "Preparing your editor…",
+  ideEditorStillOpening: "Your editor is still opening. You can wait or retry the connection.",
+  ideOpeningEditor: "Opening your editor…",
+  ideReconnectingShort: "Reconnecting…",
 
   // Workspace Sharing
   sharingBarLabel: "Workspace collaboration",
@@ -74,27 +79,27 @@ export const workspaceEn = {
     "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action.",
 
   // Automatic Delivery Settings
-  deliveryTitle: "Automatic Ticket Delivery",
+  deliveryTitle: "Auto-publish",
   deliveryDescription:
-    "Auto-deliver eligible changes after fresh Verification and review. Infrastructure, migrations, upgrades and policy changes still require human approval.",
-  deliveryOnlyManagerDisable: "Only a Project manager can turn off automatic Delivery.",
-  deliveryNeedsDeveloper: "Enabling automatic Delivery needs Developer access to this Project.",
+    "Automatically publish eligible tickets once fresh checks and auto-review pass. Infrastructure, migrations, upgrades, and policy changes still require your approval.",
+  deliveryOnlyManagerDisable: "Only a project manager can turn off auto-publish.",
+  deliveryNeedsDeveloper: "Enabling auto-publish requires developer access to this project.",
   deliveryOnlyManagerDeveloper:
-    "Only a Project manager with Developer access can enable automatic Delivery.",
-  deliveryLoadError: "Could not load Delivery settings.",
-  deliverySaveUnconfirmed: "Delivery setting is unconfirmed. Retry the same decision.",
+    "Only a project manager with developer access can enable auto-publish.",
+  deliveryLoadError: "Could not load auto-publish settings.",
+  deliverySaveUnconfirmed: "Could not confirm this change. Try saving again.",
   deliverySavedPrefix: "Saved.",
-  deliveryStatusEnabled: "Automatic Delivery is enabled for eligible tickets.",
-  deliveryStatusInactive: "Delivery delegation is inactive. Renew it with current authority.",
-  deliveryStatusManual: "Each ticket requires human Delivery approval.",
-  deliveryRevokeDelegation: "Revoke inactive delegation",
-  deliveryDisable: "Disable automatic Delivery",
-  deliveryEnable: "Enable automatic Delivery",
-  deliveryReload: "Reload Delivery settings",
-  deliveryLoading: "Loading Delivery settings…",
+  deliveryStatusEnabled: "Auto-publish is on for eligible tickets.",
+  deliveryStatusInactive: "Auto-publish permission expired. Renew it to re-enable.",
+  deliveryStatusManual: "Every ticket requires manual approval before publishing.",
+  deliveryRevokeDelegation: "Revoke expired permission",
+  deliveryDisable: "Turn off auto-publish",
+  deliveryEnable: "Turn on auto-publish",
+  deliveryReload: "Reload settings",
+  deliveryLoading: "Loading auto-publish settings…",
   deliveryConsentLabel:
-    "I authorize Factory to deliver eligible approved Tickets automatically, including new features, under my Project authority.",
-  deliveryConfirm: "Confirm automatic Delivery",
+    "Allow Kabiro to automatically publish eligible approved tickets — including new features — under my project authority.",
+  deliveryConfirm: "Enable auto-publish",
 
   // Agent Configuration Blockers
   agentConfigCheckError:
@@ -119,9 +124,9 @@ export const workspaceEn = {
   runtimeOpeningWorkspace: "Opening the Workspace…",
   runtimeStartingPreview: "Starting Preview…",
   runtimeStartingFor:
-    "Starting for {{ elapsed }}. Factory opens the Preview as soon as the App answers.",
+    "Starting for {{ elapsed }}. Kabiro opens the preview as soon as the app responds.",
   runtimeResumingFor:
-    "Resuming for {{ elapsed }}. Factory opens the Preview as soon as the App answers.",
+    "Resuming for {{ elapsed }}. Kabiro opens the preview as soon as the app responds.",
   runtimeMainPreviewUnconfirmed: "The Main Preview start could not be confirmed.",
   runtimeStartingMainPreview: "Starting Main Preview…",
   runtimePreviewNavAria: "Preview navigation",
@@ -138,7 +143,7 @@ export const workspaceEn = {
   runtimeViewportTabletTitle: "Tablet (768px)",
   runtimeViewportMobileAria: "Mobile viewport",
   runtimeViewportMobileTitle: "Mobile (390px)",
-  runtimeFactoryPreview: "Factory Preview",
+  runtimeFactoryPreview: "Kabiro Preview",
   runtimeViewLogs: "View logs",
   runtimePreviewConnectionAria: "Preview connection",
   runtimePreviewUnreachable: "Preview could not be reached. Reconnecting…",
@@ -146,6 +151,33 @@ export const workspaceEn = {
   runtimeWaitingFor: "Waiting for {{ elapsed }}.",
   runtimeReloadView: "Reload view",
   runtimeViewLogsInIde: "View logs in IDE",
+  previewAppOnPort: "the app on port {{ port }}",
+  previewAppGeneric: "the app",
+  previewProcessNotRunning: "The app process isn't running.",
+  previewProcessExited: "The app process exited with code {{ code }}.",
+  previewStillStarting: "The environment is still starting.",
+  previewNoAnswer:
+    "No response from {{ app }} yet. It may still be starting, or its health check is failing.",
+  previewRefused: "Could not reach the preview. Reload the view or reopen the preview.",
+  previewCouldNotOpen: "Could not open preview.",
+  previewRestoreUnknownDetail:
+    "We couldn't confirm whether the paused preview resumed, so we left it untouched. Your files are safe.",
+  previewReloadCrashDetail:
+    "Reload in a moment. The live app restarts automatically; in your personal workspace, restart it from the IDE.",
+  previewReloadRetryDetail: "Try reloading the view.",
+  previewStartingHeadline: "Starting preview…",
+  previewStartingDetail: "The preview opens automatically as soon as the app responds.",
+  previewResumingHeadline: "Waking preview…",
+  previewWaitingPort: "Waiting for the app on port {{ port }}…",
+  previewWaitingGeneric: "Waiting for the app…",
+  previewDelayedPort: "The app on port {{ port }} hasn't responded yet. You can keep waiting.",
+  previewDelayedGeneric: "Preview is taking longer than usual. You can keep waiting.",
+  previewDelayedDetail: "Still waiting — reload the view to try again.",
+  previewOpeningHeadline: "Opening preview…",
+  previewEnvRunningWaiting: "Environment is running. Waiting for the app to respond…",
+  previewAppHttpNotice:
+    "The app{{ portSuffix }} returned HTTP {{ status }}. Check its logs or restart it from the IDE.",
+  reviewContextImageFailed: "Context image could not be saved. The preview anchor is kept.",
 
   // Writer Status (Shared Editing)
   writerTransferFailed: "Editing could not be transferred. Check its status.",
@@ -273,21 +305,21 @@ export const workspaceEn = {
   reviewStageFullscreen: "Fullscreen",
   reviewStageExit: "Exit",
   reviewInlineGeneralPlaceholder: "Add general feedback… (Enter to post)",
-  reviewRequestingRevisionOne: "Requesting revision… · {{ count }} Thread",
-  reviewRequestingRevisionOther: "Requesting revision… · {{ count }} Threads",
-  reviewRequestRevisionOne: "Request revision · {{ count }} Thread",
-  reviewRequestRevisionOther: "Request revision · {{ count }} Threads",
+  reviewRequestingRevisionOne: "Requesting changes ({{ count }})…",
+  reviewRequestingRevisionOther: "Requesting changes ({{ count }})…",
+  reviewRequestRevisionOne: "Request changes ({{ count }})",
+  reviewRequestRevisionOther: "Request changes ({{ count }})",
   reviewReviseThreadsTitleOne:
-    "Revise {{ count }} eligible open Thread. Comments and Threads awaiting recheck are excluded.",
+    "Send {{ count }} open thread back for changes. General notes and threads awaiting a recheck aren't included.",
   reviewReviseThreadsTitleOther:
-    "Revise {{ count }} eligible open Threads. Comments and Threads awaiting recheck are excluded.",
+    "Send {{ count }} open threads back for changes. General notes and threads awaiting a recheck aren't included.",
   reviewFeedbackHeading: "Feedback",
-  reviewCommentOnPreviewHeading: "Comment on Preview",
+  reviewCommentOnPreviewHeading: "Comment on preview",
   reviewHeading: "Review",
-  reviewNoOpenThreads: "No open Threads",
-  reviewOpenThreadsBlockOne: "{{ count }} open Thread blocks Delivery",
-  reviewOpenThreadsBlockOther: "{{ count }} open Threads block Delivery",
-  reviewOpenLivePreview: "Open Live Preview",
+  reviewNoOpenThreads: "No open threads",
+  reviewOpenThreadsBlockOne: "{{ count }} open thread blocks publishing",
+  reviewOpenThreadsBlockOther: "{{ count }} open threads block publishing",
+  reviewOpenLivePreview: "Open live preview",
   reviewAddFeedback: "Add feedback",
   reviewReloadBeforeFeedback: "Reload review before adding feedback.",
   reviewWaitBeforeFeedback: "Wait for review to load before adding feedback.",
@@ -348,4 +380,19 @@ export const workspaceEn = {
   recordingEmptyCapturing:
     "Recording the current QA flow. The video becomes available when capture finishes.",
   recordingEmptyNone: "No complete QA recording yet.",
+
+  // Additional workspace sharing & IDE source checks
+  sharingReasonEditingStatusUnavailable:
+    "Editing status unavailable. Editing permissions haven't changed.",
+  sharingListingUnavailable: "Workspace list is unavailable.",
+  sharingAccessChanged: "Workspace access changed. Check the selected workspace again.",
+  ideSourceCheckRunning: "File access check {{ check }}: checking workspace files…",
+  ideSourceStopped: "Workspace files are stopped. Reopen this workspace to prepare them.",
+  ideSourceCheckUnavailable:
+    "File access check {{ check }}: still unavailable. No work was restarted.",
+  ideSourceStoppedOrFailed: "Workspace file access is stopped or failed. Keep your editor buffer.",
+  ideSourceWaitPaused: "Selecting your workspace; opening files may resume compute",
+  ideSourceWaitReady: "Opening workspace files in the editor",
+  ideSourceWaitPreparing: "Preparing file access",
+  ideSourceWaitChecking: "Checking file access",
 } as const;

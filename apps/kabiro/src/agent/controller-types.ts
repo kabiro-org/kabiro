@@ -127,7 +127,7 @@ export async function awaitConfiguredModel(
     await Bun.sleep(500);
   }
   throw new Error(
-    "OpenCode and the configured Factory model did not become ready. The IDE remains available.",
+    "OpenCode and the configured Kabiro model did not become ready. The IDE remains available.",
   );
 }
 

@@ -50,21 +50,17 @@ test("switches UI live between English and German, persists across reload, and p
   await expect(board).toBeVisible();
   await expect(board.getByText("Internationalized Ticket")).toBeVisible();
 
-  // Open Account menu in Top Dock and switch Language to Deutsch
+  // Open Account menu in Top Dock and switch Language to Deutsch via dropdown
   const accountButton = page.getByRole("button", { name: /^(Account menu for|Kontomenü für)/ });
   await accountButton.click();
-  await expect(page.getByRole("group", { name: "Language" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Voice dictation" })).toBeVisible();
-  await page
-    .getByRole("group", { name: "Language" })
-    .getByRole("button", { name: "Deutsch" })
-    .click();
+  const languageSelect = page.getByRole("combobox", { name: /^(Language|Sprache)$/ });
+  await expect(languageSelect).toBeVisible();
+  await languageSelect.selectOption("de");
 
   // Verify live reactive switch without reload
   await expect(page.locator("html")).toHaveAttribute("lang", "de");
-  await expect(page.getByRole("group", { name: "Sprache", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
   await expect(page.getByRole("group", { name: "Darstellung", exact: true })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Spracheingabe", exact: true })).toBeVisible();
 
   await page.screenshot({ path: `${evidence}/de-account-menu-desktop.png` });
 
@@ -89,7 +85,7 @@ test("switches UI live between English and German, persists across reload, and p
   // Verify narrow mobile layout in German (no horizontal overflow)
   await page.setViewportSize({ width: 390, height: 844 });
   await accountButton.click();
-  await expect(page.getByRole("group", { name: "Sprache", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Sprache", exact: true })).toBeVisible();
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
   );
@@ -97,14 +93,11 @@ test("switches UI live between English and German, persists across reload, and p
   await page.screenshot({ path: `${evidence}/de-account-menu-narrow.png` });
 
   // Switch back to English cleanly
-  await page
-    .getByRole("group", { name: "Sprache", exact: true })
-    .getByRole("button", { name: "English" })
-    .click();
+  await page.getByRole("combobox", { name: "Sprache", exact: true }).selectOption("en");
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 
-test("streams live voice transcription over /api/voice/stream with interim delta, live final insertion, and language hint", async ({
+test("streams live voice transcription over /api/voice/stream with interim delta, live final insertion, and automatic language detection", async ({
   page,
 }) => {
   const id = await addProject("Voice Stream Project", "voice-stream");
@@ -203,22 +196,14 @@ test("streams live voice transcription over /api/voice/stream with interim delta
   await page.goto(`/projects/${id}`);
   await expect(page.locator(".home-brain-dump")).toBeVisible();
 
-  // Choose DE for voice dictation in Account Menu while UI remains EN
-  await page.getByRole("button", { name: /^(Account menu for|Kontomenü für)/ }).click();
-  await page
-    .getByRole("group", { name: "Voice dictation" })
-    .getByRole("button", { name: "DE", exact: true })
-    .click();
-  await page.keyboard.press("Escape");
-
-  // Start streaming voice dictation in Home Brain Dump
+  // Start streaming voice dictation in Home Brain Dump (always auto-detects language)
   const voiceButton = page.locator(".home-brain-dump .voice-trigger-button");
   await expect(voiceButton).toBeVisible();
   await voiceButton.click();
 
   await expect(page.locator(".home-brain-dump .voice-recording-pill")).toBeVisible();
   expect(streamURL).toContain("/api/voice/stream");
-  expect(streamURL).toContain("language=de");
+  expect(streamURL).not.toContain("language=");
 
   // Push live interim delta and verify interim pill renders
   pushToClient?.({ type: "delta", itemId: "utt-1", text: "Hallo " });

@@ -4,7 +4,7 @@ export const settingsCoreEn = {
   navGroupProject: "Project · {{ name }}",
   navGroupAdministration: "Administration",
   navEnvironments: "Environments",
-  navInputsDelivery: "Inputs & delivery",
+  navInputsDelivery: "Inputs & publishing",
   navReleases: "Releases",
   navAccounts: "Accounts",
   navMembers: "Members",
@@ -24,7 +24,7 @@ export const settingsCoreEn = {
   openingSettings: "Opening settings…",
 
   // Shared settings labels
-  authorityFactoryAdmin: "Factory admin",
+  authorityFactoryAdmin: "Kabiro admin",
   thisProjectFallback: "this Project",
   unsavedChanges: "Unsaved changes",
   applyToDraft: "Apply to draft",
@@ -52,11 +52,11 @@ export const settingsCoreEn = {
   identitySavedLocal: "Saved. Activate to use this session policy.",
   identitySavedOidc: "Saved securely. Check company sign-in before activating.",
   identityActivated: "Sign-in configuration activated. Background Agents continue.",
-  identitySectionAria: "Factory sign-in configuration",
+  identitySectionAria: "Kabiro sign-in configuration",
   identityNote:
     "One identity provider for this installation. No project membership is granted by signing in.",
   identityMethodLabel: "Sign-in method",
-  identityMethodLocal: "Managed Factory accounts",
+  identityMethodLocal: "Managed Kabiro accounts",
   identityMethodOidc: "Company OIDC / Microsoft Entra ID",
   identityIssuerLabel: "Issuer URL",
   identityIssuerHint: "Entra: use the tenant-specific issuer, never common or organizations.",
@@ -107,7 +107,7 @@ export const settingsCoreEn = {
   profileSectionAria: "Account profile",
   profileTitle: "Profile",
   profileDescription: "Your display name and avatar shown in the Top Dock and activity.",
-  profilePhotoHint: "PNG, JPEG, or WebP. Stored with your Factory account.",
+  profilePhotoHint: "PNG, JPEG, or WebP. Stored with your Kabiro account.",
   profileSaveButton: "Save profile",
   profileUploadPhotoAria: "Upload profile photo",
   profileChangePhoto: "Change photo",
@@ -120,7 +120,7 @@ export const settingsCoreEn = {
   securityEndSessionsFailed: "Could not end sessions",
   securitySignOutFailed: "Could not sign out",
   securitySignInTitle: "Sign-in",
-  securitySignInDescription: "Authentication policy for this Factory installation.",
+  securitySignInDescription: "Authentication policy for this Kabiro installation.",
   securityCompanySso: "Company single sign-on",
   securityPolicySummary: "{{ method }} · Browser sessions renew with activity for {{ days }} days.",
   securitySessionsTitle: "Sessions",
@@ -155,7 +155,7 @@ export const settingsCoreEn = {
   accessConfirmEndSessions: "End browser sessions? Agents continue.",
   accessKeepAccess: "Keep access",
   accessAddAccountSubtitle:
-    "Create a managed Factory account. Share the initial password privately.",
+    "Create a managed Kabiro account. Share the initial password privately.",
   accessNameLabel: "Name",
   accessEmailLabel: "Email",
   accessInitialPasswordLabel: "Initial password",
@@ -184,7 +184,7 @@ export const settingsCoreEn = {
   // Models — scopes & authority
   modelsAgentSettingsAria: "Agent settings",
   modelsScopeLabel: "Models scope",
-  modelsScopeFactoryDefaults: "Factory defaults",
+  modelsScopeFactoryDefaults: "Kabiro defaults",
   modelsScopeFactoryDefaultsHint: "Installation-wide defaults and API connections",
   modelsScopeProjectHint: "Shared defaults for this Project",
   modelsScopePersonal: "My overrides",
@@ -222,7 +222,7 @@ export const settingsCoreEn = {
   modelsChooseSavedConnectionError: "Choose a saved connection",
   modelsCheckStoppedError: "Check stopped. Refresh access status before starting another check.",
   modelsCheckFailed: "Could not check model",
-  modelsFactoryAria: "Factory models",
+  modelsFactoryAria: "Kabiro models",
   modelsLoadingConnections: "Loading connections…",
   modelsDefaultsNote:
     "Defaults apply to new work. Existing Changes keep their model and reasoning. Save & check makes a small model call.",
@@ -262,11 +262,11 @@ export const settingsCoreEn = {
     "The provider does not allow this model for the key, or does not know it. Choose another model.",
   modelsProbeRateLimited: "The provider is rate limiting this key. Wait and check again.",
   modelsProbeUnsupported:
-    "The model answered, but it cannot call tools with structured output, which Factory requires.",
+    "The model answered, but it cannot call tools with structured output, which Kabiro requires.",
   modelsProbeUnavailableCustom:
-    "Factory could not reach {{ origin }}. Check that the endpoint answers from the cluster. An operator must also list this origin in modelAllowedOrigins in the Helm values.",
+    "Kabiro could not reach {{ origin }}. Check that the endpoint answers from the cluster. An operator must also list this origin in modelAllowedOrigins in the Helm values.",
   modelsProbeUnavailableDefault:
-    "Factory could not reach the provider. Check again. If it persists, check this installation's outbound network access.",
+    "Kabiro could not reach the provider. Check again. If it persists, check this installation's outbound network access.",
   modelsProbeTimeout: "The provider did not answer in time. Check again.",
   modelsProbeStopped: "The check was stopped. Nothing was saved.",
   modelsProbeSuperseded:
@@ -283,7 +283,7 @@ export const settingsCoreEn = {
   modelsProjectDefaultsTitle: "Project model defaults",
   modelsPersonalOverridesTitle: "Personal model overrides",
   modelsProjectDefaultsDescription:
-    "Default models for this Project. Unset values inherit from Factory.",
+    "Default models for this Project. Unset values inherit from Kabiro.",
   modelsPersonalOverridesDescription:
     "Your preferred models for new work. Unset values follow inherited defaults.",
   modelsSettingsSaved: "Model settings saved.",
@@ -292,10 +292,10 @@ export const settingsCoreEn = {
   modelsRoleConfigAria: "{{ role }} configuration",
   modelsSourcePersonal: "My selection",
   modelsSourceProject: "Project default",
-  modelsSourceFactory: "Factory default",
+  modelsSourceFactory: "Kabiro default",
   modelsSourceLine: "· {{ source }}",
   modelsSourceUnavailableLine: "· {{ source }} · unavailable",
-  modelsLockedByFactory: "Locked by Factory policy",
+  modelsLockedByFactory: "Locked by Kabiro policy",
   modelsUseInheritedDefault: "Use inherited default",
   modelsNoLongerPermitted: "{{ model }} · no longer permitted",
   modelsResetRoleAria: "Reset {{ role }}",
@@ -305,7 +305,7 @@ export const settingsCoreEn = {
     "Choose which models developers in this project can select. Click Save models to save changes.",
   modelsAllowPersonalOverrides: "Allow personal overrides",
   modelsPermittedModels: "Permitted models",
-  modelsResetRoleRules: "Reset {{ role }} rules to Factory defaults",
+  modelsResetRoleRules: "Reset {{ role }} rules to Kabiro defaults",
   modelsPolicyPlanningOn: "Planning: overrides on",
   modelsPolicyPlanningLocked: "Planning: locked",
   modelsPolicyBuildOn: "Build: overrides on",
@@ -377,10 +377,10 @@ export const settingsCoreEn = {
   setupImportNote:
     "The original repository is not synchronized. The temporary token is protected and removed after import.",
   setupStarterNote:
-    "A working sign-up, login and empty protected home. No demo features to remove.",
+    "Ready to run with sign-up, sign-in, and a protected home screen — no boilerplate to strip out.",
   setupIncludeDemoTicketsLabel: "Include demo tickets",
   setupIncludeDemoTicketsHint:
-    "Seed sample tickets across Ideas, Requirements, Implementation, and Review with two real example branches.",
+    "Seed sample tickets across Ideas, Specs, Building, and Review with two real example branches.",
   setupSavingDraft: "Saving draft…",
   setupDraftRetained: "Draft retained",
   setupCreateProject: "Create project",
@@ -496,6 +496,12 @@ export const settingsCoreEn = {
   envAvailableTo: "Available to",
   envAccessNote:
     "Runtime values can be read by your application and its coding agent. Verification access is opt-in. For package authentication, use Runtime variables with your repository's configuration.",
+  envLoadError: "Could not load environment",
+  envDiscardNotice: "Pending save discarded. Existing settings are unchanged.",
+  envDiscardError: "Could not discard the pending save. Reload to check its result.",
+  envSaveNotice: "Saved. Restart running workspaces to apply runtime variable changes.",
+  envSaveError: "Could not save environment",
+  envImportError: "Check the pasted variable names, quotes, and duplicate entries.",
 
   // Usage & contract prices
   usageBucketInput: "Input",
@@ -534,7 +540,7 @@ export const settingsCoreEn = {
   usageSummaryMemory: "{{ count }} MiB",
   usageSummaryFinishReserve: "{{ percent }}% finish reserve",
   usageActiveProjectFallback: "Active project",
-  usageScopeFactory: "Factory",
+  usageScopeFactory: "Kabiro",
   usageScopeLabel: "Usage scope",
   usageAuthorityFactoryDetail: "Installation-wide usage, allowances, and contract prices.",
   usageAuthorityLoadingDetail: "Loading usage scope…",
@@ -586,7 +592,7 @@ export const settingsCoreEn = {
   usageShowingFirstSixteen: "Showing the first sixteen current Sandboxes.",
   usageOptionalLimitsTitle: "Optional limits",
   usageOptionalLimitsSubtitleProject:
-    "Empty values leave limits disabled or inherited from Factory. Lowering limits never removes allocated work.",
+    "Empty values leave limits disabled or inherited from Kabiro. Lowering limits never removes allocated work.",
   usageOptionalLimitsSubtitleFactory:
     "Empty values leave limits disabled. Lowering limits never removes allocated work.",
   usageInheritPlaceholder: "Inherit",

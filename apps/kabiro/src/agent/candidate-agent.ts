@@ -130,7 +130,7 @@ export function createAgentCandidates(
             mergeParentSha,
             commitMessage: operation.commitMessage,
             authorName: "Kabiro",
-            authorEmail: "factory@localhost",
+            authorEmail: "kabiro@localhost",
           };
           return recovering
             ? commitTransport.observeRetainedCheckout(operation.attemptID, {

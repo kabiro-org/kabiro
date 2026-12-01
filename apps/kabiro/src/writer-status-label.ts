@@ -1,30 +1,37 @@
 import type { WriterView } from "./agent/contracts";
+import { t } from "./i18n/client";
 
 export function writerStatusText(view: WriterView) {
-  if (view.stopPending) return "Agent Stop unconfirmed. Check Stop in this Ticket.";
-  if (view.state === "human")
-    return view.canWrite
-      ? "You are editing"
-      : `${view.actor?.user?.name ?? "Another developer"} ${view.presence?.idle ? "holds editing · no recent edits" : "is editing"}`;
-  if (view.state === "handoff")
-    if (view.handoffKind === "release") return "Releasing editing · stopping previous commands";
-    else
-      return view.requester
-        ? `Transferring editing to ${view.requester.name}`
-        : "Editing handoff in progress";
+  if (view.stopPending) return t("workspace.writerStopPending");
+  if (view.state === "human") {
+    if (view.canWrite) return t("workspace.writerYouAreEditing");
+    const name = view.actor?.user?.name ?? t("workspace.writerAnotherDeveloper");
+    return view.presence?.idle
+      ? t("workspace.writerHoldsEditingIdle", { name })
+      : t("workspace.writerIsEditing", { name });
+  }
+  if (view.state === "handoff") {
+    if (view.handoffKind === "release") return t("workspace.writerReleasing");
+    return view.requester
+      ? t("workspace.writerTransferringTo", { name: view.requester.name })
+      : t("workspace.writerHandoffInProgress");
+  }
   if (view.state === "agent" || view.state === "agent-preparing") {
     const work = view.actor?.workState;
     const label =
       work === "uncertain"
-        ? "Agent outcome unconfirmed"
+        ? t("workspace.writerAgentOutcomeUnconfirmed")
         : work === "failed"
-          ? "Agent work failed"
+          ? t("workspace.writerAgentWorkFailed")
           : ["completed", "stopped"].includes(work ?? "")
-            ? "Agent work settled"
+            ? t("workspace.writerAgentWorkSettled")
             : view.state === "agent-preparing"
-              ? "Agent preparing"
-              : "Agent working";
-    return `${label}${view.actor?.user ? ` · ${view.actor.delegated ? "delegated" : "requested"} by ${view.actor.user.name}` : ""}`;
+              ? t("workspace.writerAgentPreparing")
+              : t("workspace.writerAgentWorking");
+    if (!view.actor?.user) return label;
+    return view.actor.delegated
+      ? t("workspace.writerAgentDelegatedBy", { label, name: view.actor.user.name })
+      : t("workspace.writerAgentRequestedBy", { label, name: view.actor.user.name });
   }
-  return "Editing is available";
+  return t("workspace.writerEditingAvailable");
 }

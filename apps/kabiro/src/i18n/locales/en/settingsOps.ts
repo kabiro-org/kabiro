@@ -7,7 +7,7 @@ export const settingsOpsEn = {
   scopeProject: "Project",
   scopeThisProject: "This Project",
   scopeThisProjectLower: "this Project",
-  scopeFactory: "Factory",
+  scopeFactory: "Kabiro",
   backToLibrary: "Back to library",
   resumeDraft: "Resume draft",
   discardDraft: "Discard draft",
@@ -20,8 +20,8 @@ export const settingsOpsEn = {
   clearFilters: "Clear filters",
   scopeProjectNamed: "Project · {{ name }}",
   scopeProjectHint: "Shared defaults for this Project",
-  authorityFactoryLabel: "Managing Factory defaults",
-  authorityFactoryDetail: "Changes apply to everyone in Factory unless overridden.",
+  authorityFactoryLabel: "Managing Kabiro defaults",
+  authorityFactoryDetail: "Changes apply to everyone in Kabiro unless overridden.",
   authorityProjectLabel: "Managing Project defaults",
   authorityProjectDetail: "Shared defaults for {{ project }}.",
   authorityPersonalLabel: "Personal choices",
@@ -29,7 +29,7 @@ export const settingsOpsEn = {
   availabilityForYou: "For you",
   availabilityForYouInProject: "For you in {{ project }}",
   availabilityProjectDefaults: "Defaults for {{ project }}",
-  availabilityFactoryDefaults: "Defaults for everyone in Factory",
+  availabilityFactoryDefaults: "Defaults for everyone in Kabiro",
   optionEnable: "Enable",
   optionDisable: "Disable",
   optionRequired: "Required",
@@ -187,7 +187,7 @@ export const settingsOpsEn = {
   skillsErrSaveFailed: "Could not save skill",
   skillsEditorAria: "Skill editor",
   skillsAvailableTo: "Available to",
-  skillsScopeEveryone: "Everyone in Factory",
+  skillsScopeEveryone: "Everyone in Kabiro",
   skillsSaveVersionNote:
     "Saving creates an exact version. Enable it for new work after saving. A personal version used in shared Project work becomes inspectable by collaborators.",
   skillsEditorOptionsAria: "Files, source and options",
@@ -210,15 +210,15 @@ export const settingsOpsEn = {
 
   // MCP authorization
   mcpAuthConfirmError:
-    "Factory could not confirm this authorization. Nothing was granted by this page.",
+    "Kabiro could not confirm this authorization. Nothing was granted by this page.",
   mcpAuthMissingRedirect: "Authorization has no confirmed redirect.",
   mcpAuthGenericError: "MCP authorization could not complete.",
-  mcpAuthHeroTitle: "Your agent. Factory compute.",
+  mcpAuthHeroTitle: "Your agent. Kabiro compute.",
   mcpAuthHeroDesc: "Connect a local coding client to your authorized development Workspaces.",
-  mcpAuthFormTitle: "Connect to Factory",
+  mcpAuthFormTitle: "Connect to Kabiro",
   mcpAuthSignedInAs: "Signed in as {{ user }}.",
   mcpAuthLoading: "Reading the requested access…",
-  mcpAuthRequesting: "{{ name }} requests access through Factory MCP.",
+  mcpAuthRequesting: "{{ name }} requests access through Kabiro MCP.",
   mcpAuthReadAccessDesc:
     "It can read the Projects and Workspaces your account can access. Project permissions still apply.",
   mcpAuthAllowDevTools:
@@ -361,9 +361,9 @@ export const settingsOpsEn = {
   mcpEditorAuthNone: "No authentication",
   mcpEditorAvailableFor: "Available for",
   mcpEditorSaveIn: "Save in",
-  mcpEditorFactoryLibrary: "Factory library",
+  mcpEditorFactoryLibrary: "Kabiro library",
   mcpEditorMonitoringSharedHelp:
-    "Shared with {{ project }} for clarification and implementation. Other work stays unchanged.",
+    "Shared with {{ project }} for planning and building. Other work stays unchanged.",
   mcpEditorSaveConnection: "Save connection",
   mcpEditorSaveDefinition: "Save definition",
 
@@ -399,7 +399,7 @@ export const settingsOpsEn = {
   monitoringEditInput: "Edit input",
   monitoringNewInput: "New input",
   monitoringEditorSubtitle:
-    "Give this webhook a task. Factory clarifies incoming requests and prepares requirements automatically.",
+    "Give this webhook a task. Kabiro refines incoming requests and prepares specs automatically.",
   monitoringConfigAria: "Input configuration",
   monitoringDraftWrongProject:
     "This draft belongs to {{ project }}. Return to that Project to save it.",
@@ -426,7 +426,7 @@ export const settingsOpsEn = {
     "Only source-grounded application defects are eligible. Verification and independent review remain required. Delivery merges into the configured default branch; it does not deploy to production.",
   monitoringAutofixNeedSource: "Connect a read-only source before enabling Autofix.",
   monitoringAutofixAuthorize:
-    "I authorize Factory to implement eligible fixes and deliver them automatically after checks and independent review.",
+    "I authorize Kabiro to build eligible fixes and publish them automatically after checks and auto-review.",
   monitoringAutofixRequiresAccess: "Autofix requires Project management and Developer access.",
   monitoringSaveAndEnableBtn: "Save & enable",
   monitoringCreateInputBtn: "Create input",
@@ -438,7 +438,7 @@ export const settingsOpsEn = {
   monitoringConfiguredListAria: "Configured inputs",
   monitoringEmptyTitle: "Give external requests a place to land",
   monitoringEmptyBody:
-    "Create a named webhook for feedback, monitoring alerts or your own agent. Factory clarifies requests; implementation still requires approval unless explicitly delegated.",
+    "Create a named webhook for feedback, monitoring alerts, or your own agent. Kabiro prepares specs from incoming requests; building still requires approval unless explicitly delegated.",
   monitoringRowAria: "{{ name }} input",
   monitoringProjectContext: "Project context",
   monitoringDelegationHuman: "Human approval to implement",
@@ -549,7 +549,7 @@ export const settingsOpsEn = {
   releaseConfirmPublishTitle: "Publish {{ version }}?",
   releaseRefCommit: "release commit",
   releaseConfirmPublishWarning:
-    "External systems may automatically deploy this version. Factory does not wait for them and cannot roll their changes back.",
+    "External systems may automatically deploy this version. Kabiro does not wait for them and cannot roll their changes back.",
   releaseRequestingPublish: "Requesting publication…",
   releasePublishVersionBtn: "Publish version {{ version }}",
   releaseEditVersionBtn: "Edit version",
@@ -644,7 +644,7 @@ export const settingsOpsEn = {
   mirrorTokenHelp:
     "Forgejo stores the token in the source repository's Git configuration, not in OpenBao. Forgejo does not encrypt it. Protect its storage and backups.",
   mirrorConfirmOverwrite:
-    "This target is a dedicated mirror. Factory may overwrite and delete its Git refs.",
+    "This target is a dedicated mirror. Kabiro may overwrite and delete its Git refs.",
   mirrorAddBtn: "Add mirror",
   mirrorStatusUnavailable: "Mirror status is unavailable.",
   mirrorOperationUnconfirmed: "Mirror operation is unconfirmed.",
@@ -657,7 +657,7 @@ export const settingsOpsEn = {
   mirrorLoading: "Loading mirrors…",
   mirrorRefreshToLoad: "Refresh to load mirror status.",
   mirrorPendingStatus:
-    "A mirror operation is unconfirmed. Refresh to observe its result. Factory will not repeat it automatically.",
+    "A mirror operation is unconfirmed. Refresh to observe its result. Kabiro will not repeat it automatically.",
   mirrorPendingHelp:
     "After checking Forgejo, keep the observed configuration and dismiss this uncertainty. This does not retry the operation.",
   mirrorAcknowledgedNotice: "Uncertainty acknowledged. The operation was not repeated.",

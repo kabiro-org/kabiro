@@ -371,7 +371,7 @@ describe("createTicketWorkspaceActions", () => {
       });
 
       expect(activePlanning.implementationDisabled()).toBe(true);
-      expect(activePlanning.visibleDisabledReason()).toBe("Wait for Planning to finish.");
+      expect(activePlanning.visibleDisabledReason()).toBe("Wait for planning to finish.");
       dispose();
     });
   });

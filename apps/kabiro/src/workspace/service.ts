@@ -8,6 +8,7 @@ import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
+import type { createPersonalCoding, personalCodingPromptInput } from "./personal-coding";
 import type { createWorkspaceSharing } from "./sharing";
 import type { createWorkspaceSourceController } from "./source-controller";
 import type { createWorkspaceSubmission, workspaceSubmissionInput } from "./submission";
@@ -23,8 +24,33 @@ export function createWorkspaceService(options: {
   collaboration?: ReturnType<typeof createWorkspaceCollaboration>;
   database?: ReturnType<typeof createDatabase>;
   submission?: ReturnType<typeof createWorkspaceSubmission>;
+  personalCoding?: ReturnType<typeof createPersonalCoding>;
 }) {
   return {
+    personalCodingView(userID: string, workspaceID: string) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.view(userID, workspaceID);
+    },
+    sendPersonalCodingPrompt(
+      userID: string,
+      workspaceID: string,
+      input: z.infer<typeof personalCodingPromptInput>,
+    ) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.prompt(userID, workspaceID, input);
+    },
+    stopPersonalCoding(userID: string, workspaceID: string) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.stop(userID, workspaceID);
+    },
+    resetPersonalCoding(userID: string, workspaceID: string) {
+      if (!options.personalCoding)
+        throw new CommandError("unavailable", "Personal coding agent is unavailable");
+      return options.personalCoding.reset(userID, workspaceID);
+    },
     inspectSubmission(userID: string, workspaceID: string) {
       if (!options.submission) throw new CommandError("unavailable", "Submission is unavailable");
       return options.submission.inspect(userID, workspaceID);

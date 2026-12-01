@@ -35,7 +35,7 @@ export function formatInspectionFailure(cause: unknown, signal: AbortSignal | un
   if (timedOut)
     return "Inspection timed out. Previous answers and source are unchanged. Retry explicitly when ready.";
   if (cause instanceof Error && cause.message === "Inspection model was not admitted")
-    return "No planning model is connected. Ask a Factory administrator to connect one in Settings, then retry.";
+    return "No planning model is connected. Ask a Kabiro administrator to connect one in Settings, then retry.";
   if (cause instanceof SetupConfigurationError) return cause.recovery;
   if (cause instanceof SystemContractError && cause.message.trim().length > 0)
     return `Proposed System Contract was invalid (${cause.message}). Previous answers and source are unchanged; retry when ready.`;

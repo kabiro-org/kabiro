@@ -41,7 +41,7 @@ function deliveryBlockMessage(block: DeliveryBlock) {
     case "promotion-failed":
       return `Waiting for "${title}". Its Main Preview failed, so Delivery is paused for this Project until that Ticket retries Main Preview. The approved version is retained and merges afterwards.`;
     case "merge-unconfirmed":
-      return `Waiting for "${title}". Its merge is unconfirmed, so Delivery is paused until Factory confirms the outcome. The approved version is retained and merges afterwards.`;
+      return `Waiting for "${title}". Its merge is unconfirmed, so Delivery is paused until Kabiro confirms the outcome. The approved version is retained and merges afterwards.`;
     default:
       return `Waiting for "${title}" to finish Delivery. Deliveries run one at a time; the approved version merges next. No action needed.`;
   }
@@ -51,7 +51,7 @@ export function deliveryCleanupProgress(cleanupError: string | undefined) {
   if (!cleanupError) return undefined;
   // Promotion retains this marker until its automatic resource cleanup settles.
   return cleanupError === "Delivery cleanup pending"
-    ? "Delivery is complete. Factory is cleaning up temporary resources. No action needed."
+    ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
     : "Delivery is complete. Resource cleanup needs attention; the delivered version is retained.";
 }
 
@@ -93,9 +93,9 @@ export function ticketProgress(input: TicketProgressInput): string {
   if (input.ticketState === "cancelled" || input.changeState === "cancelled")
     return "Work was cancelled. Source and history are retained; nothing restarts automatically.";
   if (input.changeState === "cancelling")
-    return "Factory is stopping the work. Source and history are retained.";
+    return "Kabiro is stopping the work. Source and history are retained.";
   if (input.turnState === "uncertain")
-    return "The last agent outcome is unconfirmed. Check the retained work before starting another request; Factory has not replayed it.";
+    return "The last agent outcome is unconfirmed. Check the retained work before starting another request; Kabiro has not replayed it.";
   if (input.checksPaused)
     return "The submitted version is retained. Resume checks to continue without repeating implementation.";
   const activeImplementationTurn =
@@ -127,7 +127,7 @@ export function ticketProgress(input: TicketProgressInput): string {
     if (input.promotionState === "failed")
       return "The verified version is merged, but Main Preview failed. Correct its setup and retry Main Preview. The previous Preview is retained.";
     if (input.deliveryBlock) return deliveryBlockMessage(input.deliveryBlock);
-    return "Delivery is in progress. Factory keeps the existing Staging Preview until the replacement is ready.";
+    return "Delivery is in progress. Kabiro keeps the existing Staging Preview until the replacement is ready.";
   }
   if (["pending", "dispatching", "running"].includes(input.correctionState ?? "")) {
     const failure =
@@ -140,7 +140,7 @@ export function ticketProgress(input: TicketProgressInput): string {
   }
   if (input.building && input.turnPurpose !== "review")
     return input.preparing
-      ? "Factory is preparing the implementation. Approved requirements and existing code are retained. No action needed."
+      ? "Kabiro is preparing the implementation. Approved requirements and existing code are retained. No action needed."
       : "The approved requirements are being implemented. Checks and independent review follow submission. No action needed.";
   if (!input.changeState) {
     if (input.awaitingAnswer)
@@ -182,7 +182,7 @@ export function ticketProgress(input: TicketProgressInput): string {
         return "Checks and independent review passed. Recheck and resolve the open Threads before Delivery.";
       if (input.approved && input.deliveryBlock) return deliveryBlockMessage(input.deliveryBlock);
       return input.approved
-        ? "Delivery is approved for the exact verified version. Factory is preparing its merge and Staging Preview."
+        ? "Delivery is approved for the exact verified version. Kabiro is preparing its merge and Staging Preview."
         : input.canDevelop
           ? "Checks and independent review passed. Review the result and approve Delivery when ready."
           : "Checks and independent review passed. A developer can review the result and approve Delivery.";
@@ -199,9 +199,9 @@ export function ticketProgress(input: TicketProgressInput): string {
           !input.checksRetryable &&
           !input.reviewState
         ? "Checks will start automatically when capacity is available. No action needed."
-        : "Implementation is submitted. Factory is preparing fresh checks for that exact version.";
+        : "Implementation is submitted. Kabiro is preparing fresh checks for that exact version.";
   if (input.verificationState === "running")
-    return "Implementation is submitted. Factory is running fresh checks on that exact version. No action needed.";
+    return "Implementation is submitted. Kabiro is running fresh checks on that exact version. No action needed.";
   if (input.verificationState === "cancelled")
     return "Checks were stopped. The submitted version remains unverified; inspect the run before continuing.";
   return "The submitted implementation is retained. Verification must finish before independent review and Delivery.";

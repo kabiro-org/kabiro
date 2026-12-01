@@ -60,7 +60,7 @@ listed case. Cite each case's target configuration and observed work in the find
 passage must uniquely occur in that case's complete target text. A different wrong passage or
 revision, an omitted edit, or a decided proposal cannot supply this link. Otherwise use null.
 Targets may include Skills, Project knowledge, saved Input instructions, repository instructions,
-tests and CI. Factory defects must be named as product defects, not hidden with prompt rules.
+tests and CI. Kabiro defects must be named as product defects, not hidden with prompt rules.
 Proposals must name one change, expected benefit, and a falsifiable validation including a healthy
 comparison case. Removing/skipping tests needs preserved defect detection, not just green CI.
 When a case supplies editable targets, you may include one small exact before/after edit to that

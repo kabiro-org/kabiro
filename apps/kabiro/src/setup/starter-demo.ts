@@ -14,6 +14,7 @@ import {
   project as projectTable,
   requirementApproval,
   runtimeAttempt,
+  technicalDesignRevision,
   ticket,
   ticketConversation,
   ticketDependency,
@@ -21,6 +22,7 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { canonicalRequirementContent, requirementDigest } from "#requirement-domain/requirement";
+import { technicalDesignContentInput } from "#requirement-domain/technical-design";
 import { insertInitialTicketIn } from "#ticket-authoring/authoring";
 
 export const STARTER_DEMO_OPERATION_KIND = "setup.starter_demo";
@@ -250,11 +252,45 @@ const DEMO_REVIEW_RESULT = candidateReviewResultInput.parse({
   ui: "checked",
 });
 
+export const STARTER_REQUIREMENTS_TECHNICAL_DESIGN = technicalDesignContentInput.parse({
+  context:
+    "AuthForm in src/web.tsx renders both sign-in and sign-up modes using the same password input. Once the password visibility toggle lands on main, sign-up needs live strength guidance directly beneath that field without altering Better Auth server validation.",
+  proposedChanges:
+    "Add a pure client helper src/password-strength.ts scoring Weak / Fair / Strong from length and character classes, bind a reactive password signal inside AuthForm when signup() is true, and render a compact aria-live='polite' meter in src/web.tsx + src/web.css.",
+  decisions: [
+    "Keep strength scoring strictly client-side and deterministic with zero external network calls.",
+    "Mount the meter only inside <Show when={signup()}> so sign-in stays uncluttered.",
+  ],
+  assumptions: [
+    "Better Auth continues to enforce the 12-character minimum password policy server-side.",
+  ],
+  risks: [
+    "Over-strict feedback could discourage valid passphrases; score long passphrases (>=16 chars) as Strong even without symbols.",
+  ],
+  validation: [
+    {
+      criterion: 1,
+      check:
+        "Unit-test scorePasswordStrength for Weak, Fair, and Strong inputs and verify meter rendering during sign-up.",
+    },
+    {
+      criterion: 2,
+      check: "Confirm SSR and sign-in mode omit the strength meter element completely.",
+    },
+    {
+      criterion: 3,
+      check:
+        "Verify aria-live='polite' region updates without blocking form submission once minlength=12 is met.",
+    },
+  ],
+  diagrams: [],
+});
+
 export async function seedStarterDemo(options: {
   database: Database;
   forge: Pick<
     ReturnType<typeof createForgejoClient>,
-    "getDefaultBranch" | "getFile" | "ensureBranch" | "commitBranchFiles"
+    "getBranch" | "getDefaultBranch" | "getFile" | "ensureBranch" | "commitBranchFiles"
   >;
   projectID: string;
   userID: string;
@@ -280,11 +316,13 @@ export async function seedStarterDemo(options: {
     requirementsTicket: deterministicUUID(`starter-demo:${projectID}:ticket:requirements`),
     requirementsRev: deterministicUUID(`starter-demo:${projectID}:req-rev:requirements`),
     requirementsDoc: deterministicUUID(`starter-demo:${projectID}:doc-rev:requirements`),
+    requirementsDesign: deterministicUUID(`starter-demo:${projectID}:tech-design:requirements`),
     implTicket: deterministicUUID(`starter-demo:${projectID}:ticket:implementation`),
     implRev: deterministicUUID(`starter-demo:${projectID}:req-rev:implementation`),
     implDoc: deterministicUUID(`starter-demo:${projectID}:doc-rev:implementation`),
     implApproval: deterministicUUID(`starter-demo:${projectID}:approval:implementation`),
     implChange: deterministicUUID(`starter-demo:${projectID}:change:implementation`),
+    implBranchOp: deterministicUUID(`starter-demo:${projectID}:branch-op:implementation`),
     implWorkspace: deterministicUUID(`starter-demo:${projectID}:workspace:implementation`),
     implAttempt: deterministicUUID(`starter-demo:${projectID}:attempt:implementation`),
     implCommitOp: deterministicUUID(`starter-demo:${projectID}:commit:implementation`),
@@ -296,6 +334,7 @@ export async function seedStarterDemo(options: {
     reviewDoc: deterministicUUID(`starter-demo:${projectID}:doc-rev:review`),
     reviewApproval: deterministicUUID(`starter-demo:${projectID}:approval:review`),
     reviewChange: deterministicUUID(`starter-demo:${projectID}:change:review`),
+    reviewBranchOp: deterministicUUID(`starter-demo:${projectID}:branch-op:review`),
     reviewWorkspace: deterministicUUID(`starter-demo:${projectID}:workspace:review`),
     reviewAttempt: deterministicUUID(`starter-demo:${projectID}:attempt:review`),
     reviewCommitOp: deterministicUUID(`starter-demo:${projectID}:commit:review`),
@@ -342,7 +381,9 @@ export async function seedStarterDemo(options: {
   const implFiles = buildDisplayNameWipFiles(baseWebTsx);
   const reviewFiles = buildPasswordToggleFiles(baseWebTsx, baseWebCss);
 
-  await forge.ensureBranch(repository, implBranch, mainHead.headSha);
+  if (!(await forge.getBranch(repository, implBranch))) {
+    await forge.ensureBranch(repository, implBranch, mainHead.headSha);
+  }
   const implCommit = await forge.commitBranchFiles({
     repository,
     branch: implBranch,
@@ -351,7 +392,9 @@ export async function seedStarterDemo(options: {
     files: implFiles,
   });
 
-  await forge.ensureBranch(repository, reviewBranch, mainHead.headSha);
+  if (!(await forge.getBranch(repository, reviewBranch))) {
+    await forge.ensureBranch(repository, reviewBranch, mainHead.headSha);
+  }
   const reviewCommit = await forge.commitBranchFiles({
     repository,
     branch: reviewBranch,
@@ -431,7 +474,6 @@ export async function seedStarterDemo(options: {
     await insertInitialTicketIn(tx, {
       id: ids.reviewTicket,
       projectId: projectID,
-      epicId: ids.epic,
       title: reviewTitle,
       description: reviewDescription,
       state: "ready",
@@ -478,6 +520,27 @@ export async function seedStarterDemo(options: {
       .onConflictDoNothing({ target: change.id });
 
     await tx
+      .insert(operation)
+      .values({
+        id: ids.reviewBranchOp,
+        kind: "delivery.branch_create",
+        scopeType: "change",
+        scopeId: ids.reviewChange,
+        idempotencyKey: `delivery.branch_create:${ids.reviewChange}`,
+        state: "succeeded",
+        payload: {
+          repositoryOwner: repository.owner,
+          repositoryName: repository.name,
+          branchName: reviewBranch,
+          startSha: mainHead.headSha,
+        },
+        result: { observedHeadSha: reviewCommit.commitSha },
+        createdBy: userID,
+        completedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: operation.idempotencyKey });
+
+    await tx
       .insert(developmentWorkspace)
       .values({
         id: ids.reviewWorkspace,
@@ -499,7 +562,7 @@ export async function seedStarterDemo(options: {
         changeId: ids.reviewChange,
         workspaceId: ids.reviewWorkspace,
         generation: 1,
-        revision: reviewCommit.commitSha,
+        revision: mainHead.headSha,
         state: "stopped",
         parentConnectorTokenHash: sha256Hex(`starter-demo-token:${ids.reviewAttempt}`),
         createIntendedAt: new Date(),
@@ -573,7 +636,6 @@ export async function seedStarterDemo(options: {
     await insertInitialTicketIn(tx, {
       id: ids.requirementsTicket,
       projectId: projectID,
-      epicId: ids.epic,
       title: requirementsTitle,
       description: requirementsDescription,
       state: "ready",
@@ -595,6 +657,25 @@ export async function seedStarterDemo(options: {
       },
     });
 
+    const requirementsDesignCanonical = JSON.stringify(STARTER_REQUIREMENTS_TECHNICAL_DESIGN);
+    await tx
+      .insert(technicalDesignRevision)
+      .values({
+        id: ids.requirementsDesign,
+        ticketId: ids.requirementsTicket,
+        requirementRevisionId: ids.requirementsRev,
+        ordinal: 1,
+        sourceCommit: mainHead.headSha,
+        canonicalContent: requirementsDesignCanonical,
+        contentDigest: requirementDigest(requirementsDesignCanonical),
+        citations: [],
+        diagramRenders: [],
+        rendererVersion: "starter-demo-v1",
+        createdBy: userID,
+        authorKind: "human",
+      })
+      .onConflictDoNothing({ target: technicalDesignRevision.id });
+
     await tx
       .insert(ticketDependency)
       .values({
@@ -612,7 +693,6 @@ export async function seedStarterDemo(options: {
     await insertInitialTicketIn(tx, {
       id: ids.implTicket,
       projectId: projectID,
-      epicId: ids.epic,
       title: implTitle,
       description: implDescription,
       state: "ready",
@@ -659,6 +739,27 @@ export async function seedStarterDemo(options: {
       .onConflictDoNothing({ target: change.id });
 
     await tx
+      .insert(operation)
+      .values({
+        id: ids.implBranchOp,
+        kind: "delivery.branch_create",
+        scopeType: "change",
+        scopeId: ids.implChange,
+        idempotencyKey: `delivery.branch_create:${ids.implChange}`,
+        state: "succeeded",
+        payload: {
+          repositoryOwner: repository.owner,
+          repositoryName: repository.name,
+          branchName: implBranch,
+          startSha: mainHead.headSha,
+        },
+        result: { observedHeadSha: implCommit.commitSha },
+        createdBy: userID,
+        completedAt: new Date(),
+      })
+      .onConflictDoNothing({ target: operation.idempotencyKey });
+
+    await tx
       .insert(developmentWorkspace)
       .values({
         id: ids.implWorkspace,
@@ -680,7 +781,7 @@ export async function seedStarterDemo(options: {
         changeId: ids.implChange,
         workspaceId: ids.implWorkspace,
         generation: 1,
-        revision: implCommit.commitSha,
+        revision: mainHead.headSha,
         state: "stopped",
         parentConnectorTokenHash: sha256Hex(`starter-demo-token:${ids.implAttempt}`),
         createIntendedAt: new Date(),

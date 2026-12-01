@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, gt, inArray, isNotNull, isNull, not } from "drizzle-orm";
+import { and, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
 import {
   type ModelConnectionReference,
   modelConnectionReference,
@@ -11,6 +11,7 @@ import {
   changeAgentTurnIntent,
   operation,
   runtimeAttempt,
+  workspaceCodingSession,
 } from "#db/schema";
 import { runtimeModelToken } from "#runtime-domain/identity";
 import { createAgentTurnStore } from "../agent/turns-api";
@@ -46,23 +47,93 @@ export function createModelRelay(
     )
       return new Response("Not found", { status: 404 });
     const [runtime] = await database.db
-      .select({ generation: runtimeAttempt.generation })
+      .select({
+        generation: runtimeAttempt.generation,
+        changeId: runtimeAttempt.changeId,
+        workspaceId: runtimeAttempt.workspaceId,
+      })
       .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          isNotNull(runtimeAttempt.changeId),
-          eq(runtimeAttempt.state, "ready"),
-        ),
-      );
+      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
     if (
       !runtime ||
+      (runtime.changeId === null && runtime.workspaceId === null) ||
       (request.headers.get("authorization") !==
         `Bearer ${runtimeModelToken(secret, attemptID, Number(runtime.generation))}` &&
         request.headers.get("x-api-key") !==
           runtimeModelToken(secret, attemptID, Number(runtime.generation)))
     )
       return new Response("Unauthorized", { status: 401 });
+
+    // Personal Workspace Coding Agent path (no Ticket/Change required).
+    if (runtime.changeId === null && runtime.workspaceId !== null) {
+      const [personalSession] = await database.db
+        .select({
+          workspaceId: workspaceCodingSession.workspaceId,
+          modelId: workspaceCodingSession.modelId,
+          modelConnection: workspaceCodingSession.modelConnection,
+          codingReasoning: workspaceCodingSession.codingReasoning,
+        })
+        .from(workspaceCodingSession)
+        .where(
+          and(
+            eq(workspaceCodingSession.workspaceId, runtime.workspaceId),
+            eq(workspaceCodingSession.runtimeAttemptId, attemptID),
+            eq(workspaceCodingSession.state, "working"),
+          ),
+        );
+      if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
+      let payload: Awaited<ReturnType<typeof readModelRequest>>;
+      try {
+        payload = await readModelRequest(request, personalSession.codingReasoning);
+      } catch (cause) {
+        if (cause instanceof ModelRequestError) return json({ error: cause.message }, cause.status);
+        return json({ error: "Model request is unavailable" }, 503);
+      }
+      try {
+        const resolved = personalSession.modelConnection
+          ? await connections.resolve(
+              modelConnectionReference.parse(personalSession.modelConnection).connectionID,
+              modelConnectionReference.parse(personalSession.modelConnection).version,
+            )
+          : connection;
+        const provider = "provider" in resolved ? resolved.provider : "openai";
+        if (!resolved.baseURL || !resolved.apiKey)
+          return json({ error: "Factory model relay is not configured" }, 503);
+        const response = await fetch(`${resolved.baseURL.replace(/\/$/, "")}/${suffix}`, {
+          method: "POST",
+          headers: {
+            ...(provider === "anthropic"
+              ? { "x-api-key": resolved.apiKey, "anthropic-version": "2023-06-01" }
+              : { authorization: `Bearer ${resolved.apiKey}` }),
+            "content-type": "application/json",
+          },
+          body: payload.body,
+          signal: request.signal,
+          redirect: "error",
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          return json(
+            {
+              error:
+                response.status === 429
+                  ? "Model provider rate limit reached"
+                  : "Model provider rejected the request",
+            },
+            response.status,
+          );
+        }
+        return new Response(response.body, {
+          status: response.status,
+          headers: {
+            "content-type": response.headers.get("content-type") ?? "application/json",
+            "cache-control": "no-store",
+          },
+        });
+      } catch {
+        return json({ error: "Model provider is unavailable" }, 502);
+      }
+    }
 
     const [active] = await database.db
       .select({

@@ -33,7 +33,7 @@ test("browser_open transport failure does not blame a model provider that kept r
       name: "browser",
       status: "error",
       detail:
-        "Factory could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation.",
+        "Kabiro could not confirm the browser tool result. Check the browser connection and inspect the App before another UI action. Do not replay an unconfirmed UI mutation.",
     },
   });
   expect(tool?.activity?.detail).not.toContain("model provider");

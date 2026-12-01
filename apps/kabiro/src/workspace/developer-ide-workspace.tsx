@@ -35,6 +35,8 @@ export function DeveloperIDEWorkspace(props: {
   onNavigationOutcome?: ((id: string, error?: string) => void) | undefined;
   focusServiceLogs?: { id: string; process?: string | undefined } | undefined;
   onFocusServiceLogsHandled?: ((id: string) => void) | undefined;
+  onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
+  onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
   const [editorPhase, setEditorPhase] = createSignal<ide.EditorPhase>(ide.initialEditorPhase());
   const [sourcePhase, setSourcePhase] = createSignal<ide.SourcePhase>(ide.initialSourcePhase());

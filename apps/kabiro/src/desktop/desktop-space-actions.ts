@@ -1,6 +1,9 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
+import { t } from "../i18n/client";
 import type { createConversationSelection } from "../project-agent/selection";
+import { serverCall } from "../server-functions/result";
+import { startTicketWorkspace } from "../server-functions/runtime";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createConversationState } from "./conversation-state";
 import type { SplitPaneSlot } from "./desktop-space-state";
@@ -42,8 +45,8 @@ export function createDesktopSpaceActions(dependencies: {
     return (
       agentState.ideTargets().find((target) => !target.changeId) ?? {
         id: `personal:${projectID}`,
-        label: "My Workspace (main)",
-        detail: "Starts or resumes compute",
+        label: t("desktop.myWorkspaceMain"),
+        detail: t("desktop.startsOrResumesCompute"),
         projectId: projectID,
       }
     );
@@ -56,8 +59,8 @@ export function createDesktopSpaceActions(dependencies: {
       agentState.previewTargets().find((target) => target.id.startsWith(`staging:${projectID}`)) ??
       agentState.previewTargets()[0] ?? {
         id: `staging:${projectID}`,
-        label: "Main Preview",
-        detail: "Opens when selected",
+        label: t("desktop.liveAppMain"),
+        detail: t("desktop.opensWhenSelected"),
         projectId: projectID,
       }
     );
@@ -280,7 +283,20 @@ export function createDesktopSpaceActions(dependencies: {
   }
 
   async function openTicketPreview(beside = false) {
-    const target = runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id);
+    const change = presentation.selectedChange();
+    let target = runtimeNavigation.ticketPreviewTarget(change?.id);
+    if (!target && change?.state === "active" && dependencies.canDevelopProject()) {
+      const attempt = await serverCall(startTicketWorkspace({ data: [change.id] }));
+      await reads.refreshServerState();
+      target = runtimeNavigation.ticketPreviewTarget(change.id) ?? {
+        id: `ticket:${change.id}:app`,
+        label: t("desktop.preview"),
+        detail: t("workspace.runtimeStartingShort"),
+        attemptId: attempt.id,
+        changeId: change.id,
+        appChannel: "app",
+      };
+    }
     if (!target) return;
     const ideCurrentlyOpen =
       windowState.ticketArtifactMode() === "ide" || windowState.secondaryPane() === "ide";

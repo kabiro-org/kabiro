@@ -164,8 +164,8 @@ describe("ticket section discriminated states", () => {
     expect(pendingTechBanner.kind).toBe("progress");
     if (pendingTechBanner.kind !== "hidden") {
       expect(pendingTechBanner.hasActionReasonId).toBe(false);
-      expect(pendingTechBanner.message).toContain("Technical planning is unfinished");
-      expect(pendingTechBanner.message).toContain("Implement is ready");
+      expect(pendingTechBanner.message).toContain("Technical design isn't finished yet");
+      expect(pendingTechBanner.message).toContain("start building from the saved spec");
     }
 
     const pendingTechBadge = resolveTicketTechnicalBadge({

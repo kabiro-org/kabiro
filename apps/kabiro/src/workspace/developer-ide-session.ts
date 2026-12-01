@@ -256,6 +256,8 @@ export function bindEditorWindowMessages<Preview extends { workspaceID: string }
     readonly navigation?: { id: string; workspaceID: string } | undefined;
     readonly onDevelopmentPreview: (preview: Preview) => void;
     readonly onNavigationOutcome?: ((id: string, error?: string) => void) | undefined;
+    readonly onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
+    readonly onSubmitTicket?: ((workspaceID: string) => void) | undefined;
   };
   frame: () => HTMLIFrameElement | undefined;
   origin: () => string | undefined;
@@ -276,6 +278,8 @@ export function bindEditorWindowMessages<Preview extends { workspaceID: string }
       parsePreview: options.parsePreview,
       onPreview: (preview) => options.props.onDevelopmentPreview(preview),
       onNavigationOutcome: (id, error) => options.props.onNavigationOutcome?.(id, error),
+      onActiveFile: (workspaceID, path) => options.props.onActiveFile?.(workspaceID, path),
+      onSubmitTicket: (workspaceID) => options.props.onSubmitTicket?.(workspaceID),
       onReady: options.onReady,
       onWorkspaceSelected: options.onWorkspaceSelected,
     });
@@ -294,6 +298,8 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
     parsePreview: (raw: unknown) => Preview | null | undefined;
     onPreview: (preview: Preview) => void;
     onNavigationOutcome: ((id: string, error?: string) => void) | undefined;
+    onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
+    onSubmitTicket?: ((workspaceID: string) => void) | undefined;
     onReady: () => void;
     onWorkspaceSelected: (workspaceID: string | undefined) => void;
   },
@@ -332,5 +338,23 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
         ? message.error.slice(0, 500)
         : undefined,
     );
+  } else if (
+    message.type === "factory:active-file" &&
+    "workspaceID" in message &&
+    typeof message.workspaceID === "string" &&
+    message.workspaceID === options.workspaceID
+  ) {
+    const path =
+      "path" in message && typeof message.path === "string" && message.path.length <= 4096
+        ? message.path
+        : undefined;
+    options.onActiveFile?.(message.workspaceID, path);
+  } else if (
+    message.type === "factory:submit-ticket" &&
+    "workspaceID" in message &&
+    typeof message.workspaceID === "string" &&
+    message.workspaceID === options.workspaceID
+  ) {
+    options.onSubmitTicket?.(message.workspaceID);
   }
 }

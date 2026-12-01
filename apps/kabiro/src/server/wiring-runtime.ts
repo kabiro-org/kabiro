@@ -47,6 +47,7 @@ import { createDeveloperIDERuntime } from "../workspace/developer-ide-runtime";
 import { createWorkspaceSharing } from "../workspace/sharing";
 import { createWorkspaceSourceController } from "../workspace/source-controller";
 import { createWorkspaceSourceProtocol } from "../workspace/source-protocol";
+import { createPersonalCoding } from "../workspace/personal-coding";
 import { createWorkspaceSubmission } from "../workspace/submission";
 import { createSubstrateSources } from "../workspace/substrate-source";
 import { createWorkspaceTransferRoutes } from "../workspace/transfer-routes";
@@ -204,6 +205,7 @@ export async function wireRuntime({
     runtimeController,
     runtimeSecret,
   );
+  const personalCoding = createPersonalCoding(database, runtimeHub);
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
@@ -349,6 +351,7 @@ export async function wireRuntime({
     runtimeController,
     workspaceCommands,
     workspaceFiles,
+    personalCoding,
     workspaceSubmission,
     workspaceTransferRoutes,
     releaseController,

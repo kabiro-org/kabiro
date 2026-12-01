@@ -99,6 +99,24 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   wikiNoPublishedPages: "Es wurden noch keine Wiki-Seiten veröffentlicht.",
   wikiGeneratePrompt: "Erstelle das Projekt-Wiki aus dem aktuellen Commit.",
   wikiCreateProject: "Projekt-Wiki erstellen",
+  wikiElapsedUnderMinute: "weniger als einer Minute",
+  wikiElapsedOneMinute: "1 Minute",
+  wikiElapsedMinutes: "{{ count }} Minuten",
+  wikiProgressQueued: "Vorgemerkt — wartet auf einen freien Wiki-Worker.",
+  wikiProgressPlanning: "Planung: Repository wird gelesen und Themen werden ausgewählt.",
+  wikiProgressWriting:
+    "Schreibe Guide {{ position }} von {{ total }}{{ topicSuffix }}. Jeder Guide wird recherchiert, geschrieben und vor dem Veröffentlichen geprüft.",
+  wikiProgressPublishingTopic: "Veröffentliche Guide {{ position }} von {{ total }}.",
+  wikiProgressPublishing: "Wiki-Seiten werden veröffentlicht.",
+  wikiProgressFinishing: "Aktualisierung wird abgeschlossen.",
+  wikiProgressReading:
+    "Repository wird gelesen und Guides werden geplant. Noch keine Seiten veröffentlicht.",
+  wikiProgressRemaining: "Schreibe und prüfe die verbleibenden Guides.",
+  wikiProgressPagesOne: "1 Seite bisher veröffentlicht.",
+  wikiProgressPagesOther: "{{ count }} Seiten bisher veröffentlicht.",
+  wikiProgressRunningFor: "Läuft seit {{ elapsed }}.",
+  wikiProgressEstimate:
+    "Eine vollständige Aktualisierung dauert ein paar Minuten. Bestehende Seiten bleiben lesbar.",
 
   // Wiki revision history
   wikiSelectedRevision: "Ausgewählte Wiki-Revision",
@@ -175,7 +193,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   inboxShortcutHint:
     "Tastenkürzel funktionieren, solange die Liste fokussiert ist. Anfragen müssen direkt an ihrer Quelle bearbeitet werden.",
   inboxSections: "Inbox-Bereiche",
-  inboxSectionNeedsYou: "Benötigt dich",
+  inboxSectionNeedsYou: "Wartet auf dich",
   inboxSectionActivity: "Aktivitäten",
   inboxUnreadCount: "{{ count }} ungelesen",
   inboxSectionArchived: "Archiviert",
@@ -226,9 +244,9 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTargetTests: "Tests",
   learningTargetCi: "Projekt-CI",
   learningTargetInstructions: "Repository-Anweisungen",
-  learningTargetFactoryDefect: "Factory-Defekt",
-  learningScopeFactoryWide: "Factory-weit",
-  learningScopeFactory: "Factory",
+  learningTargetFactoryDefect: "Kabiro-Defekt",
+  learningScopeFactoryWide: "Kabiro-weit",
+  learningScopeFactory: "Kabiro",
   learningScopePersonal: "Persönlich",
   learningScopeProject: "Projekt",
   learningScopeExact: "Exakt",
@@ -299,7 +317,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningCalibrationUnconfirmed:
     "Der letzte Kalibrierungsaufruf ist unbestätigt und wird nicht automatisch wiederholt.",
   learningCalibrationDefault: "Die erste Prüfung beginnt mit festen Kalibrierungsfällen.",
-  learningDashboardAria: "Factory-Monitoring",
+  learningDashboardAria: "Kabiro-Monitoring",
   learningPendingProposalsCount: "Ausstehende Vorschläge · {{ count }}",
   learningActiveReview: "Aktive Prüfung",
   learningQueuedForReview: "Zur Prüfung vorgemerkt",
@@ -510,7 +528,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningComparedChanges: "Verglichene Änderungen",
   learningComparedChangesCount: "Verglichene Änderungen · {{ count }}",
   learningComparedChangesDesc:
-    "Verglichene, werkzeugfreie Text-Replays mit festem Modell und fester Rubrik. Dies prüft das beobachtete Anweisungsproblem, nicht die gesamte Factory-Qualität oder Live-Tool-Verhalten.",
+    "Verglichene, werkzeugfreie Text-Replays mit festem Modell und fester Rubrik. Dies prüft das beobachtete Anweisungsproblem, nicht die gesamte Kabiro-Qualität oder Live-Tool-Verhalten.",
   learningPhaseRecovery: "Wiederherstellung",
   learningPhaseAdoption: "Übernahme",
   learningHideDetails: "Details ausblenden",
@@ -557,7 +575,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   // Learning settings
   learningScopeTabProject: "Gemeinsame Projektarbeit",
   learningScopeTabPersonal: "Meine private Arbeit",
-  learningScopeTabSystem: "Factory-Übersicht",
+  learningScopeTabSystem: "Kabiro-Übersicht",
   learningAuthoritySystemDetail: "Installationsweite 28-Tage-Übersicht.",
   learningAuthorityPrivateLabel: "Privater Bereich",
   learningAuthorityPrivateDetail:

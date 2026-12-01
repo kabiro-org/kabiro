@@ -122,7 +122,7 @@ export async function recordAdmissionSideEffectsIn(params: {
           "Approved specification:",
           current.canonicalContent,
           "",
-          "Work only in the current checkout. Run the repository's local checks. Do not commit or push; the Factory does that after you finish successfully.",
+          "Work only in the current checkout. Run the repository's local checks. Do not commit or push; Kabiro does that after you finish successfully.",
         ].join("\n")
       : record.command.kind === "change-prompt" || record.command.kind === "change-repair"
         ? record.command.text
@@ -147,7 +147,7 @@ export async function recordAdmissionSideEffectsIn(params: {
     buildGoalInstructions(criteria.length),
   ].join("\n\n");
   const prompt = admittedSkills.length
-    ? `${instructions}\n\nFactory-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${nativeSkills ? skillAdvertisement(admittedSkills) : skillInstructionText(admittedSkills)}`
+    ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${nativeSkills ? skillAdvertisement(admittedSkills) : skillInstructionText(admittedSkills)}`
     : instructions;
   const manifest = nativeSkills ? nativeSkillManifest(admittedSkills) : null;
   const attachments = nativeSkills

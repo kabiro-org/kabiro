@@ -42,7 +42,7 @@ export async function packageFactoryChart(input: {
   const artifacts = runtimeArtifactsSchema.parse(input.artifacts);
   const root = resolve(import.meta.dir, "../..");
   const output = resolve(input.output);
-  const staging = await mkdtemp(join(tmpdir(), "kabiro-native-chart-"));
+  const staging = await mkdtemp(join(tmpdir(), "factory-native-chart-"));
   const chartDirectory = join(staging, "kabiro");
   try {
     await mkdir(output, { recursive: true });

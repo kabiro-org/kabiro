@@ -48,7 +48,7 @@ export function createSkillLibraryCommands(options: {
         ),
       target === "personal"
         ? "Choice saved for your new work in this Project"
-        : `Default saved for new ${target === "system" ? "Factory" : "Project"} work`,
+        : `Default saved for new ${target === "system" ? "Kabiro" : "Project"} work`,
     );
   };
 

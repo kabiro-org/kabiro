@@ -136,7 +136,7 @@ render(() => <Surface />, document.getElementById("root"));
   }) => {
     await page.goto(`${origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
-    const summary = page.getByRole("textbox", { name: "Specification summary", exact: true });
+    const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await expect(summary).toContainText("Do not implement this fixture");
     await summary.focus();
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
@@ -216,9 +216,7 @@ render(() => <Surface />, document.getElementById("root"));
       );
       await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
       await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
-      await expect(
-        page.getByRole("textbox", { name: "Specification summary", exact: true }),
-      ).toHaveText(
+      await expect(page.getByRole("textbox", { name: "Summary", exact: true })).toHaveText(
         edited
           ? "My genuinely unsaved specification."
           : "Fresh manual specification without fixture directives.",
@@ -247,7 +245,7 @@ render(() => <Surface />, document.getElementById("root"));
   }) => {
     await page.goto(`${origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
-    const summary = page.getByRole("textbox", { name: "Specification summary", exact: true });
+    const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await summary.fill("My genuinely unsaved specification.");
     await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
     await expect(summary).toHaveText("My genuinely unsaved specification.");
@@ -364,7 +362,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         return row?.canonical;
       })
       .toContain("Reset clears it");
-    await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await expect(page.getByText("The document changed elsewhere.", { exact: false })).toHaveCount(
       0,
     );

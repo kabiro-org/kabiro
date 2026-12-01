@@ -42,7 +42,7 @@ import { observeOpenCodeUsage } from "./opencode-usage";
 import { readTurnObservation } from "./turn-observation";
 
 const ZOD_FAILURE_REPLACEMENT =
-  "Factory encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
+  "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
 
 function sanitizeFailureMessage(message: string | null | undefined): string | null {
   if (!message) return message ?? null;

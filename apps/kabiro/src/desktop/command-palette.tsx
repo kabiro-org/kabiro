@@ -4,6 +4,7 @@ import { type LocalePreference, localePreference, setLocalePreference, t } from 
 import { Icon, type IconName } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { setThemePreference, type ThemePreference, themePreference } from "../theme";
+import { localizeBoardStatus } from "../tickets/ticket-board";
 
 export type CommandPaletteEntry = {
   id: string;
@@ -262,14 +263,15 @@ export function CommandPalette(props: CommandPaletteProps) {
       .filter((ticket) => !ticket.trashedAt && !ticket.convertedToEpicId);
     for (const ticket of activeTickets) {
       const ref = ticketReference(ticket.id);
-      const status = props.boardStatus(ticket);
+      const rawStatus = props.boardStatus(ticket);
+      const status = localizeBoardStatus(rawStatus);
       entries.push({
         id: `ticket:${ticket.id}`,
         group: "Tickets",
         label: ticket.title,
         meta: `${ref} · ${status}`,
         icon: "ticket",
-        keywords: `${ref} ${ticket.title} ${status} ticket`,
+        keywords: `${ref} ${ticket.title} ${status} ${rawStatus} ticket`,
         run: () => props.onSelectTicket(ticket.id),
       });
     }

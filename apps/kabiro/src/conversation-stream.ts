@@ -33,7 +33,7 @@ export async function streamConversation(
       const parsed = conversationStreamEventSchema.safeParse(chunk.value);
       if (!parsed.success)
         throw new Error(
-          "Factory returned an invalid response stream. Your saved message will not be sent again.",
+          "Kabiro returned an invalid response stream. Your saved message will not be sent again.",
         );
       const event = parsed.data;
       if (event.type === "error") throw new Error(event.error);

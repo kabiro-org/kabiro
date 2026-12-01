@@ -1,10 +1,10 @@
 # Substrate Operator Profile
 
-Factory runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.0** (`agent-substrate/substrate`, commit `b34fbee742906494b5eb4f1f36987176bf8770a4`) using gVisor (`runsc`) or Cloud Hypervisor microVM workers.
+Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.0** (`agent-substrate/substrate`, commit `b34fbee742906494b5eb4f1f36987176bf8770a4`) using gVisor (`runsc`) or Cloud Hypervisor microVM workers.
 
 ## Runtime responsibilities
 
-- **Factory** owns product authority, approvals, execution intent, Workspace locks, and writer ownership.
+- **Kabiro** owns product authority, approvals, execution intent, Workspace locks, and writer ownership.
 - **Substrate** owns ActorTemplates, Actor lifecycle, sandbox isolation, egress policy, and durable snapshots.
 - **Factory Runtime Connector** (`services/runtime-connector`) runs inside each Actor as `native-parent` / `child`, bridging Source, terminals, and declared App previews over authenticated WebSockets.
 - **Substrate Control Bridge** (`services/substrate-control`) multiplexes gRPC calls to the Substrate API over a persistent stdio daemon.

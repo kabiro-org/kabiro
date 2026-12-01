@@ -22,7 +22,7 @@ test("other failures keep their own words", () => {
 
 test("provider codes become one plain sentence with a next step", () => {
   const cases: [string, string][] = [
-    ["401 Incorrect API key provided: sk-abc", "rejected Factory's credentials"],
+    ["401 Incorrect API key provided: sk-abc", "rejected Kabiro's credentials"],
     ["insufficient_quota: You exceeded your current quota", "no quota left"],
     ["This model's maximum context length is 128000 tokens", "too long for the model"],
     ["529 overloaded_error", "temporarily unavailable"],
@@ -45,7 +45,7 @@ test("the default provider path keeps exact credential, quota, rate and transpor
     ],
     [
       new Error("401 Incorrect API key provided: sk-private-key"),
-      "The model provider rejected Factory's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
+      "The model provider rejected Kabiro's credentials. Ask a System Manager to check the model connection, then retry. Your work is safe.",
     ],
     [
       { data: { message: "insufficient_quota: private-account" } },
@@ -53,7 +53,7 @@ test("the default provider path keeps exact credential, quota, rate and transpor
     ],
     [
       "TypeError: fetch failed https://user:private-password@provider.invalid",
-      "Factory lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
+      "Kabiro lost its connection to the model provider. Wait a minute, then retry. Your work is safe.",
     ],
   ];
   for (const [error, expected] of cases) expect(readableError(error)).toBe(expected);

@@ -252,7 +252,7 @@ export function createCandidateReviewController(
           await settlePrimaryReviewIn(sql, current, result, uiRequired);
         });
         return formatReviewTextResult(
-          "Review report recorded. End with a brief ordinary summary. Factory still requires native settlement, exact checks and human Delivery approval.",
+          "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );
       }
       const { output, observation } = await executeReviewSourceTool(

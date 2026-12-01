@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { workspaceShareInput } from "#workspace-domain/sharing";
+import { personalCodingPromptInput } from "../workspace/personal-coding";
 import { workspaceSubmissionInput } from "../workspace/submission";
 import { factoryFunction, factoryFunctionContext } from "./context";
 import { registerSharedReads } from "./shared-reads";
@@ -145,6 +146,49 @@ export const stopDeveloperIDE = createServerFn({ method: "POST" })
     });
   });
 
+export const getPersonalCodingView = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string]) => args)
+  .handler(async ({ data: [workspaceID] }) =>
+    factoryFunction(() => {
+      const context = factoryFunctionContext();
+      return context.workspaces.personalCodingView(context.actorID, z.uuid().parse(workspaceID));
+    }),
+  );
+
+export const sendPersonalCodingPrompt = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string, input: unknown]) => args)
+  .handler(async ({ data: [workspaceID, input] }) =>
+    factoryFunction(async () => {
+      const context = factoryFunctionContext();
+      await context.beforeWrite(false);
+      return context.workspaces.sendPersonalCodingPrompt(
+        context.actorID,
+        z.uuid().parse(workspaceID),
+        personalCodingPromptInput.parse(input),
+      );
+    }),
+  );
+
+export const stopPersonalCoding = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string]) => args)
+  .handler(async ({ data: [workspaceID] }) =>
+    factoryFunction(async () => {
+      const context = factoryFunctionContext();
+      await context.beforeWrite(false);
+      return context.workspaces.stopPersonalCoding(context.actorID, z.uuid().parse(workspaceID));
+    }),
+  );
+
+export const resetPersonalCoding = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string]) => args)
+  .handler(async ({ data: [workspaceID] }) =>
+    factoryFunction(async () => {
+      const context = factoryFunctionContext();
+      await context.beforeWrite(false);
+      return context.workspaces.resetPersonalCoding(context.actorID, z.uuid().parse(workspaceID));
+    }),
+  );
+
 registerSharedReads(
   inspectWorkspaceSubmission,
   getWorkspaceSource,
@@ -152,4 +196,5 @@ registerSharedReads(
   getWorkspaceSharing,
   getAvailableWorkspaces,
   getWorkspaceCollaboration,
+  getPersonalCodingView,
 );

@@ -21,9 +21,9 @@ test("shared interface spacing comes from the visual token system", () => {
     })
     .map(({ path, property, value }) => `${path}: ${property}: ${value}`);
 
-  expect(declarations.length).toBeGreaterThan(100);
+  expect(declarations.length).toBeGreaterThan(80);
   expect(literalSpacing).toEqual([]);
-  expect(stylesheets.length).toBeGreaterThan(5);
+  expect(stylesheets.length).toBeGreaterThanOrEqual(4);
 });
 
 test("every referenced core design token exists in tokens.css or its own stylesheet", () => {

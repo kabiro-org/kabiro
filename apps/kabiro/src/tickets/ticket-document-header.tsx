@@ -4,7 +4,7 @@ import { type TranslationKey, t } from "../i18n/client";
 import { type ReviewActions, ReviewThreadStatus } from "../review/panel";
 import { sourceReviewURL } from "../source-review";
 import { Feedback, SaveFeedback } from "../ui/feedback";
-import { TicketActionBar } from "./ticket-action-bar";
+import { localizeTicketActionLabel, TicketActionBar } from "./ticket-action-bar";
 import { TicketChecks } from "./ticket-checks";
 import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
 import { TicketSecondaryActions } from "./ticket-secondary-actions";
@@ -426,7 +426,7 @@ export function TicketDocumentHeader(props: {
                       class="clarification-status inline-flex min-h-[28px] min-w-0 items-center whitespace-normal rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep"
                       role="status"
                     >
-                      {label()}
+                      {localizeTicketActionLabel(label())}
                     </span>
                   )}
                 </Show>

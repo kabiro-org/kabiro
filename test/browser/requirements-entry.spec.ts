@@ -120,9 +120,7 @@ for (const idea of [false, true])
       ).toBeEditable();
     }
     await expect(page.getByRole("complementary", { name: "Agent panel" })).toHaveCount(0);
-    await expect(
-      page.getByRole("button", { name: "Ask AI to clarify", exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refine with AI", exact: true })).toBeVisible();
     await expect(page.getByText("Clarifying requirements", { exact: true })).toHaveCount(0);
     await page.screenshot({ path: `${capture}-empty-desktop.png` });
     const criterion = page.getByRole("textbox", { name: "Acceptance criterion 1", exact: true });
@@ -135,7 +133,7 @@ for (const idea of [false, true])
           ).length,
       )
       .toBe(1);
-    await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await expect
       .poll(
         async () =>
@@ -151,7 +149,7 @@ for (const idea of [false, true])
     await expect(
       page.getByRole("textbox", { name: "Acceptance criterion 1", exact: true }),
     ).toHaveText("The dashboard displays the exact total for the current user.");
-    await expect(page.getByRole("button", { name: "Implement", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await page.setViewportSize({ width: 430, height: 960 });
     await page.screenshot({ path: `${capture}-ready-narrow.png` });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -173,7 +171,7 @@ for (const idea of [false, true])
         },
       },
     });
-    await page.getByRole("button", { name: "Implement", exact: true }).click();
+    await page.getByRole("button", { name: "Build", exact: true }).click();
     await expect.poll(() => input?.revisionId).toBeTruthy();
     const [revision] = await database.client<
       { id: string }[]
@@ -199,7 +197,7 @@ test.describe("Contributor Interview", () => {
       expect(
         await database.client`SELECT id FROM kabiro.agent_turn WHERE ticket_id=${ticketID}`,
       ).toHaveLength(0);
-      await page.getByRole("button", { name: "Ask AI to clarify", exact: true }).click();
+      await page.getByRole("button", { name: "Refine with AI", exact: true }).click();
       const question = page
         .locator(".conversation-question")
         .getByText("Who should use the result?", { exact: true });

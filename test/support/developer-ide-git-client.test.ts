@@ -40,3 +40,43 @@ test("Git status validates exact commits and file identities rather than trustin
   ])
     expect(() => factoryGitStatus(value)).toThrow("invalid");
 });
+
+test("Git client supports show, stage, push, and branch actions with enriched status", async () => {
+  const calls: string[] = [];
+  const client = new FactoryGitClient(
+    async (path) => {
+      calls.push(String(path));
+      if (String(path).endsWith("/git/show")) {
+        return Response.json({ content: "export const ok = true;\n", exists: true });
+      }
+      return Response.json({
+        head: "b".repeat(40),
+        branch: "feat/quick",
+        defaultBranch: "main",
+        workspaceKind: "personal",
+        files: [{ path: "src/app.ts", status: "M " }],
+        branches: ["main", "feat/quick"],
+        baseFiles: [{ path: "src/app.ts", status: "M " }],
+        commits: [
+          { sha: "b".repeat(40), subject: "Quick fix", author: "Dev", relativeDate: "1m ago" },
+        ],
+      });
+    },
+    () => base,
+  );
+  const shown = await client.show(workspaceID, "src/app.ts", "HEAD");
+  expect(shown).toEqual({ content: "export const ok = true;\n", exists: true });
+  const raw = await client.request(workspaceID, "stage", {
+    commandID: crypto.randomUUID(),
+    path: "src/app.ts",
+  });
+  const parsed = factoryGitStatus(raw);
+  expect(parsed.branch).toBe("feat/quick");
+  expect(parsed.branches).toEqual(["main", "feat/quick"]);
+  expect(parsed.baseFiles).toHaveLength(1);
+  expect(parsed.commits).toHaveLength(1);
+  expect(calls).toEqual([
+    `/editor/22222222-2222-4222-8222-222222222222/1/__factory/workspaces/${workspaceID}/git/show`,
+    `/editor/22222222-2222-4222-8222-222222222222/1/__factory/workspaces/${workspaceID}/git/stage`,
+  ]);
+});
