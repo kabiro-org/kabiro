@@ -68,21 +68,39 @@ Need loopback port-forwards to a Helm release without Ingress? Run `mise exec --
 ### From requirements to verified delivery
 
 <details open>
-<summary><strong>1. Requirements &amp; spec approval</strong> — author manually or run an AI Interview before implementation</summary>
+<summary><strong>1. Project Board &amp; Orchestrator</strong> — govern Epics, Tickets, dependencies, and attention queues across humans and AI</summary>
 <br>
-<img alt="Product specification and acceptance criteria awaiting approval" src="assets/screens/spec.jpg" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/board-dark.jpg">
+  <img alt="Kabiro Liquid Glass project board with Epics, Tickets, and attention indicators" src="assets/screens/board-light.jpg" width="100%">
+</picture>
 </details>
 
 <details>
-<summary><strong>2. Isolated Workspace, Theia IDE &amp; live Preview</strong> — inspect code, collaborate via Yjs, and pause/resume durably</summary>
+<summary><strong>2. Requirements, Spec Approval &amp; Technical Design</strong> — manual-first authoring with optional AI refinement before implementation</summary>
 <br>
-<img alt="Project source and running application in the Factory IDE" src="assets/screens/ide.jpg" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/spec-dark.jpg">
+  <img alt="Kabiro specification, acceptance criteria, and technical design awaiting build approval" src="assets/screens/spec-light.jpg" width="100%">
+</picture>
 </details>
 
 <details>
-<summary><strong>3. Exact-commit Verification, QA recording &amp; Delivery</strong> — inspect checks and App QA video before promoting to Staging</summary>
+<summary><strong>3. Isolated Workspace, Browser Theia IDE &amp; Services</strong> — inspect code, manage live services, collaborate via Yjs, and pause/resume durably</summary>
 <br>
-<img alt="Passed checks and an App QA recording before delivery" src="assets/screens/review.jpg" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/ide-dark.jpg">
+  <img alt="Kabiro isolated Kubernetes Workspace with browser Theia IDE, terminal, and running services" src="assets/screens/ide-light.jpg" width="100%">
+</picture>
+</details>
+
+<details>
+<summary><strong>4. Exact-commit Verification, QA Recording &amp; Delivery</strong> — inspect checks, live preview, and App QA recording before publishing</summary>
+<br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/review-dark.jpg">
+  <img alt="Kabiro review screen with passed CI checks and live preview before publishing" src="assets/screens/review-light.jpg" width="100%">
+</picture>
 </details>
 
 ## Local agents via MCP
