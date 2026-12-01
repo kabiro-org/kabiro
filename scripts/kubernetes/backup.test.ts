@@ -55,12 +55,24 @@ const entrypoints = rendered.then((cron) => {
     .map((command) => command[1] as string);
 });
 
-async function until(check: () => Promise<boolean>) {
-  const deadline = Date.now() + 10_000;
+async function until(check: () => Promise<boolean>, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() >= deadline) throw new Error("backup fixture did not reach its checkpoint");
     await Bun.sleep(10);
   }
+}
+
+async function expectProcessGone(pid: number) {
+  // On Linux, a SIGKILLed descendant reparented to PID 1 can stay in Z state briefly before reaping.
+  await until(async () => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, 1_500);
 }
 
 const pipefailShell = Bun.which("ash") ?? Bun.which("bash") ?? "sh";
@@ -609,7 +621,7 @@ test.each([
         .split("\n")
         .map(Number);
       expect(descendants).toHaveLength(attempts);
-      for (const descendant of descendants) expect(() => process.kill(descendant, 0)).toThrow();
+      for (const descendant of descendants) await expectProcessGone(descendant);
       expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
       expect(outcome?.[2]).toContain(`Backup exec ${phase} timed out after 1s`);
       if (attempts > 1)
@@ -659,7 +671,7 @@ exec sh '${f.scripts}/run.sh' exec real-deadline sh -c '
     expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
     expect(outcome?.[2]).toContain("Backup exec real-deadline timed out after 1s");
     const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    expect(() => process.kill(descendant, 0)).toThrow();
+    await expectProcessGone(descendant);
     await f.unlocked();
   } finally {
     await f.close();
@@ -697,7 +709,7 @@ test("runner cancellation bounds an exec with a TERM-ignoring descendant", async
     const outcome = await Promise.race([first.result, Bun.sleep(1_500).then(() => null)]);
     expect(outcome?.[0]).toBe(143);
     const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    expect(() => process.kill(descendant, 0)).toThrow();
+    await expectProcessGone(descendant);
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
     expect(await f.exists(`${firstSet}/postgres.ok`)).toBe(false);
     expect(await Bun.file(`${f.root}/rclone.calls`).exists()).toBe(false);
