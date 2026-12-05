@@ -19,11 +19,11 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
-      - uses: jdx/mise-action@5228313ee0372e111a38da051671ca30fc5a96db
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92
         with:
           version: 2026.10.3
       - name: Read the Connector toolchain pin
@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           go="$(mise exec -- bun -e 'console.log((await Bun.file("upstream.json").json()).go.version)')"
           printf 'go=%s\n' "$go" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: ${{ steps.tools.outputs.go }}
           cache-dependency-path: services/runtime-connector/go.sum
@@ -69,7 +69,7 @@ jobs:
   kabiro-image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
