@@ -8,7 +8,7 @@ import { createInternalProtocol } from "./internal";
 test("asynchronous internal Source failures return an HTTP error instead of escaping the listener", async () => {
   const attemptID = crypto.randomUUID();
   const protocol = createInternalProtocol({
-    factoryOrigin: "https://kabiro.test",
+    kabiroOrigin: "https://kabiro.test",
     workspaceSources: {
       async nativeRestore() {
         throw new CommandError("unavailable", "Owned Source backend unavailable");
@@ -37,7 +37,7 @@ test("native Source restore remains available but retired fixture-rescue paths a
     },
   };
   const protocol = createInternalProtocol({
-    factoryOrigin: "https://kabiro.test",
+    kabiroOrigin: "https://kabiro.test",
     workspaceSources,
   } as unknown as Parameters<typeof createInternalProtocol>[0]);
   const restored = await protocol(
@@ -86,7 +86,7 @@ test.each([
       },
     } as unknown as postgres.Sql;
     const protocol = createInternalProtocol({
-      factoryOrigin: "https://kabiro.test",
+      kabiroOrigin: "https://kabiro.test",
       database: { client, db: drizzleTransaction(client) },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
     const request = (capability = runtimeSourceCapability(attemptID)) =>
@@ -128,7 +128,7 @@ test("the retired Project image endpoint cannot read or publish image results", 
   const attemptID = crypto.randomUUID();
   let called = false;
   const protocol = createInternalProtocol({
-    factoryOrigin: "https://kabiro.test",
+    kabiroOrigin: "https://kabiro.test",
     projectPreparation: {
       async endpoint() {
         called = true;

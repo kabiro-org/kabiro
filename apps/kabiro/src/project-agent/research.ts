@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, exists, gt, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { attachmentIDs } from "#conversation-domain/attachments";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   administrator,

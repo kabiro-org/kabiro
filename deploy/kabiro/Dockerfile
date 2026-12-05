@@ -42,7 +42,7 @@ COPY packages ./packages
 COPY scripts/kabiro ./scripts/kabiro
 COPY apps/kabiro ./apps/kabiro
 ARG KABIRO_SKIP_PRECOMPRESS=0
-RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run factory:build
+RUN KABIRO_SKIP_PRECOMPRESS="$KABIRO_SKIP_PRECOMPRESS" NODE_ENV=production bun run kabiro:build
 
 FROM tools AS dependencies
 WORKDIR /opt/kabiro
@@ -50,7 +50,7 @@ COPY package.json bun.lock ./
 COPY patches ./patches
 RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production --frozen-lockfile
 
-FROM tools AS factory
+FROM tools AS kabiro
 COPY --from=kubectl /bin/kubectl /usr/local/bin/kubectl
 COPY --from=substrate-control /kabiro-substrate-control /usr/local/bin/kabiro-substrate-control
 COPY --from=source-service /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-connector
@@ -67,7 +67,7 @@ COPY deploy/helm/kabiro/image-pins.json ./deploy/helm/kabiro/image-pins.json
 COPY scripts/kabiro/artifacts.ts scripts/kabiro/preflight.ts scripts/kabiro/forge-identity.ts scripts/kabiro/forge-logout.ts scripts/kabiro/readiness.ts scripts/kabiro/storage-readiness.ts scripts/kabiro/openbao-bootstrap.ts scripts/kabiro/native-installation.ts ./scripts/kabiro/
 COPY scripts/kubernetes ./scripts/kubernetes
 COPY templates ./templates
-# Runtime keeps the sealed baseline and models, not Factory's tests or build-time generators.
+# Runtime keeps the sealed baseline and models, not Kabiro's tests or build-time generators.
 # Starter tests remain part of the admitted project template.
 RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
   && rm packages/db/src/generate.ts packages/zero-schema/src/generate.ts packages/zero-schema/src/projection.ts \

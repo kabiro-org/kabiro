@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { drizzleTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { createPlanningTicketIn, insertInitialTicketIn } from "#ticket-authoring/authoring";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("initial Ticket authoring uses the caller transaction and keeps planning replay checks", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -93,7 +93,7 @@ test("initial Ticket authoring uses the caller transaction and keeps planning re
 }, 60_000);
 
 test("complete manual requirements move an Idea without approval or inference", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -147,7 +147,7 @@ test("complete manual requirements move an Idea without approval or inference", 
 }, 60_000);
 
 test("partial manual drafts acknowledge the next write base without making incomplete requirements implementable", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -210,7 +210,7 @@ test("partial manual drafts acknowledge the next write base without making incom
 }, 60_000);
 
 test("post-start human edits are immutable documents, never new Build scope or inference", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -322,7 +322,7 @@ test("post-start human edits are immutable documents, never new Build scope or i
 test.each([false, true])(
   "delivered follow-up is linked, retry-safe and unapproved with document=%s",
   async (withDocument) => {
-    const process = await factoryProcess();
+    const process = await kabiroProcess();
     const db = process.connect();
     try {
       const owned = await fixture(undefined, undefined, db);

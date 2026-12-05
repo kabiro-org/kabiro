@@ -1,22 +1,17 @@
 import { createSignal, For, Show } from "solid-js";
-import type { EnvironmentSettingsView, ProjectEnvironment } from "#project-domain/environment";
+import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../icon";
 import { SettingsDialog } from "../ui/settings-dialog";
 import {
   type ActionMenuState,
-  type EnvironmentGrant,
   type EnvironmentVariable,
+  grantLabel,
   grants,
   isVariableChanged,
   type VariableEditorState,
 } from "./settings-state";
-
-function grantLabel(grant: EnvironmentGrant): string {
-  return grant === "runtime"
-    ? t("settingsCore.envGrantRuntime")
-    : t("settingsCore.envGrantVerification");
-}
 
 function ProtectedValueField(props: {
   label: string;
@@ -43,12 +38,7 @@ function ProtectedValueField(props: {
         />
       </label>
       <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
-        <input
-          type="checkbox"
-          class="w-auto min-h-0 h-auto"
-          checked={shown()}
-          onChange={(event) => setShown(event.currentTarget.checked)}
-        />
+        <Checkbox checked={shown()} onCheckedChange={(checked) => setShown(checked === true)} />
         {t("settingsCore.envShowValue")}
       </label>
     </div>
@@ -278,13 +268,11 @@ export function EnvironmentVariableList(props: {
                   <For each={grants}>
                     {(grant) => (
                       <label class="control-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
-                        <input
-                          type="checkbox"
-                          class="w-auto min-h-0 h-auto"
+                        <Checkbox
                           checked={variable()[grant]}
-                          onChange={(event) =>
+                          onCheckedChange={(checked) =>
                             props.onChangeVariable(index(), {
-                              [grant]: event.currentTarget.checked,
+                              [grant]: checked === true,
                             })
                           }
                         />

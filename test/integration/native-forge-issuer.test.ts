@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import { createPublicKey, verify } from "node:crypto";
 import { z } from "zod";
 import { forgeClientID, forgeClientSecret } from "#auth/forge-issuer";
-import { createFactoryAuth } from "#auth/server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { createKabiroAuth } from "#auth/server";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("Factory native OIDC issuer registers one intended client and signs developer-only PKCE login", async () => {
-  const fixture = await factoryProcess();
+test("Kabiro native OIDC issuer registers one intended client and signs developer-only PKCE login", async () => {
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const previousBase = process.env["KABIRO_BASE_URL"];
   process.env["KABIRO_BASE_URL"] = fixture.base;
-  const identity = createFactoryAuth(database);
+  const identity = createKabiroAuth(database);
   const nativeCreateClient = identity.auth.api.adminCreateOAuthClient;
   let server: ReturnType<typeof Bun.serve> | undefined;
   const cookies = (response: Response) =>
@@ -38,7 +38,7 @@ test("Factory native OIDC issuer registers one intended client and signs develop
       process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local",
       process.env["KABIRO_ADMIN_PASSWORD"] ?? "kabiro-local-password",
     );
-    const callback = "https://forge.example.test/user/oauth2/Factory/callback";
+    const callback = "https://forge.example.test/user/oauth2/Kabiro/callback";
     const headers = new Headers({ cookie: administrator });
     Object.assign(identity.auth.api, {
       adminCreateOAuthClient: async () => {
@@ -70,7 +70,7 @@ test("Factory native OIDC issuer registers one intended client and signs develop
       SELECT scope_id AS client_id,payload->>'redirectUri' AS redirect_uri,created_by AS intended_by,
         created_at::text,completed_at::text
       FROM kabiro.operation WHERE kind='forge.identity'`;
-    expect(await createFactoryAuth(database).ensureForgeClient(headers, callback)).toBe(
+    expect(await createKabiroAuth(database).ensureForgeClient(headers, callback)).toBe(
       forgeClientID,
     );
     expect(
@@ -222,7 +222,7 @@ test("Factory native OIDC issuer registers one intended client and signs develop
     expect(info.status).toBe(200);
     expect(await info.json()).toMatchObject({
       sub: developer.id,
-      preferred_username: `factory-${developer.id.replaceAll("-", "")}`,
+      preferred_username: `kabiro-${developer.id.replaceAll("-", "")}`,
     });
     await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${developer.id}`;
     expect(

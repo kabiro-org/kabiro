@@ -5,16 +5,16 @@ import type {
 } from "#runtime-kubernetes/developer-ide";
 import { DeveloperIDEIntentConflict } from "#runtime-kubernetes/developer-ide";
 import { createDeveloperIDEController } from "../../apps/kabiro/src/workspace/developer-ide-controller";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 async function fixture(maxConnections = 10, developerID = crypto.randomUUID()) {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect(maxConnections);
   const contributorID = crypto.randomUUID();
   const projects = [crypto.randomUUID(), crypto.randomUUID()] as const;
   for (const id of [developerID, contributorID])
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Editor fixture',${`${id}@factory.invalid`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Editor fixture',${`${id}@kabiro.invalid`})`;
   for (const id of projects) {
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${id},${`editor-${id}`},'Editor fixture','https://forge.invalid/editor.git','main','.kabiro/actor-template.json',${developerID})`;
     for (const [user, role] of [
@@ -535,7 +535,7 @@ test("developer editor persists intent, shares one backend across Projects and r
         WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${contributorID}`,
     ).toHaveLength(0);
     for (const relation of ["runtime_attempt", "agent_turn", "change", "development_workspace"])
-      expect(await database.client.unsafe(`SELECT 1 FROM factory.${relation}`)).toHaveLength(0);
+      expect(await database.client.unsafe(`SELECT 1 FROM kabiro.${relation}`)).toHaveLength(0);
     await expect(
       (async () => {
         await database.client`UPDATE kabiro.operation

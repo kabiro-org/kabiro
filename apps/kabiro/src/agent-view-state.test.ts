@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { turnObservationInput } from "#conversation-domain/turn-observation";
+import { turnObservationInput } from "#domain/conversation/turn-observation";
 import { fixtureValue } from "../../../test/fixtures/value";
 import type { AgentView } from "./agent/contracts";
 import {

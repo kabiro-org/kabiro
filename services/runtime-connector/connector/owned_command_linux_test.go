@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
 )
 
 func TestOwnedNativeGitRetainsProcessGroupAndDevelopmentUser(t *testing.T) {

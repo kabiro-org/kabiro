@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { LearningCase, LearningEdit } from "#conversation-domain/learning";
+import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import type { createDatabase } from "#db/client";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
@@ -9,7 +9,7 @@ import { learningEditDigest } from "../../apps/kabiro/src/learning/targets";
 import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";
 import { retainedEditProposal } from "../fixtures/learning-edit";
 import { fixtureValue } from "../fixtures/value";
@@ -19,7 +19,7 @@ const after = "Inspect repository sources before asking for a hostname.";
 const instructions = `${before}\nNever change approvals or execution permissions.`;
 
 test("personal guidance adoption changes only its Project activation and stays private", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const first = await fixture(undefined, undefined, database),
@@ -99,7 +99,7 @@ test("personal guidance adoption changes only its Project activation and stays p
 }, 60_000);
 
 test("Monitoring refuses a result whose development permission was revoked during its read", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const value = await skillExample(database);
@@ -147,7 +147,7 @@ test("Monitoring refuses a result whose development permission was revoked durin
 }, 60_000);
 
 test("a private owner can release an exact edit request without publishing its case packet or granting implementation", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const value = await skillExample(database);
@@ -192,7 +192,7 @@ test("a private owner can release an exact edit request without publishing its c
 }, 60_000);
 
 test("private setup lessons do not flow into a later non-manager research review", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],
@@ -319,7 +319,7 @@ async function skillExample(database: ReturnType<typeof createDatabase>) {
 }
 
 test("work review retains a reverted proposal's exact edit separately from a different Skill target", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],
@@ -428,7 +428,7 @@ test("work review retains a reverted proposal's exact edit separately from a dif
 }, 60_000);
 
 test("concurrent Learning policy saves retain one version and exact immutable command input", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -480,7 +480,7 @@ test("concurrent Learning policy saves retain one version and exact immutable co
 }, 60_000);
 
 test("contended Drizzle decisions replay one exact command without duplicating the applied revision", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const entered = Promise.withResolvers<void>(),
     release = Promise.withResolvers<void>();
@@ -538,7 +538,7 @@ test("contended Drizzle decisions replay one exact command without duplicating t
 }, 60_000);
 
 test("a confirmed Skill edit atomically publishes, adopts for new work, and rolls back without rewriting admitted intent", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const value = await skillExample(database);
@@ -643,7 +643,7 @@ test("a confirmed Skill edit atomically publishes, adopts for new work, and roll
 }, 60_000);
 
 test("Skill application and rollback preserve newer human revisions, explicit choices and inherited authority", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const value = await skillExample(database);
@@ -719,7 +719,7 @@ test("Skill application and rollback preserve newer human revisions, explicit ch
 }, 60_000);
 
 test("private Knowledge edits require release of the exact edit, preserve human notes, and retain immutable history", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -817,7 +817,7 @@ test("private Knowledge edits require release of the exact edit, preserve human 
 }, 60_000);
 
 test("Input edits preserve the delegation, sources, key and enabled state and wait for admitted work", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);

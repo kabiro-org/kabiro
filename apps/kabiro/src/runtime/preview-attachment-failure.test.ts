@@ -20,13 +20,13 @@ test("attachment failure preserves failure status and exposes no private protoco
     `frame-ancestors 'self' ${origin}`,
   );
   const body = await result.text();
-  expect(body).toContain("factory-preview-document-failed");
+  expect(body).toContain("kabiro-preview-document-failed");
   expect(body).toContain('"retryable":true');
   expect(body).not.toContain("private runtime diagnostics");
 });
 
 test.each([400, 401, 403, 404, 409, 422, 500])(
-  "Factory attachment status %i does not authorize an automatic reload",
+  "Kabiro attachment status %i does not authorize an automatic reload",
   async (status) => {
     const request = new Request(`${origin}${path}`, {
       headers: { "sec-fetch-mode": "navigate" },

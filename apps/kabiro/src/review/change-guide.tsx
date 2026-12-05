@@ -1,9 +1,10 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import type { CandidateReviewResult } from "#conversation-domain/candidate-review";
-import type { RequirementContent } from "#requirement-domain/content";
+import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
+import type { RequirementContent } from "#domain/requirement/content";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { forgejoSsoURL } from "../source-review";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import {
   buildCriteriaMatrix,
   classifyReviewPath,
@@ -117,12 +118,12 @@ export function ChangeGuide(props: {
   return (
     <Show when={hasGuideData() && props.delivery}>
       {(delivery) => (
-        <details
-          class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default open:border-line-default"
+        <Collapsible
+          class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default data-[open]:border-line-default"
           aria-label={t("workspace.guideAria")}
         >
-          <summary class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 list-none cursor-pointer select-none [&::-webkit-details-marker]:hidden">
-            <div class="change-guide-heading-group flex flex-wrap items-center gap-2 min-w-0">
+          <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 select-none">
+            <CollapsibleTrigger class="change-guide-heading-group flex flex-1 flex-wrap items-center gap-2 min-w-0">
               <Show when={badge()}>
                 {(info) => (
                   <span
@@ -162,7 +163,7 @@ export function ChangeGuide(props: {
                   </Show>
                 </span>
               </Show>
-            </div>
+            </CollapsibleTrigger>
             <div class="change-guide-row-end inline-flex items-center gap-2 flex-none">
               <Show
                 when={
@@ -176,7 +177,6 @@ export function ChangeGuide(props: {
                     href={url()}
                     target="_blank"
                     rel="noopener noreferrer"
-                    onClick={(event) => event.stopPropagation()}
                     data-tip={t("workspace.guideOpenCiLogsTip")}
                     data-tip-speed="quick"
                   >
@@ -185,16 +185,16 @@ export function ChangeGuide(props: {
                   </a>
                 )}
               </Show>
-              <span
-                class="change-guide-chevron inline-grid place-items-center text-ink-faint transition-transform duration-[var(--duration-fast)] ease-standard group-open:rotate-180 [&>svg]:size-[14px]"
-                aria-hidden="true"
+              <CollapsibleTrigger
+                class="change-guide-chevron inline-grid place-items-center text-ink-faint transition-transform duration-[var(--duration-fast)] ease-standard group-data-[open]:rotate-180 [&>svg]:size-[14px]"
+                aria-label={t("workspace.guideAria")}
               >
                 <Icon name="chevron" />
-              </span>
+              </CollapsibleTrigger>
             </div>
-          </summary>
+          </div>
 
-          <div class="change-guide-body grid gap-3 p-3 border-t border-line-subtle">
+          <CollapsiblePanel class="change-guide-body grid gap-3 p-3 border-t border-line-subtle">
             <Show when={summaryText()}>
               <p class="change-guide-story m-0 text-ink-soft text-sm leading-[1.55] [overflow-wrap:anywhere]">
                 {summaryText()}
@@ -229,14 +229,16 @@ export function ChangeGuide(props: {
                           </span>
                           <Show when={item().evidence}>
                             {(evidence) => (
-                              <details class="change-guide-evidence-details text-xs">
-                                <summary class="text-ink-faint font-medium cursor-pointer select-none">
+                              <Collapsible class="change-guide-evidence-details text-xs">
+                                <CollapsibleTrigger class="text-ink-faint font-medium cursor-pointer select-none text-xs">
                                   {t("workspace.guideEvidence")}
-                                </summary>
-                                <p class="change-guide-criterion-evidence m-0 mt-1 px-2.5 py-2 rounded-xs bg-chrome text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere]">
-                                  {evidence()}
-                                </p>
-                              </details>
+                                </CollapsibleTrigger>
+                                <CollapsiblePanel>
+                                  <p class="change-guide-criterion-evidence m-0 mt-1 px-2.5 py-2 rounded-xs bg-chrome text-ink-muted text-xs leading-[1.5] [overflow-wrap:anywhere]">
+                                    {evidence()}
+                                  </p>
+                                </CollapsiblePanel>
+                              </Collapsible>
                             )}
                           </Show>
                         </div>
@@ -299,8 +301,8 @@ export function ChangeGuide(props: {
                           class="change-guide-finding group/finding border border-line-subtle rounded-sm bg-chrome data-[severity=blocking]:border-[color-mix(in_srgb,var(--color-danger)_35%,var(--line-subtle))]"
                           data-severity={finding.severity}
                         >
-                          <details open={finding.severity === "blocking"}>
-                            <summary class="change-guide-finding-summary flex flex-wrap items-center gap-2 px-2.5 py-2 cursor-pointer list-none text-sm [&::-webkit-details-marker]:hidden">
+                          <Collapsible defaultOpen={finding.severity === "blocking"}>
+                            <CollapsibleTrigger class="change-guide-finding-summary flex w-full flex-wrap items-center gap-2 px-2.5 py-2 cursor-pointer text-sm">
                               <span class="change-guide-finding-badge px-1.5 py-0.5 rounded-xs font-mono text-[10px] font-semibold leading-[1.2] uppercase text-ink-muted bg-window group-data-[severity=blocking]/finding:text-danger group-data-[severity=blocking]/finding:bg-danger-surface">
                                 {finding.severity === "blocking"
                                   ? t("workspace.guideSeverityBlocking")
@@ -322,8 +324,8 @@ export function ChangeGuide(props: {
                                   </span>
                                 )}
                               </Show>
-                            </summary>
-                            <div class="change-guide-finding-body grid gap-1.5 px-2.5 pt-0 pb-2.5 text-ink-soft text-xs leading-[1.5] [&>p]:m-0">
+                            </CollapsibleTrigger>
+                            <CollapsiblePanel class="change-guide-finding-body grid gap-1.5 px-2.5 pt-0 pb-2.5 text-ink-soft text-xs leading-[1.5] [&>p]:m-0">
                               <p>{finding.explanation}</p>
                               <Show when={finding.reproduction}>
                                 <p class="change-guide-finding-repro text-ink-muted">
@@ -331,8 +333,8 @@ export function ChangeGuide(props: {
                                   {finding.reproduction}
                                 </p>
                               </Show>
-                            </div>
-                          </details>
+                            </CollapsiblePanel>
+                          </Collapsible>
                         </li>
                       );
                     }}
@@ -340,8 +342,8 @@ export function ChangeGuide(props: {
                 </ul>
               </div>
             </Show>
-          </div>
-        </details>
+          </CollapsiblePanel>
+        </Collapsible>
       )}
     </Show>
   );

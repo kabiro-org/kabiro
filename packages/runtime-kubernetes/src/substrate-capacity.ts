@@ -218,14 +218,17 @@ export function requireNativeCapacityBase(
   selector: Record<string, string>,
   architecture: NativeArchitecture,
 ) {
+  const selectorEntries = Object.entries(selector);
+  if (selectorEntries.length === 0)
+    throw new Error("Native capacity requires a non-empty WorkerPool selector");
   const pools = z
     .object({ items: z.array(z.unknown()) })
     .parse(poolsInput)
     .items.map((value) => nativeCapacityPool.parse(value));
   const matching = pools.filter(
     (pool) =>
-      !pool.metadata.labels["kabiro.org/native-capacity"] &&
-      Object.entries(selector).every(([key, value]) => pool.metadata.labels[key] === value),
+      !pool.metadata.labels["kabiro.dev/native-capacity"] &&
+      selectorEntries.every(([key, value]) => pool.metadata.labels[key] === value),
   );
   const base = matching.length > 1 ? matching.filter((pool) => pool.spec.replicas > 0) : matching;
   if (base.length !== 1 || !base[0]?.metadata.namespace || base[0].metadata.deletionTimestamp)
@@ -345,7 +348,7 @@ export function renderNativeCapacityPool(
     throw new Error("Native capacity pool cannot substitute another runtime architecture");
   const owner = nativeCapacityOwner(selector);
   const id = createHash("sha256").update(`${owner}:${node.uid}`).digest("hex").slice(0, 32);
-  const labels = { ...selector, "kabiro.org/native-capacity": owner };
+  const labels = { ...selector, "kabiro.dev/native-capacity": owner };
   const cpu =
     node.resources.cpuMilli % 1000 === 0
       ? String(node.resources.cpuMilli / 1000)
@@ -358,10 +361,10 @@ export function renderNativeCapacityPool(
     apiVersion: "ate.dev/v1",
     kind: "WorkerPool",
     metadata: {
-      name: `factory-native-${id}`,
+      name: `kabiro-native-${id}`,
       namespace,
       labels,
-      annotations: { "kabiro.org/creation-intent": creationID },
+      annotations: { "kabiro.dev/creation-intent": creationID },
     },
     spec: {
       replicas: 1 as const,
@@ -409,8 +412,8 @@ export function requireNativeCapacityPool(
     (originalUID && actual.metadata.uid !== originalUID) ||
     Math.floor(Date.parse(actual.metadata.creationTimestamp) / 1000) <
       Math.floor(Date.parse(attemptedAt) / 1000) ||
-    actual.metadata.annotations["kabiro.org/creation-intent"] !==
-      intended.metadata.annotations["kabiro.org/creation-intent"] ||
+    actual.metadata.annotations["kabiro.dev/creation-intent"] !==
+      intended.metadata.annotations["kabiro.dev/creation-intent"] ||
     !isDeepStrictEqual(actual.metadata.labels, intended.metadata.labels) ||
     !isDeepStrictEqual(normalized(actual.spec), normalized(intended.spec))
   )

@@ -3,6 +3,7 @@ import type { WorkspaceTab } from "../workspace-tabs";
 
 export type DesktopSpaceKind =
   | "board"
+  | "agents"
   | "wiki"
   | "live-app"
   | "my-ide"
@@ -39,6 +40,7 @@ function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
       return space === "ticket" ? t("desktop.branchPreview") : t("desktop.preview");
     case "document":
       if (space === "ticket") return ticketLabel ?? t("desktop.ticket");
+      if (space === "agents") return t("desktop.agents");
       if (space === "wiki") return t("common.wiki");
       if (space === "settings") return t("common.settings");
       if (space === "trash") return t("common.trash");
@@ -52,6 +54,7 @@ function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
 function isDocumentSpace(space: DesktopSpaceKind): boolean {
   return (
     space === "ticket" ||
+    space === "agents" ||
     space === "wiki" ||
     space === "settings" ||
     space === "trash" ||
@@ -89,6 +92,8 @@ export function resolveDesktopSpace(
 ): DesktopSpaceKind {
   if (!workspaceVisible || !activeTab) return "board";
   switch (activeTab.view) {
+    case "agents":
+      return "agents";
     case "knowledge":
       return "wiki";
     case "ide":
@@ -443,7 +448,7 @@ export function resolveTimelineItemChapter(
   item: {
     kind: "conversation" | "change-agent" | "activity-group";
     entry?: {
-      mode: "investigate" | "plan" | "build";
+      mode: "plan" | "build";
       kind: string;
       payload?: Record<string, unknown>;
     };

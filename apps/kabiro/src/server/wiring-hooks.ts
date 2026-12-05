@@ -28,13 +28,13 @@ function createLateBinding<T>(name: string): LateBinding<T> {
   return {
     bind(value) {
       if (bound !== undefined) {
-        throw new Error(`Factory wiring hook "${name}" is already registered`);
+        throw new Error(`Kabiro wiring hook "${name}" is already registered`);
       }
       bound = value;
     },
     get() {
       if (bound === undefined) {
-        throw new Error(`Factory wiring hook "${name}" was invoked before registration`);
+        throw new Error(`Kabiro wiring hook "${name}" was invoked before registration`);
       }
       return bound;
     },
@@ -45,7 +45,7 @@ function createLateBinding<T>(name: string): LateBinding<T> {
 }
 
 /**
- * Explicit, typed cross-subsystem hook registry for Factory application wiring.
+ * Explicit, typed cross-subsystem hook registry for Kabiro application wiring.
  * Replaces ad-hoc late-bound `let` controller declarations with single-assignment
  * slots that fail loudly if double-registered or invoked before being wired.
  */

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { languagePreset } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-language";
+import { languagePreset } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-language";
 
 test("language preset names its supported languages without implying support for syntax-only files", () => {
   for (const language of ["typescript", "typescriptreact", "javascript", "javascriptreact"])

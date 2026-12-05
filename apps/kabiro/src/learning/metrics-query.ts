@@ -13,7 +13,7 @@ import {
   type SQL,
   sql as typedSQL,
 } from "drizzle-orm";
-import { maxCalibrationGrades } from "#conversation-domain/learning";
+import { maxCalibrationGrades } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import { learningCase as caseRecord, learningReview, usageEntry, usageOperation } from "#db/schema";
 import { type LearningDatabase, type LearningRights, ownerPredicate } from "./command-ledger";

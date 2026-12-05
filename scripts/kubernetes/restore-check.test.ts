@@ -38,7 +38,7 @@ async function fakePgRestore(directory: string) {
   const file = join(directory, "pg_restore");
   await writeFile(
     file,
-    '#!/bin/sh\nhead -c 5 "$2" | grep -q PGDMP || { echo "pg_restore: error: unsupported version" >&2; exit 1; }\nprintf ";\\n; Selected TOC Entries:\\n215; 1259 16385 TABLE public t factory\\n"\n',
+    '#!/bin/sh\nhead -c 5 "$2" | grep -q PGDMP || { echo "pg_restore: error: unsupported version" >&2; exit 1; }\nprintf ";\\n; Selected TOC Entries:\\n215; 1259 16385 TABLE public t kabiro\\n"\n',
   );
   await chmod(file, 0o755);
   return file;
@@ -57,7 +57,7 @@ async function waitingPgRestore(directory: string) {
       if (stopping) return;
       stopping = true;
       await Bun.write(${JSON.stringify(joined)}, mode);
-      process.stdout.write("215; TABLE public owned factory\\n");
+      process.stdout.write("215; TABLE public owned kabiro\\n");
       process.exit(code);
     }
     process.once("SIGTERM", () => { void finish("joined", 0); });

@@ -1,17 +1,15 @@
-import { isDeepStrictEqual } from "node:util";
 import { and, eq } from "drizzle-orm";
-import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation as operationTable } from "#db/schema";
-import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#runtime-domain/identity";
-import { nativeMetadata, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
+import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { prepareRuntimeRepository, runtimeSourceCapability } from "./git-http";
-import { substrateTemplateSHA256 } from "./substrate";
 import {
   type BoundNativeProvisioningFacts,
   boundNativeProvisioningChecks,
   boundNativeProvisioningKinds,
+  boundNativeProvisioningResource,
   dispatchProvisionResourceIn,
   provisionBoundNativeResources,
   rejectProvisionResourceIn,
@@ -146,10 +144,10 @@ export function renderBoundSubstrateTemplate(options: {
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
   const templateName = substrateTemplateName(options.attemptID, options.config.atespace);
-  const factoryOrigin = `https://${new URL(options.config.connectorURL).host}`;
+  const kabiroOrigin = `https://${new URL(options.config.connectorURL).host}`;
   const repositoryURL = new URL(
     `/internal/runtime-source/${options.attemptID}/${runtimeSourceCapability(options.attemptID)}`,
-    factoryOrigin,
+    kabiroOrigin,
   ).href;
   const tokens = runtimeConnectorTokens(options.secret, options.attemptID, options.generation);
   const bootstrap = {
@@ -193,7 +191,7 @@ export function renderBoundSubstrateTemplate(options: {
     },
     parentToken: tokens.parent,
     childToken: tokens.child,
-    factoryCA: substrateBootstrapCA(options.config.factoryCAFile),
+    kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
   };
   return renderSubstrateTemplate(
     atespace,
@@ -204,29 +202,6 @@ export function renderBoundSubstrateTemplate(options: {
   );
 }
 
-const nativeResource = z.object({ metadata: nativeMetadata }).passthrough();
-type NativeResource = z.infer<typeof nativeResource>;
-
-function requireRetainedResourceIdentity(
-  value: NativeResource,
-  prior: NativeResource | null,
-  attempted: Date | null,
-  name: string,
-  atespace?: string,
-  preExistingShared = false,
-) {
-  if (
-    !attempted ||
-    value.metadata.name !== name ||
-    value.metadata.atespace !== atespace ||
-    (!preExistingShared && Date.parse(value.metadata.createTime) < attempted.getTime() - 30_000) ||
-    (prior &&
-      (prior.metadata.uid !== value.metadata.uid ||
-        prior.metadata.version !== value.metadata.version))
-  )
-    throw new Error("Native provisioning resource differs from its original identity");
-}
-
 export async function verifyRetainedWorkspaceResources(
   editor: SubstrateCall,
   atespace: string,
@@ -235,38 +210,21 @@ export async function verifyRetainedWorkspaceResources(
   original: BoundNativeProvisioningFacts,
   options?: { sharedAtespace?: boolean; templateName?: string },
 ) {
-  const sharedAtespace = Boolean(options?.sharedAtespace);
-  const templateName = options?.templateName ?? original.template?.metadata.name ?? "runtime";
+  const checks = boundNativeProvisioningChecks(
+    "Workspace",
+    atespace,
+    editorPrincipal,
+    { metadata: { name: options?.templateName ?? original.template?.metadata.name ?? "runtime" } },
+    templateSHA256,
+    Boolean(options?.sharedAtespace),
+  );
   await Promise.all(
     boundNativeProvisioningKinds.map(async (kind) => {
-      const method =
-        kind === "atespace"
-          ? "GetAtespace"
-          : kind === "policy"
-            ? "GetAtespaceAccessPolicy"
-            : "GetActorTemplate";
-      const request =
-        kind === "atespace"
-          ? { atespace: { name: atespace } }
-          : kind === "policy"
-            ? { atespace: { name: atespace }, name: "default" }
-            : { actorTemplate: { atespace, name: templateName } };
-      const actual = nativeResource.parse(await editor(method, request));
-      requireRetainedResourceIdentity(
-        actual,
-        original[kind],
-        original[`${kind}AttemptedAt`],
-        kind === "atespace" ? atespace : kind === "policy" ? "default" : templateName,
-        kind === "template" ? atespace : undefined,
-        sharedAtespace && kind !== "template",
+      const check = checks(kind);
+      const actual = boundNativeProvisioningResource.parse(
+        await editor(check.getMethod, check.getRequest),
       );
-      if (
-        kind === "policy" &&
-        !isDeepStrictEqual(actual["bindings"], [{ role: "editor", members: [editorPrincipal] }])
-      )
-        throw new Error("Native Editor grant differs from immutable provisioning intent");
-      if (kind === "template" && substrateTemplateSHA256(actual) !== templateSHA256)
-        throw new Error("Native ActorTemplate spec differs from immutable provisioning intent");
+      check.requireOriginal(actual, original[kind], original[`${kind}AttemptedAt`]);
     }),
   );
 }
@@ -274,7 +232,7 @@ export async function verifyRetainedWorkspaceResources(
 export async function provisionAndPrepareBoundResources<T extends BoundNativeProvisioningFacts>(
   sql: SubstrateDatabase["client"],
   options: {
-    label: "Workspace" | "isolated";
+    label: "Workspace" | "Verification" | "isolated";
     atespace: string;
     sharedAtespace?: boolean;
     editorPrincipal: string;
@@ -285,9 +243,9 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
     owner: SubstrateCall;
     authorize(): Promise<unknown>;
     read(): Promise<T>;
-    attemptID: string;
-    repository: string;
-    revision: string;
+    attemptID?: string;
+    repository?: string;
+    revision?: string;
   },
 ): Promise<T> {
   const row = await provisionBoundNativeResources({
@@ -309,7 +267,7 @@ export async function provisionAndPrepareBoundResources<T extends BoundNativePro
     reject: (kind) => rejectProvisionResourceIn(sql, options.identity, kind),
     remember: (kind, value) => rememberProvisionResourceIn(sql, options.identity, kind, value),
   });
-  if (options.repository.startsWith("file://"))
+  if (options.repository?.startsWith("file://") && options.attemptID && options.revision)
     await prepareRuntimeRepository(options.attemptID, options.repository, options.revision);
   return row;
 }

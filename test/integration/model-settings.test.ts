@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { modelSettingsView } from "#conversation-domain/model-settings";
-import { runtimeModelToken } from "#runtime-domain/identity";
+import { modelSettingsView } from "#domain/conversation/model-settings";
+import { runtimeModelToken } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/http";
@@ -9,11 +9,11 @@ import { createModelRelay } from "../../apps/kabiro/src/models/relay";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  callFactoryFunction,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  callKabiroFunction,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 const planning = "planning-original";
@@ -30,7 +30,7 @@ const environment = {
 const administrator = "01994a7d-0000-7000-8000-000000000001";
 
 test("administrator commands enforce auth, origin, catalogue and CAS and survive restart", async () => {
-  const process = await factoryProcess(undefined, {
+  const process = await kabiroProcess(undefined, {
     KABIRO_PROJECT_AGENT_MODEL: planning,
     KABIRO_AGENT_MODEL_ID: build,
     KABIRO_MODEL_IDS: models.join(","),
@@ -40,7 +40,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     const cookie = await process.signIn();
     const headers = { cookie, origin: process.base, "content-type": "application/json" };
     expect(
-      (await fetch(await factoryFunctionRequest(process.base, "getModelSettings", []))).status,
+      (await fetch(await kabiroFunctionRequest(process.base, "getModelSettings", []))).status,
     ).toBe(401);
     const database = process.connect();
     const outsider = crypto.randomUUID();
@@ -65,13 +65,13 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
         .map((item) => item.split(";")[0])
         .join("; ");
       expect(
-        await callFactoryFunction(process.base, "getModelSettings", [], { cookie: outsiderCookie }),
+        await callKabiroFunction(process.base, "getModelSettings", [], { cookie: outsiderCookie }),
       ).toMatchObject({ ok: false, status: 403 });
     } finally {
       await database.client.end();
     }
     const initial = modelSettingsView.parse(
-      await serverCall(callFactoryFunction(process.base, "getModelSettings", [], headers)),
+      await serverCall(callKabiroFunction(process.base, "getModelSettings", [], headers)),
     );
     expect(initial.version).toBe(0);
     expect(initial.source).toBe("environment");
@@ -91,7 +91,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     expect(
       await decodeResponse(
         await fetch(
-          await factoryFunctionRequest(
+          await kabiroFunctionRequest(
             process.base,
             "saveModelSettings",
             [
@@ -108,7 +108,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     expect(
       (
         await fetch(
-          await factoryFunctionRequest(process.base, "saveModelSettings", [body], {
+          await kabiroFunctionRequest(process.base, "saveModelSettings", [body], {
             ...headers,
             origin: "https://other.invalid",
           }),
@@ -116,7 +116,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
       ).status,
     ).toBe(403);
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveModelSettings",
         [{ ...body, buildModelId: "unapproved" }],
@@ -126,7 +126,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     expect(
       await decodeResponse(
         await fetch(
-          await factoryFunctionRequest(
+          await kabiroFunctionRequest(
             process.base,
             "saveModelSettings",
             [{ ...body, apiKey: "not-allowed" }],
@@ -136,13 +136,13 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
       ),
     ).toMatchObject({ ok: false, status: 400 });
     const concurrent = await Promise.all(
-      [1, 2].map(() => callFactoryFunction(process.base, "saveModelSettings", [body], headers)),
+      [1, 2].map(() => callKabiroFunction(process.base, "saveModelSettings", [body], headers)),
     );
     expect(concurrent.map((result) => (result.ok ? 200 : result.status)).sort()).toEqual([
       200, 409,
     ]);
     const saved = modelSettingsView.parse(
-      await serverCall(callFactoryFunction(process.base, "getModelSettings", [], headers)),
+      await serverCall(callKabiroFunction(process.base, "getModelSettings", [], headers)),
     );
     expect(saved.version).toBe(1);
     expect(saved.source).toBe("administrator");
@@ -150,7 +150,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
     await process.kill(first);
     await process.start();
     expect(
-      await serverCall(callFactoryFunction(process.base, "getModelSettings", [], headers)),
+      await serverCall(callKabiroFunction(process.base, "getModelSettings", [], headers)),
     ).toEqual(saved);
     for (const path of [
       "/api/model-settings",
@@ -165,7 +165,7 @@ test("administrator commands enforce auth, origin, catalogue and CAS and survive
 }, 60_000);
 
 test("admission freezes models across changed defaults and command replay", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   let owned: Awaited<ReturnType<typeof fixture>> | undefined;
   try {
@@ -183,8 +183,8 @@ test("admission freezes models across changed defaults and command replay", asyn
     expect(first.turn.authority.modelId).toBe(build);
     expect(first.turn.authority).toMatchObject({ codingReasoning: "medium" });
     const firstIntent = await admission.intent(first.turn.id);
-    expect(firstIntent.text).toContain("Factory Build goal v1:");
-    expect(firstIntent.text).not.toContain("factory-build-result");
+    expect(firstIntent.text).toContain("Kabiro Build goal v1:");
+    expect(firstIntent.text).not.toContain("kabiro-build-result");
     const turns = createAgentTurnStore(database);
     const owner = await turns.claimPending(first.turn.id);
     if (!owner?.ownerToken) throw new Error("Owned turn was not claimed");
@@ -315,7 +315,7 @@ function processEnv(key: string, value: string) {
 }
 
 test("relay streams the active exact model and rejects revoked/runtime/token authority", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   let owned: Awaited<ReturnType<typeof fixture>> | undefined;
   let calls = 0;
@@ -363,7 +363,7 @@ test("relay streams the active exact model and rejects revoked/runtime/token aut
       token = runtimeModelToken(secret, attemptID, 1),
       body = JSON.stringify({ model, stream: true, reasoning: { effort: "medium" } }),
     ) =>
-      new Request("http://factory.invalid/internal/model", {
+      new Request("http://kabiro.invalid/internal/model", {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body,
@@ -389,7 +389,7 @@ test("relay streams the active exact model and rejects revoked/runtime/token aut
     let remaining = maximumHTTPRequestBytes;
     let cancelled = false;
     const whitespace = new TextEncoder().encode(" ".repeat(65_536));
-    const streamed = new Request("http://factory.invalid/internal/model", {
+    const streamed = new Request("http://kabiro.invalid/internal/model", {
       method: "POST",
       headers: { authorization: `Bearer ${runtimeModelToken(secret, attemptID, 1)}` },
       body: new ReadableStream({

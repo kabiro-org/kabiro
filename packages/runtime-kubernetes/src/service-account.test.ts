@@ -16,7 +16,7 @@ test("in-cluster commands use rotating ServiceAccount files and verified API TLS
   });
   expect(JSON.stringify(config)).not.toContain("must-not-be-copied");
   expect(JSON.stringify(config)).not.toContain("insecure-skip-tls-verify");
-  expect(config["current-context"]).toBe("factory");
+  expect(config["current-context"]).toBe("kabiro");
   expect(
     serviceAccountConfiguration({
       KUBERNETES_SERVICE_HOST: "fd00::1",

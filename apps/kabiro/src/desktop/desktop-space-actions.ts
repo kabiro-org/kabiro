@@ -1,4 +1,4 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
+import type { Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
 import { t } from "../i18n/client";
 import type { createConversationSelection } from "../project-agent/selection";
@@ -7,9 +7,9 @@ import { startTicketWorkspace } from "../server-functions/runtime";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createConversationState } from "./conversation-state";
 import type { SplitPaneSlot } from "./desktop-space-state";
-import type { createFactoryAgentState } from "./factory-agent-state";
-import type { createFactoryWindowState } from "./factory-window-state";
-import type { createFactoryWorkspaceActions } from "./factory-workspace-actions";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
+import type { createKabiroWindowState } from "./kabiro-window-state";
+import type { createKabiroWorkspaceActions } from "./kabiro-workspace-actions";
 import type { createDesktopReads } from "./reads";
 import type { createRuntimeNavigation } from "./runtime-navigation";
 
@@ -18,15 +18,14 @@ export function createDesktopSpaceActions(dependencies: {
   assistantTicketID: () => string | undefined;
   setChatThreadTicketID: Setter<string | undefined>;
   canDevelopProject: () => boolean;
-  windowState: ReturnType<typeof createFactoryWindowState>;
-  agentState: ReturnType<typeof createFactoryAgentState>;
+  windowState: ReturnType<typeof createKabiroWindowState>;
+  agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
-  workspaceActions: ReturnType<typeof createFactoryWorkspaceActions>;
+  workspaceActions: ReturnType<typeof createKabiroWorkspaceActions>;
   runtimeNavigation: ReturnType<typeof createRuntimeNavigation>;
   conversationSelection: ReturnType<typeof createConversationSelection>;
   conversationState: ReturnType<typeof createConversationState>;
   reads: ReturnType<typeof createDesktopReads>;
-  selectedProject: Accessor<{ id: string; name: string } | undefined>;
 }) {
   const {
     windowState,
@@ -243,36 +242,6 @@ export function createDesktopSpaceActions(dependencies: {
     await runtimeNavigation.openPreviewTarget(target);
   }
 
-  async function toggleRuntimeSplit() {
-    if (windowState.runtimeSplit() === "ide-preview") {
-      windowState.setRuntimeSplit("none");
-      return;
-    }
-    const space = windowState.desktopSpace();
-    if (space === "my-ide") {
-      const preview = mainPreviewTarget();
-      if (!preview) return;
-      windowState.setSecondaryPane(null);
-      windowState.setRuntimeSplit("ide-preview");
-      await runtimeNavigation.openPreviewTarget(preview, { activate: false });
-    } else if (space === "live-app") {
-      const ide = personalIDETarget();
-      if (!ide) return;
-      windowState.setSecondaryPane(null);
-      windowState.setRuntimeSplit("ide-preview");
-      await runtimeNavigation.openIDETarget(ide, { activate: false });
-    }
-  }
-
-  function openTicketDocument() {
-    windowState.setTicketArtifactMode("document");
-    windowState.setTicketChatOpen(false);
-    windowState.setSecondaryPane(null);
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-  }
-
   function closeTicketArtifact() {
     windowState.setTicketArtifactMode("none");
     windowState.setTicketChatOpen(false);
@@ -356,20 +325,6 @@ export function createDesktopSpaceActions(dependencies: {
     windowState.setTicketChatOpen(false);
     if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
     await runtimeNavigation.openIDETarget(target, { activate: false });
-  }
-
-  async function openTicketSplit() {
-    const changeID = presentation.selectedChange()?.id;
-    const ideTarget = agentState.ideTargets().find((candidate) => candidate.changeId === changeID);
-    const previewTarget = runtimeNavigation.ticketPreviewTarget(changeID);
-    if (!ideTarget || !previewTarget) return;
-    windowState.setSecondaryPane(null);
-    windowState.setTicketArtifactMode("split-ide-preview");
-    if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
-    await Promise.all([
-      runtimeNavigation.openIDETarget(ideTarget, { activate: false }),
-      runtimeNavigation.openPreviewTarget(previewTarget, { activate: false }),
-    ]);
   }
 
   async function openTicketThread(ticketID: string) {
@@ -575,40 +530,16 @@ export function createDesktopSpaceActions(dependencies: {
     }
   }
 
-  function openProjectChat(projectID: string, contextID: string) {
-    if (dependencies.selectedProjectID() !== projectID) {
-      workspaceActions.selectProject(projectID, false, false);
-    }
-    dependencies.setChatThreadTicketID(undefined);
-    conversationSelection.setSelections((previous) => ({
-      ...previous,
-      [`${projectID}:none`]: contextID,
-    }));
-    windowState.setSecondaryPane(null);
-    windowState.setPanesSwapped(false);
-    workspaceActions.openChat(projectID);
-    onSettled(() => {
-      if (dependencies.selectedProjectID() === projectID) {
-        void reads.refreshConversation(projectID, undefined);
-      }
-    });
-  }
-
   return {
     mainPreviewTarget,
     openHome,
     openPersonalIDE,
     openLiveApp,
-    toggleRuntimeSplit,
-    openTicketDocument,
     closeTicketArtifact,
     openTicketPreview,
     openTicketIDE,
-    openTicketSplit,
     openOrchestrator,
     openTicketThread,
     returnToOrchestrator,
-    openNewChat: () => openOrchestrator(false, { full: true }),
-    openProjectChat,
   };
 }

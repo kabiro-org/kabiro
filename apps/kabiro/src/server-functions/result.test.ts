@@ -34,7 +34,7 @@ test("server calls retain command status without replaying lost or old-deploymen
   await expect(serverCall(Promise.reject(old))).rejects.toMatchObject({
     status: 409,
     message:
-      "Factory was updated. Reload before continuing. An unconfirmed command is not repeated.",
+      "Kabiro was updated. Reload before continuing. An unconfirmed command is not repeated.",
   });
 });
 

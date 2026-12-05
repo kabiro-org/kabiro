@@ -3,7 +3,7 @@ import type { createDatabase } from "#db/client";
 import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-ide";
 import { CommandError } from "../command-error";
 import { json } from "../http";
-import { factoryRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import {
   scopeRuntimeEmbedding,
   scopeTheiaConnectionCookie,
@@ -65,13 +65,13 @@ export function createDeveloperIDEEdge(
   database: ReturnType<typeof createDatabase>,
   editors: ReturnType<typeof createDeveloperIDEController>,
   sources: ReturnType<typeof createWorkspaceSourceController>,
-  factoryOrigin: string,
+  kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
   collaboration?: ReturnType<typeof createWorkspaceCollaboration>,
 ) {
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
-  const access = createDeveloperIDEAccess(database, editors, factoryOrigin, (token) => {
+  const access = createDeveloperIDEAccess(database, editors, kabiroOrigin, (token) => {
     runtime.revokeEditor(token);
     for (const [socket] of sockets)
       if (socket.data.token === token) socket.close(1008, "Editor access revoked");
@@ -128,7 +128,7 @@ export function createDeveloperIDEEdge(
       });
       const url = new URL(
         developerIDEPath(userID, current.epoch),
-        developerIDEOrigin(factoryOrigin, userID, current.epoch),
+        developerIDEOrigin(kabiroOrigin, userID, current.epoch),
       );
       url.searchParams.set("kabiro-grant", token);
       if (workspaceID) {
@@ -140,7 +140,7 @@ export function createDeveloperIDEEdge(
       return url.href;
     },
     async socketData(request: Request): Promise<DeveloperEditorSocketData | Response> {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       const matched = url.pathname.match(editorRoute);
       const userID = matched?.[1];
       const epoch = Number(matched?.[2]);
@@ -170,7 +170,7 @@ export function createDeveloperIDEEdge(
       };
     },
     async executionSocketData(request: Request) {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       const match = url.pathname.match(editorRoute);
       if (!match?.[1] || !match[3] || request.headers.get("origin") !== url.origin)
         return json({ error: "Editor origin is invalid" }, 403);
@@ -182,7 +182,7 @@ export function createDeveloperIDEEdge(
       );
     },
     async route(request: Request) {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       const matched = url.pathname.match(editorRoute);
       const userID = matched?.[1];
       const epoch = Number(matched?.[2]);
@@ -199,10 +199,10 @@ export function createDeveloperIDEEdge(
         request.headers.get("origin") !== url.origin
       )
         return json({ error: "Editor origin is invalid" }, 403);
-      if (suffix === "/__factory/context" && request.method === "GET")
-        return json({ factoryOrigin, userID, epoch });
+      if (suffix === "/__kabiro/context" && request.method === "GET")
+        return json({ kabiroOrigin, userID, epoch });
       const shared = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/,
       );
       if (shared?.[1] && shared[2]) {
         if (!collaboration) throw new CommandError("unavailable", "Shared editing is unavailable");
@@ -231,7 +231,7 @@ export function createDeveloperIDEEdge(
         );
       }
       const presentation = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/source\/context$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/,
       );
       if (presentation?.[1]) {
         if (request.method !== "GET") return new Response(null, { status: 405 });
@@ -259,7 +259,7 @@ export function createDeveloperIDEEdge(
           authorized,
         );
         const source = suffix.match(
-          /^\/__factory\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/,
+          /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/,
         );
         if (execution) response = execution;
         else if (source?.[1] && source[2])
@@ -269,7 +269,7 @@ export function createDeveloperIDEEdge(
             source[2],
             new Request(request, { signal: controller.signal }),
           );
-        else if (suffix.startsWith("/__factory/"))
+        else if (suffix.startsWith("/__kabiro/"))
           response = json({ error: "Editor operation is unavailable" }, 404);
         else {
           let origin = await editors.connection(userID, epoch);
@@ -330,7 +330,7 @@ export function createDeveloperIDEEdge(
           if (initialDocument && upstream.status === 503) {
             await upstream.body?.cancel();
             finish();
-            return scopeRuntimeEmbedding(reconnectingEditorDocument(), factoryOrigin);
+            return scopeRuntimeEmbedding(reconnectingEditorDocument(), kabiroOrigin);
           }
           const outgoing = new Headers(upstream.headers);
           outgoing.delete("set-cookie");
@@ -380,7 +380,7 @@ export function createDeveloperIDEEdge(
             if (scoped) response.headers.set("set-cookie", scoped);
           }
         }
-        return track(scopeRuntimeEmbedding(response, factoryOrigin), controller, finish);
+        return track(scopeRuntimeEmbedding(response, kabiroOrigin), controller, finish);
       } catch (cause) {
         const aborted = controller.signal.aborted;
         finish();
@@ -391,7 +391,7 @@ export function createDeveloperIDEEdge(
           cause instanceof CommandError &&
           cause.code === "unavailable"
         )
-          return scopeRuntimeEmbedding(reconnectingEditorDocument(), factoryOrigin);
+          return scopeRuntimeEmbedding(reconnectingEditorDocument(), kabiroOrigin);
         throw cause;
       }
     },

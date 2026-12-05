@@ -1,5 +1,5 @@
 import { and, eq, sql as typedSQL } from "drizzle-orm";
-import type { LearningResult } from "#conversation-domain/learning";
+import type { LearningResult } from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, learningProposal as proposalTable } from "#db/schema";
 import type { AdmittedTrial, LearningTargets } from "./automation-types";

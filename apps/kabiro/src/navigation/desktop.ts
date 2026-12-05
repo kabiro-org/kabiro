@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
-import { type FactoryLocation, factoryPath } from "./location";
-import type { FactoryNavigation } from "./router";
+import { type KabiroLocation, kabiroPath } from "./location";
+import type { KabiroNavigation } from "./router";
 
 export const unavailableLink =
   "This link is unavailable. You may not have access, or the item was removed.";
@@ -8,10 +8,10 @@ export const unavailableLink =
 // Coordinates route intent with a persistent desktop. Internal selections are
 // already applied; Back/Forward and direct links must restore the resource.
 export function createDesktopNavigation(options: {
-  navigation: FactoryNavigation | undefined;
+  navigation: KabiroNavigation | undefined;
   ready(): boolean;
   accessKey(): string;
-  apply(location: FactoryLocation, current: () => boolean): Promise<void> | void;
+  apply(location: KabiroLocation, current: () => boolean): Promise<void> | void;
 }) {
   const [failure, setFailure] = createSignal("");
   const [pending, setPending] = createSignal(false);
@@ -100,13 +100,13 @@ export function createDesktopNavigation(options: {
       last = undefined;
       setRetries((value) => value + 1);
     },
-    publish(location: Exclude<FactoryLocation, { view: "unavailable" }>, replace = false) {
+    publish(location: Exclude<KabiroLocation, { view: "unavailable" }>, replace = false) {
       if (!options.navigation || applying) return;
       version++;
       opening = false;
       setFailure("");
       setPending(false);
-      const path = factoryPath(location);
+      const path = kabiroPath(location);
       published = path === options.navigation.path() ? undefined : path;
       options.navigation.open(location, replace);
     },

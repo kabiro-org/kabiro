@@ -76,7 +76,7 @@ func TestRuntimeEnvironmentRetriesOnlyTransientReadFailuresThroughTLSProxy(t *te
 		{"proxy-authentication", 407, 0, "example.com", false, 1, 0},
 		{"origin-denied", 0, 403, "example.com", false, 1, 1},
 		{"origin-unauthenticated", 0, 401, "example.com", false, 1, 1},
-		{"wrong-serving-name", 0, 0, "wrong.factory.invalid", false, 1, 0},
+		{"wrong-serving-name", 0, 0, "wrong.kabiro.invalid", false, 1, 0},
 		{"untrusted-ca", 0, 0, "example.com", false, 1, 0},
 		{"origin-not-found", 0, 404, "example.com", false, 1, 1},
 		{"wrong-version", 0, 0, "example.com", false, 1, 1},
@@ -91,15 +91,15 @@ func TestRuntimeEnvironmentRetriesOnlyTransientReadFailuresThroughTLSProxy(t *te
 				if r.Method != http.MethodGet ||
 					r.URL.Path != "/internal/runtime-environment/"+validAssignment().RuntimeAttemptID ||
 					r.Header.Get("Authorization") != "Bearer owned-environment-capability" ||
-					r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
-					r.Header.Get("X-Factory-Runtime-Actor-UID") != "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31" ||
-					r.Header.Get("X-Factory-Runtime-Container") != "database" {
+					r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+					r.Header.Get("X-Kabiro-Runtime-Actor-UID") != "bda5f2f0-5ef7-4e8d-92d4-167c8397ad31" ||
+					r.Header.Get("X-Kabiro-Runtime-Container") != "database" {
 					t.Error("environment read changed its authority or immutable identity")
 					w.WriteHeader(403)
 					return
 				}
 				if scenario.originStatus != 0 && (attempt == 1 || !scenario.success) {
-					w.Header().Set("Location", "https://foreign.factory.invalid/secret-do-not-disclose")
+					w.Header().Set("Location", "https://foreign.kabiro.invalid/secret-do-not-disclose")
 					w.WriteHeader(scenario.originStatus)
 					w.Write([]byte("secret-do-not-disclose"))
 					return

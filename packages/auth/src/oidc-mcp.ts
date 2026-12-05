@@ -5,32 +5,15 @@ import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { administrator, oauthClient, operation } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
-import type { FactoryBetterAuth } from "./auth-instance";
+import type { KabiroBetterAuth } from "./auth-instance";
 import { forgeBackchannelMetadata } from "./backchannel";
 import { forgeClientID, forgeClientSecret } from "./forge-issuer";
-import { factoryMCPClientPrefix, factoryMCPResource, factoryMCPScopes } from "./mcp-registration";
+import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
 import type { IdentityPolicy } from "./policy";
-
-export type ForgeClientProvisionPhase = "create-intended" | "ready";
-
-export const FORGE_CLIENT_TRANSITIONS: Record<
-  ForgeClientProvisionPhase,
-  readonly ForgeClientProvisionPhase[]
-> = {
-  "create-intended": ["ready"],
-  ready: [],
-};
-
-export function canTransitionForgeClient(
-  from: ForgeClientProvisionPhase,
-  to: ForgeClientProvisionPhase,
-): boolean {
-  return FORGE_CLIENT_TRANSITIONS[from].includes(to);
-}
 
 export function createOidcMcpHelpers(deps: {
   database: AuthDatabase;
-  auth: FactoryBetterAuth;
+  auth: KabiroBetterAuth;
   policy: IdentityPolicy;
   baseURL: string;
   secret: string;
@@ -59,7 +42,7 @@ export function createOidcMcpHelpers(deps: {
     const parameters = new URLSearchParams(query);
     const clientID = z
       .string()
-      .startsWith(factoryMCPClientPrefix)
+      .startsWith(kabiroMCPClientPrefix)
       .parse(parameters.get("client_id"));
     const [registered] = await db
       .select({ name: oauthClient.name })
@@ -79,7 +62,7 @@ export function createOidcMcpHelpers(deps: {
         parameters
           .get("scope")
           ?.split(/\s+/)
-          .filter((scope) => factoryMCPScopes.some((allowed) => allowed === scope)) ?? [],
+          .filter((scope) => kabiroMCPScopes.some((allowed) => allowed === scope)) ?? [],
     };
   }
 
@@ -89,7 +72,7 @@ export function createOidcMcpHelpers(deps: {
       return {
         ...metadata,
         registration_endpoint: `${baseURL}/api/auth/mcp/register`,
-        scopes_supported: [...factoryMCPScopes],
+        scopes_supported: [...kabiroMCPScopes],
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
       };
@@ -97,11 +80,11 @@ export function createOidcMcpHelpers(deps: {
 
     async mcpResourceMetadata() {
       return resourceActions.getProtectedResourceMetadata({
-        resource: factoryMCPResource(baseURL),
+        resource: kabiroMCPResource(baseURL),
         authorization_servers: [`${baseURL}/api/auth`],
         scopes_supported: ["kabiro:read", "kabiro:work"],
         bearer_methods_supported: ["header"],
-        resource_name: "Factory workspaces",
+        resource_name: "Kabiro workspaces",
       });
     },
 
@@ -111,12 +94,12 @@ export function createOidcMcpHelpers(deps: {
         // Fetch public keys over the installation's existing backchannel, without
         // changing the signed issuer, audience or request-bound token checks.
         ...(backchannel ? { jwksUrl: new URL("/api/auth/jwks", backchannel).href } : {}),
-        verifyOptions: { audience: factoryMCPResource(baseURL) },
+        verifyOptions: { audience: kabiroMCPResource(baseURL) },
         requiredScopes: ["kabiro:read"],
       });
       const userID = z.uuid().parse(payload.sub);
       const sessionID = z.uuid().parse(payload["sid"]);
-      const clientID = z.string().startsWith(factoryMCPClientPrefix).parse(payload["azp"]);
+      const clientID = z.string().startsWith(kabiroMCPClientPrefix).parse(payload["azp"]);
       const scopes = z.string().parse(payload["scope"]).split(/\s+/);
       const [session] = await client`SELECT session.id FROM auth.session session
         JOIN kabiro.account_access access ON access.user_id=session.user_id
@@ -129,7 +112,7 @@ export function createOidcMcpHelpers(deps: {
       const [consent] = await client<{ scopes: string[] }[]>`SELECT scopes FROM auth."oauthConsent"
         WHERE "userId"=${userID} AND "clientId"=${clientID} AND scopes @> ARRAY['kabiro:read']::text[]`;
       if (!session || !consent)
-        throw new APIError("UNAUTHORIZED", { message: "Factory MCP access was revoked" });
+        throw new APIError("UNAUTHORIZED", { message: "Kabiro MCP access was revoked" });
       return {
         userID,
         sessionID,
@@ -146,7 +129,7 @@ export function createOidcMcpHelpers(deps: {
       const scope = requested
         .filter(
           (value) =>
-            factoryMCPScopes.some((allowed) => allowed === value) &&
+            kabiroMCPScopes.some((allowed) => allowed === value) &&
             (work || value !== "kabiro:work"),
         )
         .join(" ");
@@ -190,7 +173,7 @@ export function createOidcMcpHelpers(deps: {
       if (!manager) throw new APIError("FORBIDDEN");
       const identityKey = `forge.identity:${forgeClientID}`;
       await client.begin(async (sql) => {
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-forgejo-client',0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-forgejo-client',0))`;
         const transaction = drizzleTransaction(sql);
         await transaction
           .insert(operation)
@@ -243,7 +226,7 @@ export function createOidcMcpHelpers(deps: {
           await auth.api.adminCreateOAuthClient({
             headers,
             body: {
-              client_name: "Factory Forgejo",
+              client_name: "Kabiro Forgejo",
               redirect_uris: [redirectURI],
               scope: "openid profile email",
               token_endpoint_auth_method: "client_secret_basic",

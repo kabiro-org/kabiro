@@ -17,7 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func testBrowserProxy(t *testing.T, ctx context.Context, app *httptest.Server) *browserAppProxy {
@@ -59,7 +59,7 @@ func TestBrowserLoopbackProxyReachesAnAppBoundOnlyToLocalhost(t *testing.T) {
 	}
 	defer proxy.close()
 	record := httptest.NewRecorder()
-	proxy.ServeHTTP(record, httptest.NewRequest("GET", "http://web.factory.invalid/", nil))
+	proxy.ServeHTTP(record, httptest.NewRequest("GET", "http://web.kabiro.invalid/", nil))
 	if record.Code != 200 || record.Body.String() != "loopback-only App" {
 		t.Fatalf("loopback-only App unavailable: %d %s", record.Code, record.Body.String())
 	}
@@ -94,7 +94,7 @@ func TestBrowserColdReadHeaderAllowanceDoesNotExtendOrReplayWrites(t *testing.T)
 	proxy.transport.read.ResponseHeaderTimeout = 2 * time.Second
 	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
 		record := httptest.NewRecorder()
-		request := httptest.NewRequest(method, "http://web.factory.invalid/", nil)
+		request := httptest.NewRequest(method, "http://web.kabiro.invalid/", nil)
 		request.Header.Set("Accept", "text/html")
 		proxy.ServeHTTP(record, request)
 		want := http.StatusOK
@@ -124,7 +124,7 @@ func TestBrowserProxyPinsAppDestinationAndDoesNotUseEnvironmentProxy(t *testing.
 	if proxy.transport.ordinary.Proxy != nil || proxy.transport.read.Proxy != nil {
 		t.Fatal("environment proxy must not control App routing")
 	}
-	for _, origin := range []string{"http://web.factory.invalid", app.URL} {
+	for _, origin := range []string{"http://web.kabiro.invalid", app.URL} {
 		record := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, origin+"/screen?q=1", nil)
 		r.Header.Set("Proxy-Authorization", "must-not-leave-browser")
@@ -148,10 +148,10 @@ func TestBrowserProxyDeniesInfrastructureFilesOtherOriginsAndTunnelsBeforeDial(t
 		"http://127.0.0.1:15100/", "http://127.0.0.1:15101/",
 		"http://169.254.169.254/latest/meta-data/", "http://metadata.google.internal/",
 		"http://10.0.0.1/", "http://172.18.0.2/", "http://[::1]:15100/",
-		"http://2130706433:15100/", "http://web.factory.invalid:3000/",
-		"http://web.factory.invalid.evil.invalid/", "http://other.factory.invalid/",
-		"https://web.factory.invalid/", "file:///etc/passwd",
-		"http://user:password@web.factory.invalid/",
+		"http://2130706433:15100/", "http://web.kabiro.invalid:3000/",
+		"http://web.kabiro.invalid.evil.invalid/", "http://other.kabiro.invalid/",
+		"https://web.kabiro.invalid/", "file:///etc/passwd",
+		"http://user:password@web.kabiro.invalid/",
 	} {
 		t.Run(target, func(t *testing.T) {
 			record := httptest.NewRecorder()
@@ -163,7 +163,7 @@ func TestBrowserProxyDeniesInfrastructureFilesOtherOriginsAndTunnelsBeforeDial(t
 	}
 	for _, method := range []string{http.MethodConnect, http.MethodTrace} {
 		record := httptest.NewRecorder()
-		proxy.ServeHTTP(record, httptest.NewRequest(method, "http://web.factory.invalid/", nil))
+		proxy.ServeHTTP(record, httptest.NewRequest(method, "http://web.kabiro.invalid/", nil))
 		if record.Code != 403 {
 			t.Fatal("tunnel or TRACE accepted")
 		}
@@ -194,7 +194,7 @@ func TestBrowserProxyRejectsRedirectBeforeFollowingAndRetainsDeclaredRelativeRed
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: time.Second}
 	for _, path := range []string{"escape", "relative"} {
-		response, err := client.Get("http://web.factory.invalid/" + path)
+		response, err := client.Get("http://web.kabiro.invalid/" + path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -217,7 +217,7 @@ func TestBrowserProxyRejectsChunkedOversizeBeforeAnyAppWrite(t *testing.T) {
 	app := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	defer app.Close()
 	proxy := testBrowserProxy(t, context.Background(), app)
-	request := httptest.NewRequest(http.MethodPost, "http://web.factory.invalid/write", strings.NewReader(strings.Repeat("x", maxBrowserRequestBytes+1)))
+	request := httptest.NewRequest(http.MethodPost, "http://web.kabiro.invalid/write", strings.NewReader(strings.Repeat("x", maxBrowserRequestBytes+1)))
 	request.ContentLength = -1
 	request.TransferEncoding = []string{"chunked"}
 	record := httptest.NewRecorder()
@@ -254,7 +254,7 @@ func TestBrowserProxyRevocationClosesWebSocketAndRejectsFurtherRequests(t *testi
 	proxyURL, _ := url.Parse(proxy.URL)
 	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
 	defer transport.CloseIdleConnections()
-	request, _ := http.NewRequest(http.MethodGet, "http://web.factory.invalid/live", nil)
+	request, _ := http.NewRequest(http.MethodGet, "http://web.kabiro.invalid/live", nil)
 	requestCtx, cancelRequest := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelRequest()
 	request = request.WithContext(requestCtx)
@@ -262,7 +262,7 @@ func TestBrowserProxyRevocationClosesWebSocketAndRejectsFurtherRequests(t *testi
 	request.Header.Set("Upgrade", "websocket")
 	request.Header.Set("Sec-WebSocket-Version", "13")
 	request.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
-	request.Header.Set("Origin", "http://web.factory.invalid")
+	request.Header.Set("Origin", "http://web.kabiro.invalid")
 	// Chrome uses HTTP Upgrade through its HTTP proxy. Gorilla's proxy dialer
 	// instead attempts an unrestricted CONNECT tunnel, which must stay denied.
 	response, err := transport.RoundTrip(request)
@@ -301,7 +301,7 @@ func TestBrowserProxyRevocationClosesWebSocketAndRejectsFurtherRequests(t *testi
 		t.Fatal("revocation did not close the connection within one second")
 	}
 	record := httptest.NewRecorder()
-	handler.ServeHTTP(record, httptest.NewRequest(http.MethodGet, "http://web.factory.invalid/", nil))
+	handler.ServeHTTP(record, httptest.NewRequest(http.MethodGet, "http://web.kabiro.invalid/", nil))
 	if record.Code != 410 {
 		t.Fatal("new request accepted after authority ended")
 	}
@@ -316,7 +316,7 @@ func TestBrowserProxyRevocationInterruptsAnIncompleteRequestBody(t *testing.T) {
 	proxy := testBrowserProxy(t, ctx, app)
 	body, writer := io.Pipe()
 	defer writer.Close()
-	request := httptest.NewRequest(http.MethodPost, "http://web.factory.invalid/write", nil)
+	request := httptest.NewRequest(http.MethodPost, "http://web.kabiro.invalid/write", nil)
 	request.Body = body
 	request.ContentLength = -1
 	record := httptest.NewRecorder()
@@ -384,10 +384,10 @@ func TestBrowserLoopbackBridgeRetainsOriginAndUsesOnlyAssignedUnixSocket(t *test
 	defer browserTransport.CloseIdleConnections()
 	client := &http.Client{Transport: browserTransport, Timeout: time.Second}
 	for target, status := range map[string]int{
-		"http://web.factory.invalid/":      200,
+		"http://web.kabiro.invalid/":      200,
 		"http://127.0.0.1:15100/":          403,
 		"http://169.254.169.254/metadata/": 403,
-		"http://other.factory.invalid/":    403,
+		"http://other.kabiro.invalid/":    403,
 	} {
 		response, err := client.Get(target)
 		if err != nil {

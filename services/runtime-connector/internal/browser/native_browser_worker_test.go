@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type nativeBrowserUnitInput struct{ bytes.Buffer }
@@ -153,7 +153,7 @@ func TestNativeBrowserWorkerUnitFreshCallsUseOwnedContextAndDoNotRegressRenewal(
 	for sequence := 1; sequence <= 2; sequence++ {
 		worker.runtime.responses <- browserMCPReply{ID: sequence, Result: json.RawMessage(`{
 			"content":[{"type":"text","text":"Current App snapshot"}],
-			"structuredContent":{"snapshot":{"role":"RootWebArea","url":"http://web.factory.invalid/form?private=value#fragment"}}
+			"structuredContent":{"snapshot":{"role":"RootWebArea","url":"http://web.kabiro.invalid/form?private=value#fragment"}}
 		}`)}
 		response := worker.handle(context.Background(), nativeBrowserUnitOperation(t, bootstrap, scope, "browser-call"))
 		if response.Error != "" {

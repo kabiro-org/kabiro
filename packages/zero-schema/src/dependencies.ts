@@ -1,13 +1,13 @@
 import { defineMutatorWithType, type ReadonlyJSONObject } from "@rocicorp/zero";
 import type { z } from "zod";
-import { dependencyWouldCycle, ticketDependencyInput } from "#ticket-domain/dependency";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+import { dependencyWouldCycle, ticketDependencyInput } from "#domain/ticket/dependency";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { validator } from "./validation";
 
 export const ticketDependencyValidator = validator<
   ReadonlyJSONObject & z.infer<typeof ticketDependencyInput>
 >((value) => ticketDependencyInput.parse(value));
-const defineMutator = defineMutatorWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>();
 
 export const dependencyMutators = {
   add: defineMutator(ticketDependencyValidator, async ({ tx, ctx, args }) => {

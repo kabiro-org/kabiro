@@ -2,7 +2,7 @@ import type { ErroredQuery, ResultType } from "@rocicorp/zero";
 import { createEffect, createSignal, Show } from "solid-js";
 import { useZeroConnection } from "#zero-solid";
 import { t } from "../i18n/client";
-import { useFactoryReadStatus } from "./reads";
+import { useKabiroReadStatus } from "./reads";
 
 type QueryStatus = {
   completeness(): ResultType;
@@ -16,8 +16,10 @@ export function PlanningSyncStatus(props: {
   onRetry(): Promise<void>;
 }) {
   const connection = useZeroConnection();
-  const reads = useFactoryReadStatus();
+  const reads = useKabiroReadStatus();
   const [waited, setWaited] = createSignal(false);
+  const [errorWaited, setErrorWaited] = createSignal(false);
+  const [retrying, setRetrying] = createSignal(false);
   const [online, setOnline] = createSignal(typeof navigator === "undefined" || navigator.onLine);
   // Some screens hold no shared query, so the connection state alone would stay silent offline.
   createEffect(
@@ -61,6 +63,16 @@ export function PlanningSyncStatus(props: {
       return t("settingsOps.syncLoadingWork");
     return "";
   };
+  const hasError = () => {
+    const state = connection.state()?.name;
+    if (state === "needs-auth" || connection.hiddenTabDisconnect()) return false;
+    return (
+      state === "error" ||
+      state === "closed" ||
+      props.queries.some((query) => Boolean(query.error())) ||
+      Boolean(reads?.errors().length)
+    );
+  };
   // Routine startup & brief reconnects stay invisible unless they genuinely stall (>5s).
   createEffect(
     () => progress() !== "",
@@ -73,6 +85,33 @@ export function PlanningSyncStatus(props: {
       return () => clearTimeout(timer);
     },
   );
+  // Track sync errors with their own debounce independent of progress().
+  createEffect(
+    () => hasError(),
+    (active) => {
+      if (!active) {
+        setErrorWaited(false);
+        return;
+      }
+      const timer = setTimeout(() => setErrorWaited(true), 1_500);
+      return () => clearTimeout(timer);
+    },
+  );
+  async function retry() {
+    if (retrying()) return;
+    setRetrying(true);
+    try {
+      for (const query of props.queries) {
+        if (query.error()) query.retry();
+      }
+      reads?.retry();
+      await props.onRetry();
+    } catch {
+      /* Surface failure through sync/read error signals. */
+    } finally {
+      setRetrying(false);
+    }
+  }
   const message = () => {
     const state = connection.state()?.name;
     if (state === "needs-auth") return t("settingsOps.syncSessionExpired");
@@ -80,13 +119,18 @@ export function PlanningSyncStatus(props: {
     if (connection.hiddenTabDisconnect()) return "";
     if (connection.automaticRecovery()) return waited() ? progress() : "";
     if (!online()) return t("settingsOps.syncOffline");
-    if (state === "disconnected") return waited() ? t("settingsOps.syncOffline") : "";
+    if (state === "disconnected") return waited() ? t("settingsOps.syncInterrupted") : "";
     if (state === "error" || state === "closed")
-      return waited() ? t("settingsOps.syncInterrupted") : "";
+      return errorWaited() ? t("settingsOps.syncInterrupted") : "";
     if (props.queries.some((query) => query.error()) || reads?.errors().length)
-      return waited() ? t("settingsOps.syncPartialReconnect") : "";
+      return errorWaited() ? t("settingsOps.syncPartialReconnect") : "";
     if (props.readError) return t("settingsOps.syncPaused");
     return waited() ? progress() : "";
+  };
+  const showRetry = () => {
+    const state = connection.state()?.name;
+    if (state === "needs-auth" || !online()) return false;
+    return Boolean(props.readError) || (hasError() && errorWaited());
   };
   return (
     <Show when={message()}>
@@ -102,6 +146,16 @@ export function PlanningSyncStatus(props: {
         <Show when={connection.state()?.name === "needs-auth"}>
           <button type="button" class="quiet-button" onClick={() => location.reload()}>
             {t("settingsOps.syncSignInAgainBtn")}
+          </button>
+        </Show>
+        <Show when={showRetry()}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={retrying()}
+            onClick={() => void retry()}
+          >
+            {t("common.retry")}
           </button>
         </Show>
       </div>

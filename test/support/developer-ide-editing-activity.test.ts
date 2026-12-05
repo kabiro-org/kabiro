@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { FactoryEditingActivity } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-editing-activity";
+import { KabiroEditingActivity } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-editing-activity";
 
 test("input stays with its original Workspace and heartbeats never replace queued editing", async () => {
   const sent: unknown[] = [];
-  const reporter = new FactoryEditingActivity(async (...args) => {
+  const reporter = new KabiroEditingActivity(async (...args) => {
     sent.push(args.slice(0, 3));
     return true;
   });
@@ -25,7 +25,7 @@ test("authority changes discard pending signals and old responses cannot erase a
   const release = Promise.withResolvers<boolean>();
   const sent: unknown[] = [];
   let firstSignal: AbortSignal | undefined;
-  const reporter = new FactoryEditingActivity(async (workspace, epoch, kind, signal) => {
+  const reporter = new KabiroEditingActivity(async (workspace, epoch, kind, signal) => {
     sent.push([workspace, epoch, kind]);
     if (epoch === 2) {
       firstSignal = signal;

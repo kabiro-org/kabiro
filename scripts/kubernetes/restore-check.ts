@@ -3,7 +3,7 @@
 //   bun scripts/kubernetes/restore-check.ts /path/to/postgres.dump
 // A set directory is checked as a whole. A single file is checked as a pg_dump custom archive.
 // pg_restore must match the server's major version (16). Without a local one, run this from the
-// Factory image, or point PG_RESTORE at an executable (for example a wrapper around
+// Kabiro image, or point PG_RESTORE at an executable (for example a wrapper around
 // `docker run --rm -i postgres:16.14-bookworm pg_restore "$@"`).
 import { stat } from "node:fs/promises";
 import { basename, join } from "node:path";

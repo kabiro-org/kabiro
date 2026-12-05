@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { appRuntimeOrigin } from "../runtime-origins";
-import { runtimeAppOrigins, runtimePublicFactoryOrigin } from "./app-origins";
+import { runtimeAppOrigins, runtimePublicKabiroOrigin } from "./app-origins";
 
 const attemptID = "01234567-89ab-5def-8123-456789abcdef";
 const contract = {
@@ -26,16 +26,16 @@ test("App process addresses bind declared ports to the same origins the browser 
     });
   }
   expect(runtimeAppOrigins(null, attemptID, contract)).toBeUndefined();
-  expect(runtimePublicFactoryOrigin(undefined)).toBeNull();
+  expect(runtimePublicKabiroOrigin(undefined)).toBeNull();
 });
 
 test.each([
-  "file:///tmp/factory",
+  "file:///tmp/kabiro",
   "https://kabiro.example/path",
   "https://actor:secret@kabiro.example",
   "https://kabiro.example?token=owned",
   "https://kabiro.example#fragment",
   "not-an-origin",
 ])("App publication rejects a non-origin declaration %s", (origin) => {
-  expect(() => runtimePublicFactoryOrigin(origin)).toThrow();
+  expect(() => runtimePublicKabiroOrigin(origin)).toThrow();
 });

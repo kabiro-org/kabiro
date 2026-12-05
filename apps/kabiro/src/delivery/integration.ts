@@ -46,7 +46,7 @@ type Operation = {
   repository: string;
 };
 
-// Integration uses the existing checkout and Factory commit/push protocol.
+// Integration uses the existing checkout and Kabiro commit/push protocol.
 // Only an observed Git conflict enters the retained implementation Session.
 export function createChangeIntegration(
   database: ReturnType<typeof createDatabase>,
@@ -125,7 +125,7 @@ export function createChangeIntegration(
         repositoryURL,
         branch: op.branch,
         commitSha: op.sha ?? "",
-        username: process.env["KABIRO_FORGEJO_OWNER"] ?? "factory",
+        username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
         password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
       },
       async (forward) => {
@@ -271,7 +271,7 @@ export function createChangeIntegration(
           await agent.prompt(
             changeID,
             [
-              `Factory started integration of exact main commit ${op.base} into candidate ${op.parent}. Git reported conflicts.`,
+              `Kabiro started integration of exact main commit ${op.base} into candidate ${op.parent}. Git reported conflicts.`,
               "The existing Ticket checkout retains this exact merge. Resolve only where both approved intentions are clear.",
               "If resolution needs a product or architecture decision, ask the human and stop. Do not silently change approved scope.",
               "Do not start another merge, abort this merge, rebase, commit or push. Preserve MERGE_HEAD. Resolve the files and run relevant checks.",

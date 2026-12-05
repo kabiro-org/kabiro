@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { FactoryWriteContext } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-write-context";
+import { KabiroWriteContext } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-write-context";
 
 test("Theia process controls fail closed and ignore stale Workspace writer responses", () => {
-  const context = new FactoryWriteContext();
+  const context = new KabiroWriteContext();
   let updates = 0;
   const subscription = context.subscribe(() => updates++);
   expect(context.allows("first")).toBe(false);

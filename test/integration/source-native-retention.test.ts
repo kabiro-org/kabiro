@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#runtime-domain/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import { substrateFixture } from "../fixtures/substrate";
@@ -41,9 +41,9 @@ async function fixture() {
       new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
         headers: {
           authorization: `Bearer ${tokens.parent}`,
-          "X-Factory-Runtime-Actor-UID": actorUID,
-          "X-Factory-Runtime-Generation": "1",
-          "X-Factory-Source-Protocol": "2",
+          "X-Kabiro-Runtime-Actor-UID": actorUID,
+          "X-Kabiro-Runtime-Generation": "1",
+          "X-Kabiro-Source-Protocol": "2",
         },
       });
     return {
@@ -105,8 +105,8 @@ test.each(["actor", "generation", "token", "paused"] as const)(
       const before = await f.sources.lease(f.workspaceID);
       const request = f.request();
       if (scenario === "actor")
-        request.headers.set("X-Factory-Runtime-Actor-UID", crypto.randomUUID());
-      if (scenario === "generation") request.headers.set("X-Factory-Runtime-Generation", "2");
+        request.headers.set("X-Kabiro-Runtime-Actor-UID", crypto.randomUUID());
+      if (scenario === "generation") request.headers.set("X-Kabiro-Runtime-Generation", "2");
       if (scenario === "token") request.headers.set("Authorization", "Bearer not-this-actor");
       if (scenario === "paused")
         await f.database
@@ -123,8 +123,8 @@ test("obsolete MEMORY Source-renewal headers cannot reactivate the removed hando
   const f = await fixture();
   try {
     const request = f.request();
-    request.headers.set("X-Factory-Source-Continuation", "memory");
-    request.headers.set("X-Factory-Source-Previous-Checkpoint", crypto.randomUUID());
+    request.headers.set("X-Kabiro-Source-Continuation", "memory");
+    request.headers.set("X-Kabiro-Source-Previous-Checkpoint", crypto.randomUUID());
     expect((await f.sources.restoreEndpoint(request, f.attemptID)).status).toBe(400);
   } finally {
     await f.dispose();

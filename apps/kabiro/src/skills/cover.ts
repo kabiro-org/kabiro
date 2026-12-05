@@ -1,5 +1,5 @@
-import type { LibraryCover } from "#conversation-domain/library-covers";
-import type { SkillContent } from "#conversation-domain/skills";
+import type { LibraryCover } from "#domain/conversation/library-covers";
+import type { SkillContent } from "#domain/conversation/skills";
 import { libraryCoverURL } from "../library-covers/catalog";
 
 const covers: Readonly<Record<string, string>> = {

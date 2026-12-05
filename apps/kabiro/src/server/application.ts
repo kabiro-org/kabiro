@@ -1,4 +1,4 @@
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { configuredSubstrateInstallation } from "../runtime/substrate-workspaces";
 import { usageCatalogue } from "../usage/rates";
@@ -9,14 +9,14 @@ import { wireProduct } from "./wiring-product";
 import { wireRuntime } from "./wiring-runtime";
 import { wireServices } from "./wiring-services";
 
-export async function createFactoryApplication() {
+export async function createKabiroApplication() {
   const config = readServerConfig();
   const nativeSetup = configuredSubstrateInstallation();
-  if (!nativeSetup) throw new Error("Factory requires its Substrate installation configuration");
+  if (!nativeSetup) throw new Error("Kabiro requires its Substrate installation configuration");
 
   const database = createDatabase();
   void usageCatalogue.refresh();
-  const runtimeSecret = factorySigningSecret();
+  const runtimeSecret = kabiroSigningSecret();
   const hooks = createWiringHooks();
 
   const platform = await wirePlatform({ config, database, runtimeSecret });
@@ -55,13 +55,14 @@ export async function createFactoryApplication() {
     buildBrowserEndpoint: runtime.buildBrowserEndpoint,
     database,
     demandRuntime: runtime.demandRuntime,
+    developerEditors: runtime.developerEditors,
     developerIDEEdge: runtime.developerIDEEdge,
     deliveryController: product.deliveryController,
     environmentController: platform.environmentController,
     environmentSecrets: platform.environmentSecrets,
-    factoryAuth: platform.factoryAuth,
-    factoryHost: config.factoryHost,
-    factoryOrigin: config.factoryOrigin,
+    kabiroAuth: platform.kabiroAuth,
+    kabiroHost: config.kabiroHost,
+    kabiroOrigin: config.kabiroOrigin,
     forgeIdentityRoutes: runtime.forgeIdentityRoutes,
     idleCompute: runtime.idleCompute,
     implementationOrders: product.implementationOrders,
@@ -77,6 +78,7 @@ export async function createFactoryApplication() {
     observeRecoveredRuntimes: runtime.observeRecoveredRuntimes,
     planningCacheURL: config.planningCacheURL,
     projectAgentController: product.projectAgentController,
+    projectAgentRoutes: services.projectAgentRoutes,
     projectSetup: product.projectSetup,
     setupReadiness: product.setupReadiness,
     relayModel: runtime.relayModel,
@@ -107,4 +109,4 @@ export async function createFactoryApplication() {
     workspaceFiles: runtime.workspaceFiles,
   };
 }
-export type FactoryApplication = Awaited<ReturnType<typeof createFactoryApplication>>;
+export type KabiroApplication = Awaited<ReturnType<typeof createKabiroApplication>>;

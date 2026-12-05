@@ -9,7 +9,7 @@ import {
 } from "../../apps/kabiro/src/knowledge/generation-failure";
 import { WikiPublicationConflict } from "../../apps/kabiro/src/knowledge/publication";
 import { ModelExecutionBoundError } from "../../apps/kabiro/src/models/execution-policy";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test.each(["version", "revision", "state"] as const)(
@@ -44,7 +44,7 @@ test.each(["version", "revision", "state"] as const)(
     };
     const rows = [row, inline];
     let calls = 0;
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const database = owned.connect();
     const environment = {
       KABIRO_FORGEJO_API_URL: "https://forge.invalid/api/v1/",
@@ -153,7 +153,7 @@ test.each(["version", "revision", "state"] as const)(
     );
     try {
       await database.client`INSERT INTO auth."user"(id,name,email)
-        VALUES(${userID},'Owned Wiki author',${`${userID}@factory.invalid`})`;
+        VALUES(${userID},'Owned Wiki author',${`${userID}@kabiro.invalid`})`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`wiring-${projectID}`},'Overview','https://forge.invalid/owned/wiki.git',
           'main','.kabiro/actor-template.json',${userID})`;
@@ -207,7 +207,7 @@ test.each(["README", "README.md"])(
     const commit = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
     const blob = "980a0d5f19a64b4b30a87d4206aade58726b60e3";
     const text = "Hello World!\n";
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const db = owned.connect();
     const user = crypto.randomUUID();
     const project = crypto.randomUUID();
@@ -306,7 +306,7 @@ test.each(["README", "README.md"])(
     );
     try {
       await db.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${user},'Wiki owner',${`readme-${user}@factory.invalid`},true)`;
+        VALUES(${user},'Wiki owner',${`readme-${user}@kabiro.invalid`},true)`;
       await db.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${project},${`readme-${project}`},'Hello World','http://127.0.0.1:9/owned/wiki','master','.kabiro/actor-template.json',${user})`;
       await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
@@ -342,7 +342,7 @@ test.each([
 ])(
   "Wiki bootstrap retains the configured native contract within its initial source budget: %s",
   async (actorTemplatePath) => {
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const database = owned.connect();
     const userID = crypto.randomUUID();
     const projectID = crypto.randomUUID();
@@ -399,7 +399,7 @@ test.each([
     );
     try {
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-        VALUES(${userID},'Native Wiki owner',${`native-wiki-${userID}@factory.invalid`},true)`;
+        VALUES(${userID},'Native Wiki owner',${`native-wiki-${userID}@kabiro.invalid`},true)`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`native-wiki-${projectID}`},'Native Wiki','https://forge.invalid/owned/wiki.git',
           'main',${actorTemplatePath},${userID})`;
@@ -436,7 +436,7 @@ test.each([
 test.each([false, true])(
   "Wiki generation fences concurrent human revisions, preserves organization and deduplicates no-op updates, progressive=%s",
   async (progressive) => {
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const db = owned.connect();
     const user = crypto.randomUUID(),
       project = crypto.randomUUID(),

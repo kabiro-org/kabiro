@@ -12,8 +12,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/repositoryurl"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 const AssignmentVersion = 1
@@ -21,6 +21,7 @@ const AssignmentVersion = 1
 var (
 	IdentityPattern     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	ChannelPattern      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	EnvNamePattern      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	BrowserImagePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9.:/-]+@)?sha256:[a-f0-9]{64}$`)
 	UUIDPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 )
@@ -140,7 +141,7 @@ func (assignment Assignment) Validate() error {
 		}
 	}
 	if !repositoryurl.Valid(assignment.RepositoryURL) {
-		return errors.New("repository URL must use HTTPS, file, or the local Factory bridge without credentials")
+		return errors.New("repository URL must use HTTPS, file, or the local Kabiro bridge without credentials")
 	}
 	if !IdentityPattern.MatchString(assignment.RepositoryIdentity) {
 		return errors.New("repository identity is invalid")
@@ -214,7 +215,7 @@ func (assignment Assignment) Validate() error {
 			}
 		}
 		for name, value := range process.Env {
-			if !ChannelPattern.MatchString(strings.ToLower(strings.ReplaceAll(name, "_", "-"))) || strings.ContainsRune(value, 0) {
+			if !EnvNamePattern.MatchString(name) || strings.ContainsRune(value, 0) {
 				return fmt.Errorf("process %q has an invalid environment entry", process.Name)
 			}
 		}

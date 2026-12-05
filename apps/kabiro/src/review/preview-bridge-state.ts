@@ -22,7 +22,7 @@ export type BridgePhase =
 
 export type BridgeSession = ReturnType<typeof createBridgeSession>;
 
-// Self-contained factory serialized into the isolated App origin bridge script.
+// Self-contained kabiro serialized into the isolated App origin bridge script.
 // Must not reference any outer module bindings.
 export function createBridgeSession(initialPage: string) {
   const state = {

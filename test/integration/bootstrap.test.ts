@@ -1,45 +1,45 @@
 import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  callFactoryFunction,
-  decodeFactoryResponse,
-  factoryFunctionRequest,
+  callKabiroFunction,
+  decodeKabiroResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 test("compiled public Bootstrap is narrowly anonymous, strips native tokens, and is separate from HTTP readiness", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   try {
     await owned.start();
-    const signedOut = await serverCall(callFactoryFunction(owned.base, "getBootstrap", []));
+    const signedOut = await serverCall(callKabiroFunction(owned.base, "getBootstrap", []));
     expect(signedOut.session).toBeNull();
     expect(signedOut.identity).toEqual({ companySignIn: false, sessionDays: 7 });
-    expect(await serverCall(callFactoryFunction(owned.base, "getBootstrap", []))).toMatchObject({
+    expect(await serverCall(callKabiroFunction(owned.base, "getBootstrap", []))).toMatchObject({
       session: null,
     });
     const forged = await fetch(
-      await factoryFunctionRequest(owned.base, "getBootstrap", [
+      await kabiroFunctionRequest(owned.base, "getBootstrap", [
         {
           user: { id: "forged-admin", name: "Forged", email: "forged@fixture.test" },
           systemManager: true,
         },
       ]),
     );
-    expect(await decodeFactoryResponse(forged)).toMatchObject({
+    expect(await decodeKabiroResponse(forged)).toMatchObject({
       ok: true,
       value: { session: null },
     });
     expect(
-      (await fetch(await factoryFunctionRequest(owned.base, "getModelAvailability", []))).status,
+      (await fetch(await kabiroFunctionRequest(owned.base, "getModelAvailability", []))).status,
     ).toBe(401);
-    expect((await fetch(await factoryFunctionRequest(owned.base, "getAccounts", []))).status).toBe(
+    expect((await fetch(await kabiroFunctionRequest(owned.base, "getAccounts", []))).status).toBe(
       401,
     );
     expect(
       (
         await fetch(
-          await factoryFunctionRequest(owned.base, "getBootstrap", [], {
+          await kabiroFunctionRequest(owned.base, "getBootstrap", [], {
             origin: "https://foreign.invalid",
           }),
         )
@@ -47,7 +47,7 @@ test("compiled public Bootstrap is narrowly anonymous, strips native tokens, and
     ).toBe(403);
     const cookie = await owned.signIn();
     const signedIn = await serverCall(
-      callFactoryFunction(owned.base, "getBootstrap", [], { cookie }),
+      callKabiroFunction(owned.base, "getBootstrap", [], { cookie }),
     );
     expect(signedIn.session?.systemManager).toBe(true);
     expect(Object.keys(signedIn.session ?? {}).sort()).toEqual(["systemManager", "user"]);
@@ -57,7 +57,7 @@ test("compiled public Bootstrap is narrowly anonymous, strips native tokens, and
     if (!native) throw new Error("Owned authenticated session missing");
     expect(JSON.stringify(signedIn)).not.toContain(native.token);
     const readiness = await fetch(`${owned.base}/health/ready`);
-    expect(readiness.headers.get("x-open-factory")).toBe("ready");
+    expect(readiness.headers.get("x-open-kabiro")).toBe("ready");
     expect(readiness.headers.get("cache-control")).toBe("no-store");
     expect(Object.keys(await readiness.json()).sort()).toEqual(["planningCacheURL", "ready"]);
     expect((await fetch(`${owned.base}/health/ready`, { method: "POST" })).status).toBe(405);

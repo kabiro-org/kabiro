@@ -1,14 +1,7 @@
-import type { DesktopBackgroundKey } from "#interface-domain/background";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
 import type { WorkspaceView } from "../workspace-tabs";
 
-export type DesktopMenuOverlay =
-  | "none"
-  | "project-menu"
-  | "settings-menu"
-  | "board-menu"
-  | "wallpaper-menu"
-  | "profile-menu";
-export type DesktopOverlay = DesktopMenuOverlay | "agent-overlay";
+export type DesktopMenuOverlay = "none" | "project-menu" | "wallpaper-menu" | "profile-menu";
 
 export interface DesktopChromeState {
   readonly activeMenu: DesktopMenuOverlay;
@@ -19,8 +12,7 @@ export type DesktopChromeEvent =
   | { type: "toggle-menu"; menu: Exclude<DesktopMenuOverlay, "none"> }
   | { type: "set-menu"; menu: DesktopMenuOverlay }
   | { type: "close-menus" }
-  | { type: "viewport-changed"; narrow: boolean }
-  | { type: "agent-overlay-opened" };
+  | { type: "viewport-changed"; narrow: boolean };
 
 export function createInitialDesktopChromeState(): DesktopChromeState {
   return {
@@ -48,40 +40,14 @@ export function transitionDesktopChrome(
         activeMenu: "none",
         narrowViewport: event.narrow,
       };
-    case "agent-overlay-opened":
-      return state.activeMenu === "none" ? state : { ...state, activeMenu: "none" };
   }
-}
-
-export function isAgentOverlay(state: DesktopChromeState, agentOpen: boolean): boolean {
-  return agentOpen && state.narrowViewport;
-}
-
-export function resolveActiveOverlay(
-  state: DesktopChromeState,
-  agentOpen: boolean,
-): DesktopOverlay {
-  if (state.activeMenu !== "none") return state.activeMenu;
-  if (isAgentOverlay(state, agentOpen)) return "agent-overlay";
-  return "none";
 }
 
 export interface DesktopDomRefs {
   workspaceElement: HTMLElement | undefined;
   desktopElement: HTMLElement | undefined;
   noticesElement: HTMLDivElement | undefined;
-  projectControlElement: HTMLDivElement | undefined;
-  settingsControlElement: HTMLDivElement | undefined;
-  wallpaperControlElement: HTMLDivElement | undefined;
-  profileControlElement: HTMLDivElement | undefined;
-  projectPopover: HTMLElement | undefined;
-  settingsPopover: HTMLElement | undefined;
-  boardMenuPopover: HTMLElement | undefined;
-  wallpaperPopover: HTMLElement | undefined;
-  profilePopover: HTMLElement | undefined;
   agentPanelElement: HTMLElement | undefined;
-  agentToggleElement: HTMLButtonElement | undefined;
-  railToggleElement: HTMLButtonElement | undefined;
 }
 
 export function createDesktopDomRefs(): DesktopDomRefs {
@@ -89,30 +55,17 @@ export function createDesktopDomRefs(): DesktopDomRefs {
     workspaceElement: undefined,
     desktopElement: undefined,
     noticesElement: undefined,
-    projectControlElement: undefined,
-    settingsControlElement: undefined,
-    wallpaperControlElement: undefined,
-    profileControlElement: undefined,
-    projectPopover: undefined,
-    settingsPopover: undefined,
-    boardMenuPopover: undefined,
-    wallpaperPopover: undefined,
-    profilePopover: undefined,
     agentPanelElement: undefined,
-    agentToggleElement: undefined,
-    railToggleElement: undefined,
   };
 }
 
 export interface FocusOpenerState {
   workspace: HTMLElement | undefined;
-  agentOverlay: HTMLElement | undefined;
 }
 
 export function createFocusOpenerState(): FocusOpenerState {
   return {
     workspace: undefined,
-    agentOverlay: undefined,
   };
 }
 

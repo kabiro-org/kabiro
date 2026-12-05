@@ -351,7 +351,7 @@ test.each([false, true])(
           title: "Owned Compute Stop",
           ...(parentID ? { parentID } : {}),
           location: { directory: "/workspace/project" },
-          model: { providerID: "factory", id: buildModelID },
+          model: { providerID: "kabiro", id: buildModelID },
         });
         await process.client.session.switchAgent({ sessionID: id, agent: "build" });
       }

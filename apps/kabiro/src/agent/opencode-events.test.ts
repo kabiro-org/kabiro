@@ -234,7 +234,7 @@ test("one native connection per attempt, read-only reconnect and last-reader can
     await until(
       () => paths.length === 2 && second.filter((v) => v === "server.connected").length === 2,
     );
-    expect(first).toContain("factory.disconnected");
+    expect(first).toContain("kabiro.disconnected");
     expect(paths.every((path) => path === "owned GET /api/event")).toBe(true);
     const completedCancellations = canceled.length;
     offFirst();

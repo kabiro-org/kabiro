@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeConnectorTokens, runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime/identity";
 import {
   createPersistentSubstrateControl,
   type NativeActor,
@@ -38,7 +38,7 @@ export const configurationSchema = z.strictObject({
       !url.hash &&
       url.pathname === "/internal/runtime-connect"
     );
-  }, "Native Connector requires an exact WSS Factory endpoint"),
+  }, "Native Connector requires an exact WSS Kabiro endpoint"),
   atespace: z
     .string()
     .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
@@ -138,7 +138,7 @@ export type SubstrateExecContext = {
 
 export function substrateActorSelector(secret: string, attemptID: string) {
   return {
-    "kabiro.org/binding": createHmac("sha256", secret)
+    "kabiro.dev/binding": createHmac("sha256", secret)
       .update(`substrate-create:${attemptID}`)
       .digest("hex")
       .slice(0, 48),

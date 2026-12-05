@@ -85,7 +85,7 @@ test("native action projection retains IDs and failure states but omits prose, o
           {
             id: "fill",
             type: "tool",
-            name: "factory_browser_browser_fill",
+            name: "kabiro_browser_browser_fill",
             state: { status: "completed", input: { ref: "field", value: "private-typed-value" } },
           },
           { type: "tool", name: "unknown tool", state: {} },

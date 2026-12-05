@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/control"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/control"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 type managedProcess struct {
@@ -156,11 +156,11 @@ func (manager *Manager) StartupDiagnostic(name string, assignment protocol.Assig
 	retained := manager.recent[name]
 	// The rolling process tail may begin inside a line or credential.
 	// Reuse the complete-line rule before making a retained diagnostic.
-	output := (&devcontainerFailureOutput{
+	output := (&processOutputTail{
 		data: retained, truncated: len(retained) >= 32<<10,
 	}).String()
 	manager.mutex.Unlock()
-	if detail := DevcontainerFailureDiagnostic("", output, assignment); detail != "" {
+	if detail := ProcessFailureDiagnostic(output, assignment); detail != "" {
 		return detail
 	}
 	// A nonzero process or failed health probe is already authoritative.
@@ -347,11 +347,11 @@ func (manager *Manager) restartAfterFailure(name string, generation uint64, ranF
 	attempt := process.restarts
 	manager.mutex.Unlock()
 	if attempt > maximumAppRestarts {
-		_ = manager.write(name, []byte("Factory stopped restarting this App after repeated failures. Restart it from the IDE.\n"))
+		_ = manager.write(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart it from the IDE.\n"))
 		return
 	}
 	delay := min(time.Duration(1<<attempt)*time.Second, 30*time.Second)
-	_ = manager.write(name, []byte(fmt.Sprintf("The App exited. Factory restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
+	_ = manager.write(name, []byte(fmt.Sprintf("The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts)))
 	select {
 	case <-manager.ctx.Done():
 		return

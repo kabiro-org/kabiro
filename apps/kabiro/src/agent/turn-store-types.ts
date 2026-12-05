@@ -6,7 +6,7 @@ import {
   type AgentTurnState,
   agentTurnAuthorityInput,
   agentTurnCommandInput,
-} from "#conversation-domain/agent-turn";
+} from "#domain/conversation/agent-turn";
 import type { createDatabase } from "#db/client";
 import { agentTurn, operation } from "#db/schema";
 import type { AgentTurnRecord } from "./turn-record";

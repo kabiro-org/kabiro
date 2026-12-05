@@ -3,10 +3,10 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admiss
 import { createIdleCompute } from "../../apps/kabiro/src/runtime/idle";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 async function setup(reviewMS = 0) {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const f = await candidateReviewFixture(undefined, database);
@@ -118,7 +118,7 @@ test("failed submitted-compute Pause intent rolls back without dispatching nativ
   const f = await setup();
   try {
     await f.database.client.unsafe(
-      "CREATE FUNCTION factory.owned_pause_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Pause intent failure'; END $$; CREATE TRIGGER owned_pause_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION factory.owned_pause_failure()",
+      "CREATE FUNCTION kabiro.owned_pause_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Pause intent failure'; END $$; CREATE TRIGGER owned_pause_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION kabiro.owned_pause_failure()",
     );
     const before = await f.retained();
     await expect(f.idle.sweep()).rejects.toMatchObject({

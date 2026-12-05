@@ -54,7 +54,7 @@ func browserObservedPage(raw json.RawMessage, app string, pageID int) string {
 		address = result.Structured.Snapshot.URL
 	}
 	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "http" || parsed.Host != app+".factory.invalid" || parsed.User != nil {
+	if err != nil || parsed.Scheme != "http" || parsed.Host != app+".kabiro.invalid" || parsed.User != nil {
 		return ""
 	}
 	path := parsed.EscapedPath()

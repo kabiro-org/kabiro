@@ -1,5 +1,5 @@
 export type DevelopmentPreviewMessage = {
-  type: "factory:open-development-preview";
+  type: "kabiro:open-development-preview";
   attemptID: string;
   workspaceID: string;
   process: string;
@@ -17,13 +17,13 @@ export type ActivityNavigationRequest = {
 };
 
 export type ActiveFileMessage = {
-  type: "factory:active-file";
+  type: "kabiro:active-file";
   workspaceID: string;
   path?: string;
 };
 
 export type SubmitTicketMessage = {
-  type: "factory:submit-ticket";
+  type: "kabiro:submit-ticket";
   workspaceID: string;
 };
 
@@ -31,7 +31,7 @@ export function developmentPreviewMessage(value: unknown): DevelopmentPreviewMes
   if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as Partial<DevelopmentPreviewMessage>;
   if (
-    candidate.type !== "factory:open-development-preview" ||
+    candidate.type !== "kabiro:open-development-preview" ||
     typeof candidate.attemptID !== "string" ||
     !/^[0-9a-f-]{36}$/.test(candidate.attemptID) ||
     typeof candidate.workspaceID !== "string" ||

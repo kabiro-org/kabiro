@@ -52,7 +52,7 @@ test("offline planning is scoped to the retained installation key, not its origi
   }).get(null);
   expect(first.planningCacheScope).toMatch(/^[a-f0-9]{64}$/);
   expect(first.planningCacheScope).toBe(
-    createHmac("sha256", options.signingKey).update("factory-planning-cache-v1").digest("hex"),
+    createHmac("sha256", options.signingKey).update("kabiro-planning-cache-v1").digest("hex"),
   );
   expect(restarted.planningCacheScope).toBe(first.planningCacheScope);
   expect(replacement.planningCacheScope).not.toBe(first.planningCacheScope);

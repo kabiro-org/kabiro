@@ -27,7 +27,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   openingSettings: "Einstellungen werden geöffnet…",
 
   // Shared settings labels
-  authorityFactoryAdmin: "Kabiro-Admin",
+  authorityKabiroAdmin: "Kabiro-Admin",
   thisProjectFallback: "dieses Projekt",
   unsavedChanges: "Ungespeicherte Änderungen",
   applyToDraft: "In Entwurf übernehmen",
@@ -200,12 +200,12 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   // Models — scopes & authority
   modelsAgentSettingsAria: "Agent-Einstellungen",
   modelsScopeLabel: "Modell-Bereich",
-  modelsScopeFactoryDefaults: "Kabiro-Standards",
-  modelsScopeFactoryDefaultsHint: "Installationsweite Standards und API-Verbindungen",
+  modelsScopeKabiroDefaults: "Kabiro-Standards",
+  modelsScopeKabiroDefaultsHint: "Installationsweite Standards und API-Verbindungen",
   modelsScopeProjectHint: "Gemeinsame Standards für dieses Projekt",
   modelsScopePersonal: "Meine Überschreibungen",
   modelsScopePersonalHint: "Deine persönlichen Modell-Überschreibungen für {{ name }}",
-  modelsAuthorityFactoryDetail: "Änderungen gelten für alle Projekte, sofern nicht überschrieben.",
+  modelsAuthorityKabiroDetail: "Änderungen gelten für alle Projekte, sofern nicht überschrieben.",
   modelsAuthorityProjectLabel: "Projekt-Standards",
   modelsAuthorityProjectDetail: "Gemeinsame Standards für {{ name }}.",
   modelsAuthorityPersonalLabel: "Persönliche Überschreibungen",
@@ -241,7 +241,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsCheckStoppedError:
     "Prüfung gestoppt. Aktualisiere den Zugriffsstatus, bevor du eine neue Prüfung startest.",
   modelsCheckFailed: "Modell konnte nicht geprüft werden",
-  modelsFactoryAria: "Kabiro-Modelle",
+  modelsKabiroAria: "Kabiro-Modelle",
   modelsLoadingConnections: "Verbindungen werden geladen…",
   modelsDefaultsNote:
     "Standards gelten für neue Arbeit. Bestehende Changes behalten ihr Modell und Reasoning. Speichern & prüfen führt einen kleinen Modellaufruf aus.",
@@ -297,7 +297,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsSaveFailed: "Modelle konnten nicht gespeichert werden",
   modelsLoading: "Modelle werden geladen…",
   modelsLoadUnavailable: "Modelle konnten nicht geladen werden.",
-  modelsRoleInvestigatePlan: "Analysieren & Planen",
+  modelsRoleInvestigatePlan: "Planung",
   modelsRoleBuild: "Build",
   modelsRolePlanningShort: "Planung",
   modelsProjectDefaultsTitle: "Projekt-Modellstandards",
@@ -312,10 +312,10 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsRoleConfigAria: "{{ role }} Konfiguration",
   modelsSourcePersonal: "Meine Auswahl",
   modelsSourceProject: "Projekt-Standard",
-  modelsSourceFactory: "Kabiro-Standard",
+  modelsSourceKabiro: "Kabiro-Standard",
   modelsSourceLine: "· {{ source }}",
   modelsSourceUnavailableLine: "· {{ source }} · nicht verfügbar",
-  modelsLockedByFactory: "Durch Kabiro-Richtlinie gesperrt",
+  modelsLockedByKabiro: "Durch Kabiro-Richtlinie gesperrt",
   modelsUseInheritedDefault: "Geerbten Standard verwenden",
   modelsNoLongerPermitted: "{{ model }} · nicht mehr zulässig",
   modelsResetRoleAria: "{{ role }} zurücksetzen",
@@ -387,8 +387,8 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   setupPanelAria: "Projekteinrichtung",
   setupOpening: "Einrichtung wird geöffnet…",
   setupProjectSourceAria: "Projektquelle",
-  setupKindStarterLabel: "Starter",
-  setupKindStarterDetail: "Solid · PostgreSQL · Authentifizierung",
+  setupKindStarterLabel: "Web-App",
+  setupKindStarterDetail: "Solid · PostgreSQL · Auth · OpenTelemetry",
   setupKindImportLabel: "Git importieren",
   setupKindImportDetail: "Vollständige Historie, einmalige Übertragung",
   setupProjectNameLabel: "Projektname",
@@ -400,9 +400,6 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
     "Das ursprüngliche Repository wird nicht synchronisiert. Das temporäre Token wird geschützt gespeichert und nach dem Import entfernt.",
   setupStarterNote:
     "Sofort startklar mit Anmeldung, Registrierung und geschützter Startseite — ganz ohne Ballast.",
-  setupIncludeDemoTicketsLabel: "Demo-Tickets einbinden",
-  setupIncludeDemoTicketsHint:
-    "Legt Beispiel-Tickets in Ideen, Konzepte, In Arbeit und Review inklusive zweier echter Beispiel-Branches an.",
   setupSavingDraft: "Entwurf wird gespeichert…",
   setupDraftRetained: "Entwurf gespeichert",
   setupCreateProject: "Projekt erstellen",
@@ -573,9 +570,9 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageSummaryMemory: "{{ count }} MiB",
   usageSummaryFinishReserve: "{{ percent }} % Abschlussreserve",
   usageActiveProjectFallback: "Aktives Projekt",
-  usageScopeFactory: "Kabiro",
+  usageScopeKabiro: "Kabiro",
   usageScopeLabel: "Nutzungsbereich",
-  usageAuthorityFactoryDetail: "Installationsweite Nutzung, Budgets und Vertragspreise.",
+  usageAuthorityKabiroDetail: "Installationsweite Nutzung, Budgets und Vertragspreise.",
   usageAuthorityLoadingDetail: "Nutzungsbereich wird geladen…",
   usageAuthorityViewOnlyLabel: "Deine Nutzung · Nur Ansicht",
   usageAuthorityViewOnlyDetail:
@@ -629,7 +626,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageOptionalLimitsTitle: "Optionale Limits",
   usageOptionalLimitsSubtitleProject:
     "Leere Werte lassen Limits deaktiviert oder erben von Kabiro. Das Senken von Limits entfernt niemals zugewiesene Arbeit.",
-  usageOptionalLimitsSubtitleFactory:
+  usageOptionalLimitsSubtitleKabiro:
     "Leere Werte lassen Limits deaktiviert. Das Senken von Limits entfernt niemals zugewiesene Arbeit.",
   usageInheritPlaceholder: "Erben",
   usageEffectiveValue: "Effektiv: {{ value }} {{ unit }}",
@@ -638,4 +635,20 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageSaveLimits: "Limits speichern",
   usageContractPricesSubtitle:
     "Überschreibe vereinbarte Provider-Modelltarife in USD pro Million Tokens.",
+  envConfirmSwitchTitle: "Ungespeicherte Änderungen verwerfen?",
+  envConfirmSwitchAction: "Verwerfen und wechseln",
+  usagePurposeCoding: "Programmierung",
+  usagePurposeResearch: "Recherche",
+  usagePurposeRequirements: "Anforderungen",
+  usagePurposeWiki: "Wiki",
+  usagePurposeSetup: "Einrichtung",
+  usagePurposeProbe: "Verbindungsprüfung",
+  usagePurposeLearning: "Selbstlernen",
+  usageComputeKindDevelopment: "Entwicklung",
+  usageComputeKindPersonal: "Persönlicher Workspace",
+  usageComputeKindTicket: "Ticket-Workspace",
+  usageComputeKindStaging: "Main-Vorschau",
+  usageComputeKindVerification: "Verifikation",
+  usageComputeKindPublication: "Veröffentlichung",
+  usageComputeKindSandbox: "Workspace",
 };

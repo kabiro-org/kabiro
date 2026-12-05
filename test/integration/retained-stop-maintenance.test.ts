@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#runtime-domain/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
@@ -251,10 +251,10 @@ test.each([
           const request = new Request("https://kabiro.test/internal/runtime-connect", {
             headers: {
               authorization: `Bearer ${tokens[role]}`,
-              "x-factory-connector-role": role,
-              "x-factory-runtime-attempt": f.attemptID,
-              "x-factory-runtime-generation": "1",
-              "x-factory-runtime-actor-uid": actor.metadata.uid,
+              "x-kabiro-connector-role": role,
+              "x-kabiro-runtime-attempt": f.attemptID,
+              "x-kabiro-runtime-generation": "1",
+              "x-kabiro-runtime-actor-uid": actor.metadata.uid,
             },
           });
           expect(await execution.authorizeConnector(request)).toBe(false);

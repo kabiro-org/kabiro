@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { startFactoryLifecycle } from "./lifecycle";
+import { startKabiroLifecycle } from "./lifecycle";
 
 function startupFixture() {
   const calls: string[] = [];
@@ -58,14 +58,14 @@ function startupFixture() {
       observeRecoveredRuntimes() {
         calls.push("runtime-recovery");
       },
-    } as unknown as Parameters<typeof startFactoryLifecycle>[0],
+    } as unknown as Parameters<typeof startKabiroLifecycle>[0],
   };
 }
 
 test("startup never dispatches recovery before its own public callback route is ready", async () => {
   const f = startupFixture();
   let ready = false;
-  const close = startFactoryLifecycle(f.application, async () => ready);
+  const close = startKabiroLifecycle(f.application, async () => ready);
   try {
     await Bun.sleep(20);
     expect(f.calls).toEqual([]);
@@ -82,7 +82,7 @@ test("startup never dispatches recovery before its own public callback route is 
 test("shutdown while callback readiness is pending cannot start delayed recovery", async () => {
   const f = startupFixture();
   const ready = Promise.withResolvers<boolean>();
-  const close = startFactoryLifecycle(f.application, () => ready.promise);
+  const close = startKabiroLifecycle(f.application, () => ready.promise);
   await Bun.sleep(10);
   const closing = close();
   ready.resolve(true);
@@ -100,7 +100,7 @@ test("native startup never admits the retired Project image producer", async () 
       },
     },
   });
-  const close = startFactoryLifecycle(f.application);
+  const close = startKabiroLifecycle(f.application);
   try {
     await Bun.sleep(2_100);
     expect(producers).toBe(0);
@@ -201,8 +201,8 @@ test("the process owns Delivery and Monitoring observations and drains them befo
     workspaceFiles: { close: idle },
     workspaceCollaboration: { close: idle },
     workspaceSubmission: { close: idle, recover: idle },
-  } as unknown as Parameters<typeof startFactoryLifecycle>[0];
-  const close = startFactoryLifecycle(application);
+  } as unknown as Parameters<typeof startKabiroLifecycle>[0];
+  const close = startKabiroLifecycle(application);
   try {
     await Bun.sleep(10);
     expect(deliveries).toBe(1);

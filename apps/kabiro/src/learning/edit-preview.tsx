@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { SettingsDialog } from "../ui/settings-dialog";
 
 export type LearningDecision = (
@@ -40,7 +41,7 @@ export function LearningEditPreview(props: {
               {t("knowledge.learningEditMeta", {
                 scope:
                   props.proposal.targetScope === "system"
-                    ? t("knowledge.learningScopeFactoryWide")
+                    ? t("knowledge.learningScopeKabiroWide")
                     : props.proposal.targetScope === "personal"
                       ? t("knowledge.learningScopePersonal")
                       : props.proposal.targetScope === "project"
@@ -85,11 +86,10 @@ export function LearningEditPreview(props: {
             </p>
             <Show when={needsRelease()}>
               <label class="work-edit-release my-3 flex items-start gap-2 font-sans text-sm font-normal leading-[var(--leading-body)] tracking-normal normal-case">
-                <input
-                  type="checkbox"
-                  class="mt-1 size-4 min-h-0 flex-[0_0_1rem] p-0 accent-river-deep"
+                <Checkbox
+                  class="mt-1"
                   checked={release()}
-                  onChange={(event) => setRelease(event.currentTarget.checked)}
+                  onCheckedChange={(checked) => setRelease(checked === true)}
                 />
                 {t("knowledge.learningShareExactEditCheckbox")}
               </label>

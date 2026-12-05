@@ -1,8 +1,8 @@
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 
 export function planningCacheDatabaseURL(databaseURL: string, network?: string) {
   const database = new URL(databaseURL);
-  if (/^factory-test-postgres-[a-f0-9-]{36}$/.test(network ?? "")) {
+  if (/^kabiro-test-postgres-[a-f0-9-]{36}$/.test(network ?? "")) {
     database.hostname = network ?? "";
     database.port = "5432";
   } else database.hostname = "host.docker.internal";
@@ -20,7 +20,7 @@ export async function ownedPlanningCache(
   if (!Number.isSafeInteger(syncWorkers) || syncWorkers < 1)
     throw new Error("Owned planning cache requires a positive worker count");
   const owner = crypto.randomUUID();
-  const name = `factory-owned-planning-cache-${owner}`;
+  const name = `kabiro-owned-planning-cache-${owner}`;
   console.info(`Owned planning cache intended: ${name}`);
   const database = planningCacheDatabaseURL(databaseURL, network);
   const server = new URL(callbackBase ?? base);
@@ -35,7 +35,7 @@ export async function ownedPlanningCache(
     const label = await docker(
       "inspect",
       "--format",
-      '{{index .Config.Labels "factory.owned-planning-cache"}}',
+      '{{index .Config.Labels "kabiro.owned-planning-cache"}}',
       name,
     );
     if (label !== owner) throw new Error("Planning cache cleanup ownership changed");
@@ -48,7 +48,7 @@ export async function ownedPlanningCache(
     name,
     ...(network ? ["--network", network] : []),
     "--label",
-    `factory.owned-planning-cache=${owner}`,
+    `kabiro.owned-planning-cache=${owner}`,
     "--add-host",
     "host.docker.internal:host-gateway",
     "--tmpfs",
@@ -105,7 +105,7 @@ export async function ownedPlanningCache(
           await docker(
             "inspect",
             "--format",
-            '{"owner":{{json (index .Config.Labels "factory.owned-planning-cache")}},"image":{{json .Config.Image}},"running":{{json .State.Running}}}',
+            '{"owner":{{json (index .Config.Labels "kabiro.owned-planning-cache")}},"image":{{json .Config.Image}},"running":{{json .State.Running}}}',
             name,
           ),
         );

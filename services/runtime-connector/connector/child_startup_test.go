@@ -25,7 +25,7 @@ func TestFailedAppPublishesStartupOutputAndFailsWithoutWaitingForHealthTimeout(t
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer owned-startup-token" ||
-			r.Header.Get("X-Factory-Connector-Role") != "child" {
+			r.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			http.Error(w, "wrong startup authority", http.StatusUnauthorized)
 			return
 		}

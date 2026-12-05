@@ -8,7 +8,7 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
-import { systemContract } from "#system-contract/system-contract";
+import { systemContract } from "#domain/system-contract/system-contract";
 import { admitComputeIn } from "../usage/compute";
 import type { RuntimeHub } from "./hub";
 import { substrateTemplateSHA256 } from "./substrate";

@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
-import { agentTurnAuthorityInput } from "#conversation-domain/agent-turn";
-import { librarySkillAssignments, skillChoiceInput } from "#conversation-domain/skill-library";
+import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
+import { librarySkillAssignments, skillChoiceInput } from "#domain/conversation/skill-library";
 import {
   type SkillContent,
   type SkillRevision,
   type SkillRole,
   skillContentInput,
   skillRevisionInput,
-} from "#conversation-domain/skills";
+} from "#domain/conversation/skills";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, skillRevision } from "#db/schema";
 import { projectAuthorityIn, requireSystemManagerIn } from "../access/authority";
@@ -22,7 +22,7 @@ function digest(content: SkillContent) {
 export function createSkillController(database: ReturnType<typeof createDatabase>) {
   const library = createSkillLibraryController(database);
   async function lock(sql: DatabaseTransaction) {
-    await sql`SELECT pg_advisory_xact_lock(hashtext('factory-skills'))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-skills'))`;
   }
   function choice(value: unknown, projectID?: string) {
     const input = skillChoiceInput.parse(value);

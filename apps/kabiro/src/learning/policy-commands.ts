@@ -3,7 +3,7 @@ import {
   learningPolicyCommand,
   learningReviewNowCommand,
   legacyWikiCallPattern,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import {
   administrator,

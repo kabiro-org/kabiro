@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { EnvironmentSettingsView, EnvironmentWrite } from "#project-domain/environment";
+import type { EnvironmentSettingsView, EnvironmentWrite } from "#domain/project/environment";
 import {
   activeFilterCount,
   defaultVariableFilters,

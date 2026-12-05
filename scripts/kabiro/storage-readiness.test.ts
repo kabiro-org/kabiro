@@ -224,7 +224,7 @@ class Cluster {
 }
 
 test("a cold storage check can use the documented startup window instead of failing after three minutes", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-storage-cold-window-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-storage-cold-window-"));
   const cluster = new Cluster();
   let now = Date.now();
   const clock = spyOn(Date, "now").mockImplementation(() => now);
@@ -245,7 +245,7 @@ test("a cold storage check can use the documented startup window instead of fail
 });
 
 async function fixture(run: (directory: string, cluster: Cluster) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), "factory-storage-readiness-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-storage-readiness-"));
   try {
     await run(directory, new Cluster());
   } finally {
@@ -284,7 +284,7 @@ test("storage readiness requires a real owned RWO write/read check and confirms 
         volumes: [{ persistentVolumeClaim: { claimName: "runtime-data" } }],
         containers: [{ image, securityContext: { readOnlyRootFilesystem: true } }],
       });
-      expect(JSON.stringify(pod)).toContain("sync -d /data/factory-storage-check; test");
+      expect(JSON.stringify(pod)).toContain("sync -d /data/kabiro-storage-check; test");
       await expect(readFile(join(directory, "storage-readiness.json"))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -479,7 +479,7 @@ test("a verified probe resumes its exact cleanup after a delayed reclaimer witho
       const previous = JSON.parse(
         await readFile(join(directory, "storage-readiness.json"), "utf8"),
       );
-      // The provisioner settles its original deletion after Factory's observation timed out.
+      // The provisioner settles its original deletion after Kabiro's observation timed out.
       cluster.resources.delete(cluster.key("PersistentVolume", previous.volume.name));
       cluster.keepVolume = false;
       cluster.beforeCreate = async () => {

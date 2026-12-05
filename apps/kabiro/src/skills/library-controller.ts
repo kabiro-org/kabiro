@@ -1,4 +1,4 @@
-import type { SkillRevision } from "#conversation-domain/skills";
+import type { SkillRevision } from "#domain/conversation/skills";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import {
   acceptSkillSharingIn,

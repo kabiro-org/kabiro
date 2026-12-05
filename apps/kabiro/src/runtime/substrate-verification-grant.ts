@@ -12,6 +12,16 @@ export async function substrateVerificationAuthorityIn(
   attemptID?: string,
 ) {
   await projectAuthorityIn(sql, userID, projectID);
+  // Lock change, ticket before verification to match verification-retry.ts and lockChangeWriterIn.
+  const [locked] = await sql<{ id: string }[]>`
+    SELECT change.id
+    FROM kabiro.change change
+    JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
+    WHERE change.id=(SELECT change_id FROM kabiro.verification WHERE id=${verificationID})
+      AND change.project_id=${projectID}
+    FOR UPDATE OF change,ticket`;
+  if (!locked)
+    throw new CommandError("conflict", "Current exact native Verification authority is required");
   const [scope] = await sql<
     {
       revision: string;
@@ -29,7 +39,7 @@ export async function substrateVerificationAuthorityIn(
     FROM kabiro.verification verification JOIN kabiro.change change ON change.id=verification.change_id
     JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
     JOIN kabiro.project project ON project.id=change.project_id
-    WHERE verification.id=${verificationID} AND change.project_id=${projectID}
+    WHERE verification.id=${verificationID} AND change.id=${locked.id} AND change.project_id=${projectID}
       AND verification.created_by=${userID} AND verification.state IN ('pending','runner-starting','running')
       AND verification.action_run_id IS NOT NULL AND verification.runner_uuid IS NOT NULL
       AND verification.runner_token IS NOT NULL AND verification.runner_job_handle IS NOT NULL
@@ -37,7 +47,7 @@ export async function substrateVerificationAuthorityIn(
       AND (verification.runtime_attempt_id IS NULL OR verification.runtime_attempt_id=${attemptID ?? null})
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session
         WHERE session.change_id=change.id AND (session.state='stopped' OR session.stop_pending))
-    FOR UPDATE OF verification,change,ticket`;
+    FOR UPDATE OF verification`;
   if (!scope)
     throw new CommandError("conflict", "Current exact native Verification authority is required");
   return scope;

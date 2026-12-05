@@ -6,7 +6,7 @@ configureServerFunctionsServer({ bodySizeLimit: 2_097_152 + 8192 });
 
 export {
   compiledFunctionID,
-  factoryFunctions,
+  kabiroFunctions,
   functionIDs,
   publicFunctionIDs,
 } from "./server-functions/entry";

@@ -3,8 +3,8 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import rendererSource from "modern-screenshot/dist/index.js" with { type: "text" };
 import { previewBridge } from "../review/api";
 
-export function previewBridgeResponse(factoryOrigin: string) {
-  return new Response(previewBridge(factoryOrigin), {
+export function previewBridgeResponse(kabiroOrigin: string) {
+  return new Response(previewBridge(kabiroOrigin), {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
       "cache-control": "private, no-store",
@@ -25,15 +25,15 @@ export function previewRendererResponse() {
 
 export function scopeRuntimeEmbedding(
   response: Response,
-  factoryOrigin: string,
+  kabiroOrigin: string,
   bridgePath?: string,
 ) {
-  const origin = new URL(factoryOrigin);
-  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== factoryOrigin) {
-    throw new Error("Factory embedding requires its configured HTTP origin");
+  const origin = new URL(kabiroOrigin);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin) {
+    throw new Error("Kabiro embedding requires its configured HTTP origin");
   }
   const headers = new Headers(response.headers);
-  const ancestors = `frame-ancestors 'self' ${factoryOrigin}`;
+  const ancestors = `frame-ancestors 'self' ${kabiroOrigin}`;
   const policy = headers.get("content-security-policy");
   const directive = /(^|[;,])\s*frame-ancestors(?:\s+[^;,]*)?/gi;
   headers.set(
@@ -45,14 +45,14 @@ export function scopeRuntimeEmbedding(
       : ancestors,
   );
   // A report-only policy cannot block, but a conflicting frame-ancestors directive
-  // still logs a violation and sends a report for every legitimate Factory embedding.
+  // still logs a violation and sends a report for every legitimate Kabiro embedding.
   const reportOnly = headers.get("content-security-policy-report-only");
   if (reportOnly && new RegExp(directive).test(reportOnly))
     headers.set(
       "content-security-policy-report-only",
       reportOnly.replace(new RegExp(directive), `$1 ${ancestors}`),
     );
-  // Factory is the authorized embedding shell. Keep App script/style policies, but
+  // Kabiro is the authorized embedding shell. Keep App script/style policies, but
   // replace conflicting ancestor restrictions with this exact configured origin.
   headers.delete("x-frame-options");
   let body = response.body;
@@ -60,12 +60,12 @@ export function scopeRuntimeEmbedding(
   if (
     body &&
     bridgePath &&
-    !headers.has("x-factory-preview-failure") &&
+    !headers.has("x-kabiro-preview-failure") &&
     headers.get("content-type")?.includes("text/html") &&
     (!encoding || ["identity", "gzip", "deflate", "br"].includes(encoding))
   ) {
     if (
-      !/^\/runtime\/[a-f0-9-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]*)?)\/__factory\/review-bridge\.js$/.test(
+      !/^\/runtime\/[a-f0-9-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]*)?)\/__kabiro\/review-bridge\.js$/.test(
         bridgePath,
       )
     )

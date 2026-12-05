@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { administrator, operation, project, projectMembership } from "#db/schema";
-import { receivesAttention } from "#ticket-domain/attention";
+import { receivesAttention } from "#domain/ticket/attention";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { collectActivitySources } from "./activity-sources";

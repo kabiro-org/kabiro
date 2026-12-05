@@ -3,7 +3,7 @@ package connector
 import (
 	"context"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
 )
 
 // parentOperations runs Parent operations one at a time, in order,

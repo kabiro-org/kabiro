@@ -13,7 +13,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
@@ -46,7 +46,7 @@ export type LearningTrialStepRecord = {
   completedAt: string | null;
 };
 
-export const learningCase = factorySchema.table(
+export const learningCase = kabiroSchema.table(
   "learning_case",
   {
     id: text("id").primaryKey().notNull(),
@@ -109,7 +109,7 @@ export const learningCase = factorySchema.table(
   ],
 );
 
-export const learningProposal = factorySchema.table(
+export const learningProposal = kabiroSchema.table(
   "learning_proposal",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -157,7 +157,7 @@ export const learningProposal = factorySchema.table(
   ],
 );
 
-export const learningReview = factorySchema.table(
+export const learningReview = kabiroSchema.table(
   "learning_review",
   {
     id: uuid("id").primaryKey().notNull(),

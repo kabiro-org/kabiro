@@ -11,16 +11,16 @@ import {
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import { docker, observe } from "../fixtures/pinned-opencode";
 
-test("Factory Coding excludes native question forms while retaining text clarification and follow-up", async () => {
+test("Kabiro Coding excludes native question forms while retaining text clarification and follow-up", async () => {
   const image =
     process.env["KABIRO_OPENCODE_TEST_IMAGE"] ??
     (await requirePublishedRuntimeArtifacts(".kabiro"))["runtime-host"];
   if (!/^(?:[a-zA-Z0-9.:/-]+@)?sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("Owned question proof requires the exact pinned runtime image");
   const id = crypto.randomUUID();
-  const container = `factory-owned-coding-question-${id}`;
-  const label = "factory.coding-question-test";
-  const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "factory-coding-question-")));
+  const container = `kabiro-owned-coding-question-${id}`;
+  const label = "kabiro.coding-question-test";
+  const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "kabiro-coding-question-")));
   const project = resolve(scratch, "project");
   await mkdir(project);
   await writeFile(resolve(project, "README.md"), "# Owned clarification\n");
@@ -189,7 +189,7 @@ test("Factory Coding excludes native question forms while retaining text clarifi
     await client.session.create({
       id: sessionID,
       location: { directory: "/workspace/project" },
-      model: { id: modelID, providerID: "factory" },
+      model: { id: modelID, providerID: "kabiro" },
       permissions: [{ action: "*", resource: "*", effect: "allow" }],
     });
     await ensureOpenCodeMessageBoundary(client, sessionID);
@@ -278,7 +278,7 @@ test("Factory Coding excludes native question forms while retaining text clarifi
     await client.session.create({
       id: omittedParentID,
       location: { directory: "/workspace/project" },
-      model: { id: modelID, providerID: "factory" },
+      model: { id: modelID, providerID: "kabiro" },
     });
     expect((await client.session.get({ sessionID: omittedParentID })).permissions).toBeUndefined();
     const reusedChildID = `${sessionID}_reused_child`;
@@ -286,7 +286,7 @@ test("Factory Coding excludes native question forms while retaining text clarifi
       id: reusedChildID,
       parentID: omittedParentID,
       location: { directory: "/workspace/project" },
-      model: { id: modelID, providerID: "factory" },
+      model: { id: modelID, providerID: "kabiro" },
     });
     expect((await client.session.get({ sessionID: reusedChildID })).permissions).toBeUndefined();
     await ensureOpenCodeMessageBoundary(client, reusedChildID);

@@ -1,36 +1,36 @@
 import { getRequestEvent } from "@solidjs/web";
 import { createMiddleware, createStart } from "@tanstack/solid-start";
-import type { FactoryProtocols } from "./server/protocols";
-import type { FactoryFunctionContext } from "./server-functions/context";
+import type { KabiroProtocols } from "./server/protocols";
+import type { KabiroFunctionContext } from "./server-functions/context";
 
 declare module "@tanstack/solid-router" {
   interface Register {
-    server: { requestContext: { factory?: FactoryFunctionContext; protocols?: FactoryProtocols } };
+    server: { requestContext: { kabiro?: KabiroFunctionContext; protocols?: KabiroProtocols } };
   }
 }
 
 const trustedHost = createMiddleware().server(async ({ context, next }) => {
   const host = context as
     | {
-        factory?: FactoryFunctionContext;
-        protocols?: FactoryProtocols;
+        kabiro?: KabiroFunctionContext;
+        protocols?: KabiroProtocols;
       }
     | undefined;
   // This runs before parsing client function context. Publishing an explicit
   // null prevents a client from supplying a replacement when no host is bound.
-  return next({ context: { factory: host?.factory ?? null, protocols: host?.protocols } });
+  return next({ context: { kabiro: host?.kabiro ?? null, protocols: host?.protocols } });
 });
 
-const factoryRequest = createMiddleware({ type: "function" }).server(async ({ context, next }) => {
+const kabiroRequest = createMiddleware({ type: "function" }).server(async ({ context, next }) => {
   // Authority comes from the existing host, never from serialized client context.
   const event = getRequestEvent();
-  const factory = (context as { factory?: FactoryFunctionContext } | undefined)?.factory;
-  if (!factory) throw new Response("Factory host unavailable", { status: 503 });
-  if (event && factory) event.locals["factory"] = factory;
+  const kabiro = (context as { kabiro?: KabiroFunctionContext } | undefined)?.kabiro;
+  if (!kabiro) throw new Response("Kabiro host unavailable", { status: 503 });
+  if (event && kabiro) event.locals["kabiro"] = kabiro;
   return next();
 });
 
 export const startInstance = createStart(() => ({
   requestMiddleware: [trustedHost],
-  functionMiddleware: [factoryRequest],
+  functionMiddleware: [kabiroRequest],
 }));

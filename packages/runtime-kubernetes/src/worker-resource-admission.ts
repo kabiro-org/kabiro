@@ -116,11 +116,6 @@ function podRequests(item: z.infer<typeof pod>) {
   return { cpuMilli, memoryBytes };
 }
 
-/** Scheduler reservations, not measured usage. Shared by admission and install headroom checks. */
-export function kubernetesPodRequestedResources(input: unknown) {
-  return podRequests(pod.parse(input));
-}
-
 export function selectWorkerNodeResources(
   policy: {
     nodeName: string;

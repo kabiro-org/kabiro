@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AgentTurnCommand } from "#conversation-domain/agent-turn";
+import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
 import type { ConversationEntry } from "../conversations/store";
 import { isRequirementsInterview } from "./interview-intent";
 
@@ -42,24 +42,6 @@ test("Project and Ticket planning answers can still propose an Epic", () => {
         entry(3, "question"),
       ]),
     ).toBe(false);
-});
-
-test("research during a paused Ticket interview does not widen the output contract", () => {
-  expect(
-    isRequirementsInterview(command, [
-      entry(1, "user-message", { intent: "requirements-interview" }),
-      entry(2, "question"),
-      entry(3, "user-message", { intent: "project-research" }),
-    ]),
-  ).toBe(true);
-  expect(
-    isRequirementsInterview(command, [
-      entry(1, "user-message", { intent: "requirements-interview" }),
-      entry(2, "user-message", { intent: "project-research" }),
-      entry(3, "answer"),
-      entry(4, "question"),
-    ]),
-  ).toBe(true);
 });
 
 test("an explicit new request determines its own task rather than inheriting an old interview", () => {

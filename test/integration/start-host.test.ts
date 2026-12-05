@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("the native Bun host serves Start documents without caching and shuts down its lifecycle cleanly", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   try {
     const child = await fixture.start();
     const page = `${fixture.base}/projects/${crypto.randomUUID()}/tickets/${crypto.randomUUID()}`;

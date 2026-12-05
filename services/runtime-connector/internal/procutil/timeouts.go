@@ -28,7 +28,7 @@ const (
 	BrowserOpenTimeout = 25 * time.Second
 	BrowserCallTimeout = 15 * time.Second
 
-	// ControlHandshakeTimeout bounds the WebSocket upgrade to Factory.
+	// ControlHandshakeTimeout bounds the WebSocket upgrade to Kabiro.
 	ControlHandshakeTimeout = 15 * time.Second
 	// ControlWriteTimeout bounds each control frame write.
 	ControlWriteTimeout = 15 * time.Second

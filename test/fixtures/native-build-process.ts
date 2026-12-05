@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { createDatabase } from "#db/client";
 import { fixture } from "./change-agent-turns";
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 import type { nativeProcessProtocol } from "./native-process-protocol";
 
 // Controlled prior work, not a live model/runtime proof. The actual admission,
@@ -35,7 +35,7 @@ export async function nativeBuildProcessFixture(
       expect(initial).toMatchObject({ owner: "service", actorUID: null, writable: false });
       const headers = {
         ...(await native.connectorHeaders(owned.attemptID, "parent")),
-        "X-Factory-Source-Protocol": "2",
+        "X-Kabiro-Source-Protocol": "2",
       };
       const url = `https://owned-kabiro.test/internal/substrate-source/${owned.attemptID}`;
       const prepared = await source.restoreEndpoint(new Request(url, { headers }), owned.attemptID);
@@ -46,7 +46,7 @@ export async function nativeBuildProcessFixture(
       expect(frozen).toMatchObject({ owner: "service", actorUID: null, writable: false });
       expect(reply).toMatchObject({
         version: 2,
-        actorUID: headers["x-factory-runtime-actor-uid"],
+        actorUID: headers["x-kabiro-runtime-actor-uid"],
         checkpointActorUID: null,
         checkpointSeedID: initial.seed.id,
         writerEpoch: frozen.checkpoint.writerEpoch + 1,
@@ -56,7 +56,7 @@ export async function nativeBuildProcessFixture(
       for (const [index, digest] of frozen.checkpoint.bundle.chunks.entries()) {
         const chunk = await source.restoreEndpoint(
           new Request(`${url}?checkpoint=${reply.checkpoint.id}&chunk=${index}`, {
-            headers: { ...headers, "X-Factory-Source-Writer-Epoch": String(reply.writerEpoch) },
+            headers: { ...headers, "X-Kabiro-Source-Writer-Epoch": String(reply.writerEpoch) },
           }),
           owned.attemptID,
         );
@@ -90,7 +90,7 @@ export async function nativeBuildProcessFixture(
       expect(committed.status).toBe(200);
       expect(await committed.json()).toEqual({
         version: 2,
-        actorUID: headers["x-factory-runtime-actor-uid"],
+        actorUID: headers["x-kabiro-runtime-actor-uid"],
         checkpointID: reply.checkpoint.id,
         writerEpoch: reply.writerEpoch,
         changeWriterEpoch: reply.changeWriterEpoch,
@@ -98,7 +98,7 @@ export async function nativeBuildProcessFixture(
       });
       expect(await source.lease(owned.workspaceID)).toMatchObject({
         owner: "actor",
-        actorUID: headers["x-factory-runtime-actor-uid"],
+        actorUID: headers["x-kabiro-runtime-actor-uid"],
         writerEpoch: reply.writerEpoch,
         writable: true,
         checkpoint: frozen.checkpoint,

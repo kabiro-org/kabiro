@@ -37,7 +37,7 @@ export async function forwardSourceRequest(
     );
   if (WRITE_OPERATIONS.has(operation)) {
     const role = await readSourceWriter(state, sql);
-    if (!role.writable || request.headers.get("X-Factory-Writer-Epoch") !== String(role.epoch))
+    if (!role.writable || request.headers.get("X-Kabiro-Writer-Epoch") !== String(role.epoch))
       throw new CommandError("conflict", "Source writer changed; keep the editor buffer");
     const fence = await hosts.request(
       workspaceID,

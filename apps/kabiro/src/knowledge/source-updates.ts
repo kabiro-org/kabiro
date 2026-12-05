@@ -6,7 +6,7 @@ import { operation, project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
-import { factoryForgeSource } from "./forge-source";
+import { kabiroForgeSource } from "./forge-source";
 
 const SOURCE_UPDATE_KIND = "knowledge.source_update";
 const SOURCE_UPDATE_SCOPE_TYPE = "project";
@@ -22,9 +22,12 @@ const push = z.object({
   after: z.string().regex(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/),
   repository: z.object({ full_name: z.string().max(300), default_branch: z.string().max(200) }),
 });
+const repositoryEnvelope = z.object({
+  repository: z.object({ full_name: z.string().max(300) }),
+});
 
 export function wikiHookSecret(key: string, projectID: string) {
-  return createHmac("sha256", key).update(`factory-wiki-push:${projectID}`).digest("hex");
+  return createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
 }
 
 export function createWikiSourceUpdates(options: {
@@ -36,6 +39,13 @@ export function createWikiSourceUpdates(options: {
   receiverURL: string;
   signingKey: string;
   reconcile(projectID: string): Promise<void>;
+  hookEvents?: string[];
+  onRepositoryEvent?: (input: {
+    projectID: string;
+    event: string;
+    deliveryID: string;
+    payload: unknown;
+  }) => Promise<{ disposition: "routed" | "broadcast" | "ignored" }>;
 }) {
   const db = options.database.db;
   const receiver = new URL(options.receiverURL);
@@ -55,7 +65,7 @@ export function createWikiSourceUpdates(options: {
     if (!row) throw new CommandError("not-found", "Project not found");
     return {
       ...row,
-      repository: factoryForgeSource(row.url, options.apiURL, options.owner, options.publicURL),
+      repository: kabiroForgeSource(row.url, options.apiURL, options.owner, options.publicURL),
     };
   }
   async function ensure(projectID: string) {
@@ -106,17 +116,26 @@ export function createWikiSourceUpdates(options: {
       const matches = (await options.forge.listPushHooks(current.repository)).filter(
         (hook) => hook.targetURL === target,
       );
-      if (matches.length > 1) throw new Error("Multiple Factory hooks share one identity");
+      if (matches.length > 1) throw new Error("Multiple Kabiro hooks share one identity");
       const secret = wikiHookSecret(options.signingKey, projectID);
+      const events = options.hookEvents ?? ["push"];
+      const branchFilter = events.length > 1 ? "*" : current.branch;
       const id = matches[0]
         ? await options.forge.configurePushHook(
             current.repository,
             matches[0].id,
             target,
             secret,
-            current.branch,
+            branchFilter,
+            events,
           )
-        : await options.forge.createPushHook(current.repository, target, secret, current.branch);
+        : await options.forge.createPushHook(
+            current.repository,
+            target,
+            secret,
+            branchFilter,
+            events,
+          );
       await db
         .update(operation)
         .set({
@@ -193,13 +212,32 @@ export function createWikiSourceUpdates(options: {
       !timingSafeEqual(Buffer.from(signature, "hex"), expected)
     )
       return new Response(null, { status: 403 });
-    if ((request.headers.get("x-forgejo-event") ?? request.headers.get("x-gitea-event")) !== "push")
-      return new Response(null, { status: 400 });
+    const event =
+      request.headers.get("x-forgejo-event") ?? request.headers.get("x-gitea-event") ?? "";
+    const deliveryID =
+      request.headers.get("x-forgejo-delivery") ?? request.headers.get("x-gitea-delivery") ?? "";
     let value: unknown;
     try {
       value = JSON.parse(body.toString("utf8"));
     } catch {
       return new Response(null, { status: 400 });
+    }
+    if (event !== "push") {
+      if (!options.onRepositoryEvent) return new Response(null, { status: 400 });
+      const env = repositoryEnvelope.safeParse(value);
+      if (!env.success) return new Response(null, { status: 400 });
+      const current = await project(projectID);
+      if (
+        env.data.repository.full_name !== `${current.repository.owner}/${current.repository.name}`
+      )
+        return new Response(null, { status: 403 });
+      const outcome = await options.onRepositoryEvent({
+        projectID,
+        event,
+        deliveryID,
+        payload: value,
+      });
+      return new Response(null, { status: outcome.disposition === "ignored" ? 204 : 202 });
     }
     const parsed = push.safeParse(value);
     if (!parsed.success) return new Response(null, { status: 400 });

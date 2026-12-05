@@ -1,5 +1,5 @@
 import { and, eq, sql as expression, getTableColumns, inArray } from "drizzle-orm";
-import { inputInstructions } from "#conversation-domain/monitoring";
+import { inputInstructions } from "#domain/conversation/monitoring";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { monitoringHook, monitoringIncident, monitoringPolicy } from "#db/schema";
 import { CommandError } from "../command-error";

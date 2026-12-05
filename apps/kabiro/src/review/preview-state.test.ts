@@ -41,15 +41,15 @@ test("preview popover and bridge mode helpers derive labels and visibility", () 
 
 test("preview bridge message parser validates ready, selection, and context-image payloads", () => {
   expect(
-    parsePreviewBridgeMessage({ type: "factory-review-ready", documentId: docId, page: "/app" }),
+    parsePreviewBridgeMessage({ type: "kabiro-review-ready", documentId: docId, page: "/app" }),
   ).toEqual({ type: "ready", documentId: docId, page: "/app" });
   expect(
-    parsePreviewBridgeMessage({ type: "factory-review-ready", documentId: "bad", page: "/app" }),
+    parsePreviewBridgeMessage({ type: "kabiro-review-ready", documentId: "bad", page: "/app" }),
   ).toBeNull();
-  expect(parsePreviewBridgeMessage({ type: "factory-review-cancel" })).toEqual({ type: "cancel" });
+  expect(parsePreviewBridgeMessage({ type: "kabiro-review-cancel" })).toEqual({ type: "cancel" });
 
   const selection = parsePreviewBridgeMessage({
-    type: "factory-review-selection",
+    type: "kabiro-review-selection",
     selectionId,
     documentId: docId,
     page: "/app",
@@ -65,7 +65,7 @@ test("preview bridge message parser validates ready, selection, and context-imag
 
   const jpeg = `data:image/jpeg;base64,${btoa("hello")}`;
   const imageMsg = parsePreviewBridgeMessage({
-    type: "factory-review-context-image",
+    type: "kabiro-review-context-image",
     selectionId,
     documentId: docId,
     image: jpeg,

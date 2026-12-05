@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 
 export const uiPreferenceSchema = z.object({
   desktopBackgroundKey: z.enum(desktopBackgroundKeys),

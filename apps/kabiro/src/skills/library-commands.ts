@@ -1,7 +1,7 @@
 import type { Accessor } from "solid-js";
-import type { LibraryCoverKey } from "#conversation-domain/library-covers";
-import type { SkillLibraryEntry, SkillLibraryView } from "#conversation-domain/skill-library";
-import type { SkillRevision } from "#conversation-domain/skills";
+import type { LibraryCoverKey } from "#domain/conversation/library-covers";
+import type { SkillLibraryEntry, SkillLibraryView } from "#domain/conversation/skill-library";
+import type { SkillRevision } from "#domain/conversation/skills";
 import { serverCall } from "../server-functions/result";
 import {
   acceptSkillSharing,
@@ -71,7 +71,7 @@ export function createSkillLibraryCommands(options: {
           { ...result.content, key: revision.content.key, name: revision.content.name },
           [
             ...result.warnings,
-            "A newer pinned source is available. Compare it with the saved version under Files, source & options. Factory adaptations and your edits are not merged automatically.",
+            "A newer pinned source is available. Compare it with the saved version under Files, source & options. Kabiro adaptations and your edits are not merged automatically.",
           ],
         ),
       );

@@ -10,8 +10,8 @@ import {
 } from "./opencode-adapter";
 
 // Fixed native-Actor paths. This process has no Project checkout at the
-// Session's recorded location, no Factory capability and no provider config.
-const database = "/home/rootless/persist/project/.git/factory-opencode.db";
+// Session's recorded location, no Kabiro capability and no provider config.
+const database = "/home/rootless/persist/project/.git/kabiro-opencode.db";
 // Empty control cwd in the private Stop-only filesystem, not the Project's
 // workspace. Native Session IDs and their recorded directories own observation.
 const controlDirectory = "/workspace/project";
@@ -156,7 +156,7 @@ async function main() {
       const session = await client.session.get({ sessionID: target.sessionID });
       if (
         session.id !== target.sessionID ||
-        session.model?.providerID !== "factory" ||
+        session.model?.providerID !== "kabiro" ||
         session.model.id !== target.modelID
       )
         throw new Error("Input Stop Session differs from its admitted identity");

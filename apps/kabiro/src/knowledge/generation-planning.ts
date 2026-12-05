@@ -1,15 +1,14 @@
-import { Mastra } from "@mastra/core";
 import { Agent } from "@mastra/core/agent";
-import { noopLogger } from "@mastra/core/logger";
 import { createTool } from "@mastra/core/tools";
 import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
-import type { WikiPageSnapshot } from "#knowledge-domain/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge/generation";
+import { getKabiroMastraRuntime } from "../mastra/runtime-api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "../project-agent/output-api";
-import { createMastraUsage } from "../usage/model-api";
+import { isStructuredOutputFailure } from "../project-agent/api";
+import { createMastraUsage } from "../usage/api";
 import { findReadableCodePaths } from "./code-read";
 import type { WikiGenerationInput } from "./generation-contracts";
 import {
@@ -255,7 +254,8 @@ export function createAsk(context: AskContext): AskFn {
     const run = metrics.begin(id);
     const agent = new Agent({
       id,
-      name: `Factory Wiki ${id}`,
+      name: `Kabiro Wiki ${id}`,
+      durable: false,
       ...nativeAgentPolicy,
       model: retryRateLimited(await nativeModel(connection, input.modelId), {
         signal: activeSignal,
@@ -267,7 +267,7 @@ export function createAsk(context: AskContext): AskFn {
       tools: sources.tools,
       instructions: `${wikiInstructions}\n${task}\nYou have at most ${toolRounds} rounds of tool calls. Once the supplied and already read sources support your claims, stop reading and return the structured result.`,
     });
-    const mastra = new Mastra({ agents: { wiki: agent }, logger: noopLogger });
+    const mastra = getKabiroMastraRuntime().createHost({ agents: { wiki: agent } });
     let rejectedResult: unknown;
     const baseTokens = id === "writer" ? outputTokens.writer : outputTokens.default;
     const generate = async (
@@ -325,7 +325,7 @@ export function createAsk(context: AskContext): AskFn {
         failure.issues = found.error.issues
           .slice(0, 6)
           .map((issue) => `${issue.path.join(".") || "result"}:${issue.code}`);
-      console.error(`[factory] Wiki ${id} ${stage} refused: ${describeStructuredFailure(failure)}`);
+      console.error(`[kabiro] Wiki ${id} ${stage} refused: ${describeStructuredFailure(failure)}`);
     };
     try {
       try {

@@ -6,7 +6,7 @@ import { createChangeWriterController } from "../../apps/kabiro/src/access/write
 import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/browser-api";
+import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
 import { substrateFixture } from "../fixtures/substrate";
@@ -358,7 +358,7 @@ test("native Browser App callbacks recheck live authority after Stop and preserv
   }
 });
 
-test("Factory restart cannot reconnect to or recreate a previously dispatched Browser", async () => {
+test("Kabiro restart cannot reconnect to or recreate a previously dispatched Browser", async () => {
   const f = await ownedBrowser();
   try {
     await f.open();

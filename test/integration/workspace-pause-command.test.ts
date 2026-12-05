@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
-import { createExternalFactoryMCP } from "../../apps/kabiro/src/mcp/external";
+import { createExternalKabiroMCP } from "../../apps/kabiro/src/mcp/external";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/workspace/lifecycle";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
@@ -21,7 +21,7 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
     createdBy: f.userID,
     parentHash: "a".repeat(64),
     childHash: "b".repeat(64),
-    connectorURL: "wss://owned.factory.invalid/internal/runtime-connect",
+    connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
   };
   await recordUncreatedWorkspaceAttempt(f.database, { ...admission, generation: 1 });
   if (kind === "ticket")
@@ -109,7 +109,7 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
       embedded: true,
     },
   });
-  const path = `/__factory/workspaces/${f.workspaceID}/runtime/pause`;
+  const path = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
   const route = (requestID: string, userID = f.userID, method = "POST") =>
     editor.route(
       path,
@@ -132,17 +132,17 @@ async function pauseFixture(kind: "personal" | "ticket" = "personal") {
     route,
     lifecycle: () => createWorkspaceLifecycle(f.database, runtimes),
     async mcp() {
-      const handler = createExternalFactoryMCP({
+      const handler = createExternalKabiroMCP({
         database: f.database,
-        factoryOrigin: "http://127.0.0.1",
-        factoryAuth: {
+        kabiroOrigin: "http://127.0.0.1",
+        kabiroAuth: {
           async mcpSession() {
             return { userID: f.userID, scopes: ["kabiro:read", "kabiro:work"] };
           },
         },
         runtimeController: runtimes,
         runtimeHub: f.hub,
-      } as unknown as Parameters<typeof createExternalFactoryMCP>[0]);
+      } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
       server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
       const client = new Client({ name: "owned-workspace-pause", version: "1.0.0" });
       clients.push(client);
@@ -302,7 +302,7 @@ test("a personal Workspace observer cannot pause; a current collaborator can", a
   const guest = crypto.randomUUID();
   try {
     await f.database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${guest},'Owned Pause guest',${`${guest}@factory.invalid`})`;
+      VALUES(${guest},'Owned Pause guest',${`${guest}@kabiro.invalid`})`;
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${guest},'developer',${f.userID})`;

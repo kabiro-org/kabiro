@@ -1,5 +1,5 @@
 {{- $services := list
-  (dict "name" "factory" "port" 3000)
+  (dict "name" "kabiro" "port" 3000)
   (dict "name" "forgejo" "port" 3000)
   (dict "name" "zero" "port" 4848)
   (dict "name" "openbao" "port" 8200) -}}

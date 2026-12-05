@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProjectAgentOutput } from "#conversation-domain/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import { generateProjectResponse } from "./adapter";
 
 const requirement = {
@@ -86,7 +86,7 @@ test("native stream coalesces a token burst without delaying first text or losin
     },
   });
   const pending = generateProjectResponse({
-    mode: "investigate",
+    mode: "plan",
     modelId: "owned-stream",
     connection: { baseURL: `http://127.0.0.1:${provider.port}/v1`, apiKey: "owned" },
     prompt: "Say hello",
@@ -165,7 +165,7 @@ test("native stream throttles research.authorize during token flushes", async ()
   });
   try {
     const result = await generateProjectResponse({
-      mode: "investigate",
+      mode: "plan",
       modelId: "owned-stream",
       connection: { baseURL: `http://127.0.0.1:${provider.port}/v1`, apiKey: "owned" },
       prompt: "Stream chunks",
@@ -356,7 +356,7 @@ for (const modelId of ["owned-stream", "gpt-6-luna"]) {
     });
     const parts: string[] = [];
     const pending = generateProjectResponse({
-      mode: "investigate",
+      mode: "plan",
       modelId,
       connection: { baseURL: `http://127.0.0.1:${provider.port}/v1`, apiKey: "owned-fixture" },
       prompt: "Say hello",

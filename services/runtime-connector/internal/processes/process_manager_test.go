@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type processTestWriter func([]byte) (int, error)
@@ -30,7 +30,7 @@ func awaitProcessTestSignal(t *testing.T, signal <-chan struct{}) {
 
 func TestProcessStopConcurrentFailedStarts(t *testing.T) {
 	assignment := validAssignment()
-	assignment.Processes = []protocol.Process{{Name: "app", Command: []string{"factory-missing-process-race-command"}}}
+	assignment.Processes = []protocol.Process{{Name: "app", Command: []string{"kabiro-missing-process-race-command"}}}
 	manager := NewManager(context.Background(), assignment, io.Discard)
 	var workers sync.WaitGroup
 	workers.Add(2)

@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
-import { sourceCitationInput } from "#conversation-domain/conversation";
+import { sourceCitationInput } from "#domain/conversation/conversation";
 import { epic, knowledgePage, ticket } from "#db/schema";
 import { readableAttachmentIn } from "../attachments/api";
 import type { Citation } from "../conversations/api";

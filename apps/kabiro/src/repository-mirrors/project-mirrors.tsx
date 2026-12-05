@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { RepositoryMirror, RepositoryMirrorView } from "#project-domain/repository-mirror";
+import type { RepositoryMirror, RepositoryMirrorView } from "#domain/project/repository-mirror";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import {

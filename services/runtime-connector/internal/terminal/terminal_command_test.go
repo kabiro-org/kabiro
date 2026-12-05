@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func TestTerminalCommandUsesExistingPTYWithoutStealingBrowserAttachment(t *testing.T) {
@@ -84,5 +84,49 @@ func TestTerminalCommandScrollbackPagesReportMissingHistory(t *testing.T) {
 	next, err := manager.ReadCommand(protocol.CommandRead{ID: id, Stdout: first.StdoutNext})
 	if err != nil || next.OutputLost || next.StdoutFrom != first.StdoutNext || len(next.Stdout) != 16384 {
 		t.Fatal("terminal cursor replayed output", err)
+	}
+}
+
+func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithCancel(context.Background())
+	inCloseSend := make(chan struct{})
+	releaseCloseSend := make(chan struct{})
+	var manager *Manager
+	manager = NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(message protocol.Message) error {
+		if message.Type == "stream-close" && message.StreamID == "stream-1" {
+			close(inCloseSend)
+			<-releaseCloseSend
+		}
+		return nil
+	})
+	t.Cleanup(func() { cancel(); manager.CloseAll() })
+	manager.Attach(protocol.Message{StreamID: "stream-1", Path: "/terminal-replace"})
+	attachDone := make(chan struct{})
+	go func() {
+		defer close(attachDone)
+		manager.Attach(protocol.Message{StreamID: "stream-2", Path: "/terminal-replace"})
+	}()
+	select {
+	case <-inCloseSend:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement Attach did not send stream-close for replaced stream")
+	}
+	countDone := make(chan int, 1)
+	go func() { countDone <- manager.SessionCount() }()
+	select {
+	case count := <-countDone:
+		if count != 1 {
+			t.Fatalf("expected 1 terminal session, got %d", count)
+		}
+	case <-time.After(time.Second):
+		close(releaseCloseSend)
+		t.Fatal("Attach held manager.mutex across stream-close control write")
+	}
+	close(releaseCloseSend)
+	select {
+	case <-attachDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement Attach did not finish")
 	}
 }

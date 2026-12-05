@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { mergeGeneratedDocument } from "#knowledge-domain/document-merge";
+import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
 import type {
   WikiGenerationOutput,
   WikiGenerationProgress,
   WikiPageSnapshot,
-} from "#knowledge-domain/generation";
+} from "#domain/knowledge/generation";
 import { generateWiki, maximumTopicConcurrency } from "./generation-workflow";
 import { prepareWikiPublication } from "./publication";
 
@@ -262,7 +262,7 @@ test("the actual Wiki planner receives the configured native ActorTemplate in it
 });
 
 test("the checker reviews the human-merged material overview before publication", async () => {
-  const base = "Factory Starter is an application.";
+  const base = "Kabiro Starter is an application.";
   const reference = "Human handover reference: KNO-4C-20261119.";
   const human = `${reference} The demo owner is the release team; arrange the review with them.`;
   const introduction =
@@ -655,7 +655,7 @@ test.each(["empty", "mixed", "source limit"] as const)(
     const seed = "src/file-0.ts";
     const unread = "src/file-1.ts";
     const unknown = "src/not-in-the-inventory.ts";
-    const malicious = "https://invalid.example/private?token=fixture-only\n[factory] forged log";
+    const malicious = "https://invalid.example/private?token=fixture-only\n[kabiro] forged log";
     const human = "Human note that must not enter diagnostics.";
     const sourceContent = "Private source content that must not enter diagnostics.";
     const citations =
@@ -740,7 +740,7 @@ test.each(["empty", "mixed", "source limit"] as const)(
       expect(diagnostics).toEqual(
         [1, 2, 3].map(
           (round) =>
-            `[factory] Wiki topic application-and-tests round ${round} rejected before the check: Wiki update must cite sources actually read | sourceRejections emptySourceLists=${counts.emptySourceLists} knownUnreadCitations=${counts.knownUnreadCitations} unknownCitationPaths=${counts.unknownCitationPaths}`,
+            `[kabiro] Wiki topic application-and-tests round ${round} rejected before the check: Wiki update must cite sources actually read | sourceRejections emptySourceLists=${counts.emptySourceLists} knownUnreadCitations=${counts.knownUnreadCitations} unknownCitationPaths=${counts.unknownCitationPaths}`,
         ),
       );
       expect(diagnostics.every((message) => message.length < 400)).toBe(true);

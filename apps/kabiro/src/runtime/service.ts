@@ -1,9 +1,8 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
-import type { createAccessController } from "../access/api";
+import type { createAccessController, createProjectAppPreviews } from "../access/api";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
-import type { createProjectAppPreviews } from "../access/preview-api";
 import type { createChangeController } from "../change/api";
 import { changeSchema, changesResponseSchema } from "../change/contracts";
 import { CommandError } from "../command-error";

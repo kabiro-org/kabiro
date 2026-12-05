@@ -116,8 +116,8 @@ test("Source-only retained checkpoints require every matching chunk and manifest
       )[0],
       "Installation storage identity",
     );
-    const identityKey = `factory-storage/${storage.id}/identity`;
-    const identityBytes = new TextEncoder().encode(`Factory private storage ${storage.id}\n`);
+    const identityKey = `kabiro-storage/${storage.id}/identity`;
+    const identityBytes = new TextEncoder().encode(`Kabiro private storage ${storage.id}\n`);
     const installationBefore = [
       ...(await f.database.client`SELECT * FROM kabiro.operation
         WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`),

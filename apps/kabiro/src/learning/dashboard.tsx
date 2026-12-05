@@ -3,7 +3,7 @@ import {
   type LearningView,
   learningBatchAgeMs,
   maxCalibrationGrades,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import { formatNumber, formatPlural, t } from "../i18n/client";
 import { SettingsCard } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
@@ -30,8 +30,8 @@ const targetLabel = (target: LearningView["proposals"][number]["content"]["targe
       return t("knowledge.learningTargetCi");
     case "instructions":
       return t("knowledge.learningTargetInstructions");
-    case "factory-defect":
-      return t("knowledge.learningTargetFactoryDefect");
+    case "kabiro-defect":
+      return t("knowledge.learningTargetKabiroDefect");
   }
 };
 
@@ -416,81 +416,83 @@ export function LearningDashboard(props: {
           </Show>
         }
       >
-        <dl class="work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:text-lg [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal">
-          <div>
-            <dt>{t("knowledge.learningSettledOperations")}</dt>
-            <dd>{formatNumber(total("operations"))}</dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningEvidenceReviewed")}</dt>
-            <dd>
-              {formatNumber(total("reviewed"))}
-              <small>
-                {" "}
-                {t("knowledge.learningOfSelected", { count: formatNumber(total("selected")) })}
-              </small>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningAvoidableRework")}</dt>
-            <dd>
-              {total("reworkKnown")
-                ? `${formatNumber(total("avoidable"))} / ${formatNumber(total("reworkKnown"))}`
-                : t("knowledge.learningUnknown")}
-              <small>
-                {" "}
+        <div class="grid gap-3">
+          <dl class="work-summary m-0 grid grid-cols-4 gap-3 tabular-nums max-[760px]:grid-cols-2 [&>div]:rounded-sm [&>div]:border [&>div]:border-line-subtle [&>div]:bg-[color-mix(in_srgb,var(--material-panel)_48%,transparent)] [&>div]:p-3 [&_dt]:mb-1 [&_dt]:font-sans! [&_dt]:text-xs! [&_dt]:font-medium! [&_dt]:tracking-normal! [&_dt]:normal-case! [&_dt]:text-ink-muted! [&_dd]:m-0 [&_dd]:text-lg [&_dd]:font-semibold [&_dd_small]:text-xs [&_dd_small]:font-normal">
+            <div>
+              <dt>{t("knowledge.learningSettledOperations")}</dt>
+              <dd>{formatNumber(total("operations"))}</dd>
+            </div>
+            <div>
+              <dt>{t("knowledge.learningEvidenceReviewed")}</dt>
+              <dd>
+                {formatNumber(total("reviewed"))}
+                <small>
+                  {" "}
+                  {t("knowledge.learningOfSelected", { count: formatNumber(total("selected")) })}
+                </small>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("knowledge.learningAvoidableRework")}</dt>
+              <dd>
                 {total("reworkKnown")
-                  ? total("reworkKnown") < fewCases
-                    ? t("knowledge.learningTooFewForRate")
-                    : t("knowledge.learningKnownCases")
-                  : t("knowledge.learningUntilReviewed")}
-              </small>
-            </dd>
-          </div>
-          <div>
-            <dt>{t("knowledge.learningKnownModelCost")}</dt>
-            <dd>
-              {money(knownCost())}
-              <small>
-                {" "}
-                {props.view.days.some((day) => day.incomplete)
-                  ? t("knowledge.learningPlusUnknown")
-                  : t("knowledge.learningEstimated")}
-              </small>
-            </dd>
-          </div>
-        </dl>
-        <Show when={total("reviewed") > 0 && total("reviewed") < fewCases}>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-few-cases
-          >
-            {formatPlural(
-              total("reviewed"),
-              {
-                one: "knowledge.learningFewCasesOne",
-                other: "knowledge.learningFewCasesOther",
-              },
-              { count: formatNumber(total("reviewed")) },
-            )}
-          </p>
-        </Show>
-        <Show when={total("operations") === 0 && total("observed") === 0}>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-no-work
-          >
-            {t("knowledge.learningNoWork28Days")}
-          </p>
-        </Show>
-        <Show when={props.view.detailScope === "own" && props.view.scope !== "personal"}>
-          <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-            {t("knowledge.learningDetailScopeOwnHint")}
-          </p>
-        </Show>
-        <Show when={total("operations") || total("observed") || total("reviewed")}>
-          <WorkChart days={props.view.days} />
-        </Show>
+                  ? `${formatNumber(total("avoidable"))} / ${formatNumber(total("reworkKnown"))}`
+                  : t("knowledge.learningUnknown")}
+                <small>
+                  {" "}
+                  {total("reworkKnown")
+                    ? total("reworkKnown") < fewCases
+                      ? t("knowledge.learningTooFewForRate")
+                      : t("knowledge.learningKnownCases")
+                    : t("knowledge.learningUntilReviewed")}
+                </small>
+              </dd>
+            </div>
+            <div>
+              <dt>{t("knowledge.learningKnownModelCost")}</dt>
+              <dd>
+                {money(knownCost())}
+                <small>
+                  {" "}
+                  {props.view.days.some((day) => day.incomplete)
+                    ? t("knowledge.learningPlusUnknown")
+                    : t("knowledge.learningEstimated")}
+                </small>
+              </dd>
+            </div>
+          </dl>
+          <Show when={total("reviewed") > 0 && total("reviewed") < fewCases}>
+            <p
+              class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
+              data-few-cases
+            >
+              {formatPlural(
+                total("reviewed"),
+                {
+                  one: "knowledge.learningFewCasesOne",
+                  other: "knowledge.learningFewCasesOther",
+                },
+                { count: formatNumber(total("reviewed")) },
+              )}
+            </p>
+          </Show>
+          <Show when={total("operations") === 0 && total("observed") === 0}>
+            <p
+              class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
+              data-no-work
+            >
+              {t("knowledge.learningNoWork28Days")}
+            </p>
+          </Show>
+          <Show when={props.view.detailScope === "own" && props.view.scope !== "personal"}>
+            <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
+              {t("knowledge.learningDetailScopeOwnHint")}
+            </p>
+          </Show>
+          <Show when={total("operations") || total("observed") || total("reviewed")}>
+            <WorkChart days={props.view.days} />
+          </Show>
+        </div>
       </SettingsCard>
 
       {/* Modals for deep inspection & methodology only */}

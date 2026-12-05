@@ -1,5 +1,5 @@
-Factory release {{ .Release.Name }} in Namespace {{ .Release.Namespace }}.
-Factory: {{ include "kabiro.publicURL" . }}
+Kabiro release {{ .Release.Name }} in Namespace {{ .Release.Namespace }}.
+Kabiro: {{ include "kabiro.publicURL" . }}
 Forgejo: {{ include "kabiro.forgeURL" . }}
 
 {{ if include "kabiro.managedIngressTLS" . -}}
@@ -25,10 +25,10 @@ CA as kabiro-ca.pem in the native configuration Secret. No managed issuer runs.
 Ingress is disabled. This chart has not created a public HTTPS route or Ingress CA.
 The configured transport owner must supply reachable TLS origins and public trust.
 {{ end }}
-Reachable Factory, Forgejo and *.runtime.<factory-hostname> DNS names and an
+Reachable Kabiro, Forgejo and *.runtime.<kabiro-hostname> DNS names and an
 existing HTTPS Ingress listener remain operator prerequisites when Ingress is used.
 The controller must reload its referenced TLS Secret when a leaf is renewed.
-Factory does not configure DNS, change host trust or install cluster infrastructure.
+Kabiro does not configure DNS, change host trust or install cluster infrastructure.
 
 Run helm test {{ .Release.Name | quote }} --namespace {{ .Release.Namespace | quote }}
 in the same context for the read-only native preflight. It is not browser or native

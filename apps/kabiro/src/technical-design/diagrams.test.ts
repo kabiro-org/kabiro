@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { architectureDiagramInput } from "#requirement-domain/technical-design";
+import { architectureDiagramInput } from "#domain/requirement/technical-design";
 import {
   diagramRendererVersion,
   renderArchitectureDiagram,
@@ -97,8 +97,8 @@ test("unsafe renderer output is rejected even when optional rendering may be una
 test("renders real component and sequence diagrams with the pinned headless engine", async () => {
   for (const source of [
     "@startuml\n[Product] --> [Technical design]\n[Technical design] --> [Coding]\n@enduml",
-    "@startuml\nUser -> Factory: Confirm requirements\nFactory -> Planner: Read pinned code\nPlanner --> User: Technical design\n@enduml",
-    "@startuml TicketPlanning\nUser -> Factory: Confirm requirements\n@enduml",
+    "@startuml\nUser -> Kabiro: Confirm requirements\nKabiro -> Planner: Read pinned code\nPlanner --> User: Technical design\n@enduml",
+    "@startuml TicketPlanning\nUser -> Kabiro: Confirm requirements\n@enduml",
   ]) {
     const svg = await renderArchitectureDiagram(diagram(source));
     expect(svg).toContain("<svg");
@@ -107,7 +107,7 @@ test("renders real component and sequence diagrams with the pinned headless engi
   }
 });
 
-test("renders without passing Factory environment or preload modules to the worker", async () => {
+test("renders without passing Kabiro environment or preload modules to the worker", async () => {
   const OriginalWorker = globalThis.Worker;
   let options: Bun.WorkerOptions | undefined;
   globalThis.Worker = new Proxy(OriginalWorker, {

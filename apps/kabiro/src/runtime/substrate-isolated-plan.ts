@@ -2,14 +2,14 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { runtimePublicationToken } from "#runtime-domain/identity";
+import { runtimePublicationToken } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
-import type { SystemContract } from "#system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import { runtimeAppOrigins } from "./app-origins";
 import { substrateRepositoryCloneURL } from "./endpoints";
 import { stagingConfiguration } from "./staging-configuration";
@@ -174,7 +174,7 @@ export async function buildIsolatedProvisionPlan(options: {
     secretKey: currentEnvironment?.secretKey ?? null,
   };
   const connectorURL = new URL(selected.connectorURL);
-  const factoryOrigin = `https://${connectorURL.host}`;
+  const kabiroOrigin = `https://${connectorURL.host}`;
   const runtimeAllowedHost = `.runtime.${connectorURL.hostname}`;
   const contract =
     purpose.isolatedKind === "staging"
@@ -197,7 +197,7 @@ export async function buildIsolatedProvisionPlan(options: {
         })),
       })
     : null;
-  const origins = contract ? runtimeAppOrigins(factoryOrigin, attemptID, contract) : undefined;
+  const origins = contract ? runtimeAppOrigins(kabiroOrigin, attemptID, contract) : undefined;
   const forgeURL =
     purpose.isolatedKind === "publication"
       ? new URL(substrateRepositoryCloneURL(scope.repository, selected)).origin
@@ -220,7 +220,7 @@ export async function buildIsolatedProvisionPlan(options: {
             version: scope.version,
             credentialURL: new URL(
               `/internal/releases/${purpose.isolatedID}/credentials`,
-              factoryOrigin,
+              kabiroOrigin,
             ).href,
             credentialToken: runtimePublicationToken(secret, purpose.isolatedID),
             registryURL: forgeURL,

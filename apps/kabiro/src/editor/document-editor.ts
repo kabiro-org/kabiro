@@ -303,7 +303,7 @@ export function createDocumentEditor(input: {
       case "image":
       case "file":
         editor.view.dom.dispatchEvent(
-          new CustomEvent("factory-choose-attachment", { bubbles: true, detail: command }),
+          new CustomEvent("kabiro-choose-attachment", { bubbles: true, detail: command }),
         );
         break;
     }

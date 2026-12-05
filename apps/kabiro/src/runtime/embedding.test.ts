@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import { scopeRuntimeEmbedding } from "./embedding";
 
-test("the Starter can be framed by Factory while retaining its other security directives", async () => {
+test("the Starter can be framed by Kabiro while retaining its other security directives", async () => {
   const response = scopeRuntimeEmbedding(
     new Response("starter", {
       headers: {
@@ -21,7 +21,7 @@ test("the Starter can be framed by Factory while retaining its other security di
 });
 
 test("the selection bridge uses a fixed protected runtime script without weakening App script CSP", async () => {
-  const path = `/runtime/${crypto.randomUUID()}/app/__factory/review-bridge.js`;
+  const path = `/runtime/${crypto.randomUUID()}/app/__kabiro/review-bridge.js`;
   const response = scopeRuntimeEmbedding(
     new Response("<html><body><button>Keep App behavior</button></body></html>", {
       headers: {
@@ -51,7 +51,7 @@ test.each(["gzip", "br"])(
   async (encoding) => {
     const html = "<!doctype html><title>Implicit body</title><button>Working App</button>";
     const content = encoding === "gzip" ? gzipSync(html) : brotliCompressSync(html);
-    const path = `/runtime/${crypto.randomUUID()}/app/__factory/review-bridge.js`;
+    const path = `/runtime/${crypto.randomUUID()}/app/__kabiro/review-bridge.js`;
     const response = scopeRuntimeEmbedding(
       new Response(content, {
         headers: { "content-type": "text/html", "content-encoding": encoding },
@@ -81,7 +81,7 @@ test("only the configured shell and the App itself may frame a runtime response"
     "frame-ancestors 'self' https://kabiro.example",
   );
   expect(() => scopeRuntimeEmbedding(new Response(), "https://kabiro.example/other")).toThrow();
-  expect(() => scopeRuntimeEmbedding(new Response(), "file:///tmp/factory")).toThrow();
+  expect(() => scopeRuntimeEmbedding(new Response(), "file:///tmp/kabiro")).toThrow();
 });
 
 test("coalesced policies keep their independent script restrictions", () => {
@@ -99,7 +99,7 @@ test("coalesced policies keep their independent script restrictions", () => {
   );
 });
 
-test("a report-only frame-ancestors policy no longer reports Factory's own embedding", () => {
+test("a report-only frame-ancestors policy no longer reports Kabiro's own embedding", () => {
   const response = scopeRuntimeEmbedding(
     new Response("app", {
       headers: {

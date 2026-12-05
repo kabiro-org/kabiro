@@ -1,13 +1,7 @@
-import { eq, sql } from "drizzle-orm";
-import type { ConversationMode } from "#conversation-domain/conversation";
-import type { ProjectAgentProgress } from "#conversation-domain/turn-observation";
-import { drizzleTransaction } from "#db/client";
-import { change, ticketConversation } from "#db/schema";
+import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import type { createAccessController } from "../access/api";
 import { type createUsageObservations, readTurnObservation } from "../agent/turns-api";
-import { CommandError } from "../command-error";
 import {
-  appendConversationEntry,
   type ConversationRow,
   contextCommandIn,
   contextsIn,
@@ -105,57 +99,8 @@ export async function createResearchContext(
       kind: "research",
       title: "New conversation",
       createdBy: userID,
-      mode: ticketID && root.mode === "build" ? "investigate" : "plan",
+      mode: "plan",
     });
     return contextID;
-  });
-}
-
-export async function updateConversationMode(
-  database: ProjectAgentDatabase,
-  projectID: string,
-  ticketID: string | undefined,
-  nextMode: ConversationMode,
-  userID: string,
-) {
-  if (nextMode === "build")
-    throw new CommandError(
-      "conflict",
-      "Use Implement to approve the exact saved requirements and start Coding.",
-    );
-  return database.client.begin(async (transaction) => {
-    const scope = await ensureConversationIn(transaction, projectID, ticketID, userID);
-    const current = await lockConversation(transaction, scope.id);
-    if (!current) throw new CommandError("not-found", "Conversation not found");
-    const db = drizzleTransaction(transaction);
-    const [coding] = current.ticketId
-      ? await db.select({ id: change.id }).from(change).where(eq(change.ticketId, current.ticketId))
-      : [];
-    if (coding)
-      throw new CommandError(
-        "conflict",
-        "This Ticket keeps its Coding conversation. Use Ask about this Project for separate research.",
-      );
-    if (current.mode !== nextMode) {
-      await db
-        .update(ticketConversation)
-        .set({
-          mode: nextMode,
-          version: sql<number>`${ticketConversation.version}+1`,
-          updatedAt: sql<Date>`now()`,
-        })
-        .where(eq(ticketConversation.id, current.id));
-      await appendConversationEntry(transaction, current.id, {
-        kind: "mode-change",
-        actor: "system",
-        mode: nextMode,
-        body: `Switched to ${nextMode}.`,
-        payload: { from: current.mode, to: nextMode },
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-      });
-    }
-    return current.id;
   });
 }

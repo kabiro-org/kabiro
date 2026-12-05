@@ -1,25 +1,24 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import type { createIdentityConfiguration } from "../access/api";
+import type { createChangeWriterController, createIdentityConfiguration } from "../access/api";
 import type { createRuntimeAccess } from "../access/runtime";
-import type { createChangeWriterController } from "../access/writer-api";
 import { CommandError } from "../command-error";
 import type { createProjectService } from "../projects/service";
 import type { createRuntimeController } from "../runtime/api";
 import type { RuntimeHub } from "../runtime/transport-api";
 import type {
   createWorkspaceCollaboration,
+  createWorkspaceCommands,
   createWorkspaceContainerFiles,
   createWorkspaceSharing,
   createWorkspaceSubmission,
 } from "../workspace/api";
-import type { createWorkspaceCommands } from "../workspace/execution-api";
 import type { createWorkspaceSourceController } from "../workspace/source-api";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
-  factoryAuth: ReturnType<typeof createIdentityConfiguration>;
-  factoryOrigin: string;
+  kabiroAuth: ReturnType<typeof createIdentityConfiguration>;
+  kabiroOrigin: string;
   workspaceSources: ReturnType<typeof createWorkspaceSourceController>;
   workspaceSharing: ReturnType<typeof createWorkspaceSharing>;
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
@@ -33,9 +32,7 @@ export type ExternalMCPServices = {
   projects: ReturnType<typeof createProjectService>;
 };
 
-export type ExternalMCPActor = Awaited<
-  ReturnType<ExternalMCPServices["factoryAuth"]["mcpSession"]>
->;
+export type ExternalMCPActor = Awaited<ReturnType<ExternalMCPServices["kabiroAuth"]["mcpSession"]>>;
 
 export type RegisterExternalTool = <T extends z.ZodObject>(
   name: string,

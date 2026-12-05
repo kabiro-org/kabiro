@@ -1,5 +1,5 @@
 import { createEffect, createSignal, untrack } from "solid-js";
-import { type ReleaseSettingsView, releaseVersion } from "#project-domain/release";
+import { type ReleaseSettingsView, releaseVersion } from "#domain/project/release";
 import { APIRequestError } from "../api-client";
 import {
   createReleaseAccess,
@@ -11,7 +11,7 @@ import {
   rotateReleaseAccess,
 } from "../server-functions/releases";
 import { serverCall } from "../server-functions/result";
-import { observeFactoryRead } from "../zero/reads";
+import { observeKabiroRead } from "../zero/reads";
 import type {
   AccessCommand,
   ReleaseCommandState,
@@ -115,7 +115,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     },
   );
 
-  observed = observeFactoryRead(
+  observed = observeKabiroRead(
     () =>
       props.active
         ? { projectId: props.projectID, resourceId: props.projectID, scope: "releases" }

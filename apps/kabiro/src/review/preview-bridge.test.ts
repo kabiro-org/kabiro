@@ -54,7 +54,7 @@ test("bridge session state machine transitions across disconnected, waiting, sel
 });
 
 test("serialized previewBridge script executes cleanly in isolation without external bindings", () => {
-  const script = previewBridge("https://factory.invalid");
+  const script = previewBridge("https://kabiro.invalid");
   const messages: Array<{ data: Record<string, unknown>; origin: string }> = [];
   const windowTarget = new EventTarget();
   const documentTarget = new EventTarget();
@@ -151,21 +151,21 @@ test("serialized previewBridge script executes cleanly in isolation without exte
 
   expect(messages).toEqual([
     {
-      data: { type: "factory-preview-document-ready", status: 200 },
-      origin: "https://factory.invalid",
+      data: { type: "kabiro-preview-document-ready", status: 200 },
+      origin: "https://kabiro.invalid",
     },
   ]);
 
   const selectEvent = Object.assign(new Event("message"), {
     source: fakeParent,
-    origin: "https://factory.invalid",
-    data: { type: "factory-review-select", token: "tok-abc", mode: "element" },
+    origin: "https://kabiro.invalid",
+    data: { type: "kabiro-review-select", token: "tok-abc", mode: "element" },
   });
   windowTarget.dispatchEvent(selectEvent);
 
   expect(messages).toHaveLength(2);
-  expect(messages[1]?.origin).toBe("https://factory.invalid");
-  expect(messages[1]?.data["type"]).toBe("factory-review-ready");
+  expect(messages[1]?.origin).toBe("https://kabiro.invalid");
+  expect(messages[1]?.data["type"]).toBe("kabiro-review-ready");
   expect(messages[1]?.data["token"]).toBe("tok-abc");
   expect(messages[1]?.data["page"]).toBe("/app");
 });

@@ -1,10 +1,9 @@
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo } from "solid-js";
-import { clarificationAction, unansweredClarification } from "#conversation-domain/clarification";
-import type { ConversationMode } from "#conversation-domain/conversation";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
-import { assistantContext } from "#interface-domain/assistant-context";
-import { workspacePresence } from "#interface-domain/workspace-presence";
+import { clarificationAction, unansweredClarification } from "#domain/conversation/clarification";
+import type { ConversationMode } from "#domain/conversation/conversation";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
+import { assistantContext } from "#domain/interface/assistant-context";
 import type { AgentView, WriterView } from "../agent/contracts";
 import { buildAgentNeedsStart } from "../agent-view-state";
 import { groupConversationActivities } from "../conversation-activity";
@@ -13,7 +12,6 @@ import { t } from "../i18n/client";
 import type { ConversationView } from "../project-agent/contracts";
 import { requirementContent } from "../projects/ticket-content";
 import { isActiveTurnState } from "../tickets/client";
-import type { WorkspaceTab, WorkspaceView } from "../workspace-tabs";
 import type { TicketDetail } from "./contracts";
 
 interface AssistantPresentationDependencies {
@@ -59,15 +57,11 @@ interface AssistantPresentationDependencies {
   canDevelopProject: () => boolean;
   conversation: Accessor<ConversationView | undefined>;
   correctionTarget: SourceAccessor<string | undefined>;
-  workspaceView: () => WorkspaceView | undefined;
-  activeWorkspaceTab: () => WorkspaceTab | undefined;
   pendingInterviewAnswer: SourceAccessor<
     { key: string; questionID: string; text: string } | undefined
   >;
   assistantKey: () => string;
-  clarificationPaused: () => boolean;
   assistantPending: () => boolean;
-  clarificationOrigins: Set<string>;
   agentOpen: SourceAccessor<boolean>;
   agent: Accessor<AgentView>;
   codingWriter: SourceAccessor<{ changeID: string; view: WriterView | undefined } | undefined>;
@@ -122,25 +116,20 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
   const conversationMode = (): ConversationMode => {
     const ticketID = dependencies.assistantTicketID();
     if (!ticketID) {
-      // Main Orchestrator (Router) stays in conversational planning/research mode
+      // Main Orchestrator (Router) stays in conversational planning mode
       // regardless of which Ticket, IDE, or Preview is open on the right.
-      return dependencies.conversation()?.mode === "investigate" ? "investigate" : "plan";
+      return "plan";
     }
     return dependencies
       .conversation()
       ?.contexts.find((context) => context.id === dependencies.conversation()?.contextId)?.kind ===
       "research"
-      ? (dependencies.conversation()?.mode ?? "investigate")
+      ? (dependencies.conversation()?.mode ?? "plan")
       : dependencies.conversation()?.mode === "build" ||
           (dependencies.correctionTarget() &&
             dependencies.correctionTarget() === threadChange()?.id)
         ? "build"
         : assistantContext({
-            view: "ticket",
-            ideChangeId:
-              dependencies.activeWorkspaceTab()?.view === "ide"
-                ? dependencies.activeWorkspaceTab()?.changeID
-                : undefined,
             ticketChangeId: threadChange()?.id,
           });
   };
@@ -162,22 +151,13 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
   const pendingInterview = () =>
     dependencies.pendingInterviewAnswer()?.key !== dependencies.assistantKey() &&
     conversationMode() === "plan" &&
-    !dependencies.clarificationPaused() &&
     !!currentInterviewQuestion();
-
-  const interviewOwnsComposer = () =>
-    !dependencies.clarificationPaused() &&
-    conversationMode() === "plan" &&
-    (pendingInterview() ||
-      (dependencies.assistantPending() &&
-        dependencies.clarificationOrigins.has(dependencies.assistantKey())));
 
   const ticketClarificationAction = () => ({
     ...clarificationAction({
       question: !!currentInterviewQuestion(),
       working: dependencies.assistantPending(),
       open: dependencies.agentOpen(),
-      paused: dependencies.clarificationPaused(),
       started: Boolean(
         dependencies
           .conversation()
@@ -185,16 +165,13 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
       ),
     }),
     question: !!currentInterviewQuestion() && !dependencies.assistantPending(),
+    working: dependencies.assistantPending(),
   });
 
   const conversationPlaceholder = () =>
-    conversationMode() === "plan"
-      ? dependencies.assistantTicketID()
-        ? t("desktop.placeholderClarifyTicket")
-        : t("desktop.placeholderPlanProject")
-      : dependencies.assistantTicketID()
-        ? t("desktop.placeholderAskTicket")
-        : t("desktop.placeholderAskProject");
+    dependencies.assistantTicketID()
+      ? t("desktop.placeholderClarifyTicket")
+      : t("desktop.placeholderPlanProject");
 
   const answerSummary = (questionID: string) => {
     const pendingAnswer = dependencies.pendingInterviewAnswer();
@@ -205,19 +182,6 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
         : undefined)
     );
   };
-
-  const ticketWorkspaceReady = () =>
-    selectedChange()?.runtimeState === "ready" &&
-    !(dependencies.agent().state === "working" && !dependencies.agent().runtimeConnected);
-
-  const ticketWorkspaceStatus = () =>
-    workspacePresence({
-      changeState: selectedChange()?.state,
-      runtimeState: dependencies.agent().runtimeState ?? selectedChange()?.runtimeState,
-      implementationState: dependencies.agent().state,
-      connectionInterrupted:
-        dependencies.agent().state === "working" && !dependencies.agent().runtimeConnected,
-    });
 
   const agentCanRun = () => {
     const change = threadChange();
@@ -324,14 +288,11 @@ export function createAssistantPresentation(dependencies: AssistantPresentationD
     agentViewLoaded,
     agentCanRun,
     agentNeedsResolution,
-    ticketWorkspaceReady,
-    ticketWorkspaceStatus,
     visibleConversation,
     answeredQuestionIDs,
     answerSummary,
     currentInterviewQuestion,
     retainedCodingDraft,
-    interviewOwnsComposer,
     conversationPlaceholder,
   };
 }

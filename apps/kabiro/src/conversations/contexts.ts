@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
-import type { ConversationMode } from "#conversation-domain/conversation";
+import type { ConversationMode } from "#domain/conversation/conversation";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationContext, conversationEntry, ticketConversation } from "#db/schema";
 import { CommandError } from "../command-error";

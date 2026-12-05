@@ -1,12 +1,20 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import { ticketBoardStatus } from "#interface-domain/ticket-board";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { ticketBoardStatus } from "#domain/interface/ticket-board";
 import type { Ticket } from "../change/contracts";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import type { InboxItem } from "../inbox/contracts";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
-import type { AssistantPanelModel } from "./assistant-panel-model";
+import {
+  TriggerMenu,
+  TriggerMenuContent,
+  TriggerMenuEmpty,
+  TriggerMenuItem,
+  TriggerMenuList,
+  textFieldAdapter,
+} from "../ui/trigger-menu";
+import type { AssistantPanelModel } from "./kabiro-view-models";
 import { writeDockDragPayload } from "./top-dock";
 
 const STAGE_DOT_CLASS =
@@ -478,7 +486,7 @@ export function OrchestratorPulseWelcome(props: { model: AssistantPanelModel }) 
           <Icon name="agent" />
         </span>
         <h2 class="orchestrator-welcome-title mt-1 mb-0 mx-0 text-ink font-sans text-xl font-semibold tracking-[-0.02em] leading-[1.2]">
-          {props.model.selectedProject()?.name ?? t("desktop.factoryAssistant")}
+          {props.model.selectedProject()?.name ?? t("desktop.kabiroAssistant")}
         </h2>
         <Show when={allCaughtUp()}>
           <span
@@ -563,15 +571,13 @@ export function ChatObjectPicker(props: {
   reviewTicketID?: string | undefined;
   disabled?: boolean | undefined;
 }) {
-  const [open, setOpen] = createSignal(false);
+  const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
   const [query, setQuery] = createSignal("");
-  const [active, setActive] = createSignal(0);
-  const [position, setPosition] = createSignal<Record<string, string>>({});
-  let textarea: HTMLTextAreaElement | undefined;
-  let popup: HTMLDivElement | undefined;
   let disposed = false;
-  let focusFrame = 0;
-  const id = `chat-objects-${crypto.randomUUID()}`;
+
+  onCleanup(() => {
+    disposed = true;
+  });
 
   const matches = createMemo(() => {
     const normalizedQuery = query().trim().toLocaleLowerCase();
@@ -606,250 +612,84 @@ export function ChatObjectPicker(props: {
     return scored.slice(0, 12).map((entry) => entry.ticket);
   });
 
-  const place = () => {
-    const rectangle = textarea?.getBoundingClientRect();
-    if (!rectangle) return;
-    const width = Math.min(380, Math.max(240, rectangle.width), innerWidth - 16);
-    setPosition({
-      left: `${Math.max(8, Math.min(rectangle.left, innerWidth - width - 8))}px`,
-      bottom: `${Math.max(8, innerHeight - rectangle.top + 8)}px`,
-      width: `${width}px`,
-      "max-height": `min(18rem, ${Math.max(96, rectangle.top - 16)}px)`,
-    });
-  };
-
-  createEffect(open, (visible) => {
-    if (!visible) return;
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  });
-
-  createEffect(
-    () => [open(), active(), matches().map((ticket) => ticket.id)] as const,
-    ([visible, index, ids]) => {
-      if (!textarea) return;
-      const ticketID = ids[index];
-      if (visible && ticketID) textarea.setAttribute("aria-activedescendant", `${id}-${ticketID}`);
-      else if (textarea.getAttribute("aria-activedescendant")?.startsWith(`${id}-`)) {
-        textarea.removeAttribute("aria-activedescendant");
-      }
-    },
-  );
-
-  const hide = () => {
-    if (popup?.matches(":popover-open")) popup.hidePopover();
-  };
-
-  createEffect(
-    () => matches().length,
-    (count) => {
-      if (active() >= count) setActive(0);
-    },
-  );
-
-  createEffect(
-    () => Boolean(props.disabled),
-    (disabled) => {
-      if (disabled) hide();
-    },
-  );
-
-  const sync = () => {
-    if (!textarea || textarea.disabled || props.disabled) {
-      hide();
-      return;
-    }
-    const next = ticketMentionQuery(textarea.value, textarea.selectionStart, textarea.selectionEnd);
-    if (next === null) {
-      hide();
-      return;
-    }
-    if (next !== query()) {
-      setQuery(next);
-      setActive(0);
-    }
-    place();
-    if (!popup?.matches(":popover-open")) {
-      popup?.showPopover();
-    }
-  };
-
-  const keyup = (event: KeyboardEvent) => {
-    if (
-      event.key === "ArrowLeft" ||
-      event.key === "ArrowRight" ||
-      event.key === "Home" ||
-      event.key === "End"
-    ) {
-      sync();
-    }
-  };
-
-  const choose = (ticket: Ticket) => {
-    if (!textarea || textarea.disabled) return;
-    const inserted = insertTicketMention(
-      textarea.value,
-      textarea.selectionStart,
-      textarea.selectionEnd,
-      ticket,
-    );
-    textarea.value = inserted.text;
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    hide();
-    textarea.focus({ preventScroll: true });
-    textarea.setSelectionRange(inserted.cursor, inserted.cursor);
-  };
-
-  const keydown = (event: KeyboardEvent) => {
-    if (!open() || event.isComposing || event.keyCode === 229) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      hide();
-      return;
-    }
-    const options = matches();
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      if (!options.length) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const direction = event.key === "ArrowDown" ? 1 : -1;
-      setActive((value) => (value + direction + options.length) % options.length);
-      queueMicrotask(() =>
-        popup?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }),
-      );
-    } else if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
-      if (!options.length) {
-        hide();
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const selected = options[active()];
-      if (selected) choose(selected);
-    }
-  };
-
-  const blur = () => {
-    cancelAnimationFrame(focusFrame);
-    focusFrame = requestAnimationFrame(() => {
-      if (
-        !disposed &&
-        document.activeElement !== textarea &&
-        !popup?.contains(document.activeElement)
-      ) {
-        hide();
-      }
-    });
-  };
-
-  onCleanup(() => {
-    disposed = true;
-    cancelAnimationFrame(focusFrame);
-    textarea?.removeEventListener("input", sync);
-    textarea?.removeEventListener("click", sync);
-    textarea?.removeEventListener("select", sync);
-    textarea?.removeEventListener("keyup", keyup);
-    textarea?.removeEventListener("blur", blur);
-    textarea?.removeEventListener("keydown", keydown, true);
-    if (textarea?.getAttribute("aria-activedescendant")?.startsWith(`${id}-`)) {
-      textarea.removeAttribute("aria-activedescendant");
-    }
-  });
-
   return (
     <span
       class="chat-object-invoker contents"
       ref={(element) =>
         queueMicrotask(() => {
           if (disposed) return;
-          textarea = element.closest("form")?.querySelector("textarea") ?? undefined;
-          if (!textarea) return;
-          textarea.addEventListener("input", sync);
-          textarea.addEventListener("click", sync);
-          textarea.addEventListener("select", sync);
-          textarea.addEventListener("keyup", keyup);
-          textarea.addEventListener("blur", blur);
-          textarea.addEventListener("keydown", keydown, true);
+          const field = element.closest("form")?.querySelector("textarea");
+          if (field) setAdapter(textFieldAdapter(field));
         })
       }
     >
-      <div
-        ref={popup}
-        id={id}
-        class="chat-object-picker glass-menu fixed inset-auto box-border m-0 overflow-y-auto font-sans text-sm leading-[var(--leading-label)] motion-reduce:animate-none"
-        role="listbox"
-        aria-label={t("desktop.mentionTicketAria")}
-        popover="auto"
-        style={position()}
-        onToggle={(event) => {
-          const visible = event.newState === "open";
-          setOpen(visible);
-          if (visible) setActive(0);
-        }}
-      >
-        <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-mono text-[10.5px] font-medium leading-[1.2] tracking-[0.06em] uppercase">
-          <span>{t("common.tickets")}</span>
-          <span class="chat-object-picker-hint tracking-normal normal-case">↑↓ · ↵</span>
-        </div>
-        <Show
-          when={matches().length > 0}
-          fallback={
-            <p class="chat-object-picker-empty m-0 py-2.5 px-2 text-ink-muted text-xs">
-              {props.tickets.length
-                ? t("desktop.noTicketsMatching", { query: query() })
-                : t("desktop.noTicketsInProject")}
-            </p>
-          }
-        >
-          <ul
-            role="presentation"
-            class="chat-object-picker-list grid gap-0.5 mt-1 mb-0 mx-0 p-0 list-none"
+      <Show when={adapter()}>
+        {(editor) => (
+          <TriggerMenu
+            editor={editor()}
+            triggers={
+              props.disabled
+                ? []
+                : [
+                    {
+                      char: "#",
+                      type: "ticket",
+                      insert: (item) => `${item.value} `,
+                    },
+                  ]
+            }
+            onQueryChange={setQuery}
           >
-            <For each={matches()}>
-              {(ticket, index) => {
-                const stageInfo = () =>
-                  resolveOrchestratorTicketStage(ticket, props.reviewTicketID);
-                return (
-                  <li role="presentation">
-                    <button
-                      type="button"
-                      role="option"
-                      tabindex="-1"
-                      id={`${id}-${ticket.id}`}
-                      class="chat-object-option grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-1.5 w-full min-h-9 max-[760px]:min-h-11 pointer-coarse:min-h-11 py-1.5 px-2 border-0 rounded-menu-item text-ink bg-transparent text-left font-[inherit] cursor-pointer hover:bg-accent aria-selected:bg-accent focus-visible:bg-accent focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-2"
-                      aria-selected={active() === index() ? "true" : "false"}
-                      onPointerDown={(event) => event.preventDefault()}
-                      onPointerMove={() => setActive(index())}
-                      onClick={() => choose(ticket)}
-                    >
-                      <span
-                        class={STAGE_DOT_CLASS}
-                        data-stage={stageInfo().stage}
-                        aria-hidden="true"
-                      />
-                      <span class="orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]">
-                        {ticketReference(ticket.id)}
-                      </span>
-                      <span class="chat-object-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium">
-                        {ticket.title}
-                      </span>
-                      <span class="chat-object-option-stage text-ink-faint text-[11px] whitespace-nowrap">
-                        {stageInfo().label}
-                      </span>
-                    </button>
-                  </li>
-                );
-              }}
-            </For>
-          </ul>
-        </Show>
-      </div>
+            <TriggerMenuContent
+              class="chat-object-picker w-[min(23.75rem,calc(100vw-16px))] font-sans text-sm leading-[var(--leading-label)]"
+              side="top"
+              align="start"
+              aria-label={t("desktop.mentionTicketAria")}
+            >
+              <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-mono text-[10.5px] font-medium leading-[1.2] tracking-[0.06em] uppercase">
+                <span>{t("common.tickets")}</span>
+                <span class="chat-object-picker-hint tracking-normal normal-case">↑↓ · ↵</span>
+              </div>
+              <TriggerMenuEmpty class="chat-object-picker-empty m-0 py-2.5 px-2 text-ink-muted text-xs">
+                {props.tickets.length
+                  ? t("desktop.noTicketsMatching", { query: query() })
+                  : t("desktop.noTicketsInProject")}
+              </TriggerMenuEmpty>
+              <TriggerMenuList class="chat-object-picker-list grid gap-0.5 mt-1">
+                <For each={matches()} keyed={(ticket) => ticket.id}>
+                  {(ticket) => {
+                    const stageInfo = () =>
+                      resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
+                    const refCode = () => ticketReference(ticket().id);
+                    return (
+                      <TriggerMenuItem
+                        value={refCode()}
+                        label={`${refCode()} ${ticket().title}`}
+                        class="chat-object-option grid! grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-1.5 min-h-9 max-[760px]:min-h-11 pointer-coarse:min-h-11 py-1.5 px-2"
+                      >
+                        <span
+                          class={STAGE_DOT_CLASS}
+                          data-stage={stageInfo().stage}
+                          aria-hidden="true"
+                        />
+                        <span class="orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]">
+                          {refCode()}
+                        </span>
+                        <span class="chat-object-option-title min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium">
+                          {ticket().title}
+                        </span>
+                        <span class="chat-object-option-stage text-ink-faint text-[11px] whitespace-nowrap">
+                          {stageInfo().label}
+                        </span>
+                      </TriggerMenuItem>
+                    );
+                  }}
+                </For>
+              </TriggerMenuList>
+            </TriggerMenuContent>
+          </TriggerMenu>
+        )}
+      </Show>
     </span>
   );
 }

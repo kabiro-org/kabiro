@@ -2,7 +2,7 @@ import { sso } from "@better-auth/sso";
 import { betterAuth } from "better-auth";
 import { type AuthDatabase, createOperationBridgedAdapter } from "./adapter-bridge";
 import { createAuthDatabaseHooks } from "./database-hooks";
-import { factoryForgeIssuer } from "./forge-issuer";
+import { kabiroForgeIssuer } from "./forge-issuer";
 import {
   directoryProvisioning,
   type IdentityPolicy,
@@ -40,7 +40,7 @@ export function createBetterAuthInstance(params: {
     logger: { disabled: true },
     plugins: [
       { ...identityPolicyPlugin, schema: identityPolicySchema },
-      ...factoryForgeIssuer(database, secret, baseURL, policy),
+      ...kabiroForgeIssuer(database, secret, baseURL, policy),
       ...directoryProvisioning(policy),
       ...(policy.provider
         ? [
@@ -92,4 +92,4 @@ export function createBetterAuthInstance(params: {
   });
 }
 
-export type FactoryBetterAuth = ReturnType<typeof createBetterAuthInstance>;
+export type KabiroBetterAuth = ReturnType<typeof createBetterAuthInstance>;

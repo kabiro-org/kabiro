@@ -1,132 +1,104 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { libraryCoverInput } from "#conversation-domain/library-covers";
-import { skillChoiceInput, skillLibrarySaveInput } from "#conversation-domain/skill-library";
-import { type SkillRole, skillRoleInput } from "#conversation-domain/skills";
+import { libraryCoverInput } from "#domain/conversation/library-covers";
+import { skillChoiceInput, skillLibrarySaveInput } from "#domain/conversation/skill-library";
+import { type SkillRole, skillRoleInput } from "#domain/conversation/skills";
 import { repositorySkillImportInput, skillImportInput, skillShareInput } from "../skills/commands";
-import { factoryFunction, factoryFunctionContext } from "./context";
+import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getSkillLibrary = createServerFn({ method: "POST", strict: { input: false } })
   .validator((args: [projectID?: string | undefined]) => args)
-  .handler(async ({ data: [projectID] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().optional().parse(projectID);
-      const context = factoryFunctionContext();
-      return context.skills.library(context.actorID, project);
-    });
-  });
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) =>
+      context.skills.library(context.actorID, z.uuid().optional().parse(projectID)),
+    ),
+  );
 export const getSkillInvocations = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, role: SkillRole, changeID?: string | undefined]) => args)
-  .handler(async ({ data: [projectID, role, changeID] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const workType = skillRoleInput.parse(role);
-      const change = z.uuid().optional().parse(changeID);
-      const context = factoryFunctionContext();
-      return context.skills.invocations(context.actorID, project, workType, change);
-    });
-  });
+  .handler(async ({ data: [projectID, role, changeID] }) =>
+    kabiroRead((context) =>
+      context.skills.invocations(
+        context.actorID,
+        z.uuid().parse(projectID),
+        skillRoleInput.parse(role),
+        z.uuid().optional().parse(changeID),
+      ),
+    ),
+  );
 export const previewSkillImport = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof skillImportInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = skillImportInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.previewImport(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.skills.previewImport(context.actorID, skillImportInput.parse(input)),
+    ),
+  );
 export const previewRepositorySkill = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof repositorySkillImportInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = repositorySkillImportInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.previewRepository(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.skills.previewRepository(context.actorID, repositorySkillImportInput.parse(input)),
+    ),
+  );
 export const saveSkill = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof skillLibrarySaveInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = skillLibrarySaveInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.save(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.skills.save(context.actorID, skillLibrarySaveInput.parse(input)),
+    ),
+  );
 export const saveSkillCover = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof libraryCoverInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = libraryCoverInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.cover(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) => context.skills.cover(context.actorID, libraryCoverInput.parse(input))),
+  );
 export const saveSkillChoice = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof skillChoiceInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = skillChoiceInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.choose(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) => context.skills.choose(context.actorID, skillChoiceInput.parse(input))),
+  );
 export const proposeSkillSharing = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof skillShareInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = skillShareInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.propose(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) => context.skills.propose(context.actorID, skillShareInput.parse(input))),
+  );
 export const acceptSkillSharing = createServerFn({ method: "POST" })
   .validator((args: [id: string]) => args)
-  .handler(async ({ data: [id] }) => {
-    return factoryFunction(async () => {
-      const identity = z.uuid().parse(id);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.accept(context.actorID, identity);
-    });
-  });
+  .handler(async ({ data: [id] }) =>
+    kabiroWrite((context) => context.skills.accept(context.actorID, z.uuid().parse(id))),
+  );
 export const getSkillRevision = createServerFn({ method: "POST" })
   .validator((args: [id: string, projectID?: string | undefined]) => args)
-  .handler(async ({ data: [id, projectID] }) => {
-    return factoryFunction(async () => {
-      const identity = z.uuid().parse(id);
-      const project = z.uuid().optional().parse(projectID);
-      const context = factoryFunctionContext();
-      return context.skills.revision(context.actorID, identity, project);
-    });
-  });
+  .handler(async ({ data: [id, projectID] }) =>
+    kabiroRead((context) =>
+      context.skills.revision(
+        context.actorID,
+        z.uuid().parse(id),
+        z.uuid().optional().parse(projectID),
+      ),
+    ),
+  );
 export const checkSkillSourceUpdate = createServerFn({ method: "POST" })
   .validator((args: [id: string, projectID?: string | undefined]) => args)
-  .handler(async ({ data: [id, projectID] }) => {
-    return factoryFunction(async () => {
-      const identity = z.uuid().parse(id);
-      const project = z.uuid().optional().parse(projectID);
-      const context = factoryFunctionContext();
-      return context.skills.sourceUpdate(context.actorID, identity, project);
-    });
-  });
+  .handler(async ({ data: [id, projectID] }) =>
+    kabiroRead((context) =>
+      context.skills.sourceUpdate(
+        context.actorID,
+        z.uuid().parse(id),
+        z.uuid().optional().parse(projectID),
+      ),
+    ),
+  );
 export const setSkillPublication = createServerFn({ method: "POST" })
   .validator((args: [id: string, published: boolean]) => args)
-  .handler(async ({ data: [id, published] }) => {
-    return factoryFunction(async () => {
-      const identity = z.uuid().parse(id);
-      const state = z.boolean().parse(published);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.skills.setPublication(context.actorID, identity, state);
-    });
-  });
+  .handler(async ({ data: [id, published] }) =>
+    kabiroWrite((context) =>
+      context.skills.setPublication(
+        context.actorID,
+        z.uuid().parse(id),
+        z.boolean().parse(published),
+      ),
+    ),
+  );
 
 registerSharedReads(getSkillLibrary, getSkillInvocations, getSkillRevision);

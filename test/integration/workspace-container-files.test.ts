@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#runtime-domain/identity";
-import { utf8TextPage } from "#workspace-domain/text-page";
+import { runtimeIdentity } from "#domain/runtime/identity";
+import { utf8TextPage } from "#domain/workspace/text-page";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/workspace/container-files";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
@@ -15,7 +15,7 @@ async function fileFixture() {
   const fixture = await substrateFixture();
   const { database, userID: owner, projectID: project, workspaceID, attemptID, hub } = fixture;
   const guest = crypto.randomUUID();
-  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Files fixture',${`${guest}@factory.invalid`})`;
+  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Files fixture',${`${guest}@kabiro.invalid`})`;
   await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${guest},'developer',${owner})`;
   const runtime = await startSubstrateFixtureWorkspace(fixture);
   const actions: string[] = [];
@@ -491,7 +491,7 @@ test("container access rechecks sharing, preserves actor ownership and refuses e
 
 test("HTTP file chunks require header authentication and current scope without credentials in the URL", async () => {
   const f = await fileFixture();
-  const base = "http://factory.invalid";
+  const base = "http://kabiro.invalid";
   const route = createWorkspaceTransferRoutes({
     origin: base,
     files: f.files,
@@ -535,8 +535,8 @@ test("HTTP file chunks require header authentication and current scope without c
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("x-factory-sha256")).toBe(download.sha256);
-    expect(response.headers.get("x-factory-next-offset")).toBe("6");
+    expect(response.headers.get("x-kabiro-sha256")).toBe(download.sha256);
+    expect(response.headers.get("x-kabiro-next-offset")).toBe("6");
     expect(await response.text()).toBe("pinned");
     expect(
       (

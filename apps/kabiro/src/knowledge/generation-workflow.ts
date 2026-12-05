@@ -1,12 +1,11 @@
-import { Mastra } from "@mastra/core";
-import { noopLogger } from "@mastra/core/logger";
 import { createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import {
   type WikiGenerationOutput,
   type WikiGenerationProgress,
   wikiGenerationOutput,
-} from "#knowledge-domain/generation";
+} from "#domain/knowledge/generation";
+import { getKabiroMastraRuntime } from "../mastra/runtime-api";
 import { modelProviderOptions } from "../models/native";
 import { installationPlanningConnection } from "../models/resolver";
 import type { WikiGenerationInput } from "./generation-contracts";
@@ -116,7 +115,7 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
     ask,
   });
   const workflow = createWorkflow({
-    id: "factory-wiki-generation",
+    id: "kabiro-wiki-generation",
     retryConfig: { attempts: 0 },
     inputSchema: z.object({}),
     outputSchema: wikiGenerationOutput,
@@ -124,11 +123,25 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
     .then(planning)
     .then(packages)
     .commit();
-  const mastra = new Mastra({ workflows: { generation: workflow }, logger: noopLogger });
+  const runtime = getKabiroMastraRuntime();
+  const storage = input.runId
+    ? await runtime.getStorage().catch((cause) => {
+        console.warn(
+          "[kabiro] Mastra storage unavailable for Wiki workflow; running in-memory",
+          cause,
+        );
+        return undefined;
+      })
+    : undefined;
+  const mastra = runtime.createHost({
+    workflows: { generation: workflow },
+    ...(storage ? { storage } : {}),
+  });
   try {
-    const result = await (await mastra.getWorkflow("generation").createRun()).start({
-      inputData: {},
-    });
+    const run = await mastra
+      .getWorkflow("generation")
+      .createRun(input.runId ? { runId: input.runId } : undefined);
+    const result = await run.start({ inputData: {} });
     if (result.status !== "success")
       throw generationFailure.error() ?? new Error("Wiki workflow did not complete");
     return result.result;
@@ -137,7 +150,7 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
     report({});
     const totals = metrics.totals();
     console.info(
-      `[factory] Wiki generation elapsed=${(metrics.elapsedMs() / 1000).toFixed(1)}s modelSteps=${totals.modelSteps} toolRounds=${totals.toolRounds} paused=${(totals.pausedMs / 1000).toFixed(1)}s planner=${metrics.stageSeconds("plan", "planner")} ${metrics.roleLines().join(" | ")}`,
+      `[kabiro] Wiki generation elapsed=${(metrics.elapsedMs() / 1000).toFixed(1)}s modelSteps=${totals.modelSteps} toolRounds=${totals.toolRounds} paused=${(totals.pausedMs / 1000).toFixed(1)}s planner=${metrics.stageSeconds("plan", "planner")} ${metrics.roleLines().join(" | ")}`,
     );
     await progressWrites;
   }

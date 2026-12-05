@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/runtime/contracts";
 import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/storage/objects";
@@ -195,10 +195,10 @@ test("final Stop hands off a confirmed Source export without ROOTFS and cannot r
     const request = (role: "parent" | "child") =>
       new Request("https://kabiro.test/internal/runtime-connect", {
         headers: {
-          "x-factory-runtime-attempt": f.attemptID,
-          "x-factory-runtime-generation": "1",
-          "x-factory-runtime-actor-uid": uid,
-          "x-factory-connector-role": role,
+          "x-kabiro-runtime-attempt": f.attemptID,
+          "x-kabiro-runtime-generation": "1",
+          "x-kabiro-runtime-actor-uid": uid,
+          "x-kabiro-connector-role": role,
         },
       });
     expect(await controller.authorizeConnector(request("parent"))).toBe(true);
@@ -238,7 +238,7 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     expect(channel).toBe("source");
     calls.push({
       operation: path.split("/").at(-1) ?? "",
-      epoch: request.headers.get("X-Factory-Writer-Epoch"),
+      epoch: request.headers.get("X-Kabiro-Writer-Epoch"),
       body: await request.json(),
     });
     return Response.json({ confirmed: true });
@@ -259,7 +259,7 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     const request = () =>
       new Request("https://kabiro.test/source/write", {
         method: "POST",
-        headers: { "X-Factory-Writer-Epoch": "999" },
+        headers: { "X-Kabiro-Writer-Epoch": "999" },
         body: '{"path":"owned","content":"eA=="}',
       });
     expect((await source.forward(f.workspaceID, f.userID, "write", request())).status).toBe(200);
@@ -294,8 +294,8 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
       "frozen or unavailable",
     );
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
     if (held) await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
@@ -453,7 +453,7 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
         { error: "private error text must not be forwarded" },
         {
           status: 503,
-          headers: { "X-Factory-Source-Checkpoint-Failure": checkpointFailure },
+          headers: { "X-Kabiro-Source-Checkpoint-Failure": checkpointFailure },
         },
       );
     return path.endsWith("/checkpoint") ? Response.json(bundle) : new Response(bytes);
@@ -471,8 +471,8 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
       new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
         headers: {
           authorization: `Bearer ${token}`,
-          "X-Factory-Runtime-Actor-UID": uid,
-          "X-Factory-Runtime-Generation": "1",
+          "X-Kabiro-Runtime-Actor-UID": uid,
+          "X-Kabiro-Runtime-Generation": "1",
           ...extra,
         },
       });
@@ -481,13 +481,13 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
     expect(
       (
         await source.restoreEndpoint(
-          request({ "X-Factory-Runtime-Actor-UID": crypto.randomUUID() }),
+          request({ "X-Kabiro-Runtime-Actor-UID": crypto.randomUUID() }),
           f.attemptID,
         )
       ).status,
     ).toBe(403);
     expect(
-      (await source.restoreEndpoint(request({ "X-Factory-Runtime-Generation": "2" }), f.attemptID))
+      (await source.restoreEndpoint(request({ "X-Kabiro-Runtime-Generation": "2" }), f.attemptID))
         .status,
     ).toBe(403);
     checkpointFailure = "ownership-mode";
@@ -678,7 +678,7 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     const operation = path.split("/").at(-1) ?? "";
     calls.push({
       operation,
-      epoch: request.headers.get("X-Factory-Writer-Epoch"),
+      epoch: request.headers.get("X-Kabiro-Writer-Epoch"),
       body: await request.json(),
     });
     return Response.json(
@@ -702,7 +702,7 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     const request = () =>
       new Request("https://kabiro.test/source", {
         method: "POST",
-        headers: { "X-Factory-Writer-Epoch": "1" },
+        headers: { "X-Kabiro-Writer-Epoch": "1" },
         body: JSON.stringify({ path: "owned.txt", content: "eA==" }),
       });
     expect((await source.forward(f.workspaceID, f.userID, "write", request())).status).toBe(200);
@@ -740,7 +740,7 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     expect(calls).toHaveLength(count);
     expect((await source.forward(f.workspaceID, f.userID, "read", request())).status).toBe(200);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
     ]).toEqual([{ source: null }]);
   } finally {
     await lifecycle.end({ timeout: 1 });

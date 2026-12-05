@@ -87,7 +87,7 @@ export function createSubstrateSources(
                 method: "POST",
                 headers: {
                   "content-type": "application/json",
-                  "X-Factory-Writer-Epoch": String(role.epoch),
+                  "X-Kabiro-Writer-Epoch": String(role.epoch),
                 },
                 body: JSON.stringify(body),
                 signal: AbortSignal.timeout(15_000),

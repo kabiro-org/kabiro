@@ -6,8 +6,8 @@ import {
   type LearningResult,
   learningEvidence,
   validateLearningResult,
-} from "#conversation-domain/learning";
-import { comparisonCases, learningComparisonPlan } from "#conversation-domain/learning-comparison";
+} from "#domain/conversation/learning";
+import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
 import {
   comparisonAfter,
   comparisonBefore,
@@ -169,7 +169,7 @@ function observedOutput(): Output {
   output.proposals = [
     {
       title: "Use the retained value",
-      target: "factory-defect",
+      target: "kabiro-defect",
       caseIds: ["c0"],
       evidenceIds: ["e0"],
       change: "Read the retained value instead of the default.",

@@ -1,38 +1,7 @@
 apiVersion: v2
 name: kabiro
-description: Kabiro — The Sovereign Open Software Factory on Kubernetes
+description: Kabiro on an existing Kubernetes cluster
 type: application
 version: 0.1.0-dev
 appVersion: development
 kubeVersion: ">=1.33.0-0"
-home: https://kabiro.org
-icon: https://raw.githubusercontent.com/kabiro-org/.github/main/profile/kabiro-mark.svg
-sources:
-  - https://github.com/kabiro-org/kabiro
-  - https://codeberg.org/kabiro/kabiro
-keywords:
-  - software-factory
-  - coding-agents
-  - kubernetes
-  - gvisor
-  - sdlc
-  - mcp
-  - self-hosted
-maintainers:
-  - name: Max Heichling
-    email: hello@kabiro.org
-    url: https://kabiro.org
-annotations:
-  artifacthub.io/license: Apache-2.0
-  artifacthub.io/links: |
-    - name: Website
-      url: https://kabiro.org
-    - name: Source (GitHub)
-      url: https://github.com/kabiro-org/kabiro
-    - name: Mirror (Codeberg EU)
-      url: https://codeberg.org/kabiro/kabiro
-    - name: Security Policy
-      url: https://github.com/kabiro-org/kabiro/blob/main/SECURITY.md
-  artifacthub.io/signKey: |
-    fingerprint: cosign-keyless-github-oidc
-    url: https://github.com/kabiro-org/kabiro/blob/main/SECURITY.md

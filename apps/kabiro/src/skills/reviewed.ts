@@ -1,4 +1,4 @@
-import type { SkillContent } from "#conversation-domain/skills";
+import type { SkillContent } from "#domain/conversation/skills";
 
 // Reviewed, adapted text only. Publication remains an explicit System Manager command.
 export const requirementsInterviewSkill = {
@@ -11,8 +11,8 @@ export const requirementsInterviewSkill = {
 Use the existing Project Knowledge and Ticket searches for facts. Do not invent repository facts or ask the
 human to look up information that the available searches can establish.
 Ask a short round of independent decisions whose prerequisites are settled. Recommend an answer and explain its consequence.
-Use Factory's typed single-select, multi-select or free-text question. Always permit a custom answer.
-Factory presents each question separately. Wait for answers before asking dependent questions.
+Use Kabiro's typed single-select, multi-select or free-text question. Always permit a custom answer.
+Kabiro presents each question separately. Wait for answers before asking dependent questions.
 Recompute what remains after each round or a change of direction.
 When the intended behavior, acceptance criteria and exclusions are sufficient, propose the Requirement.
 Do not keep interviewing merely to visit every possible branch. See references/decision-checklist.md.`,
@@ -55,8 +55,8 @@ SOFTWARE.`,
   },
   review: {
     trigger:
-      "Load for Investigate/Plan when a manager assigns it as required or a human selects it as an optional planning Skill.",
+      "Load for Planning when a manager assigns it as required or a human selects it as an optional planning Skill.",
     adaptations:
-      "Retained independent decision rounds and facts-versus-choices discipline. Factory displays one question at a time. Removed delegation, unrestricted environment inspection, special formatting and the requirement to exhaust every design branch. The bundled reference is Factory-authored guidance. No scripts or additional tools.",
+      "Retained independent decision rounds and facts-versus-choices discipline. Kabiro displays one question at a time. Removed delegation, unrestricted environment inspection, special formatting and the requirement to exhaust every design branch. The bundled reference is Kabiro-authored guidance. No scripts or additional tools.",
   },
 } satisfies SkillContent;

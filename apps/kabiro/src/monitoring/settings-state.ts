@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, untrack } from "solid-js";
-import { resolveMCPChoice } from "#conversation-domain/mcp-library";
-import { monitoringSave } from "#conversation-domain/monitoring";
+import { resolveMCPChoice } from "#domain/conversation/mcp-library";
+import { monitoringSave } from "#domain/conversation/monitoring";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import {
@@ -218,6 +218,7 @@ export function createMonitoringSettingsState(props: {
 
   function dismissSecret() {
     setScreen({ kind: "list" });
+    void load();
     requestAnimationFrame(() => refs.addButton?.focus({ preventScroll: true }));
   }
 

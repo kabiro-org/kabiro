@@ -42,7 +42,7 @@ export const kubectl: Kubectl = (args, input) =>
 
 async function runConfiguredPreflight(options: PreflightOptions, serviceAccount: boolean) {
   if (!serviceAccount) return runPreflight(options);
-  const directory = await mkdtemp(join(tmpdir(), "factory-preflight-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-preflight-"));
   try {
     const kubeconfig = join(directory, "config.json");
     await writeFile(kubeconfig, JSON.stringify(serviceAccountConfiguration()), {
@@ -52,7 +52,7 @@ async function runConfiguredPreflight(options: PreflightOptions, serviceAccount:
     const environment = kubernetesConnectionEnvironment({
       ...process.env,
       KUBECONFIG: kubeconfig,
-      KABIRO_KUBERNETES_CONTEXT: "factory",
+      KABIRO_KUBERNETES_CONTEXT: "kabiro",
     });
     return await runPreflight(options, (args, input) =>
       runEnvironmentCommand(
@@ -234,10 +234,10 @@ export async function runPreflight(
         selected[0].metadata.deletionTimestamp ||
         selected[0].provisioner === "kubernetes.io/no-provisioner"
       )
-        throw new Error("Factory requires one explicit or default dynamic StorageClass");
+        throw new Error("Kabiro requires one explicit or default dynamic StorageClass");
       return `StorageClass ${selected[0].metadata.name} is selected; actual POSIX write/read is checked at bootstrap`;
     },
-    "Select a dynamic RWO StorageClass that passes Factory's owned write/read check",
+    "Select a dynamic RWO StorageClass that passes Kabiro's owned write/read check",
   );
   await observe(
     "release.namespace",
@@ -254,7 +254,7 @@ export async function runPreflight(
         throw new Error("Release Namespace identity differs");
       if (namespace.metadata.labels?.["ate.dev/api-access"] !== "true")
         throw new Error(
-          "The trusted Factory Namespace needs ate.dev/api-access=true for Substrate's official API NetworkPolicy",
+          "The trusted Kabiro Namespace needs ate.dev/api-access=true for Substrate's official API NetworkPolicy",
         );
       if (namespace.metadata.labels?.["pod-security.kubernetes.io/enforce"] === "restricted")
         throw new Error(
@@ -262,7 +262,7 @@ export async function runPreflight(
         );
       return "The selected release Namespace admits native API clients and the chart's bounded ownership init containers";
     },
-    "Label only the trusted Factory Namespace ate.dev/api-access=true and use baseline Pod Security for this release",
+    "Label only the trusted Kabiro Namespace ate.dev/api-access=true and use baseline Pod Security for this release",
   );
   checks.push({
     id: "native.assignment",
@@ -312,7 +312,7 @@ export function preflightOptionsFromArguments(
   const releaseNamespace =
     values.namespace ?? env["KABIRO_PREFLIGHT_NAMESPACE"] ?? env["KABIRO_NAMESPACE"];
   if (!releaseNamespace || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(releaseNamespace))
-    throw new Error("Native preflight requires the exact Factory release Namespace");
+    throw new Error("Native preflight requires the exact Kabiro release Namespace");
   return {
     configuration,
     releaseNamespace,

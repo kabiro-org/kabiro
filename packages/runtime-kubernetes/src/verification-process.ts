@@ -1,11 +1,11 @@
 import { nativeToolShell } from "./native-tool";
 
 // Runs inside the native Work container. The upstream runner stays unmodified;
-// its failure must terminate the Factory-owned managed process, not leave a healthy shell.
+// its failure must terminate Kabiro-owned managed process, not leave a healthy shell.
 export const verificationSupervisor = `
 const { spawn } = require("node:child_process");
 const { openSync, writeFileSync } = require("node:fs");
-const directory = require("node:os").homedir() + "/.factory-runner/";
+const directory = require("node:os").homedir() + "/.kabiro-runner/";
 let config = process.env.KABIRO_RUNNER_CONFIG;
 // The Connector starts this process in the selected checkout, after Work path remapping.
 config = config.replace("  envs:\\n", envs => {
@@ -37,7 +37,7 @@ runner.once("spawn", () => { healthy = true; });
 runner.once("error", fail);
 runner.once("exit", code => {
   if (code !== 0) fail();
-  // A completed one-job runner keeps the channel until Factory records the exact verdict and Stops.
+  // A completed one-job runner keeps the channel until Kabiro records the exact verdict and Stops.
 });
 server.once("error", fail);
 server.listen(4500, "127.0.0.1");
@@ -79,9 +79,9 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
     command: [
       "sh",
       "-c",
-      `umask 077; mkdir -p "$HOME/.factory-runner" || exit
+      `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit
 ${nativeToolShell("node")}
-exec "$factory_runtime" -e '${verificationSupervisor}'`,
+exec "$kabiro_runtime" -e '${verificationSupervisor}'`,
     ],
     env: {
       ...(input.handle ? { KABIRO_RUNNER_HANDLE: input.handle } : {}),
@@ -104,7 +104,7 @@ exec "$factory_runtime" -e '${verificationSupervisor}'`,
         "  workdir_parent: /tmp/kabiro-actions",
         "server:",
         "  connections:",
-        "    factory:",
+        "    kabiro:",
         `      url: ${input.forgeURL}`,
         `      uuid: ${input.runnerUUID}`,
         `      token: ${input.runnerToken}`,

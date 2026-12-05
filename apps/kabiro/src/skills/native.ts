@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { SkillRevision } from "#conversation-domain/skills";
+import type { SkillRevision } from "#domain/conversation/skills";
 
-export const nativeSkillId = (revision: SkillRevision) => `factory-${revision.id}`;
+export const nativeSkillId = (revision: SkillRevision) => `kabiro-${revision.id}`;
 export function invokedSkills(prompt: string, revisions: SkillRevision[]) {
   const keys = [...prompt.matchAll(/(?:^|\s)\/([a-z][a-z0-9-]{1,63})(?=\s|$|[.,!?])/g)].map(
     (match) => match[1],
@@ -105,5 +105,5 @@ export function observedNativeSkillIds(
         if (tool.success) loaded.add(tool.data.state.input.id);
       }
   }
-  return admitted.filter((id) => loaded.has(`factory-${id}`));
+  return admitted.filter((id) => loaded.has(`kabiro-${id}`));
 }

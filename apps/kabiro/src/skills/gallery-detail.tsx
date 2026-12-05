@@ -1,12 +1,13 @@
 import { createSignal, For, Show, untrack } from "solid-js";
-import type { LibraryCoverKey } from "#conversation-domain/library-covers";
+import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import type {
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
-} from "#conversation-domain/skill-library";
-import type { SkillRole } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import type { SkillRole } from "#domain/conversation/skills";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { LibraryCoverPicker } from "../library-covers/picker";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
@@ -24,7 +25,7 @@ function localizedSkillScope(scope: SkillScope) {
     ? t("settingsOps.scopeOnlyMe")
     : scope === "project"
       ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeFactory");
+      : t("settingsOps.scopeKabiro");
 }
 
 function localizedAvailabilityLabel(state: ReturnType<typeof skillAvailability>) {
@@ -185,17 +186,15 @@ export function SkillGalleryDetail(props: {
           ).size > 1
         }
       >
-        <label class="skill-reading-role mx-auto mt-4 w-full max-w-[65ch] text-ink-muted">
-          {t("settingsOps.skillsReadVersionFor")}
-          <select
+        <div class="skill-reading-role mx-auto mt-4 grid w-full max-w-[65ch] gap-1 text-ink-muted">
+          <span class="text-sm font-medium">{t("settingsOps.skillsReadVersionFor")}</span>
+          <ChoiceSelect
+            aria-label={t("settingsOps.skillsReadVersionFor")}
             value={readingRole()}
-            onChange={(event) => setReading(event.currentTarget.value as SkillRole)}
-          >
-            <For each={roles()}>
-              {(role) => <option value={role}>{localizedSkillRole(role)}</option>}
-            </For>
-          </select>
-        </label>
+            options={roles().map((role) => ({ value: role, label: localizedSkillRole(role) }))}
+            onChange={(value) => setReading(value as SkillRole)}
+          />
+        </div>
       </Show>
       <Show when={state().revision}>
         {(revision) => (
@@ -221,7 +220,7 @@ export function SkillGalleryDetail(props: {
               ? t("settingsOps.availabilityProjectDefaults", {
                   project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
                 })
-              : t("settingsOps.availabilityFactoryDefaults")}
+              : t("settingsOps.availabilityKabiroDefaults")}
         </h4>
         <Show when={props.scope !== "system" && !props.projectId}>
           <p>{t("settingsOps.skillsSelectProjectHint")}</p>
@@ -302,24 +301,28 @@ export function SkillGalleryDetail(props: {
                 version: state().latest?.revision ?? "",
               })}
             </p>
-            <label class="control-field">
-              {t("settingsOps.shareWith")}
-              <select
+            <div class="control-field">
+              <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
+              <ChoiceSelect
                 aria-label={t("settingsOps.skillsShareScopeAria", {
                   name: state().latest?.content.name ?? "",
                 })}
                 value={target()}
                 disabled={props.busy}
-                onChange={(event) => setTarget(event.currentTarget.value as "project" | "system")}
-              >
-                <Show when={props.projectId}>
-                  <option value="project">
-                    {props.projectName ?? t("settingsOps.scopeThisProject")}
-                  </option>
-                </Show>
-                <option value="system">{t("settingsOps.scopeFactory")}</option>
-              </select>
-            </label>
+                options={[
+                  ...(props.projectId
+                    ? [
+                        {
+                          value: "project",
+                          label: props.projectName ?? t("settingsOps.scopeThisProject"),
+                        },
+                      ]
+                    : []),
+                  { value: "system", label: t("settingsOps.scopeKabiro") },
+                ]}
+                onChange={(value) => setTarget(value as "project" | "system")}
+              />
+            </div>
             <Show when={pending()}>
               <p>{t("settingsOps.skillsSharePendingDesc")}</p>
             </Show>

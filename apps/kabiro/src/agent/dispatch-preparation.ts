@@ -1,4 +1,4 @@
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/transport-api";
 import { nativeSkillManifestInput } from "../skills/api";
@@ -44,7 +44,7 @@ export async function installNativeSkills(
           throw new CommandError("conflict", "Build authority changed before skill installation");
       },
     );
-  const expected = skillRevisionIDs.map((id) => `factory-${id}`).sort();
+  const expected = skillRevisionIDs.map((id) => `kabiro-${id}`).sort();
   let ready = false;
   for (let probe = 0; probe < 40; probe++) {
     const observed = installedOpenCodeSkillIDs((await client.skill.list({ location })).data);

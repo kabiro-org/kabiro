@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { appRuntimeOrigin, isolatedRuntimeOrigin, runtimeAppOriginRoute } from "./runtime-origins";
-import { developerIDEOrigin } from "./workspace/client";
+import { developerIDEOrigin } from "./workspace/developer-ide-origin";
 
 const id = "01994a7d-0000-7000-8000-000000000001";
 
@@ -40,21 +40,21 @@ test("runtime origin labels cannot add an unrelated host, extra labels or creden
 });
 
 test("each declared App has its own complete listener-bound origin within DNS limits", () => {
-  const factory = "https://kabiro.example:8443";
+  const kabiro = "https://kabiro.example:8443";
   for (const channel of ["app", "app-forms-api", "app-forms-admin", `app-${"a".repeat(27)}`]) {
-    const url = new URL(appRuntimeOrigin(factory, id, channel));
+    const url = new URL(appRuntimeOrigin(kabiro, id, channel));
     expect(url.hostname.split(".")[0]?.length).toBeLessThanOrEqual(63);
-    expect(runtimeAppOriginRoute(factory, url)).toEqual({ attemptID: id, channel });
+    expect(runtimeAppOriginRoute(kabiro, url)).toEqual({ attemptID: id, channel });
     const otherPort = new URL(url);
     otherPort.port = "9443";
-    expect(runtimeAppOriginRoute(factory, otherPort)).toBeUndefined();
+    expect(runtimeAppOriginRoute(kabiro, otherPort)).toBeUndefined();
     const foreign = new URL(url);
     foreign.hostname += ".foreign.example";
-    expect(runtimeAppOriginRoute(factory, foreign)).toBeUndefined();
+    expect(runtimeAppOriginRoute(kabiro, foreign)).toBeUndefined();
   }
-  expect(appRuntimeOrigin(factory, id, "app-forms-api")).not.toBe(
-    appRuntimeOrigin(factory, id, "app-forms-admin"),
+  expect(appRuntimeOrigin(kabiro, id, "app-forms-api")).not.toBe(
+    appRuntimeOrigin(kabiro, id, "app-forms-admin"),
   );
-  expect(() => appRuntimeOrigin(factory, id, "app-other.example")).toThrow();
-  expect(() => appRuntimeOrigin(factory, "not-an-attempt", "app")).toThrow();
+  expect(() => appRuntimeOrigin(kabiro, id, "app-other.example")).toThrow();
+  expect(() => appRuntimeOrigin(kabiro, "not-an-attempt", "app")).toThrow();
 });

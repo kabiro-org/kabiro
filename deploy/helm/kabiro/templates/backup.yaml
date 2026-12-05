@@ -23,7 +23,7 @@ PostgreSQL and Forgejo commands run in their existing Pods; only the runner writ
 {{- fail "backup.remote.existingSecret and backup.remote.path must be set together" }}
 {{- end }}
 {{- if and .Values.backup.remote.path (not (regexMatch "^[A-Za-z0-9_-]+:.+$" .Values.backup.remote.path)) }}
-{{- fail "backup.remote.path must name a remote from the rclone.conf in the Secret, for example backup:bucket/factory" }}
+{{- fail "backup.remote.path must name a remote from the rclone.conf in the Secret, for example backup:bucket/kabiro" }}
 {{- end }}
 {{- $objects := include "kabiro.objectsSecret" . }}
 apiVersion: v1
@@ -42,7 +42,7 @@ data:
 The claim belongs to a one-container StatefulSet instead of a stand-alone PersistentVolumeClaim.
 Storage classes with WaitForFirstConsumer binding (the AKS default among them) leave a claim
 Pending until a Pod uses it, and `helm --wait` would then never finish. The holder Pod only
-sleeps; it binds the claim and keeps it on the node where Factory and the backup Job run.
+sleeps; it binds the claim and keeps it on the node where Kabiro and the backup Job run.
 */}}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -168,7 +168,7 @@ spec:
             runAsUser: 1000
             runAsGroup: 1000
             seccompProfile: {type: RuntimeDefault}
-          # The state claim is ReadWriteOnce, so the Pod runs where Factory runs.
+          # The state claim is ReadWriteOnce, so the Pod runs where Kabiro runs.
           affinity:
             podAffinity:
               requiredDuringSchedulingIgnoredDuringExecution:
@@ -292,7 +292,7 @@ spec:
                 secretName: {{ .Values.backup.openbao.tokenSecret }}
                 items: [{key: token, path: token}]
             {{- else }}
-            {{- /* Factory creates this Secret when it bootstraps OpenBao. Optional, so a first run
+            {{- /* Kabiro creates this Secret when it bootstraps OpenBao. Optional, so a first run
             before that, or an installation not yet adopted, writes openbao.skipped and warns. */}}
             - name: openbao-login
               secret:

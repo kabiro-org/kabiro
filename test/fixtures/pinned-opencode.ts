@@ -75,10 +75,10 @@ export async function pinnedOpenCode(
     artifactImage = `${local.Repository}@${digest}`;
   }
   const id = crypto.randomUUID();
-  const source = `factory-owned-opencode-artifact-${id}`;
-  const container = `factory-owned-opencode-process-${id}`;
-  const network = `factory-owned-opencode-network-${id}`;
-  const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "factory-opencode-process-")));
+  const source = `kabiro-owned-opencode-artifact-${id}`;
+  const container = `kabiro-owned-opencode-process-${id}`;
+  const network = `kabiro-owned-opencode-network-${id}`;
+  const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "kabiro-opencode-process-")));
   const project = retainedProject ?? resolve(scratch, "project");
   await mkdir(project, { recursive: true });
   const evidence = resolve(".kabiro/test-results/opencode-process", id);
@@ -112,7 +112,7 @@ export async function pinnedOpenCode(
       const owner = await docker(
         "inspect",
         "--format",
-        '{{index .Config.Labels "factory.owned-process-test"}}',
+        '{{index .Config.Labels "kabiro.owned-process-test"}}',
         name,
       ).catch((cause: unknown) => {
         if (cause instanceof Error && /no such (?:object|container)/i.test(cause.message)) {
@@ -134,7 +134,7 @@ export async function pinnedOpenCode(
         "network",
         "inspect",
         "--format",
-        '{{index .Labels "factory.owned-process-test"}}',
+        '{{index .Labels "kabiro.owned-process-test"}}',
         network,
       ).catch((cause: unknown) => {
         if (
@@ -154,7 +154,7 @@ export async function pinnedOpenCode(
     await writeFile(resolve(evidence, "cleanup.json"), JSON.stringify({ removed: true }));
   }
   try {
-    const label = `factory.owned-process-test=${id}`;
+    const label = `kabiro.owned-process-test=${id}`;
     await create(
       source,
       "create",
@@ -270,7 +270,7 @@ export async function pinnedOpenCode(
         browserTools: string[];
         imageRequests: number;
         browserContextRequests: number;
-        factoryPolicyRequests: number;
+        kabiroPolicyRequests: number;
         requiredSkillRequests: number;
         summaryRequests: number;
       }>;

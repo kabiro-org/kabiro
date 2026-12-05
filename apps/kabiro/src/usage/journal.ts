@@ -16,7 +16,7 @@ import {
   usageCounters,
   usagePurpose,
   usageRate,
-} from "#conversation-domain/usage";
+} from "#domain/conversation/usage";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation as operationTable, usageEntry, usageOperation } from "#db/schema";
 import { lockUsageIn } from "./policy";

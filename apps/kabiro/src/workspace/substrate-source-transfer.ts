@@ -112,7 +112,7 @@ export async function confirmSourceCheckpoint(
   const identity = { checkpointId: state.checkpointID, writerEpoch: state.writerEpoch };
   const response = await call("checkpoint", identity);
   if (!response.ok) {
-    const failure = response.headers.get("X-Factory-Source-Checkpoint-Failure");
+    const failure = response.headers.get("X-Kabiro-Source-Checkpoint-Failure");
     const reason =
       failure &&
       /^(?:io-\d{1,3}|path-boundary|conflicting-writer|size-limit|ownership-mode|entry-type|external-git|xattr-enumeration|xattr-namespace|xattr-value|external-hardlink|unconfirmed)$/.test(

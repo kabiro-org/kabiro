@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { factoryProcess } from "../fixtures/factory-process";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+import { callKabiroFunction } from "../fixtures/server-functions";
 
 test("Implement freezes developer reasoning atomically, rejects changed replays and keeps contributor defaults", async () => {
   let modelCalls = 0;
@@ -31,7 +31,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
       return new Response(null, { status: 503 });
     },
   });
-  const process = await factoryProcess(undefined, {
+  const process = await kabiroProcess(undefined, {
     KABIRO_FORGEJO_API_URL: `${forge.url.origin}/api/v1/`,
     KABIRO_FORGEJO_OWNER: "owned",
     KABIRO_MODEL_BASE_URL: `${provider.url.origin}/v1`,
@@ -95,7 +95,7 @@ test("Implement freezes developer reasoning atomically, rejects changed replays 
         >[0]
       >["data"][1],
     ) =>
-      callFactoryFunction(process.base, "implementTicket", [ticket.ticketID, body], ticket.headers);
+      callKabiroFunction(process.base, "implementTicket", [ticket.ticketID, body], ticket.headers);
     expect(await send(developer, command)).toMatchObject({ ok: true });
     expect(await send(developer, command)).toMatchObject({ ok: true });
     expect(await send(developer, { ...command, codingReasoning: "medium" })).toMatchObject({

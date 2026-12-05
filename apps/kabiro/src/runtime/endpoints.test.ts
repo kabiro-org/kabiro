@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { substrateFactoryURL, substrateRepositoryCloneURL } from "./endpoints";
+import { substrateKabiroURL, substrateRepositoryCloneURL } from "./endpoints";
 
-describe("runtime Factory endpoints", () => {
+describe("runtime Kabiro endpoints", () => {
   test("native Git uses the admitted Forge TLS origin, never legacy internal host rewriting", () => {
     const previous = { ...process.env };
     try {
       Object.assign(process.env, {
         KABIRO_FORGEJO_API_URL: "http://forgejo.cluster.svc:3000/api/v1/",
         KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
-        KABIRO_INTERNAL_URL: "http://factory.cluster.svc:3000",
+        KABIRO_INTERNAL_URL: "http://kabiro.cluster.svc:3000",
         KABIRO_RUNTIME_HOST: "host.orb.internal",
       });
       const binding = {
@@ -77,7 +77,7 @@ describe("runtime Factory endpoints", () => {
     const keys = ["KABIRO_INTERNAL_URL", "KABIRO_BASE_URL", "KABIRO_RUNTIME_HOST"] as const;
     const previous = keys.map((key) => [key, process.env[key]] as const);
     try {
-      process.env["KABIRO_INTERNAL_URL"] = "http://factory-internal.release.svc:3000";
+      process.env["KABIRO_INTERNAL_URL"] = "http://kabiro-internal.release.svc:3000";
       process.env["KABIRO_BASE_URL"] = "http://localhost:58000";
       process.env["KABIRO_RUNTIME_HOST"] = "host.orb.internal";
       for (const path of [
@@ -87,13 +87,13 @@ describe("runtime Factory endpoints", () => {
         "/internal/personal-git/command/capability",
       ]) {
         expect(
-          substrateFactoryURL(path, {
+          substrateKabiroURL(path, {
             connectorURL: "wss://frozen-kabiro.example/internal/runtime-connect",
           }),
         ).toBe(`https://frozen-kabiro.example${path}`);
       }
       expect(
-        substrateFactoryURL("/internal/model/attempt/v1", {
+        substrateKabiroURL("/internal/model/attempt/v1", {
           connectorURL: "wss://frozen-kabiro.example:8443/internal/runtime-connect",
         }),
       ).toBe("https://frozen-kabiro.example:8443/internal/model/attempt/v1");
@@ -114,9 +114,9 @@ describe("runtime Factory endpoints", () => {
       "wss://kabiro.example/internal/runtime-connect#fragment",
       "wss://kabiro.example/other",
     ])
-      expect(() => substrateFactoryURL("/internal/model/attempt/v1", { connectorURL })).toThrow();
+      expect(() => substrateKabiroURL("/internal/model/attempt/v1", { connectorURL })).toThrow();
     for (const binding of [null, {}, { connectorURL: "" }])
-      expect(() => substrateFactoryURL("/internal/model/attempt/v1", binding)).toThrow();
+      expect(() => substrateKabiroURL("/internal/model/attempt/v1", binding)).toThrow();
     for (const path of [
       "https://other.example/internal/model/attempt/v1",
       "//other.example/internal/model/attempt/v1",
@@ -127,7 +127,7 @@ describe("runtime Factory endpoints", () => {
       "/internal/model#fragment",
     ])
       expect(() =>
-        substrateFactoryURL(path, {
+        substrateKabiroURL(path, {
           connectorURL: "wss://kabiro.example/internal/runtime-connect",
         }),
       ).toThrow();

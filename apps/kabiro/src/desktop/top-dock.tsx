@@ -1,6 +1,5 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { DesktopBackgroundKey } from "#interface-domain/background";
-import type { UserProfileSnapshot } from "../access/profile-settings";
+import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
 import { emptyResponseSchema, protocolRequest } from "../api-client";
 import { desktopBackgrounds } from "../artworks";
 import { plainErrorMessage } from "../command-error";
@@ -12,24 +11,29 @@ import {
   t,
 } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
-import type { InboxItem } from "../inbox/contracts";
 import { ticketReference } from "../projects/ticket-content";
 import { getSignOutDestination } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";
 import { setThemePreference, type ThemePreference, themePreference } from "../theme";
-import type { DesktopProject, FactoryDesktopProps } from "./contracts";
-import type { DesktopSpaceKind, SplitPaneSlot } from "./desktop-space-state";
-import type { DesktopMenuOverlay } from "./window-state-machine";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { ChoiceSelect } from "../ui/select";
+import { Toggle, ToggleGroup } from "../ui/tabs";
+import { loadDeveloperIDEWorkspace, loadRuntimeWorkspace } from "../workspace-chunks";
+import type { KabiroDesktopProps } from "./contracts";
+import type { SplitPaneSlot } from "./desktop-space-state";
 
 export type DockDragPayload =
   | { kind: "orchestrator" }
+  | { kind: "agents" }
   | { kind: "wiki" }
   | { kind: "ide" }
   | { kind: "preview" }
   | { kind: "ticket"; ticketID: string }
   | { kind: "pane"; slot: SplitPaneSlot };
 
-export const DOCK_DRAG_MIME = "application/x-factory-dock-item";
+export const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
 
 export function writeDockDragPayload(event: DragEvent, payload: DockDragPayload) {
   if (!event.dataTransfer) return;
@@ -48,63 +52,16 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
   }
 }
 
+import type { TopDockModel } from "./kabiro-view-models";
+
+export type { TopDockModel };
+
 export interface OpenTicketPill {
   id: string;
   ticketID: string;
   ref: string;
   title: string;
   active: boolean;
-}
-
-export interface TopDockModel {
-  bootstrap: FactoryDesktopProps;
-  userProfile?: (() => UserProfileSnapshot) | undefined;
-  space: () => DesktopSpaceKind;
-  activeSlots: () => readonly SplitPaneSlot[];
-  orchestratorActive: () => boolean;
-  needsYouCount: () => number;
-  runningBuildCount?: () => number;
-  needsYouItems: () => readonly InboxItem[];
-  openNeedsYouItem: (item: InboxItem, beside?: boolean) => void;
-  archiveNeedsYouItem: (item: InboxItem) => void;
-  settingsAlertCount: () => number;
-  selectedProject: () => DesktopProject | undefined;
-  selectedProjectID: () => string | undefined;
-  projects: () => readonly DesktopProject[];
-  filteredProjects: () => readonly DesktopProject[];
-  projectSearchQuery: () => string;
-  setProjectSearchQuery: (value: string) => void;
-  setPreloadProjectID: (id: string | undefined) => void;
-  selectProject: (projectID: string) => void;
-  openCreateProject: () => void;
-  canCreateProject: () => boolean;
-  canDevelopProject: () => boolean;
-  hasLiveApp: () => boolean;
-  activeMenu: () => DesktopMenuOverlay;
-  toggleMenu: (menu: Exclude<DesktopMenuOverlay, "none">) => void;
-  closeMenus: () => void;
-  projectControlElement: HTMLDivElement | undefined;
-  projectPopover: HTMLElement | undefined;
-  profileControlElement: HTMLDivElement | undefined;
-  profilePopover: HTMLElement | undefined;
-  openTicketPills: () => readonly OpenTicketPill[];
-  openHome: () => void;
-  openOrchestrator: (beside?: boolean) => void;
-  openWiki: (beside?: boolean) => void;
-  openIDE: (beside?: boolean) => void;
-  openPreview: (beside?: boolean) => void;
-  openTicketPill: (ticketID: string, beside?: boolean) => void;
-  closeTicketPill: (ticketID: string) => void;
-  openSettings: (selection?: {
-    scope: "personal" | "project" | "system";
-    category: "people" | "security" | "monitoring";
-  }) => void;
-  openShortcuts?: () => void;
-  canManageProject?: () => boolean;
-  backgroundSaves?: () => Record<string, boolean>;
-  desktopBackgroundKey?: () => DesktopBackgroundKey;
-  chooseDesktopBackground?: (key: DesktopBackgroundKey) => Promise<void>;
-  setError: (message: string) => void;
 }
 
 function userInitials(name: string): string {
@@ -114,7 +71,7 @@ function userInitials(name: string): string {
   return `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
 }
 
-function userAvatarUrl(user: FactoryDesktopProps["session"]["user"]): string | undefined {
+function userAvatarUrl(user: KabiroDesktopProps["session"]["user"]): string | undefined {
   const candidate = user as { image?: unknown; avatarUrl?: unknown };
   const raw =
     typeof candidate.image === "string"
@@ -137,7 +94,16 @@ export function TopDock(props: {
   const [hoverLens, setHoverLens] = createSignal<{ left: number; width: number; visible: boolean }>(
     { left: 0, width: 0, visible: false },
   );
+  let hideLensTimer: ReturnType<typeof setTimeout> | undefined;
+  let projectSearchInput: HTMLInputElement | undefined;
+  const clearHideLensTimer = () => {
+    if (hideLensTimer !== undefined) {
+      clearTimeout(hideLensTimer);
+      hideLensTimer = undefined;
+    }
+  };
   const moveHoverLens = (button: HTMLButtonElement) => {
+    clearHideLensTimer();
     if (button.disabled) {
       setHoverLens((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       return;
@@ -145,7 +111,20 @@ export function TopDock(props: {
     setHoverLens({ left: button.offsetLeft, width: button.offsetWidth, visible: true });
   };
   const hideHoverLens = () => {
-    setHoverLens((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    clearHideLensTimer();
+    hideLensTimer = setTimeout(() => {
+      hideLensTimer = undefined;
+      setHoverLens((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+    }, 75);
+  };
+  onCleanup(clearHideLensTimer);
+  const prefetchSettingsChunk = () => {
+    void import("../settings-workspace").catch(() => {});
+  };
+  const prefetchDockAppChunk = (id: "home" | "agents" | "wiki" | "ide" | "preview") => {
+    if (id === "ide") void loadDeveloperIDEWorkspace().catch(() => {});
+    else if (id === "preview") void loadRuntimeWorkspace().catch(() => {});
+    else if (id === "agents") void import("../project-agents/agents-workspace").catch(() => {});
   };
   const currentUser = () => model.userProfile?.() ?? model.bootstrap.session.user;
   const activeBackground = () => {
@@ -176,8 +155,22 @@ export function TopDock(props: {
     }
   }
 
+  const [ticketOverflowOpen, setTicketOverflowOpen] = createSignal(false);
+  const visibleTicketPills = () => {
+    const all = model.openTicketPills();
+    if (all.length <= 2) return all;
+    const active = all.find((pill) => pill.active);
+    if (!active) return all.slice(0, 2);
+    const others = all.filter((pill) => pill.id !== active.id);
+    return [active, ...(others[0] ? [others[0]] : [])];
+  };
+  const overflowTicketPills = () => {
+    const shown = new Set(visibleTicketPills().map((pill) => pill.id));
+    return model.openTicketPills().filter((pill) => !shown.has(pill.id));
+  };
+
   const dockApps: ReadonlyArray<{
-    id: "home" | "wiki" | "ide" | "preview";
+    id: "home" | "agents" | "wiki" | "ide" | "preview";
     label: () => string;
     tooltip: () => string;
     kbd: string;
@@ -196,6 +189,17 @@ export function TopDock(props: {
       active: () => model.space() === "board",
       disabled: () => false,
       onClick: () => model.openHome(),
+    },
+    {
+      id: "agents",
+      label: () => t("desktop.agents"),
+      tooltip: () => t("desktop.dockAgentsTooltip"),
+      kbd: "G,A",
+      icon: "agents",
+      active: () => model.space() === "agents",
+      disabled: () => !model.selectedProject(),
+      drag: { kind: "agents" },
+      onClick: (beside) => model.openAgents(beside),
     },
     {
       id: "wiki",
@@ -234,7 +238,7 @@ export function TopDock(props: {
 
   return (
     <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 has-[.floating-menu]:z-[calc(var(--layer-modal)+1)] max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
-      {/* Left: Personal Orchestrator sparkle icon + Project Switcher */}
+      {/* Left: Personal Orchestrator sparkle icon only */}
       <div class="top-dock-left relative flex min-w-0 items-center gap-1.5 max-[640px]:gap-1">
         <button
           type="button"
@@ -245,7 +249,7 @@ export function TopDock(props: {
                   one: "desktop.assistantNeedsAttentionOne",
                   other: "desktop.assistantNeedsAttentionOther",
                 })
-              : t("desktop.factoryAssistant")
+              : t("desktop.kabiroAssistant")
           }
           aria-pressed={model.orchestratorActive() ? "true" : "false"}
           data-active={model.orchestratorActive() ? "true" : "false"}
@@ -282,121 +286,6 @@ export function TopDock(props: {
             </span>
           </Show>
         </button>
-
-        <div
-          class="top-dock-project relative max-w-full min-w-0 max-[640px]:static"
-          ref={(element) => {
-            model.projectControlElement = element;
-          }}
-        >
-          <button
-            type="button"
-            class="dock-project-trigger group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
-            aria-label={t("desktop.openProjectMenu", {
-              project: model.selectedProject()?.name ?? t("desktop.chooseProject"),
-            })}
-            aria-expanded={model.activeMenu() === "project-menu" ? "true" : "false"}
-            aria-controls="project-popover"
-            data-active={model.activeMenu() === "project-menu" ? "true" : "false"}
-            data-tip={t("desktop.switchProject")}
-            onClick={() => model.toggleMenu("project-menu")}
-          >
-            <span class="dock-project-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-              {model.selectedProject()?.name ?? t("desktop.chooseProject")}
-            </span>
-            <Icon name="chevron" />
-          </button>
-
-          <Show when={model.activeMenu() === "project-menu"}>
-            <section
-              class="floating-menu dock-project-menu top-[calc(100%+var(--space-2))] left-0 grid max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] origin-top-left gap-2 overflow-y-auto animate-[glass-materialize_140ms_var(--ease-enter)]"
-              id="project-popover"
-              aria-label={t("common.projects")}
-              ref={(element) => {
-                model.projectPopover = element;
-              }}
-            >
-              <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
-                <strong class="font-medium">{t("common.projects")}</strong>
-                <Show when={model.canCreateProject()}>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    onClick={() => {
-                      model.closeMenus();
-                      model.openCreateProject();
-                    }}
-                  >
-                    {t("desktop.createProject")}
-                  </button>
-                </Show>
-              </div>
-              <Show when={model.projects().length > 6}>
-                <div class="project-search pb-1">
-                  <input
-                    type="search"
-                    class="h-[2.3rem] rounded-sm px-3 text-sm"
-                    data-popover-search
-                    aria-label={t("desktop.searchProjects")}
-                    placeholder={t("desktop.findProjectPlaceholder")}
-                    value={model.projectSearchQuery()}
-                    onInput={(event) => model.setProjectSearchQuery(event.currentTarget.value)}
-                  />
-                </div>
-              </Show>
-              <div class="project-list grid gap-1">
-                <Show when={!model.filteredProjects().length}>
-                  <p
-                    class="project-list-empty m-0 p-2 text-sm text-ink-muted [overflow-wrap:anywhere]"
-                    role="status"
-                  >
-                    {model.projectSearchQuery().trim()
-                      ? t("desktop.noProjectMatches", {
-                          query: model.projectSearchQuery().trim(),
-                        })
-                      : t("desktop.noProjectsYet")}
-                  </p>
-                </Show>
-                <For each={model.filteredProjects()} keyed={(project) => project.id}>
-                  {(project) => (
-                    <article
-                      class={
-                        model.selectedProjectID() === project().id
-                          ? "project-row selected rounded-popover-item bg-input px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
-                          : "project-row rounded-popover-item px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
-                      }
-                    >
-                      <button
-                        type="button"
-                        class="project-choice flex w-full items-center justify-between bg-transparent text-left hover:bg-transparent"
-                        data-popover-option
-                        aria-current={
-                          model.selectedProjectID() === project().id ? "true" : undefined
-                        }
-                        onPointerEnter={() => model.setPreloadProjectID(project().id)}
-                        onFocus={() => model.setPreloadProjectID(project().id)}
-                        onClick={() => {
-                          model.closeMenus();
-                          model.selectProject(project().id);
-                        }}
-                      >
-                        <span class="grid min-w-0 gap-1">
-                          <strong class="font-medium">{project().name}</strong>
-                          <small class="overflow-hidden text-ellipsis whitespace-nowrap normal-case">
-                            {project().slug}
-                          </small>
-                        </span>
-                        <Show when={model.selectedProjectID() === project().id}>
-                          <span class="selection-dot block size-[0.35rem] rounded-full bg-river shadow-selection-ring" />
-                        </Show>
-                      </button>
-                    </article>
-                  )}
-                </For>
-              </div>
-            </section>
-          </Show>
-        </div>
       </div>
 
       {/* Center: Floating Glass macOS-style App Dock + Active Ticket Pills */}
@@ -431,6 +320,10 @@ export function TopDock(props: {
                 draggable={app.drag && !app.disabled() ? "true" : "false"}
                 onPointerEnter={(event) => {
                   if (event.pointerType !== "touch") moveHoverLens(event.currentTarget);
+                  if (!app.disabled()) prefetchDockAppChunk(app.id);
+                }}
+                onFocus={() => {
+                  if (!app.disabled()) prefetchDockAppChunk(app.id);
                 }}
                 onDragStart={(event) => {
                   if (app.drag) writeDockDragPayload(event, app.drag);
@@ -453,7 +346,7 @@ export function TopDock(props: {
               class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1"
               onPointerEnter={hideHoverLens}
             >
-              <For each={model.openTicketPills()} keyed={(pill) => pill.id}>
+              <For each={visibleTicketPills()} keyed={(pill) => pill.id}>
                 {(pill) => (
                   <div
                     class="dock-ticket-pill group/pill inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] pr-1 pl-2 transition-[background-color,border-color] duration-150 ease-standard data-[active=true]:border-line-accent data-[active=true]:bg-accent max-[640px]:h-7"
@@ -489,75 +382,273 @@ export function TopDock(props: {
                   </div>
                 )}
               </For>
+              <Show when={overflowTicketPills().length > 0}>
+                <Popover open={ticketOverflowOpen()} onOpenChange={setTicketOverflowOpen}>
+                  <PopoverTrigger
+                    class="dock-ticket-overflow inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 font-mono text-xs font-medium text-ink-muted hover:bg-accent hover:text-river-deep max-[640px]:h-7"
+                    aria-label={t("desktop.moreOpenTicketsAria", {
+                      count: overflowTicketPills().length,
+                    })}
+                  >
+                    {t("desktop.moreOpenTickets", { count: overflowTicketPills().length })}
+                  </PopoverTrigger>
+                  <PopoverContent
+                    class="floating-menu grid max-h-[calc(100dvh-72px)] w-[min(18rem,calc(100vw-24px))] gap-1"
+                    align="end"
+                    sideOffset={8}
+                    aria-label={t("desktop.moreOpenTicketsAria", {
+                      count: overflowTicketPills().length,
+                    })}
+                  >
+                    <For each={overflowTicketPills()} keyed={(pill) => pill.id}>
+                      {(pill) => (
+                        <div class="flex items-center justify-between gap-1 rounded-popover-item px-2 py-1.5 hover:bg-accent">
+                          <button
+                            type="button"
+                            class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
+                            onClick={(event) => {
+                              setTicketOverflowOpen(false);
+                              model.openTicketPill(pill().ticketID, event.altKey);
+                            }}
+                          >
+                            <span class="font-mono font-medium text-river-deep">
+                              {pill().ref || ticketReference(pill().ticketID)}
+                            </span>
+                            <span class="truncate text-ink-muted">{pill().title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            class="inline-grid size-5 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-faint shadow-none hover:text-ink [&_svg]:size-[11px]"
+                            aria-label={t("desktop.closeTicketPill", { ref: pill().ref })}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              model.closeTicketPill(pill().ticketID);
+                            }}
+                          >
+                            <Icon name="close" />
+                          </button>
+                        </div>
+                      )}
+                    </For>
+                  </PopoverContent>
+                </Popover>
+              </Show>
             </div>
           </Show>
         </div>
       </nav>
 
-      {/* Right: Calm Avatar menu only — Needs You lives in the unified Orchestrator Chat */}
+      {/* Right: Project Switcher + Calm Avatar menu */}
       <div class="top-dock-right relative flex min-w-0 items-center justify-self-end gap-1.5 max-[640px]:gap-1">
-        <div
-          class="dock-profile-control relative inline-flex items-center"
-          ref={(element) => {
-            model.profileControlElement = element;
-          }}
-        >
-          <button
-            type="button"
-            class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
-            aria-label={
-              model.settingsAlertCount() > 0
-                ? t("desktop.accountMenuForWithAlerts", {
-                    name: currentUser().name,
-                    count: model.settingsAlertCount(),
-                  })
-                : t("desktop.accountMenuFor", { name: currentUser().name })
-            }
-            aria-expanded={model.activeMenu() === "profile-menu" ? "true" : "false"}
-            aria-controls="profile-popover"
-            data-active={
-              model.activeMenu() === "profile-menu" || model.space() === "settings"
-                ? "true"
-                : "false"
-            }
-            data-tip={currentUser().name}
-            data-tip-kbd="⌘,"
-            onClick={() => {
-              model.toggleMenu("profile-menu");
+        <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
+          <Popover
+            open={model.activeMenu() === "project-menu"}
+            onOpenChange={(next) => {
+              if (next) {
+                if (model.activeMenu() !== "project-menu") model.toggleMenu("project-menu");
+              } else if (model.activeMenu() === "project-menu") {
+                model.closeMenus();
+              }
             }}
           >
-            <span
-              class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
-              aria-hidden="true"
+            <PopoverTrigger
+              class="dock-project-trigger group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
+              aria-label={t("desktop.openProjectMenu", {
+                project: model.selectedProject()?.name ?? t("desktop.chooseProject"),
+              })}
+              data-active={model.activeMenu() === "project-menu" ? "true" : "false"}
+              data-tip={t("desktop.switchProject")}
             >
-              <Show when={avatarSrc()} fallback={userInitials(currentUser().name)}>
-                {(src) => (
-                  <img
-                    class="dock-avatar-image block size-full object-cover"
-                    src={src()}
-                    alt=""
-                    referrerpolicy="no-referrer"
-                    onError={() => setAvatarFailed(true)}
-                  />
-                )}
-              </Show>
-            </span>
-            <Show when={model.settingsAlertCount() > 0}>
-              <span
-                class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
-                aria-hidden="true"
-              />
-            </Show>
-          </button>
+              <span class="dock-project-name min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
+                {model.selectedProject()?.name ?? t("desktop.chooseProject")}
+              </span>
+              <Icon name="chevron" />
+            </PopoverTrigger>
 
-          <Show when={model.activeMenu() === "profile-menu"}>
-            <section
-              class="floating-menu dock-account-menu top-[calc(100%+var(--space-2))] right-0 grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] origin-top-right gap-2.5 overflow-y-auto animate-[glass-materialize_140ms_var(--ease-enter)]"
+            <PopoverContent
+              class="floating-menu dock-project-menu grid max-h-[calc(100dvh-72px)] w-[min(22rem,calc(100vw-24px))] gap-2"
+              id="project-popover"
+              align="end"
+              sideOffset={8}
+              aria-label={t("common.projects")}
+              initialFocus={() => projectSearchInput ?? null}
+            >
+              <section
+                class="grid gap-2"
+                aria-label={t("common.projects")}
+                onKeyDown={(event) => {
+                  const options = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      "button[data-popover-option]:not(:disabled)",
+                    ),
+                  );
+                  if (!options.length) return;
+                  if (event.target === projectSearchInput) {
+                    if (event.key === "ArrowDown") {
+                      event.preventDefault();
+                      options[0]?.focus({ preventScroll: true });
+                    }
+                    return;
+                  }
+                  const index = options.indexOf(event.target as HTMLButtonElement);
+                  if (index < 0) return;
+                  if (event.key === "ArrowDown") {
+                    event.preventDefault();
+                    options[(index + 1) % options.length]?.focus({ preventScroll: true });
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    if (index === 0 && projectSearchInput)
+                      projectSearchInput.focus({ preventScroll: true });
+                    else
+                      options[(index - 1 + options.length) % options.length]?.focus({
+                        preventScroll: true,
+                      });
+                  }
+                }}
+              >
+                <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
+                  <strong class="font-medium">{t("common.projects")}</strong>
+                  <Show when={model.canCreateProject()}>
+                    <Button
+                      class="quiet-button"
+                      onClick={() => {
+                        model.closeMenus();
+                        model.openCreateProject();
+                      }}
+                    >
+                      {t("desktop.createProject")}
+                    </Button>
+                  </Show>
+                </div>
+                <Show when={model.projects().length > 6}>
+                  <div class="project-search pb-1">
+                    <Input
+                      ref={(element) => {
+                        projectSearchInput = element;
+                      }}
+                      type="search"
+                      class="h-[2.3rem] rounded-sm px-3 text-sm"
+                      data-popover-search
+                      aria-label={t("desktop.searchProjects")}
+                      placeholder={t("desktop.findProjectPlaceholder")}
+                      value={model.projectSearchQuery()}
+                      onValueChange={(value) => model.setProjectSearchQuery(value)}
+                    />
+                  </div>
+                </Show>
+                <div class="project-list grid gap-1">
+                  <Show when={!model.filteredProjects().length}>
+                    <p
+                      class="project-list-empty m-0 p-2 text-sm text-ink-muted [overflow-wrap:anywhere]"
+                      role="status"
+                    >
+                      {model.projectSearchQuery().trim()
+                        ? t("desktop.noProjectMatches", {
+                            query: model.projectSearchQuery().trim(),
+                          })
+                        : t("desktop.noProjectsYet")}
+                    </p>
+                  </Show>
+                  <For each={model.filteredProjects()} keyed={(project) => project.id}>
+                    {(project) => (
+                      <article
+                        class={
+                          model.selectedProjectID() === project().id
+                            ? "project-row selected rounded-popover-item bg-input px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
+                            : "project-row rounded-popover-item px-2.5 py-2 transition-colors duration-150 ease-standard hover:bg-accent"
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="project-choice flex w-full items-center justify-between bg-transparent text-left hover:bg-transparent"
+                          data-popover-option
+                          aria-current={
+                            model.selectedProjectID() === project().id ? "true" : undefined
+                          }
+                          onPointerEnter={() => model.setPreloadProjectID(project().id)}
+                          onFocus={() => model.setPreloadProjectID(project().id)}
+                          onClick={() => {
+                            model.closeMenus();
+                            model.selectProject(project().id);
+                          }}
+                        >
+                          <span class="grid min-w-0 gap-1">
+                            <strong class="font-medium">{project().name}</strong>
+                            <small class="overflow-hidden text-ellipsis whitespace-nowrap normal-case">
+                              {project().slug}
+                            </small>
+                          </span>
+                          <Show when={model.selectedProjectID() === project().id}>
+                            <span class="selection-dot block size-[0.35rem] rounded-full bg-river shadow-selection-ring" />
+                          </Show>
+                        </button>
+                      </article>
+                    )}
+                  </For>
+                </div>
+              </section>
+            </PopoverContent>
+          </Popover>
+        </div>
+
+        <div class="dock-profile-control relative inline-flex items-center">
+          <Popover
+            open={model.activeMenu() === "profile-menu"}
+            onOpenChange={(next) => {
+              if (next) {
+                if (model.activeMenu() !== "profile-menu") model.toggleMenu("profile-menu");
+              } else if (model.activeMenu() === "profile-menu") {
+                model.closeMenus();
+              }
+            }}
+          >
+            <PopoverTrigger
+              class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
+              aria-label={
+                model.settingsAlertCount() > 0
+                  ? t("desktop.accountMenuForWithAlerts", {
+                      name: currentUser().name,
+                      count: model.settingsAlertCount(),
+                    })
+                  : t("desktop.accountMenuFor", { name: currentUser().name })
+              }
+              data-active={
+                model.activeMenu() === "profile-menu" || model.space() === "settings"
+                  ? "true"
+                  : "false"
+              }
+              data-tip={currentUser().name}
+            >
+              <span
+                class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
+                aria-hidden="true"
+              >
+                <Show when={avatarSrc()} fallback={userInitials(currentUser().name)}>
+                  {(src) => (
+                    <img
+                      class="dock-avatar-image block size-full object-cover"
+                      src={src()}
+                      alt=""
+                      referrerpolicy="no-referrer"
+                      onError={() => setAvatarFailed(true)}
+                    />
+                  )}
+                </Show>
+              </span>
+              <Show when={model.settingsAlertCount() > 0}>
+                <span
+                  class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
+                  aria-hidden="true"
+                />
+              </Show>
+            </PopoverTrigger>
+
+            <PopoverContent
+              class="floating-menu dock-account-menu grid max-h-[calc(100dvh-72px)] w-[min(17.5rem,calc(100vw-24px))] gap-2.5"
               id="profile-popover"
+              align="end"
+              sideOffset={8}
               aria-label={t("common.account")}
-              ref={(element) => {
-                model.profilePopover = element;
-              }}
             >
               <div class="settings-identity grid gap-1 border-b border-line-subtle px-1.5 pt-0.5 pb-2.5">
                 <small class="font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink-muted uppercase">
@@ -572,6 +663,8 @@ export function TopDock(props: {
                 <button
                   type="button"
                   class="dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted"
+                  onPointerEnter={prefetchSettingsChunk}
+                  onFocus={prefetchSettingsChunk}
                   onClick={() => {
                     model.closeMenus();
                     model.openSettings(
@@ -596,7 +689,7 @@ export function TopDock(props: {
                     </span>
                   </Show>
                 </button>
-                <Show when={props.onOpenShortcuts ?? model.openShortcuts}>
+                <Show when={props.onOpenShortcuts}>
                   {(openShortcuts) => (
                     <button
                       type="button"
@@ -617,14 +710,19 @@ export function TopDock(props: {
                   )}
                 </Show>
               </div>
-              <fieldset
-                class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0"
-                aria-label={t("common.appearance")}
-              >
-                <legend class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+              <div class="dock-appearance-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 pt-2 pb-0">
+                <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
                   {t("common.appearance")}
-                </legend>
-                <div class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1">
+                </span>
+                <ToggleGroup
+                  class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1"
+                  aria-label={t("common.appearance")}
+                  value={[themePreference()]}
+                  onValueChange={(values) => {
+                    const next = values[0] as ThemePreference | undefined;
+                    if (next && next !== themePreference()) setThemePreference(next);
+                  }}
+                >
                   <For
                     each={
                       [
@@ -635,47 +733,39 @@ export function TopDock(props: {
                     }
                   >
                     {(option) => (
-                      <button
-                        type="button"
+                      <Toggle
+                        value={option.id}
                         class="dock-appearance-option inline-flex min-h-7 cursor-pointer items-center justify-center rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow] duration-150 ease-standard hover:not-aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-aria-pressed:text-ink aria-pressed:bg-segment-active aria-pressed:font-semibold aria-pressed:text-ink aria-pressed:shadow-segment-active"
-                        aria-pressed={themePreference() === option.id ? "true" : "false"}
-                        onClick={() => setThemePreference(option.id)}
                       >
                         {option.label()}
-                      </button>
+                      </Toggle>
                     )}
                   </For>
-                </div>
-              </fieldset>
+                </ToggleGroup>
+              </div>
               <div class="dock-language-section flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
-                <label
-                  for="dock-language-select"
+                <span
+                  id="dock-language-label"
                   class="text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase"
                 >
                   {t("common.languageLabel")}
-                </label>
-                <select
+                </span>
+                <ChoiceSelect
                   id="dock-language-select"
                   aria-label={t("common.languageLabel")}
-                  class="dock-language-select h-7 min-h-7 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] py-0 pl-2 pr-6 text-xs font-medium text-ink shadow-none"
+                  class="dock-language-select h-7! min-h-7! rounded-sm border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] py-0! pl-2! pr-2! text-xs font-medium text-ink shadow-none"
                   value={localePreference()}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
+                  options={[
+                    { value: "system", label: t("common.languageSystem") },
+                    { value: "en", label: t("common.languageEn") },
+                    { value: "de", label: t("common.languageDe") },
+                  ]}
+                  onChange={(value) => {
                     if (isLocalePreference(value)) void setLocalePreference(value);
                   }}
-                >
-                  <option value="system">{t("common.languageSystem")}</option>
-                  <option value="en">{t("common.languageEn")}</option>
-                  <option value="de">{t("common.languageDe")}</option>
-                </select>
+                />
               </div>
-              <Show
-                when={
-                  model.selectedProject() &&
-                  model.desktopBackgroundKey &&
-                  model.chooseDesktopBackground
-                }
-              >
+              <Show when={model.selectedProject()}>
                 <fieldset
                   class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
                   aria-label={t("desktop.projectBackground")}
@@ -705,7 +795,7 @@ export function TopDock(props: {
                     <For each={desktopBackgrounds}>
                       {(background) => {
                         const selected = () => model.desktopBackgroundKey?.() === background.key;
-                        const canManage = () => model.canManageProject?.() ?? true;
+                        const canManage = () => model.canManageProject?.() ?? false;
                         return (
                           <button
                             type="button"
@@ -764,8 +854,8 @@ export function TopDock(props: {
               >
                 {signingOut() ? t("desktop.signingOut") : t("common.signOut")}
               </button>
-            </section>
-          </Show>
+            </PopoverContent>
+          </Popover>
         </div>
       </div>
     </header>

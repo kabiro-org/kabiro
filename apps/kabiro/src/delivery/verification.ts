@@ -3,7 +3,7 @@ import {
   verificationChangeScope,
   verificationDiagnosisInput,
   verificationRepairInstructions,
-} from "#conversation-domain/verification";
+} from "#domain/conversation/verification";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { changeAgentSession, runtimeAttempt, verification as verificationTable } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
@@ -28,7 +28,7 @@ function bounded(value: string, limit = 2_000) {
 }
 
 function verificationRunnerName(verificationID: string) {
-  return `factory-${verificationID.replaceAll("-", "").slice(0, 16)}`;
+  return `kabiro-${verificationID.replaceAll("-", "").slice(0, 16)}`;
 }
 
 export function createDeliveryVerification(
@@ -153,7 +153,7 @@ export function createDeliveryVerification(
         change.defaultBranch,
       );
       if (candidateWorkflow !== protectedWorkflow) {
-        throw new Error("Change modifies the protected Factory Verification workflow");
+        throw new Error("Change modifies the protected Kabiro Verification workflow");
       }
       const verificationID = crypto.randomUUID();
       await database.client.begin(async (sql) => {

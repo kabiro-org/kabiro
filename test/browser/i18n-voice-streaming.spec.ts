@@ -3,7 +3,7 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
 import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/i18n-voice";
 
@@ -33,7 +33,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async () => {
-  for (const id of projects.splice(0)) await deleteFactoryProject(id, database);
+  for (const id of projects.splice(0)) await deleteKabiroProject(id, database);
   await database?.client.end();
 });
 
@@ -55,7 +55,8 @@ test("switches UI live between English and German, persists across reload, and p
   await accountButton.click();
   const languageSelect = page.getByRole("combobox", { name: /^(Language|Sprache)$/ });
   await expect(languageSelect).toBeVisible();
-  await languageSelect.selectOption("de");
+  await languageSelect.click();
+  await page.getByRole("option", { name: "Deutsch", exact: true }).click();
 
   // Verify live reactive switch without reload
   await expect(page.locator("html")).toHaveAttribute("lang", "de");
@@ -93,7 +94,8 @@ test("switches UI live between English and German, persists across reload, and p
   await page.screenshot({ path: `${evidence}/de-account-menu-narrow.png` });
 
   // Switch back to English cleanly
-  await page.getByRole("combobox", { name: "Sprache", exact: true }).selectOption("en");
+  await page.getByRole("combobox", { name: "Sprache", exact: true }).click();
+  await page.getByRole("option", { name: "English", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
 });
 

@@ -23,7 +23,7 @@ type identityArchiveEntry struct {
 }
 
 func identityXattr(name string, value []byte) (string, string) {
-	return "FACTORY.xattr." + base64.RawURLEncoding.EncodeToString([]byte(name)), base64.StdEncoding.EncodeToString(value)
+	return "KABIRO.xattr." + base64.RawURLEncoding.EncodeToString([]byte(name)), base64.StdEncoding.EncodeToString(value)
 }
 
 func identityFixture() []identityArchiveEntry {
@@ -46,7 +46,7 @@ func identityFixture() []identityArchiveEntry {
 		h.Uid, h.Gid, h.Format = 1000, 1000, tar.FormatPAX
 		h.ModTime, h.AccessTime = stamp, stamp.Add(-123*time.Nanosecond)
 		if h.Name == "saved" || h.Name == "saved-alias" || h.Name == "twin" {
-			key, value := identityXattr("user.factory", []byte{0, 10, 255})
+			key, value := identityXattr("user.kabiro", []byte{0, 10, 255})
 			empty, _ := identityXattr("user.empty", nil)
 			h.PAXRecords = map[string]string{key: value, empty: ""}
 		}
@@ -222,7 +222,7 @@ func TestBundleIdentityChangesForSavedTreeChanges(t *testing.T) {
 			entries[0].h.ModTime = entries[0].h.ModTime.Add(time.Nanosecond)
 		}},
 		{"xattr-value", func(entries []identityArchiveEntry) {
-			key, value := identityXattr("user.factory", []byte{0, 10, 254})
+			key, value := identityXattr("user.kabiro", []byte{0, 10, 254})
 			for _, name := range []string{"saved", "saved-alias"} {
 				identityEntry(t, entries, name).h.PAXRecords[key] = value
 			}
@@ -331,14 +331,14 @@ func identityInvalidFixtures() []struct {
 			entries[6].h.PAXRecords = nil
 			return entries
 		}},
-		{"xattr-namespace", single(attr("security.factory", []byte("unsupported")))},
+		{"xattr-namespace", single(attr("security.kabiro", []byte("unsupported")))},
 		{"xattr-nul", single(attr("user.bad\x00name", nil))},
-		{"xattr-name-alias", single(func(h *tar.Header) { h.PAXRecords = map[string]string{"FACTORY.xattr.dXNlci54eB": "AA=="} })},
+		{"xattr-name-alias", single(func(h *tar.Header) { h.PAXRecords = map[string]string{"KABIRO.xattr.dXNlci54eB": "AA=="} })},
 		{"xattr-value-alias", single(func(h *tar.Header) {
-			key, _ := identityXattr("user.factory", nil)
+			key, _ := identityXattr("user.kabiro", nil)
 			h.PAXRecords = map[string]string{key: "AB=="}
 		})},
-		{"unknown-pax", single(func(h *tar.Header) { h.PAXRecords = map[string]string{"FACTORY.unknown": "unsupported"} })},
+		{"unknown-pax", single(func(h *tar.Header) { h.PAXRecords = map[string]string{"KABIRO.unknown": "unsupported"} })},
 		{"ctime", single(func(h *tar.Header) { h.ChangeTime = h.ModTime })},
 		{"mtime-overflow", single(func(h *tar.Header) { h.ModTime = time.Unix(1<<40, 0) })},
 	}

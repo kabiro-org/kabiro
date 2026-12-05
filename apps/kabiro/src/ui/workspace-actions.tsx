@@ -16,7 +16,7 @@ export function WorkspaceActionBar(props: {
   const leading = children(() => props.leading);
   return (
     <fieldset
-      class={`workspace-action-bar relative m-0 flex w-full max-w-full min-w-0 flex-none flex-wrap items-center justify-end gap-1 border-0 p-0 pb-2${props.class ? ` ${props.class}` : ""}`}
+      class={`workspace-action-bar relative m-0 flex max-w-full min-w-0 flex-none flex-wrap items-center justify-end gap-1 border-0 p-0 pb-2${props.class ? ` ${props.class}` : ""}`}
       aria-label={props.label}
       data-has-primary={props.hasPrimary ? "true" : undefined}
       data-collapsible={props.collapsible ? "true" : undefined}

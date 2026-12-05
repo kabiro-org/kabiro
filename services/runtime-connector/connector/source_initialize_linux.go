@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 // RunSourceInitialize is a trusted, one-shot caller of the existing Source

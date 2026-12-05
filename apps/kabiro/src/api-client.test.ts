@@ -34,7 +34,7 @@ test("retains the server's command error and returns validated successful data",
   }
 });
 
-test("protocol helpers refuse logical Factory APIs and foreign URLs before sending anything", async () => {
+test("protocol helpers refuse logical Kabiro APIs and foreign URLs before sending anything", async () => {
   const fetch = spyOn(globalThis, "fetch").mockRejectedValue(new Error("Must not reach network"));
   try {
     for (const path of [

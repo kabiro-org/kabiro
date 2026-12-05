@@ -22,7 +22,7 @@ beforeAll(async () => {
     "utf8",
   );
   const guard = source.match(
-    /CREATE FUNCTION factory\.protect_substrate_source\(\) RETURNS trigger[\s\S]*?END \$\$;/,
+    /CREATE FUNCTION kabiro\.protect_substrate_source\(\) RETURNS trigger[\s\S]*?END \$\$;/,
   )?.[0];
   if (!guard) throw new Error("Native Source transfer guard is missing");
   await client.unsafe(guard.replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION"));
@@ -87,7 +87,7 @@ async function sourceFixture(
     },
   };
   await sql`INSERT INTO auth."user"(id,name,email,email_verified)
-    VALUES(${userID},'Owned snapshot guard',${`${userID}@factory.invalid`},true)`;
+    VALUES(${userID},'Owned snapshot guard',${`${userID}@kabiro.invalid`},true)`;
   await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
     VALUES(${projectID},${`snapshot-${projectID}`},'Owned snapshot guard',
       'https://example.invalid/fixture.git','main','.kabiro/actor-template.json',${userID})`;

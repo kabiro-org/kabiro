@@ -28,7 +28,7 @@ export async function installSkills(manifest, root = nativeRoot) {
     if (
       !file ||
       typeof file.path !== "string" ||
-      !/^factory-[a-f0-9-]{36}\/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(
+      !/^kabiro-[a-f0-9-]{36}\/[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(
         file.path,
       ) ||
       file.path.split("/").some((part) => part === "." || part === "..") ||

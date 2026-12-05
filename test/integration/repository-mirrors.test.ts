@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { ForgeMirrorWriteError } from "#forge/mirrors";
-import type { RepositoryMirror } from "#project-domain/repository-mirror";
+import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import { createRepositoryMirrorController } from "../../apps/kabiro/src/repository-mirrors/controller";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("repository mirrors retain secret-free command intent, admin authority, exact retries and observed native recovery", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const actor = crypto.randomUUID(),
     outsider = crypto.randomUUID(),
@@ -30,7 +30,7 @@ test("repository mirrors retain secret-free command intent, admin authority, exa
     database,
     apiURL: "https://forge.kabiro.test/api/v1/",
     publicURL: "https://forge.kabiro.test",
-    owner: "factory",
+    owner: "kabiro",
     signingKey: "owned-mirror-fingerprint",
     allowedOrigins: ["https://github.com"],
     forge: {
@@ -82,9 +82,9 @@ test("repository mirrors retain secret-free command intent, admin authority, exa
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned mirror user',${`${id}@mirror.invalid`},true)`;
     await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${actor})`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
-      VALUES(${projectID},'owned-mirror','Owned mirror Project','https://forge.kabiro.test/factory/source','main','.kabiro/actor-template.json',${actor},'seaport-at-sunrise')`;
+      VALUES(${projectID},'owned-mirror','Owned mirror Project','https://forge.kabiro.test/kabiro/source','main','.kabiro/actor-template.json',${actor},'seaport-at-sunrise')`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${otherProjectID},'other-owned-mirror','Other mirror Project','https://forge.kabiro.test/factory/other','main','.kabiro/actor-template.json',${actor})`;
+      VALUES(${otherProjectID},'other-owned-mirror','Other mirror Project','https://forge.kabiro.test/kabiro/other','main','.kabiro/actor-template.json',${actor})`;
     expect(await controller.projects(actor)).toEqual([
       { id: otherProjectID, name: "Other mirror Project" },
       { id: projectID, name: "Owned mirror Project" },

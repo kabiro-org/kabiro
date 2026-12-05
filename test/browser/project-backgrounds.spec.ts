@@ -7,7 +7,7 @@ import { CommandError } from "../../apps/kabiro/src/command-error";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { test } from "../fixtures/browser-host-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { browserFunction, mockFactoryFunctions } from "../fixtures/server-functions";
+import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import { luminance } from "../support/visual-contrast";
 
@@ -30,14 +30,14 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
   const observer = await observerContext.newPage();
   for (const target of [page, observer]) {
     target.on("pageerror", (error) => errors.push(error.message));
-    await mockFactoryFunctions(target, {
+    await mockKabiroFunctions(target, {
       workspaces: {
         ensurePersonalSource: async () => {
           throw new CommandError("unavailable", "Planning-only wallpaper fixture");
         },
       },
     });
-    await mockFactoryFunctions(target, {
+    await mockKabiroFunctions(target, {
       workspaces: {
         ensureEditor: async () => {
           throw new CommandError("unavailable", "Planning-only wallpaper fixture");
@@ -45,7 +45,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
       },
     });
   }
-  const desktop = (target: Page) => target.locator("main.factory-desktop");
+  const desktop = (target: Page) => target.locator("main.kabiro-desktop");
   const picker = (target: Page) => target.getByRole("group", { name: "Project background" });
   const choices = (target: Page) =>
     picker(target).locator(".background-options").getByRole("button");
@@ -62,16 +62,24 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await target.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(desktop(target)).toBeVisible();
   };
+  const openWallpaperPicker = async (target: Page) => {
+    await target.keyboard.press("Control+k");
+    await target.getByRole("option", { name: /Change wallpaper/ }).click();
+    await expect(picker(target)).toBeVisible();
+  };
+  const closeWallpaperPicker = async (target: Page) => {
+    await target.keyboard.press("Escape");
+    await expect(picker(target)).toHaveCount(0);
+  };
   const selectProject = async (target: Page, slug: string) => {
-    if (!(await target.getByRole("button", { name: /open project menu$/i }).isVisible()))
-      await target.getByRole("button", { name: "Settings", exact: true }).click();
+    if (await picker(target).isVisible()) await closeWallpaperPicker(target);
     await openProjectMenu(target);
     await target
       .getByRole("region", { name: "Projects" })
       .getByRole("button")
       .filter({ hasText: slug })
       .click();
-    await expect(target.locator(".project-menu")).toBeHidden();
+    await expect(target.locator("#project-popover")).toBeHidden();
   };
   const read = async (id: string) => {
     const [row] = await database.client<{ key: string }[]>`
@@ -94,9 +102,9 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 1440, height: 960 });
     await signIn(page, `owned-${fixture.id}@kabiro.local`);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.locator(".dock-avatar-trigger").click();
     await expect(picker(page)).toHaveCount(0);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.keyboard.press("Escape");
     const [administrator] = await database.client<{ id: string }[]>`
       SELECT user_id AS id FROM kabiro.administrator`;
     if (!administrator) throw new Error("Owned administrator missing");
@@ -132,7 +140,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await selectProject(page, "coastal-studio");
     await signIn(observer, contributorEmail);
     await selectProject(observer, "coastal-studio");
-    await observer.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(observer);
     await expect(choices(observer)).toHaveCount(2);
     await expect(choices(observer).first()).toContainText("A Seaport at Sunrise");
     await expect(picker(observer)).toContainText("Only project managers can change it.");
@@ -140,39 +148,30 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await expand(observer).click();
     await expect(choices(observer)).toHaveCount(6);
     for (const button of await choices(observer).all()) await expect(button).toBeDisabled();
-    await observer.getByRole("button", { name: "Settings", exact: true }).click();
+    await closeWallpaperPicker(observer);
 
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(page);
     await expect(choices(page)).toHaveCount(2);
-    await expect(page.getByRole("button", { name: "Open settings", exact: true })).toBeFocused();
-    await page.keyboard.press("ArrowDown");
-    await page.keyboard.press("ArrowDown");
     await expect(choices(page).first()).toBeFocused();
     await expect(picker(page).locator(".background-peek")).toHaveAttribute("aria-hidden", "true");
     await expect(expand(page)).toHaveAttribute("aria-controls", "background-options");
     await page.screenshot({ path: `${evidence}/picker-desktop-collapsed.png`, fullPage: true });
-    await page.keyboard.press("End");
+    await expand(page).focus();
     await expect(expand(page)).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(collapse(page)).toHaveAttribute("aria-expanded", "true");
     await expect(choices(page)).toHaveCount(6);
     await expect(picker(page).locator(".background-peek")).toHaveCount(0);
-    await page.keyboard.press("ArrowUp");
-    await expect(choices(page).last()).toBeFocused();
-    await page.keyboard.press("ArrowDown");
+    await collapse(page).focus();
     await page.keyboard.press("Enter");
     await expect(choices(page)).toHaveCount(2);
     await expect(expand(page)).toHaveAttribute("aria-expanded", "false");
     await expect(expand(page)).toBeFocused();
-    await page.keyboard.press("ArrowUp");
-    await expect(choices(page).nth(1)).toBeFocused();
-    await page.keyboard.press("Escape");
-    await expect(picker(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
+    await closeWallpaperPicker(page);
 
     let currentBackground = "seaport-at-sunrise";
     for (const background of desktopBackgrounds) {
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await openWallpaperPicker(page);
       await expect(picker(page)).toContainText("Shared with everyone in Coastal Studio.");
       await expect(choices(page)).toHaveCount(2);
       await expect(choices(page).first()).toHaveClass(
@@ -193,7 +192,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
       await expect(picker(page)).toHaveAttribute("aria-busy", "false");
       expect(await choices(page).allTextContents()).toEqual(orderBeforeSelection);
       currentBackground = background.key;
-      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await closeWallpaperPicker(page);
       const colors = await desktop(page).evaluate(async (element) => {
         const style = getComputedStyle(element);
         const path = style
@@ -241,7 +240,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     // A rejected lock acquisition must fail the test, not leave its readiness
     // Promise pending until the entire browser timeout expires.
     await Promise.race([held.promise, heldSave]);
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(page);
     await expect(choices(page).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
     await expand(page).click();
     const orderBeforeSave = await choices(page).allTextContents();
@@ -253,11 +252,11 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     expect(await choices(page).allTextContents()).toEqual(orderBeforeSave);
     await selectProject(page, "harvest-studio");
     await expect(desktop(page)).toHaveAttribute("data-background", "the-harvesters");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(page);
     await expect(choices(page)).toHaveCount(2);
     await expect(choices(page).first()).toContainText("The Harvesters");
     await expect(choices(page).first()).toHaveAttribute("aria-pressed", "true");
-    await page.keyboard.press("Escape");
+    await closeWallpaperPicker(page);
     released.resolve();
     await heldSave;
     await expect.poll(() => read(projectId)).toBe("grand-canal-venice");
@@ -273,7 +272,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     ).toEqual(preferences);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(page);
     await expect(choices(page)).toHaveCount(2);
     await expect(choices(page).first()).toContainText("The Grand Canal, Venice");
     await page.screenshot({ path: `${evidence}/picker-mobile-collapsed.png`, fullPage: true });
@@ -300,21 +299,21 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await page.keyboard.press("Enter");
     await expect(choices(page)).toHaveCount(2);
     await expect(expand(page)).toBeFocused();
-    await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await closeWallpaperPicker(page);
+    await openWallpaperPicker(page);
     await expect(choices(page)).toHaveCount(2);
     await expect(choices(page).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
     await expect(choices(page).first()).toHaveAttribute("aria-pressed", "true");
     await page.screenshot({ path: `${evidence}/picker-mobile-selected-first.png`, fullPage: true });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await closeWallpaperPicker(page);
     await page.screenshot({ path: `${evidence}/keelmen-by-moonlight-mobile.png`, fullPage: true });
     await page.setViewportSize({ width: 1440, height: 960 });
-    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(page);
     await page.screenshot({ path: `${evidence}/picker-desktop.png`, fullPage: true });
     await expand(page).click();
     await page.screenshot({ path: `${evidence}/picker-desktop-expanded.png`, fullPage: true });
     await observer.setViewportSize({ width: 390, height: 844 });
-    await observer.getByRole("button", { name: "Settings", exact: true }).click();
+    await openWallpaperPicker(observer);
     await expect(choices(observer)).toHaveCount(2);
     await expect(choices(observer).first()).toContainText("Keelmen Heaving in Coals by Moonlight");
     await page.screenshot({ path: `${evidence}/picker-manager.png`, fullPage: true });

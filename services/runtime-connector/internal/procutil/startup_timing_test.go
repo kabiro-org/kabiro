@@ -13,7 +13,7 @@ func TestStartupMeasurementContainsOnlyPhaseAndClocks(t *testing.T) {
 	finish := MeasureStartupPhase("tool-injection", &output)
 	finish()
 	var measurement map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(output.String()), "factory-startup ")), &measurement); err != nil {
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(strings.TrimSpace(output.String()), "kabiro-startup ")), &measurement); err != nil {
 		t.Fatal(err)
 	}
 	if len(measurement) != 3 || measurement["phase"] != "tool-injection" || measurement["durationMs"].(float64) < 0 {

@@ -5,12 +5,12 @@ const source = `
 on:
   workflow_dispatch:
     inputs:
-      factory_release_id: {required: true}
+      kabiro_release_id: {required: true}
       version: {required: true}
       package_owner: {required: true}
 jobs:
   publish:
-    runs-on: [kabiro-publication, 'kabiro-release-\${{ inputs.factory_release_id }}']
+    runs-on: [kabiro-publication, 'kabiro-release-\${{ inputs.kabiro_release_id }}']
     steps:
       - run: echo build
 `;

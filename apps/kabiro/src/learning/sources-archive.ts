@@ -1,5 +1,5 @@
 import { and, eq, sql as typedSQL } from "drizzle-orm";
-import type { LearningCase } from "#conversation-domain/learning";
+import type { LearningCase } from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,

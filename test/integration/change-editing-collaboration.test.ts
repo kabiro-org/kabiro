@@ -9,13 +9,13 @@ import { createChangeWriterController } from "../../apps/kabiro/src/access/write
 import { createWriterService } from "../../apps/kabiro/src/access/writer-service";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { writerViewSchema } from "../../apps/kabiro/src/agent/contracts";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 test("shared editing requires a decision, fences the old writer, and never transfers unsaved buffers", async () => {
@@ -47,11 +47,11 @@ test("shared editing requires a decision, fences the old writer, and never trans
     },
   });
   const origin = "https://owned-editing.test";
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     services: {
       writer: createWriterService(writers, createAccessController(owned.database)),
-    } as FactoryServices,
+    } as KabiroServices,
     session: async (request) => {
       const actor = request.headers.get("x-owned-actor");
       return actor === owned.userID || actor === ben ? { user: { id: actor } } : null;
@@ -61,7 +61,7 @@ test("shared editing requires a decision, fences the old writer, and never trans
   });
   async function native(userID: string, name: string, args: unknown[]) {
     const response = await endpoint(
-      await factoryFunctionRequest(origin, name, args, { "x-owned-actor": userID }),
+      await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID }),
     );
     const result = await decodeResponse<ServerResult<unknown>>(response);
     if (!result) throw new Error("Owned native editing command returned no result");

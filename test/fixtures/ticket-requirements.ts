@@ -1,13 +1,13 @@
 import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import type { RequirementContent } from "#requirement-domain/content";
-import type { TicketDocumentInput } from "#requirement-domain/document";
+import type { RequirementContent } from "#domain/requirement/content";
+import type { TicketDocumentInput } from "#domain/requirement/document";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import type { TicketDetail } from "../../apps/kabiro/src/change/contracts";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
 import { createTicketService } from "../../apps/kabiro/src/change/service";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { callFactoryFunction } from "./server-functions";
+import { callKabiroFunction } from "./server-functions";
 
 export function ticketRequirementsInput(
   detail: TicketDetail,
@@ -39,11 +39,9 @@ export async function saveTicketRequirements(
   requirement: RequirementContent,
   headers: HeadersInit,
 ) {
-  const detail = await serverCall(
-    callFactoryFunction(base, "getTicketDetail", [ticketID], headers),
-  );
+  const detail = await serverCall(callKabiroFunction(base, "getTicketDetail", [ticketID], headers));
   const saved = await serverCall(
-    callFactoryFunction(
+    callKabiroFunction(
       base,
       "saveTicketDocument",
       [ticketID, ticketRequirementsInput(detail, requirement, crypto.randomUUID())],

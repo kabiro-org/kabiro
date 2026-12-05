@@ -18,4 +18,4 @@ export const enDictionary = {
   settingsOps: settingsOpsEn,
 } as const;
 
-export type FactoryDictionary = typeof enDictionary;
+export type KabiroDictionary = typeof enDictionary;

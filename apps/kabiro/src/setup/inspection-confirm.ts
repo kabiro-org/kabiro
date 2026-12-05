@@ -4,7 +4,7 @@ import {
   type SetupInspectionView,
   setupFeedbackKey,
   setupInspectionOutput,
-} from "#project-domain/setup";
+} from "#domain/project/setup";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import {
@@ -94,7 +94,7 @@ export function createSetupInspectionConfirmer(deps: {
           throw new CommandError("conflict", "Answer the remaining setup questions first");
         const head = await deps.forge.getDefaultBranch(current.repository);
         await deps.forge.ensureDefaultBranchProtection(current.repository, current.branch, false);
-        const branchName = `factory/setup-${id}`;
+        const branchName = `kabiro/setup-${id}`;
         if (value.state === "proposal" && head.headSha !== value.sourceCommit) {
           throw new CommandError(
             "conflict",

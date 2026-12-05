@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { developerIDEIdentity } from "#workspace-domain/developer-ide";
-import { eventually } from "./factory-process";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
+import { eventually } from "./kabiro-process";
 
 export async function recordedEditorIdentity(
   database: ReturnType<typeof createDatabase>,
@@ -93,14 +93,14 @@ export async function editorFixtureNamespaces() {
       // Unassigned reserve expiry is independent of this fixture. Used slots and all source/runtime
       // Namespaces still participate; reserve proofs separately verify exact slot cleanup.
       .items.filter(({ metadata }) => {
-        const slot = metadata.labels["kabiro.org/execution-slot"];
+        const slot = metadata.labels["kabiro.dev/execution-slot"];
         return !(
           slot &&
           metadata.labels["app.kubernetes.io/managed-by"] === "kabiro" &&
-          metadata.labels["kabiro.org/runtime-owner"] === slot &&
-          metadata.labels["kabiro.org/runtime-attempt"] === slot &&
-          metadata.labels["kabiro.org/runtime-generation"] === "0" &&
-          metadata.name === `factory-reserve-${slot.replaceAll("-", "").slice(0, 12)}`
+          metadata.labels["kabiro.dev/runtime-owner"] === slot &&
+          metadata.labels["kabiro.dev/runtime-attempt"] === slot &&
+          metadata.labels["kabiro.dev/runtime-generation"] === "0" &&
+          metadata.name === `kabiro-reserve-${slot.replaceAll("-", "").slice(0, 12)}`
         );
       })
       .map(({ metadata }) => ({ name: metadata.name, uid: metadata.uid }))
@@ -155,7 +155,7 @@ function requireOwned(
   ownership: { ownerID: string; uid?: string },
 ) {
   if (
-    current.labels["kabiro.org/runtime-owner"] !== ownership.ownerID ||
+    current.labels["kabiro.dev/runtime-owner"] !== ownership.ownerID ||
     current.labels["app.kubernetes.io/managed-by"] !== "kabiro" ||
     (ownership.uid && current.uid !== ownership.uid)
   )

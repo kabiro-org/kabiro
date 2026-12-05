@@ -3,13 +3,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import type { SystemContract } from "#system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/runtime/substrate-isolated";
 import {
@@ -18,17 +18,17 @@ import {
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
-import { eventually, type factoryProcess, ownedFactorySigningSecret } from "./factory-process";
+import { eventually, type kabiroProcess, ownedKabiroSigningSecret } from "./kabiro-process";
 import { nativeProjectTemplate } from "./native-project";
 import { memoryPrivateObjects } from "./private-objects";
 
-type Host = Awaited<ReturnType<typeof factoryProcess>>;
+type Host = Awaited<ReturnType<typeof kabiroProcess>>;
 type Database = ReturnType<typeof createDatabase>;
 const ConnectorSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): WebSocket;
 };
 
-// Process/transport regression peer, never native runtime acceptance. Factory
+// Process/transport regression peer, never native runtime acceptance. Kabiro
 // persists and provisions its normal owners. Its running process observes them
 // through the unchanged bridge boundary. Only the RPC peer is controlled; no
 // Actor or external write exists.
@@ -37,12 +37,12 @@ export async function nativeProcessProtocol(
   database: Database,
   beforeCall?: (method: string) => Promise<void>,
 ) {
-  const expected = resolve(".kabiro/test-results/factory-process", host.id, "substrate.json");
+  const expected = resolve(".kabiro/test-results/kabiro-process", host.id, "substrate.json");
   if (
     host.nativeConfiguration !== expected ||
     host.processes.some((child) => child.exitCode === null && child.signalCode === null)
   )
-    throw Error("Controlled native protocol requires its stopped, uncommissioned Factory fixture");
+    throw Error("Controlled native protocol requires its stopped, uncommissioned Kabiro fixture");
   const original = await readFile(expected, "utf8");
   const base = substrateInstallationConfiguration(JSON.parse(original));
   const [scope] = await database.client<{ database: string }[]>`
@@ -68,7 +68,7 @@ export async function nativeProcessProtocol(
   try {
     // The same controlled Source bytes serve native Resume and the subsequent
     // authenticated import. This process owns its state, binary and objects;
-    // it never uses the host installation root or a retained Factory's files.
+    // it never uses the host installation root or a retained Kabiro's files.
     await writeFile(
       sourceBinary,
       `#!${process.execPath}
@@ -78,8 +78,8 @@ const bundle = {version:1,bytes:bytes.length,sha256:${JSON.stringify(digest)},ch
 let checkpoint;
 const server = Bun.serve({unix:input.socket,fetch:async request => {
   if(request.headers.get("authorization") !== "Bearer "+input.access.token ||
-     request.headers.get("X-Factory-Source-Service") !== input.access.serviceId ||
-     request.headers.get("X-Factory-Source-Epoch") !== String(input.access.epoch))
+     request.headers.get("X-Kabiro-Source-Service") !== input.access.serviceId ||
+     request.headers.get("X-Kabiro-Source-Epoch") !== String(input.access.epoch))
     return new Response(null,{status:403});
   const operation = new URL(request.url).pathname.split("/").at(-1);
   if(operation === "stat") return Response.json({kind:"directory"});
@@ -144,7 +144,7 @@ process.on("SIGTERM",async()=>{await server.stop(true);process.exit(0);});
   }
   // Keep real Source lifecycle operations, while Project configuration remains
   // this peer's explicit fixture input, not a saved-checkout configuration read.
-  // Every Workspace kind must retain the real Factory's sourceRestoreProtocol: 2.
+  // Every Workspace kind must retain the real Kabiro's sourceRestoreProtocol: 2.
   const sourceHandoff = {
     attach: sources.attach,
     freezeActor: sources.freezeActor,
@@ -265,16 +265,46 @@ process.on("SIGTERM",async()=>{await server.stop(true);process.exit(0);});
     await writeFile(
       bridge,
       `#!${process.execPath}
-const input = await Bun.stdin.json();
-const token = await Bun.file(input.tokenFile).text();
-const response = await fetch("http://" + input.endpoint + "/rpc", {
-  method: "POST",
-  headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-  body: JSON.stringify({ method: input.method, request: input.request }),
-  signal: AbortSignal.timeout(10000),
-});
-if (!response.ok) process.exit(1);
-process.stdout.write(await response.text());
+async function dispatch(input) {
+  const token = await Bun.file(input.tokenFile).text();
+  const response = await fetch("http://" + input.endpoint + "/rpc", {
+    method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify({ method: input.method, request: input.request }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error("RPC HTTP " + response.status);
+  return await response.json();
+}
+if (process.argv.includes("--serve")) {
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of Bun.stdin.stream()) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let nl = buffer.indexOf("\\n");
+    while (nl !== -1) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) {
+        const req = JSON.parse(line);
+        void dispatch(req).then(
+          (payload) => {
+            const out = payload?.error ? { id: req.id, error: payload.error } : { id: req.id, result: payload };
+            process.stdout.write(JSON.stringify(out) + "\\n");
+          },
+          (err) => {
+            process.stdout.write(JSON.stringify({ id: req.id, error: { code: "Internal", message: String(err) } }) + "\\n");
+          },
+        );
+      }
+      nl = buffer.indexOf("\\n");
+    }
+  }
+} else {
+  const input = await Bun.stdin.json();
+  const payload = await dispatch(input);
+  process.stdout.write(JSON.stringify(payload));
+}
 `,
       { mode: 0o700 },
     );
@@ -283,7 +313,7 @@ process.stdout.write(await response.text());
       ...base,
       connection,
       provisioner: connection,
-      egressHosts: ["owned-build.factory.invalid"],
+      egressHosts: ["owned-build.kabiro.invalid"],
     };
     await writeFile(expected, JSON.stringify(configuration), { mode: 0o600 });
     return {
@@ -302,7 +332,7 @@ process.stdout.write(await response.text());
         const owner = createSubstrateWorkspaces(
           database,
           hub,
-          ownedFactorySigningSecret,
+          ownedKabiroSigningSecret,
           { ...configuration, projectID },
           call,
           call,
@@ -323,7 +353,7 @@ process.stdout.write(await response.text());
         const owner = createSubstrateIsolated(
           database,
           hub,
-          ownedFactorySigningSecret,
+          ownedKabiroSigningSecret,
           { ...configuration, projectID },
           async () => contract,
           call,
@@ -341,16 +371,16 @@ process.stdout.write(await response.text());
           WHERE attempt.id=${attemptID} AND attempt.actor_uid IS NOT NULL AND attempt.deleted_at IS NULL`;
         if (!attempt) throw Error("Controlled Connector requires its original Actor binding");
         const tokens = runtimeConnectorTokens(
-          ownedFactorySigningSecret,
+          ownedKabiroSigningSecret,
           attemptID,
           attempt.generation,
         );
         return {
           authorization: `Bearer ${tokens[role]}`,
-          "x-factory-connector-role": role,
-          "x-factory-runtime-attempt": attemptID,
-          "x-factory-runtime-generation": String(attempt.generation),
-          "x-factory-runtime-actor-uid": attempt.actorUID,
+          "x-kabiro-connector-role": role,
+          "x-kabiro-runtime-attempt": attemptID,
+          "x-kabiro-runtime-generation": String(attempt.generation),
+          "x-kabiro-runtime-actor-uid": attempt.actorUID,
         };
       },
       async connect(
@@ -364,7 +394,7 @@ process.stdout.write(await response.text());
             ? await database.client<{ id: string }[]>`
           SELECT source.workspace_id AS id FROM kabiro.substrate_source source
           JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=source.workspace_id
-          WHERE attempt.id=${attemptID} AND source.actor_uid=${headers["x-factory-runtime-actor-uid"]}
+          WHERE attempt.id=${attemptID} AND source.actor_uid=${headers["x-kabiro-runtime-actor-uid"]}
             AND source.owner='actor' AND source.writable`
             : [];
         // Process readiness precedes its asynchronous native recovery. Like a
@@ -479,7 +509,7 @@ process.stdout.write(await response.text());
       },
       async close() {
         if (host.processes.some((child) => child.exitCode === null && child.signalCode === null))
-          throw Error("Stop the owned Factory before closing its controlled native protocol");
+          throw Error("Stop the owned Kabiro before closing its controlled native protocol");
         await sources.close();
         for (const socket of sockets) socket.close();
         await server.stop(true);

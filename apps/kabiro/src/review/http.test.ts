@@ -4,7 +4,7 @@ import { jpegDimensions } from "./media";
 
 test("review uploads enforce their streaming bound even without Content-Length", async () => {
   let cancelled = false;
-  const request = new Request("https://factory.invalid", {
+  const request = new Request("https://kabiro.invalid", {
     method: "POST",
     body: new ReadableStream({
       start(controller) {
@@ -20,7 +20,7 @@ test("review uploads enforce their streaming bound even without Content-Length",
   expect(
     (
       await reviewRequestBody(
-        new Request("https://factory.invalid", { method: "POST", body: "small" }),
+        new Request("https://kabiro.invalid", { method: "POST", body: "small" }),
         10,
       )
     ).toString(),

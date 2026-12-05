@@ -3,7 +3,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { agentTurn, changeAgentSession, operation, runtimeAttempt } from "#db/schema";
 import { confirmUndispatchedReviewStopsIn } from "../agent/runtime-api";
 import { createAgentTurnStore } from "../agent/turns-api";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 
 const INSTALLATION_MAINTENANCE_KIND = "installation.maintenance";
 const INSTALLATION_MAINTENANCE_KEY = "installation.maintenance:singleton";

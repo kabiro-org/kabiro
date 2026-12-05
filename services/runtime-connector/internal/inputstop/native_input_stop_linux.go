@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"golang.org/x/sys/unix"
 )
 
@@ -186,7 +186,7 @@ func inputStopLoopback() error {
 
 // This fixed child is launched only as private namespace PID 1. It exposes the
 // original Git metadata but no checkout, Connector state, Docker files/socket,
-// inherited Factory environment or network interface other than loopback.
+// inherited Kabiro environment or network interface other than loopback.
 func RunWorker() error {
 	if os.Geteuid() != 0 || os.Getpid() != 1 {
 		return errors.New("native input Stop worker requires its private namespace init")

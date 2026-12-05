@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { ReviewComposer } from "./composer";
 import { executeReviewCommand, type PanelCommandContext } from "./panel-commands";
 import * as machine from "./panel-machine";
@@ -151,40 +152,42 @@ export function ReviewPanelBody(props: {
                 data-stage-mode={stageMode()}
               >
                 <div class="review-stage-bar flex items-center justify-between gap-2 flex-wrap">
-                  <div
-                    class="review-stage-switch inline-flex items-center gap-0.5 p-0.5 border border-line-subtle rounded-sm bg-panel"
-                    role="tablist"
-                    aria-label={t("workspace.reviewStageModeAria")}
+                  <Tabs
+                    value={stageMode()}
+                    onValueChange={(next) => {
+                      if (next === "recording") {
+                        setStageMode("recording");
+                      } else if (next === "preview") {
+                        if (props.livePreview) {
+                          setStageMode("preview");
+                        } else {
+                          props.onOpenPreview?.();
+                        }
+                      }
+                    }}
                   >
-                    <button
-                      type="button"
-                      role="tab"
-                      class="review-stage-tab inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink aria-selected:bg-card aria-selected:text-ink aria-selected:shadow-segment-active pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem]"
-                      aria-selected={stageMode() === "recording" ? "true" : "false"}
-                      onClick={() => setStageMode("recording")}
+                    <TabsList
+                      class="review-stage-switch p-0.5 border border-line-subtle rounded-sm bg-panel"
+                      aria-label={t("workspace.reviewStageModeAria")}
                     >
-                      <Icon name="play" />
-                      <span>{t("workspace.reviewStageRecording")}</span>
-                    </button>
-                    <Show when={hasPreview()}>
-                      <button
-                        type="button"
-                        role="tab"
-                        class="review-stage-tab inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink aria-selected:bg-card aria-selected:text-ink aria-selected:shadow-segment-active pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem]"
-                        aria-selected={stageMode() === "preview" ? "true" : "false"}
-                        onClick={() => {
-                          if (props.livePreview) {
-                            setStageMode("preview");
-                          } else {
-                            props.onOpenPreview?.();
-                          }
-                        }}
+                      <TabsTab
+                        value="recording"
+                        class="review-stage-tab inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none hover:text-ink aria-selected:bg-card aria-selected:text-ink aria-selected:shadow-segment-active pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem]"
                       >
-                        <Icon name="preview" />
-                        <span>{t("workspace.feedbackLivePreview")}</span>
-                      </button>
-                    </Show>
-                  </div>
+                        <Icon name="play" />
+                        <span>{t("workspace.reviewStageRecording")}</span>
+                      </TabsTab>
+                      <Show when={hasPreview()}>
+                        <TabsTab
+                          value="preview"
+                          class="review-stage-tab inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none hover:text-ink aria-selected:bg-card aria-selected:text-ink aria-selected:shadow-segment-active pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem]"
+                        >
+                          <Icon name="preview" />
+                          <span>{t("workspace.feedbackLivePreview")}</span>
+                        </TabsTab>
+                      </Show>
+                    </TabsList>
+                  </Tabs>
                   <div class="review-stage-bar-end">
                     <button
                       type="button"

@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// Cross-language test entry point, never part of the shipped binary. Factory's
+// Cross-language test entry point, never part of the shipped binary. Kabiro's
 // integration test supplies an owned checkout and drops the native acknowledgement.
 // This exercises the actual transport and Git handler, not Dev Container startup.
 func TestCommitControlFixture(t *testing.T) {
 	raw := os.Getenv("KABIRO_OWNED_COMMIT_ASSIGNMENT")
 	if raw == "" {
-		t.Skip("requires the owned Factory integration fixture")
+		t.Skip("requires the owned Kabiro integration fixture")
 	}
 	var assignment Assignment
 	if err := json.Unmarshal([]byte(raw), &assignment); err != nil {

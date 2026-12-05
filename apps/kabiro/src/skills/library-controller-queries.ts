@@ -3,8 +3,8 @@ import {
   type SkillLibraryView,
   skillChoiceView,
   skillLibraryView,
-} from "#conversation-domain/skill-library";
-import { type SkillRevision, skillRevisionInput } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import { type SkillRevision, skillRevisionInput } from "#domain/conversation/skills";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, skillLibrary, skillRevision } from "#db/schema";
 import { requireActiveAccountIn } from "../access/authority";

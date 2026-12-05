@@ -10,7 +10,7 @@ import {
 
 const configuration: SubstrateInstallationConfiguration = {
   deployment: "fresh-workspaces",
-  database: "factory",
+  database: "kabiro",
   connection: {
     bridge: "/usr/local/bin/kabiro-substrate-control",
     endpoint: "api.ate-system.svc:443",
@@ -25,15 +25,15 @@ const configuration: SubstrateInstallationConfiguration = {
     caFile: "/run/kabiro/substrate-control/ca.pem",
     tokenFile: "/run/kabiro/substrate-provisioner/token",
   },
-  editorPrincipal: "user:system:serviceaccount:factory:factory-control",
+  editorPrincipal: "user:system:serviceaccount:kabiro:kabiro-control",
   connectorURL: "wss://kabiro.test/internal/runtime-connect",
-  factoryCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
+  kabiroCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
   workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
   profile: "nightly-20261109-975fb172241c",
   runtime: fixtureRuntime,
   workerSelector: {
-    "factory.runtime/profile": "nightly-20261109-975fb172241c",
-    "kabiro.org/deployment": "owned-installation",
+    "kabiro.runtime/profile": "nightly-20261109-975fb172241c",
+    "kabiro.dev/deployment": "owned-installation",
   },
   egressHosts: [],
 };

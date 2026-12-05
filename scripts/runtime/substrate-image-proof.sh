@@ -39,7 +39,7 @@ docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
     test -r /opt/kabiro/opencode/server/config/opencode.json
     for executable in docker dockerd docker-compose docker-buildx devcontainer \
       containerd containerd-shim-runc-v2 ctr runc buildkitd buildctl rootlesskit \
-      dockerd-entrypoint.sh factory-project-prebuild; do
+      dockerd-entrypoint.sh kabiro-project-prebuild; do
       if command -v "$executable" >/dev/null 2>&1; then
         echo "Obsolete runtime executable is bundled: $executable" >&2
         exit 1

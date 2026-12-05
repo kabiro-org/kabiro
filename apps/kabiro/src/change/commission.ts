@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNotNull, or, sql as query } from "drizzle-orm";
-import { changeIdentity } from "#change-domain/change";
+import { changeIdentity } from "#domain/change/change";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   change as changeTable,

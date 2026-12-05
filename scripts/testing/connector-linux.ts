@@ -5,11 +5,11 @@ import upstream from "../../upstream.json";
 // The host check cannot cover *_linux.go on macOS. Build/race/vet the same source
 // on Linux with a digest-pinned Go image containing its native C compiler.
 // The real Source-service entrypoint also runs with the CGO=0 mode shipped in
-// Factory and Actors. Its inherited private descriptors and development UID
+// Kabiro and Actors. Its inherited private descriptors and development UID
 // are checked in an owned subprocess, not through obsolete host UID mappings.
 const owner = crypto.randomUUID();
-const name = `factory-connector-check-${owner}`;
-const label = "factory.connector-check";
+const name = `kabiro-connector-check-${owner}`;
+const label = "kabiro.connector-check";
 let child: ReturnType<typeof Bun.spawn> | undefined;
 let interrupted: number | undefined;
 let cleanupPromise: Promise<void> | undefined;

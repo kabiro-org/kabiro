@@ -3,95 +3,71 @@ import { z } from "zod";
 import {
   modelConnectionWrite,
   modelRoleConnectionInput,
-} from "#conversation-domain/model-connection";
-import { personalModelInput, projectModelInput } from "#conversation-domain/model-inheritance";
-import { modelDefaultsInput } from "#conversation-domain/model-settings";
-import { factoryFunction, factoryFunctionContext } from "./context";
+} from "#domain/conversation/model-connection";
+import { personalModelInput, projectModelInput } from "#domain/conversation/model-inheritance";
+import { modelDefaultsInput } from "#domain/conversation/model-settings";
+import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getModelSettings = createServerFn({ method: "POST" })
   .validator((args: never[]) => args)
-  .handler(async () => {
-    return factoryFunction(async () => {
-      const context = factoryFunctionContext();
-      return context.models.get(context.actorID);
-    });
-  });
+  .handler(async () => kabiroRead((context) => context.models.get(context.actorID)));
 
 export const saveModelSettings = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof modelDefaultsInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = modelDefaultsInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.set(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) => context.models.set(context.actorID, modelDefaultsInput.parse(input))),
+  );
 
 export const getProjectModels = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const context = factoryFunctionContext();
-      return context.models.inherited(context.actorID, project);
-    });
-  });
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) => context.models.inherited(context.actorID, z.uuid().parse(projectID))),
+  );
 
 export const saveProjectModels = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof projectModelInput>]) => args)
-  .handler(async ({ data: [projectID, input] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const command = projectModelInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.setProject(context.actorID, project, command);
-    });
-  });
+  .handler(async ({ data: [projectID, input] }) =>
+    kabiroWrite((context) =>
+      context.models.setProject(
+        context.actorID,
+        z.uuid().parse(projectID),
+        projectModelInput.parse(input),
+      ),
+    ),
+  );
 
 export const savePersonalModels = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: z.input<typeof personalModelInput>]) => args)
-  .handler(async ({ data: [projectID, input] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const command = personalModelInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.setPersonal(context.actorID, project, command);
-    });
-  });
+  .handler(async ({ data: [projectID, input] }) =>
+    kabiroWrite((context) =>
+      context.models.setPersonal(
+        context.actorID,
+        z.uuid().parse(projectID),
+        personalModelInput.parse(input),
+      ),
+    ),
+  );
 
 export const getModelConnections = createServerFn({ method: "POST" })
   .validator((args: never[]) => args)
-  .handler(async () => {
-    return factoryFunction(async () => {
-      const context = factoryFunctionContext();
-      return context.models.catalogue(context.actorID);
-    });
-  });
+  .handler(async () => kabiroRead((context) => context.models.catalogue(context.actorID)));
 
 export const getModelConnection = createServerFn({ method: "POST" })
   .validator((args: [connectionID: string]) => args)
-  .handler(async ({ data: [connectionID] }) => {
-    return factoryFunction(async () => {
-      const id = z.uuid().parse(connectionID);
-      const context = factoryFunctionContext();
-      return context.models.connection(context.actorID, id);
-    });
-  });
+  .handler(async ({ data: [connectionID] }) =>
+    kabiroRead((context) =>
+      context.models.connection(context.actorID, z.uuid().parse(connectionID)),
+    ),
+  );
 
 export const saveModelConnection = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof modelConnectionWrite>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = modelConnectionWrite.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.saveConnection(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.models.saveConnection(context.actorID, modelConnectionWrite.parse(input)),
+    ),
+  );
 
 export const adoptDeploymentModelConnection = createServerFn({ method: "POST" })
   .validator(
@@ -105,31 +81,32 @@ export const adoptDeploymentModelConnection = createServerFn({ method: "POST" })
       ],
     ) => args,
   )
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = z
-        .object({
-          role: z.enum(["planning", "build"]),
-          commandID: z.uuid(),
-          version: z.number().int().nonnegative(),
-        })
-        .strict()
-        .parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.adoptDeployment(context.actorID, command);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.models.adoptDeployment(
+        context.actorID,
+        z
+          .object({
+            role: z.enum(["planning", "build"]),
+            commandID: z.uuid(),
+            version: z.number().int().nonnegative(),
+          })
+          .strict()
+          .parse(input),
+      ),
+    ),
+  );
 
 export const selectModelRole = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof modelRoleConnectionInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const command = modelRoleConnectionInput.parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.models.selectRole(context.actorID, command, context.signal);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.models.selectRole(
+        context.actorID,
+        modelRoleConnectionInput.parse(input),
+        context.signal,
+      ),
+    ),
+  );
 
 registerSharedReads(getModelSettings, getProjectModels, getModelConnections, getModelConnection);

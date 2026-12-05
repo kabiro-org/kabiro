@@ -1,10 +1,12 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { administrator, operation, projectMembership } from "#db/schema";
+import { isStarterProjectKind } from "#domain/project/setup";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
+import { reportFailure } from "../failure-log";
 import { createProjectIn } from "../projects/creation";
 import {
   assertRepositoryIntentMutable,
@@ -101,7 +103,7 @@ export function createRepositoryRegistration(options: {
   async function finish(row: RepositoryIntentSnapshot, branch: string) {
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
-      await transaction`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+      await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
       const [manager] = await tx
         .select({ userID: administrator.userId })
         .from(administrator)
@@ -260,7 +262,7 @@ export function createRepositoryRegistration(options: {
               ...(token ? { importToken: token } : {}),
             });
           }
-          if (row.kind === "starter") {
+          if (isStarterProjectKind(row.kind)) {
             await ensureStarterFiles(repository, observed.defaultBranch, row, current);
             observed = { defaultBranch: "main", empty: false };
           }
@@ -287,7 +289,10 @@ export function createRepositoryRegistration(options: {
           : "Repository setup could not finish. Check repository access.",
         excludeCreated: true,
       });
-      if (!ambiguous) await removeCredential(row).catch(() => {});
+      if (!ambiguous)
+        await removeCredential(row).catch(
+          reportFailure("Setup repository credential cleanup failed"),
+        );
     }
   }
 

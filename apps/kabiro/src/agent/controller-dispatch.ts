@@ -37,10 +37,8 @@ import {
 import {
   activeCodingPausePredicate,
   connectTurnBrowserAndSources,
-  type DispatchPhase,
   startExecutionRenewal,
   syncOpenCodeTurnGuidance,
-  transitionDispatchPhase,
 } from "./turn-lifecycle";
 import type { AgentTurnRecord } from "./turn-record";
 
@@ -86,7 +84,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   async function execute(turnID: string) {
     if (activity.isClosed() || starters.has(turnID)) return;
     starters.add(turnID);
-    let phase: DispatchPhase = "pending";
+    let dispatched = false;
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
     let startupRejected = false;
@@ -102,7 +100,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       owned = await turns.claimPending(turnID);
       if (!owned?.ownerToken || owned.authority.mode !== "build" || !("changeId" in owned.command))
         return;
-      phase = transitionDispatchPhase(phase, "claimed");
       const ownerToken = owned.ownerToken;
       const userID = owned.command.createdBy;
       const skillRevisionIDs = owned.authority.skillRevisionIds;
@@ -148,7 +145,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         isReview: Boolean(reviewAuthority),
       });
       if (!prepared) return;
-      phase = transitionDispatchPhase(phase, "prepared");
       if (
         (
           await database.db
@@ -181,17 +177,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         activity.isClosed() ? Promise.resolve(false) : turns.validateExecution(turnID, ownerToken),
       );
       const { location } = await readOpenCodeWorkspace(client);
-      if (intent.skillManifest !== null) {
-        await installNativeSkills(hub, turns, {
-          attemptID,
-          turnID,
-          ownerToken,
-          client,
-          location,
-          intent,
-          skillRevisionIDs,
-        });
-      }
+      await installNativeSkills(hub, turns, {
+        attemptID,
+        turnID,
+        ownerToken,
+        client,
+        location,
+        intent,
+        skillRevisionIDs,
+      });
       // Initial role initialization may have preceded the first Source Parent.
       // A real current-epoch read-only fence is mandatory here, including when
       // the runtime was already ready or a previous restore used an old epoch.
@@ -208,7 +202,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
           return;
         throw new CommandError("conflict", "Build authority changed before dispatch");
       }
-      phase = transitionDispatchPhase(phase, "dispatched");
+      dispatched = true;
       if (reviewAuthority) {
         await prepareReviewApps(hub, runtime, turns, activity, {
           attemptID,
@@ -249,7 +243,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         ownerToken,
         changeID,
         intent,
-        skillRevisionIDs,
         reviewID: reviewAuthority?.reviewId,
       });
       if (!running) {
@@ -258,15 +251,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         // a late response must never interrupt the Session's newer work.
         throw new CommandError("conflict", "Build authority changed after prompt acceptance");
       }
-      phase = transitionDispatchPhase(phase, "running");
       // Keep the independent renewal timer alive while monitoring this exact turn.
       await monitor(changeID, userID, owned.id, ownerToken);
-      phase = transitionDispatchPhase(phase, "settled");
     } catch (cause) {
       await settleDispatchFailure(database, turns, activity, {
         turnID,
         owned,
-        dispatched: phase === "dispatched" || phase === "running",
+        dispatched,
         startupRejected,
         cause,
       });

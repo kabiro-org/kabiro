@@ -3,7 +3,7 @@ import {
   attachmentMarkdown,
   attachmentSummary,
   attachmentURL,
-} from "#conversation-domain/attachments";
+} from "#domain/conversation/attachments";
 import { apiUpload } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import {
@@ -71,7 +71,7 @@ export async function executeAttachmentUpload(input: {
     if (input.isActive()) input.onLimits(usage.limits);
     if (!usage.configured)
       throw new Error(
-        "Factory file storage is unavailable. Ask your administrator to check the installation's storage service.",
+        "Kabiro file storage is unavailable. Ask your administrator to check the installation's storage service.",
       );
     const existing = isMessage
       ? await Promise.all(

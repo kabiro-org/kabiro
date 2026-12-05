@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import { buildBrowserToolCatalogue } from "#conversation-domain/browser-tools";
-import { candidateReviewToolCatalogue } from "#conversation-domain/candidate-review";
-import type { LearningCase } from "#conversation-domain/learning";
+import { buildBrowserToolCatalogue } from "#domain/conversation/browser-tools";
+import { candidateReviewToolCatalogue } from "#domain/conversation/candidate-review";
+import type { LearningCase } from "#domain/conversation/learning";
 import { readNativeSessionArchive } from "../agent/turns-api";
 import { objectDigest, type PrivateObjects } from "../storage/objects";
 
@@ -43,10 +43,10 @@ const toolNames = new Set([
   "question",
 ]);
 const browserTools = new Set<string>(
-  buildBrowserToolCatalogue.map(({ name }) => `factory_browser_${name}`),
+  buildBrowserToolCatalogue.map(({ name }) => `kabiro_browser_${name}`),
 );
 const reviewTools = new Set<string>(
-  candidateReviewToolCatalogue.map(({ name }) => `factory_browser_${name}`),
+  candidateReviewToolCatalogue.map(({ name }) => `kabiro_browser_${name}`),
 );
 // Pinned SessionMessageInfo variants outside this projection's assistant-tool scope.
 const excludedMessages = new Set([

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -265,5 +266,108 @@ func checkChildHTTPResponseCookies(t *testing.T, cookies []string, invalid bool)
 		}
 	case <-ctx.Done():
 		t.Fatal("HTTP cookie response did not settle")
+	}
+}
+
+func TestUncertainAgentMutationAllowsRecoveryReadsAndRejectsFurtherMutations(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var reachedMu sync.Mutex
+	var reached []string
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reachedMu.Lock()
+		reached = append(reached, r.Method+" "+r.URL.Path)
+		reachedMu.Unlock()
+		switch r.URL.Path {
+		case "/api/session/owned/prompt":
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		case "/api/session/owned/inbox":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprint(w, `{"data":[{"id":"owned"}]}`)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer agent.Close()
+	messages := make(chan Message, 16)
+	upgrader := websocket.Upgrader{}
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		_ = connection.SetReadDeadline(time.Now().Add(4 * time.Second))
+		for {
+			var message Message
+			if err := connection.ReadJSON(&message); err != nil {
+				return
+			}
+			messages <- message
+		}
+	}))
+	defer control.Close()
+	connection, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(control.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	runtime := &childRuntime{
+		assignment:    Assignment{Channels: []Channel{{Name: "agent", Kind: "agent", Target: agent.URL}}},
+		control:       newControlConnection(connection),
+		httpClient:    agent.Client(),
+		agentRequests: make(chan func(), 16),
+	}
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		runtime.forwardAgentRequests(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-workerDone
+	}()
+
+	// 1. Mutation fails before response headers -> latches agentUncertain.
+	runtime.startHTTPRequest(ctx, Message{StreamID: "m1", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/prompt"})
+	msg := waitForMessage(t, messages, func(m Message) bool { return m.StreamID == "m1" })
+	if msg.Type != "stream-error" {
+		t.Fatalf("expected initial failed mutation stream-error, got %+v", msg)
+	}
+
+	// 2. Read-only recovery GET must still succeed while agentUncertain is latched.
+	runtime.startHTTPRequest(ctx, Message{StreamID: "r1", Channel: "agent", Method: http.MethodGet, Path: "/api/session/owned/inbox"})
+	gotStatus := 0
+	for {
+		m := waitForMessage(t, messages, func(m Message) bool { return m.StreamID == "r1" })
+		if m.Type == "stream-error" {
+			t.Fatalf("uncertain mutation blocked recovery read: %s", m.Error)
+		}
+		if m.Type == "http-response" {
+			gotStatus = m.Status
+		}
+		if m.Type == "stream-end" {
+			break
+		}
+	}
+	if gotStatus != http.StatusOK {
+		t.Fatalf("expected recovery GET 200 OK, got %d", gotStatus)
+	}
+
+	// 3. Subsequent mutation must be rejected as uncertain without reaching upstream.
+	runtime.startHTTPRequest(ctx, Message{StreamID: "m2", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"})
+	m2 := waitForMessage(t, messages, func(m Message) bool { return m.StreamID == "m2" })
+	if m2.Type != "stream-error" || !strings.Contains(m2.Error, "uncertain") {
+		t.Fatalf("expected uncertain rejection for follow-up mutation, got %+v", m2)
+	}
+	wantReached := []string{"POST /api/session/owned/prompt", "GET /api/session/owned/inbox"}
+	reachedMu.Lock()
+	gotReached := append([]string(nil), reached...)
+	reachedMu.Unlock()
+	if !reflect.DeepEqual(gotReached, wantReached) {
+		t.Fatalf("upstream requests mismatch: got %v, want %v", gotReached, wantReached)
 	}
 }

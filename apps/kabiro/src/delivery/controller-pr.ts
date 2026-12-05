@@ -118,7 +118,7 @@ export async function ensurePullRequest(
         verificationWorkflowPath,
         change.defaultBranch,
       );
-      if (!protectedWorkflow.trim()) throw new Error("Factory Verification workflow is empty");
+      if (!protectedWorkflow.trim()) throw new Error("Kabiro Verification workflow is empty");
       await forge.ensureDefaultBranchProtection(repository, change.defaultBranch);
       const pullRequest = await forge.ensurePullRequest({
         repository,

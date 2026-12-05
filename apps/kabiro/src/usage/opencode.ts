@@ -1,6 +1,6 @@
 import type { SessionLogOutput } from "@opencode/client";
 import { z } from "zod";
-import { type UsageCounters, unknownCounters } from "#conversation-domain/usage";
+import { type UsageCounters, unknownCounters } from "#domain/conversation/usage";
 import type { UsageEntry } from "./journal";
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -11,7 +11,7 @@ const tokens = z.object({
   cache: z.object({ read: count, write: count }),
 });
 export const codingAllowanceDenial =
-  "Factory Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
+  "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
 export function openCodeCounters(input: unknown): UsageCounters {
   const parsed = tokens.safeParse(input);
   if (!parsed.success) return unknownCounters();
@@ -21,7 +21,7 @@ export function openCodeCounters(input: unknown): UsageCounters {
     return unknownCounters();
   const output = value.output + value.reasoning;
   if (!Number.isSafeInteger(output)) return unknownCounters();
-  // OpenCode's output is visible-only; Factory's billing output includes reasoning exactly once.
+  // OpenCode's output is visible-only; Kabiro's billing output includes reasoning exactly once.
   return {
     input: value.input,
     output,
@@ -51,7 +51,7 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
     return null;
   return {
     eventID: event.id,
-    // Standalone native generation is inference, billed in Factory's step bucket.
+    // Standalone native generation is inference, billed in Kabiro's step bucket.
     source:
       event.type === "session.usage.recorded" && event.data.source !== "generate"
         ? event.data.source

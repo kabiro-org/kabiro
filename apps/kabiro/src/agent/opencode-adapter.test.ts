@@ -32,7 +32,7 @@ const receipt = {
 };
 
 test.each(["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"])(
-  "discovers native OpenCode context %s without a Factory directory override",
+  "discovers native OpenCode context %s without a Kabiro directory override",
   async (directory) => {
     const client = createOpenCodeClient(async (request, path) => {
       expect(request.method).toBe("GET");
@@ -57,7 +57,7 @@ test.each(["/", "../project", "/code/../project", "/code/project/", "/code/\npro
 );
 
 test("native built-in Skill URIs do not count as extra installed packages", () => {
-  const id = `factory-${crypto.randomUUID()}`;
+  const id = `kabiro-${crypto.randomUUID()}`;
   expect(
     installedOpenCodeSkillIDs([
       { id: "browser", path: "skill://browser/SKILL.md" },
@@ -154,7 +154,7 @@ describe("checkpointed terminal shell notifications", () => {
   });
 });
 
-describe("Factory Coding native interaction boundary", () => {
+describe("Kabiro Coding native interaction boundary", () => {
   const denyQuestion = { action: "question", resource: "*", effect: "deny" as const };
   const restricted = [
     { action: "*", resource: "*", effect: "deny" as const },
@@ -276,7 +276,7 @@ describe("native OpenCode 2 admission", () => {
     );
     expect(
       decodeOpenCodeAdmission(
-        { ...receipt, payload: { text: input.text, metadata: { factoryBootstrap: true } } },
+        { ...receipt, payload: { text: input.text, metadata: { kabiroBootstrap: true } } },
         { ...input, bootstrap: true },
       ).state,
     ).toBe("queued");
@@ -397,7 +397,7 @@ describe("native input history", () => {
 test("durable input guidance is idempotent, scoped and cleared for the next turn without inference", async () => {
   const entries = new Map<string, unknown>([
     ["another-client-rule", "Preserve unrelated native instructions"],
-    ["factory-skill-previous", "Previously invoked manual guidance"],
+    ["kabiro-skill-previous", "Previously invoked manual guidance"],
   ]);
   const writes: string[] = [];
   const client = createOpenCodeClient(async (request, path) => {
@@ -413,19 +413,19 @@ test("durable input guidance is idempotent, scoped and cleared for the next turn
   });
   const guidance = {
     sessionID: input.sessionID,
-    skills: [{ id: "factory-owned" }],
+    skills: [{ id: "kabiro-owned" }],
     skillManifest: {
       files: [
         {
-          path: "factory-owned/SKILL.md",
+          path: "kabiro-owned/SKILL.md",
           body: Buffer.from("Exact admitted guidance").toString("base64"),
         },
       ],
     },
   };
   await syncOpenCodeInputGuidance(client, guidance);
-  expect(entries.get("factory-skill-factory-owned")).toBe("Exact admitted guidance");
-  expect(entries.has("factory-skill-previous")).toBe(false);
+  expect(entries.get("kabiro-skill-kabiro-owned")).toBe("Exact admitted guidance");
+  expect(entries.has("kabiro-skill-previous")).toBe(false);
   const first = [...writes];
   await syncOpenCodeInputGuidance(client, guidance);
   expect(writes).toEqual(first);
@@ -442,8 +442,8 @@ test("missing admitted guidance refuses preparation before any native request", 
   await expect(
     syncOpenCodeInputGuidance(client, {
       sessionID: input.sessionID,
-      skills: [{ id: "factory-missing" }],
-      skillManifest: null,
+      skills: [{ id: "kabiro-missing" }],
+      skillManifest: { files: [] },
     }),
   ).rejects.toThrow("no exact Skill package");
   expect(requests).toBe(0);
@@ -463,10 +463,10 @@ test("lost guidance receipt reconciles the same native value without another wri
   });
   const guidance = {
     sessionID: input.sessionID,
-    skills: [{ id: "factory-owned" }],
+    skills: [{ id: "kabiro-owned" }],
     skillManifest: {
       files: [
-        { path: "factory-owned/SKILL.md", body: Buffer.from("Exact guidance").toString("base64") },
+        { path: "kabiro-owned/SKILL.md", body: Buffer.from("Exact guidance").toString("base64") },
       ],
     },
   };
@@ -508,7 +508,7 @@ function controlled(
 
 describe("ordered native Stop", () => {
   test.each(["/workspaces/project", "/code/my-python-app", "/code/monorepo/backend"])(
-    "native child ancestry uses the recorded root directory %s, not a Factory path",
+    "native child ancestry uses the recorded root directory %s, not a Kabiro path",
     async (directory) => {
       const client = createOpenCodeClient(async (_request, path) => {
         const url = new URL(path, "http://opencode.runtime");

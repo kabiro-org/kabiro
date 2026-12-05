@@ -101,7 +101,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         });
       }
       const id = crypto.randomUUID();
-      const nativeID = `ses_factory_${id.replaceAll("-", "")}`;
+      const nativeID = `ses_kabiro_${id.replaceAll("-", "")}`;
       await insertContextIn(sql, {
         id,
         conversationID: conversation.id,

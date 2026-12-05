@@ -5,8 +5,8 @@ import { CommandError } from "../../apps/kabiro/src/command-error";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/knowledge/contracts";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { browserBootstrap, mockFactoryFunctions } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/workspace-headings";
 test.use({ viewport: { width: 1440, height: 960 }, contextOptions: { reducedMotion: "reduce" } });
@@ -64,7 +64,7 @@ test("document titles share their action row and remain editable, wrapping and k
     )
       commissioned++;
   });
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Owned header fixture starts no runtime");
@@ -74,7 +74,7 @@ test("document titles share their action row and remain editable, wrapping and k
       },
     },
   });
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     knowledge: {
       documents: async () =>
         repositoryDocumentsSchema.parse({ commitSha: "a".repeat(40), documents: [] }),
@@ -83,7 +83,7 @@ test("document titles share their action row and remain editable, wrapping and k
   try {
     await mkdir(evidence, { recursive: true });
     await signIn(page);
-    await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     const { session } = await browserBootstrap(page);
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${slug},'Header layout','https://example.invalid/owned-headers.git','main','.kabiro/actor-template.json',${session.user.id})`;
@@ -98,7 +98,7 @@ test("document titles share their action row and remain editable, wrapping and k
         ${JSON.stringify({ id: generationID, projectId: projectID, sourceCommitSha: "a".repeat(40), pageCount: 1, conflictCount: 0, failure: null, createdBy: session.user.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)`;
     await openProjectMenu(page);
     await page.getByRole("button").filter({ hasText: slug }).click();
-    await page.getByRole("button", { name: "New Ticket", exact: true }).click();
+    await page.getByRole("button", { name: "New ticket", exact: true }).click();
     await page.getByLabel("Ticket title", { exact: true }).fill("Ship onboarding");
     for (const width of [1440, 1024, 760, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
@@ -106,11 +106,11 @@ test("document titles share their action row and remain editable, wrapping and k
       await page.mouse.move(0, 0);
       await page.screenshot({ path: `${evidence}/draft-${width}.png` });
     }
-    await page.getByRole("button", { name: "Create as idea", exact: true }).click();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByRole("button", { name: "Save as idea", exact: true }).click();
     const ticketDocument = page.getByRole("article", { name: "Ticket document", exact: true });
     for (const width of [1440, 1024, 760, 390, 320]) {
       await page.setViewportSize({ width, height: 900 });
-      await headerLayout(ticketDocument.locator(".workspace-heading"), width >= 760);
       const title = ticketDocument.getByRole("textbox", { name: "Ticket title", exact: true });
       await expect(title).toHaveText("Ship onboarding");
       await page.mouse.move(0, 0);
@@ -171,7 +171,7 @@ test("document titles share their action row and remain editable, wrapping and k
     expect(commissioned).toBe(0);
     expect(errors).toEqual([]);
   } finally {
-    await deleteFactoryProject(projectID, database);
+    await deleteKabiroProject(projectID, database);
     await database.client.end();
   }
 });

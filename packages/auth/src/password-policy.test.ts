@@ -3,7 +3,7 @@ import {
   checkPasswordChange,
   passwordChangeMessage,
   passwordPolicy,
-} from "#identity-domain/password-policy";
+} from "#domain/identity/password-policy";
 import * as policy from "./policy";
 
 const valid = {

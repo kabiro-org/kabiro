@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // Run upstream's real transport in its own process so the manifest mock cannot
-// alter the framework modules used by other Factory tests.
+// alter the framework modules used by other Kabiro tests.
 const root = createRequire(join(process.cwd(), "package.json"));
 const start = createRequire(root.resolve("@tanstack/solid-start/package.json"));
 const corePackage = process.argv[2] ?? start.resolve("@tanstack/start-server-core/package.json");
@@ -85,7 +85,7 @@ const payload = toJSON({
     headers: { "content-type": "text/html" },
   },
 });
-const url = new URL("https://factory.invalid/_serverFn/security-probe");
+const url = new URL("https://kabiro.invalid/_serverFn/security-probe");
 url.searchParams.set("payload", JSON.stringify(payload));
 const handler = responseHandler((request: Request) =>
   runWithStartContext(

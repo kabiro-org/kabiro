@@ -1,6 +1,7 @@
 import type { Accessor } from "solid-js";
 import { t } from "../i18n/client";
 import { CopyButton } from "../ui/feedback";
+import { SettingsCard } from "../ui/settings-controls";
 import type { MonitoringSettingsState } from "./settings-state";
 import type { MonitoringScreen } from "./settings-types";
 
@@ -10,68 +11,108 @@ export function MonitoringSecretView(props: {
   secret: Accessor<SecretScreen | undefined>;
   state: MonitoringSettingsState;
 }) {
+  const otelEnvSnippet = () => `OTEL_EXPORTER_OTLP_ENDPOINT="${props.secret()?.url ?? ""}"`;
+
   return (
     <section
-      class="input-setup-result grid gap-4 max-w-[680px]"
+      class="input-setup-result max-w-[var(--settings-canvas-max,52rem)]"
       aria-label={t("settingsOps.monitoringSecretAria")}
     >
-      <h3
-        tabindex="-1"
-        class="m-0 wrap-anywhere text-md font-semibold tracking-[-0.01em] @max-[600px]/workspace:max-w-[30ch]"
-        ref={(element) => {
-          props.state.refs.setupHeading = element;
-        }}
-      >
-        {props.secret()?.rotated
-          ? t("settingsOps.monitoringSecretRotatedTitle")
-          : t("settingsOps.monitoringSecretReadyTitle")}
-      </h3>
-      <p class="m-0 wrap-anywhere max-w-[70ch]">{t("settingsOps.monitoringSecretCopyHelp")}</p>
-      <div class="input-webhook grid gap-2 my-2">
-        <label class="control-field">
-          {t("settingsOps.monitoringWebhookUrlLabel")}
-          <input
-            type={props.secret()?.revealed ? "text" : "password"}
-            class="font-mono"
-            readonly
-            value={props.secret()?.url ?? ""}
-            autocomplete="off"
-            spellcheck={false}
-          />
-        </label>
-        <div class="input-actions flex flex-wrap items-center justify-end gap-1">
+      <SettingsCard
+        title={
+          props.secret()?.rotated
+            ? t("settingsOps.monitoringSecretRotatedTitle")
+            : t("settingsOps.monitoringSecretReadyTitle")
+        }
+        description={t("settingsOps.monitoringSecretCopyHelp")}
+        footerHint={
+          <span>
+            {props.secret()?.rotated
+              ? t("settingsOps.monitoringSecretRotatedHelp")
+              : t("settingsOps.monitoringSecretReadyHelp")}
+          </span>
+        }
+        footer={
           <button
             type="button"
-            class="workspace-action"
-            onClick={() => props.state.toggleSecretReveal()}
+            class="quiet-button h-8 px-3.5 text-xs"
+            onClick={() => props.state.dismissSecret()}
           >
-            {props.secret()?.revealed
-              ? t("settingsOps.monitoringHideUrl")
-              : t("settingsOps.monitoringRevealUrl")}
+            {t("settingsOps.monitoringBackToInputs")}
           </button>
-          <CopyButton
-            value={props.secret()?.url ?? ""}
-            label={t("settingsOps.monitoringCopyUrl")}
-            accessibleLabel={t("settingsOps.monitoringCopyUrl")}
-            scope={props.secret()?.projectId ?? ""}
-            class="workspace-action input-copy-action text-river-deep font-semibold"
-            successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
-            errorMessage={t("settingsOps.monitoringCopyUrlError")}
-          />
-        </div>
-      </div>
-      <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
-        {props.secret()?.rotated
-          ? t("settingsOps.monitoringSecretRotatedHelp")
-          : t("settingsOps.monitoringSecretReadyHelp")}
-      </p>
-      <button
-        type="button"
-        class="workspace-action justify-self-start mt-2"
-        onClick={() => props.state.dismissSecret()}
+        }
       >
-        {t("settingsOps.monitoringBackToInputs")}
-      </button>
+        <div
+          tabindex="-1"
+          class="sr-only"
+          ref={(element) => {
+            props.state.refs.setupHeading = element;
+          }}
+        >
+          {props.secret()?.rotated
+            ? t("settingsOps.monitoringSecretRotatedTitle")
+            : t("settingsOps.monitoringSecretReadyTitle")}
+        </div>
+
+        <div class="input-webhook grid gap-2">
+          <label class="grid gap-1.5 text-xs font-medium text-ink">
+            <span>{t("settingsOps.monitoringWebhookUrlLabel")}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                type={props.secret()?.revealed ? "text" : "password"}
+                class="h-9 min-w-[240px] flex-1 rounded-sm border border-line-subtle bg-window px-3 font-mono text-xs text-ink"
+                readonly
+                value={props.secret()?.url ?? ""}
+                autocomplete="off"
+                spellcheck={false}
+              />
+              <button
+                type="button"
+                class="quiet-button h-9 px-3 text-xs"
+                onClick={() => props.state.toggleSecretReveal()}
+              >
+                {props.secret()?.revealed
+                  ? t("settingsOps.monitoringHideUrl")
+                  : t("settingsOps.monitoringRevealUrl")}
+              </button>
+              <CopyButton
+                value={props.secret()?.url ?? ""}
+                label={t("settingsOps.monitoringCopyUrl")}
+                accessibleLabel={t("settingsOps.monitoringCopyUrl")}
+                scope={props.secret()?.projectId ?? ""}
+                class="primary-button input-copy-action h-9 px-3.5 text-xs"
+                successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
+                errorMessage={t("settingsOps.monitoringCopyUrlError")}
+              />
+            </div>
+          </label>
+        </div>
+
+        <div class="grid gap-2 border-t border-line-subtle pt-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-medium text-ink">
+              {t("settingsOps.monitoringOtelSnippetLabel")}
+            </span>
+            <CopyButton
+              value={otelEnvSnippet()}
+              label={t("settingsOps.monitoringCopySnippet")}
+              accessibleLabel={t("settingsOps.monitoringCopySnippet")}
+              scope={`${props.secret()?.projectId ?? ""}-otel`}
+              class="quiet-button h-7 px-2.5 text-xs"
+              successMessage={t("settingsOps.monitoringCopySnippetSuccess")}
+              errorMessage={t("settingsOps.monitoringCopyUrlError")}
+            />
+          </div>
+          <code class="block truncate rounded-xs bg-code px-3 py-2 font-mono text-[11px] text-ink-soft">
+            {props.secret()?.revealed
+              ? otelEnvSnippet()
+              : 'OTEL_EXPORTER_OTLP_ENDPOINT="https://…/hooks/inputs/…/•••"'}
+          </code>
+          <p class="m-0 text-[11px] leading-relaxed text-ink-muted">
+            {t("settingsOps.monitoringOtelEndpointHint")}
+          </p>
+        </div>
+      </SettingsCard>
     </section>
   );
 }

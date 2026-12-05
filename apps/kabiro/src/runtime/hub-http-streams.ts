@@ -74,7 +74,7 @@ export class HTTPStreamManager {
     if (this.#channels.idleClaims.has(attemptID) && !checkpointTraffic)
       return new Response("Runtime is stopping", {
         status: 503,
-        headers: { "x-factory-runtime-unavailable": "1" },
+        headers: { "x-kabiro-runtime-unavailable": "1" },
       });
     // Source is a concrete, Parent-only protocol over the canonical Actor
     // checkout. It is not a Project-declared App or arbitrary proxy target.
@@ -83,7 +83,7 @@ export class HTTPStreamManager {
     if (!child)
       return new Response("Runtime is not ready", {
         status: 503,
-        headers: { "x-factory-runtime-unavailable": "1" },
+        headers: { "x-kabiro-runtime-unavailable": "1" },
       });
     if (channel === "source" && !this.#channels.sourceConnected(attemptID))
       return new Response("Native Source protocol is unavailable", { status: 503 });

@@ -1,4 +1,4 @@
-import { candidateReviewPermissions } from "#conversation-domain/candidate-review";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
@@ -28,7 +28,7 @@ export async function candidateReviewFixture(
     environmentSetup,
   );
   await owned.database
-    .client`UPDATE kabiro.project SET repository_url='https://owned-build.factory.invalid/owned/review.git' WHERE id=${owned.projectID}`;
+    .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
   const turns = createAgentTurnStore(owned.database);
   const initial = await createChangeAdmission(owned.database, buildModelID).admit(
     owned.changeID,
@@ -89,7 +89,7 @@ export async function candidateReviewFixture(
     ).session.create({
       id: intent.session,
       location: { directory: "/workspace/project" },
-      model: { id: buildModelID, providerID: "factory" },
+      model: { id: buildModelID, providerID: "kabiro" },
       permissions: candidateReviewPermissions,
     });
     await turns.markRunning(turn.id, turn.ownerToken, async (sql) => {

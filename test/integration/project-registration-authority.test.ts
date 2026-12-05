@@ -106,7 +106,7 @@ test("registration rejects a repository-name/slug mismatch without persisting ro
       service.register(userID, {
         slug: "native-observation-4777f596",
         name: "Mismatched Project",
-        repositoryUrl: "https://forge.invalid/kabiro-mutation/factory-source-perf-d6b1f748.git",
+        repositoryUrl: "https://forge.invalid/kabiro-mutation/kabiro-source-perf-d6b1f748.git",
         defaultBranch: "main",
         actorTemplatePath: ".kabiro/actor-template.json",
       }),
@@ -115,7 +115,7 @@ test("registration rejects a repository-name/slug mismatch without persisting ro
       message: "Project repository name must match its slug.",
     });
     for (const table of ["project", "project_membership", "operation"])
-      expect(await database.client.unsafe(`SELECT * FROM factory.${table}`)).toHaveLength(0);
+      expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
     expect(prepared).toBe(0);
     expect(reads).toBe(0);
   } finally {
@@ -171,11 +171,11 @@ test.each(["mismatched", "unavailable"] as const)(
         message:
           branch === "mismatched"
             ? "Project branch must match the repository default branch."
-            : "Factory could not confirm the repository default branch. Check Forgejo access and try again.",
+            : "Kabiro could not confirm the repository default branch. Check Forgejo access and try again.",
       });
       expect(reads).toEqual([{ owner: "owned", name: slug }]);
       for (const table of ["project", "project_membership", "runtime_attempt"])
-        expect(await database.client.unsafe(`SELECT * FROM factory.${table}`)).toHaveLength(0);
+        expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
       expect(
         await database.client`SELECT * FROM kabiro.operation WHERE scope_type <> 'installation'`,
       ).toHaveLength(0);
@@ -243,7 +243,7 @@ test.each(["manager", "account"] as const)(
       await database.client.begin(async (sql) => {
         await sql`SET LOCAL lock_timeout = '2s'`;
         const [lock] = await sql<{ acquired: boolean }[]>`
-          SELECT pg_try_advisory_xact_lock(hashtextextended('factory-account-policy',0)) AS acquired`;
+          SELECT pg_try_advisory_xact_lock(hashtextextended('kabiro-account-policy',0)) AS acquired`;
         expect(lock?.acquired).toBe(true);
         if (revocation === "manager")
           await sql`DELETE FROM kabiro.administrator WHERE user_id=${userID}`;
@@ -260,7 +260,7 @@ test.each(["manager", "account"] as const)(
       expect(reads).toBe(1);
       expect(registered).toBe(0);
       for (const table of ["project", "project_membership", "runtime_attempt"])
-        expect(await database.client.unsafe(`SELECT * FROM factory.${table}`)).toHaveLength(0);
+        expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
       expect(
         await database.client`SELECT * FROM kabiro.operation WHERE scope_type <> 'installation'`,
       ).toHaveLength(0);
@@ -313,7 +313,7 @@ test.each(["manager", "account", "directory"] as const)(
       const finished = Promise.withResolvers<void>();
       release = () => finished.resolve();
       blocker = database.client.begin(async (sql) => {
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
         entered.resolve();
         await finished.promise;
         if (revocation === "manager")
@@ -340,7 +340,7 @@ test.each(["manager", "account", "directory"] as const)(
       for (let attempt = 0; attempt < 100; attempt++) {
         const [lock] = await database.client<{ waiting: boolean }[]>`
           SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
-            AND wait_event_type='Lock' AND query LIKE '%factory-account-policy%') AS waiting`;
+            AND wait_event_type='Lock' AND query LIKE '%kabiro-account-policy%') AS waiting`;
         if (lock?.waiting) {
           waiting = true;
           break;
@@ -360,7 +360,7 @@ test.each(["manager", "account", "directory"] as const)(
       expect(registered).toBe(0);
       expect(reads).toBe(0);
       for (const table of ["project", "project_membership", "operation"])
-        expect(await database.client.unsafe(`SELECT * FROM factory.${table}`)).toHaveLength(0);
+        expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
     } finally {
       release?.();
       await Promise.allSettled([blocker, registration]);

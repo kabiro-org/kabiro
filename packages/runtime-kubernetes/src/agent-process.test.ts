@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runtimeAgentProcess } from "./agent-process";
 
 test("native Coding starts from the read-only tools mount, not injected executables or Project loader hooks", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "factory-native-agent-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "kabiro-native-agent-")));
   try {
     const workspace = join(root, "project");
     const tools = join(root, "tools");
@@ -59,7 +59,7 @@ printf '%s\\n' "$1" "$OPENCODE_DB"
     expect({ exit, error }).toEqual({ exit: 0, error: "" });
     expect(output.trim().split("\n")).toEqual([
       join(tools, "opt/kabiro/opencode/server/server.mjs"),
-      join(workspace, ".git/factory-opencode.db"),
+      join(workspace, ".git/kabiro-opencode.db"),
     ]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -83,12 +83,12 @@ test.each([undefined, "medium", "high"] as const)(
     expect(process.name).toBe("agent");
     expect(process.command.slice(0, 2)).toEqual(["sh", "-c"]);
     const command = process.command[2];
-    expect(command).toContain("/opt/kabiro-tools/opt/kabiro/opencode/$factory_libc/bun");
+    expect(command).toContain("/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/bun");
     expect(command).toContain(
-      'exec "$factory_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs',
+      'exec "$kabiro_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs',
     );
     expect(command).toContain("git_dir=$(git rev-parse --absolute-git-dir)");
-    expect(command).toContain('OPENCODE_DB="$git_dir/factory-opencode.db"');
+    expect(command).toContain('OPENCODE_DB="$git_dir/kabiro-opencode.db"');
     expect(command).not.toContain("/workspace/project");
     expect(command).not.toMatch(/opencode web|\.config\/opencode/);
     expect(process.env.OPENCODE_PASSWORD).toBe(agent.modelToken);
@@ -96,7 +96,7 @@ test.each([undefined, "medium", "high"] as const)(
     expect(process.env.KABIRO_BUILD_BROWSER_URL).toBe(agent.browserURL);
     expect(process.env.KABIRO_BUILD_BROWSER_TOKEN).toBe(agent.browserToken);
     const config = JSON.parse(process.env.KABIRO_OPENCODE_CONFIG);
-    const provider = config.providers.factory;
+    const provider = config.providers.kabiro;
     expect(config.skills).toEqual(["/run/kabiro-skills/admitted"]);
     expect(provider.env).toEqual(["KABIRO_OPENCODE_TOKEN"]);
     expect(provider.settings).toMatchObject({
@@ -130,7 +130,7 @@ test.each([undefined, "medium", "high"] as const)(
 test.each(["", "services/python", "folder with spaces/backend"])(
   "OpenCode retains its database in the checkout Git directory from workspace %s",
   async (folder) => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), "factory-agent-cwd-")));
+    const root = await realpath(await mkdtemp(join(tmpdir(), "kabiro-agent-cwd-")));
     try {
       const cwd = join(root, folder);
       await mkdir(cwd, { recursive: true });
@@ -160,7 +160,7 @@ test.each(["", "services/python", "folder with spaces/backend"])(
         new Response(command.stdout).text(),
       ]);
       expect(exit).toBe(0);
-      expect(output).toBe(join(root, ".git/factory-opencode.db"));
+      expect(output).toBe(join(root, ".git/kabiro-opencode.db"));
     } finally {
       await rm(root, { recursive: true, force: true });
     }

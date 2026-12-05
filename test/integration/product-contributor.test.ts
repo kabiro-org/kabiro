@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+import { callKabiroFunction } from "../fixtures/server-functions";
 
 test("Contributor permissions and role downgrade cover commands and existing IDE grants", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();
@@ -16,7 +16,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
     const email = `contributor-${crypto.randomUUID()}@kabiro.local`;
     const password = "owned-contributor-password-not-a-secret";
     const { id: userID } = await serverCall(
-      callFactoryFunction(
+      callKabiroFunction(
         process.base,
         "createAccount",
         [{ name: "Product contributor", email, password }],
@@ -24,7 +24,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     );
     const setRole = async (role: "developer" | "product-contributor") => {
-      const response = await callFactoryFunction(
+      const response = await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [owned.projectID, { email, role }],
@@ -70,16 +70,16 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     expect(
-      await callFactoryFunction(process.base, "getTicketDetail", [owned.ticketID], memberHeaders),
+      await callKabiroFunction(process.base, "getTicketDetail", [owned.ticketID], memberHeaders),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "getConversation", [owned.projectID], memberHeaders),
+      await callKabiroFunction(process.base, "getConversation", [owned.projectID], memberHeaders),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "getChanges", [owned.projectID], memberHeaders),
+      await callKabiroFunction(process.base, "getChanges", [owned.projectID], memberHeaders),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "getRuntimeAttempts",
         [owned.projectID],
@@ -87,10 +87,10 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "approveDelivery", [owned.changeID], memberHeaders),
+      await callKabiroFunction(process.base, "approveDelivery", [owned.changeID], memberHeaders),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "startPersonalWorkspace",
         [owned.projectID],
@@ -98,7 +98,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "startTicketWorkspace",
         [owned.changeID],
@@ -106,7 +106,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "startCoding",
         [owned.changeID, { commandId: crypto.randomUUID() }],
@@ -114,7 +114,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "sendCodingPrompt",
         [
@@ -128,10 +128,10 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(process.base, "cancelChange", [owned.changeID], memberHeaders),
+      await callKabiroFunction(process.base, "cancelChange", [owned.changeID], memberHeaders),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "stopRuntimeAttempt",
         [owned.attemptID],
@@ -141,7 +141,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
     expect(
       (
         await command(
-          `/api/runtime-access?path=${encodeURIComponent(`/runtime/${owned.attemptID}/ide/`)}`,
+          `/api/developer-ide/access?workspaceId=${encodeURIComponent(owned.workspaceID)}`,
         )
       ).status,
     ).toBe(403);
@@ -153,7 +153,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
     );
     await expect(grants.issue({ ...grant, channel: "app" })).resolves.toBeString();
     const correctionID = crypto.randomUUID();
-    const correction = await callFactoryFunction(
+    const correction = await callKabiroFunction(
       process.base,
       "requestCodingChanges",
       [
@@ -176,7 +176,7 @@ test("Contributor permissions and role downgrade cover commands and existing IDE
     expect(admitted?.revisionID).toBe(owned.revisionID);
     expect(admitted?.sessionID).toBe(owned.sessionID);
     expect(
-      await callFactoryFunction(process.base, "stopCoding", [owned.changeID], memberHeaders),
+      await callKabiroFunction(process.base, "stopCoding", [owned.changeID], memberHeaders),
     ).toMatchObject({ ok: true });
     await setRole("developer");
     await expect(grants.issue({ ...grant, channel: "ide" })).resolves.toBeString();

@@ -115,7 +115,7 @@ test("logFailure and reportFailure include correlation metadata in human-readabl
     });
 
     const first = String(errorLog.mock.calls[0]?.[0]);
-    expect(first).toStartWith("[factory] workspace resume ");
+    expect(first).toStartWith("[kabiro] workspace resume ");
     expect(first).toContain("requestId=req-1");
     expect(first).toContain("attemptId=att-2");
     expect(first).toContain("changeId=chg-3");
@@ -129,7 +129,7 @@ test("logFailure and reportFailure include correlation metadata in human-readabl
 
     const second = String(errorLog.mock.calls[1]?.[0]);
     expect(second).toContain(
-      "[factory] release sync projectId=proj-9 requestId=req-9: Error: sync timeout",
+      "[kabiro] release sync projectId=proj-9 requestId=req-9: Error: sync timeout",
     );
   } finally {
     errorLog.mockRestore();
@@ -151,13 +151,13 @@ test("logEvent routes info, warn, and error levels with human-readable output by
     });
 
     expect(String(infoLog.mock.calls[0]?.[0])).toBe(
-      "[factory] workspace.resumed workspaceId=ws-1 durationMs=42",
+      "[kabiro] workspace.resumed workspaceId=ws-1 durationMs=42",
     );
     expect(String(warnLog.mock.calls[0]?.[0])).toBe(
-      "[factory] runtime.slow component=runtime attemptId=att-7",
+      "[kabiro] runtime.slow component=runtime attemptId=att-7",
     );
     expect(String(errorLog.mock.calls[0]?.[0])).toContain(
-      "[factory] verification.failed changeId=chg-8: Error: exit code 1",
+      "[kabiro] verification.failed changeId=chg-8: Error: exit code 1",
     );
   } finally {
     infoLog.mockRestore();

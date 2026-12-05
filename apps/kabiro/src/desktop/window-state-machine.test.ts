@@ -4,8 +4,6 @@ import {
   createDesktopLifecycleGuard,
   createInitialDesktopChromeState,
   deferEffect,
-  isAgentOverlay,
-  resolveActiveOverlay,
   resolveDesktopTitle,
   selectWorkspaceFocusSelector,
   shouldCancelWorkspaceFocusHandoff,
@@ -25,27 +23,27 @@ describe("DesktopChromeState overlay state machine", () => {
     });
     expect(projectOpen.activeMenu).toBe("project-menu");
 
-    // Opening settings atomically replaces project-menu so both can never be open.
-    const settingsOpen = transitionDesktopChrome(projectOpen, {
+    // Opening profile menu atomically replaces project-menu so both can never be open.
+    const profileOpen = transitionDesktopChrome(projectOpen, {
       type: "toggle-menu",
-      menu: "settings-menu",
+      menu: "profile-menu",
     });
-    expect(settingsOpen.activeMenu).toBe("settings-menu");
+    expect(profileOpen.activeMenu).toBe("profile-menu");
 
     // Toggling the already-open menu closes it.
-    const closed = transitionDesktopChrome(settingsOpen, {
+    const closed = transitionDesktopChrome(profileOpen, {
       type: "toggle-menu",
-      menu: "settings-menu",
+      menu: "profile-menu",
     });
     expect(closed.activeMenu).toBe("none");
   });
 
-  test("viewport change and agent-overlay opening close any active menu", () => {
-    const settingsOpen = transitionDesktopChrome(createInitialDesktopChromeState(), {
+  test("viewport change and close-menus close any active menu", () => {
+    const wallpaperOpen = transitionDesktopChrome(createInitialDesktopChromeState(), {
       type: "set-menu",
-      menu: "settings-menu",
+      menu: "wallpaper-menu",
     });
-    const narrow = transitionDesktopChrome(settingsOpen, {
+    const narrow = transitionDesktopChrome(wallpaperOpen, {
       type: "viewport-changed",
       narrow: true,
     });
@@ -55,27 +53,10 @@ describe("DesktopChromeState overlay state machine", () => {
       type: "set-menu",
       menu: "project-menu",
     });
-    const overlayOpened = transitionDesktopChrome(projectOnNarrow, {
-      type: "agent-overlay-opened",
+    const closed = transitionDesktopChrome(projectOnNarrow, {
+      type: "close-menus",
     });
-    expect(overlayOpened).toEqual({ activeMenu: "none", narrowViewport: true });
-  });
-
-  test("activeOverlay reflects menu precedence over narrow agent overlay and wide side panel", () => {
-    const wide = createInitialDesktopChromeState();
-    expect(isAgentOverlay(wide, true)).toBe(false);
-    expect(resolveActiveOverlay(wide, true)).toBe("none");
-
-    const narrow = transitionDesktopChrome(wide, { type: "viewport-changed", narrow: true });
-    expect(isAgentOverlay(narrow, true)).toBe(true);
-    expect(resolveActiveOverlay(narrow, true)).toBe("agent-overlay");
-    expect(resolveActiveOverlay(narrow, false)).toBe("none");
-
-    const narrowWithSettings = transitionDesktopChrome(narrow, {
-      type: "set-menu",
-      menu: "settings-menu",
-    });
-    expect(resolveActiveOverlay(narrowWithSettings, true)).toBe("settings-menu");
+    expect(closed).toEqual({ activeMenu: "none", narrowViewport: true });
   });
 });
 

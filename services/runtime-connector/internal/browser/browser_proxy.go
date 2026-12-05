@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const maxBrowserRequestBytes = 1 << 20
@@ -36,7 +36,7 @@ type browserAppRoute struct {
 // Never dial a hostname or destination supplied by a page or an agent.
 const (
 	browserMaxApps = 8
-	// Each App is routed by its declared factory.invalid origin and its target origin.
+	// Each App is routed by its declared kabiro.invalid origin and its target origin.
 	browserRoutesPerApp = 2
 )
 
@@ -80,7 +80,7 @@ func newBrowserAppProxyDestination(authority context.Context, channels []protoco
 		if err != nil || port < 1 || port > 65535 {
 			return nil, errors.New("invalid declared App port")
 		}
-		origin := "http://" + channel.Name + ".factory.invalid"
+		origin := "http://" + channel.Name + ".kabiro.invalid"
 		route := browserAppRoute{app: channel.Name, origin: origin, target: *target, dial: *target}
 		route.dial.Host = net.JoinHostPort(ip.String(), target.Port())
 		for _, key := range []string{origin, browserOrigin(target)} {

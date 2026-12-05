@@ -7,7 +7,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 import { formatDate, formatDateTime, formatNumber, formatPlural, t } from "../i18n/client";
 import {
   type LearningFlowPipelineItem,

@@ -1,71 +1,51 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { inboxReceiptInput, responsibilityInput } from "../inbox/contracts";
-import { factoryFunction, factoryFunctionContext } from "./context";
+import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getInbox = createServerFn({ method: "POST" })
   .validator((args: never[]) => args)
-  .handler(async () => {
-    return factoryFunction(() => {
-      const context = factoryFunctionContext();
-      return context.inbox.list(context.actorID);
-    });
-  });
+  .handler(async () => kabiroRead((context) => context.inbox.list(context.actorID)));
 
 export const getAttentionPeople = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) => {
-    return factoryFunction(() => {
-      const id = z.uuid().parse(projectID),
-        context = factoryFunctionContext();
-      return context.inbox.people(context.actorID, id);
-    });
-  });
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) => context.inbox.people(context.actorID, z.uuid().parse(projectID))),
+  );
 
 export const getTicketAttention = createServerFn({ method: "POST" })
   .validator((args: [ticketID: string]) => args)
-  .handler(async ({ data: [ticketID] }) => {
-    return factoryFunction(() => {
-      const id = z.uuid().parse(ticketID),
-        context = factoryFunctionContext();
-      return context.inbox.ticket(context.actorID, id);
-    });
-  });
+  .handler(async ({ data: [ticketID] }) =>
+    kabiroRead((context) => context.inbox.ticket(context.actorID, z.uuid().parse(ticketID))),
+  );
 
 export const setTicketResponsibility = createServerFn({ method: "POST" })
   .validator((args: [ticketID: string, input: z.input<typeof responsibilityInput>]) => args)
-  .handler(async ({ data: [ticketID, input] }) => {
-    return factoryFunction(async () => {
-      const id = z.uuid().parse(ticketID),
-        value = responsibilityInput.parse(input),
-        context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.inbox.responsibility(context.actorID, id, value);
-    });
-  });
+  .handler(async ({ data: [ticketID, input] }) =>
+    kabiroWrite((context) =>
+      context.inbox.responsibility(
+        context.actorID,
+        z.uuid().parse(ticketID),
+        responsibilityInput.parse(input),
+      ),
+    ),
+  );
 
 export const setTicketFollowing = createServerFn({ method: "POST" })
   .validator((args: [ticketID: string, following: boolean]) => args)
-  .handler(async ({ data: [ticketID, following] }) => {
-    return factoryFunction(async () => {
-      const id = z.uuid().parse(ticketID),
-        value = z.boolean().parse(following),
-        context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.inbox.follow(context.actorID, id, value);
-    });
-  });
+  .handler(async ({ data: [ticketID, following] }) =>
+    kabiroWrite((context) =>
+      context.inbox.follow(context.actorID, z.uuid().parse(ticketID), z.boolean().parse(following)),
+    ),
+  );
 
 export const markInboxItem = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof inboxReceiptInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const value = inboxReceiptInput.parse(input),
-        context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.inbox.receipt(context.actorID, value);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.inbox.receipt(context.actorID, inboxReceiptInput.parse(input)),
+    ),
+  );
 
 registerSharedReads(getInbox, getAttentionPeople, getTicketAttention);

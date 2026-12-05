@@ -23,14 +23,14 @@ await mkdir(join(directory, ".git"), { recursive: true });
 await writeFile(
   "/root/.config/opencode/opencode.json",
   JSON.stringify({
-    model: `factory/${modelID}`,
+    model: `kabiro/${modelID}`,
     skills: ["/opt/kabiro/admitted-skills"],
     providers: {
-      factory: {
+      kabiro: {
         package: nativeProvider?.package ?? "@opencode/ai/providers/openai/chat",
         canonical: "openai",
         env: ["KABIRO_OPENCODE_TOKEN"],
-        name: "Factory process fixture",
+        name: "Kabiro process fixture",
         settings: {
           transport: "http",
           compaction: { type: "summary" },
@@ -59,14 +59,14 @@ await writeFile(
   }),
 );
 
-const factoryConfig = await readFile("/root/.config/opencode/opencode.json", "utf8");
+const kabiroConfig = await readFile("/root/.config/opencode/opencode.json", "utf8");
 let processHandle;
 let generation = 0;
 let providerRequests = 0;
 let browserTools = [];
 let imageRequests = 0;
 let browserContextRequests = 0;
-let factoryPolicyRequests = 0;
+let kabiroPolicyRequests = 0;
 let requiredSkillRequests = 0;
 let summaryRequests = 0;
 let hold = true;
@@ -136,7 +136,7 @@ function complete(response, coding = true, summary = false) {
                 "## Objective",
                 "- Finish the owned native compaction proof.",
                 "## Requirements",
-                "- Preserve the admitted model and Factory runtime coding policy.",
+                "- Preserve the admitted model and Kabiro runtime coding policy.",
                 "## Decisions",
                 "- Use native summary compaction.",
                 "## Work State",
@@ -195,12 +195,12 @@ function start() {
       env: {
         ...process.env,
         OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-        OPENCODE_DB: join(directory, ".git", "factory-opencode.db"),
+        OPENCODE_DB: join(directory, ".git", "kabiro-opencode.db"),
         OPENCODE_PASSWORD: "owned-opencode-server-password",
         KABIRO_OPENCODE_TOKEN: nativeProvider?.settings?.apiKey ?? "owned-not-a-secret",
         OPENCODE_DISABLE_MODELS_FETCH: "1",
         KABIRO_OPENCODE_HOST: "0.0.0.0",
-        KABIRO_OPENCODE_CONFIG: factoryConfig,
+        KABIRO_OPENCODE_CONFIG: kabiroConfig,
       },
       stdio: ["ignore", "inherit", "inherit"],
     },
@@ -222,7 +222,7 @@ const control = createServer(async (request, response) => {
     if (request.url === "/control/usage" && request.method === "POST") reportUsage = true;
     if (request.url === "/control/deny" && request.method === "POST")
       failure =
-        "Factory Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
+        "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
     if (request.url === "/control/fail" && request.method === "POST")
       failure = "Unrelated provider access failure";
     if (request.url === "/control/child" && request.method === "POST") spawnChild = true;
@@ -260,10 +260,10 @@ const control = createServer(async (request, response) => {
         input.messages?.some(
           (message) =>
             ["system", "developer"].includes(message.role) &&
-            JSON.stringify(message.content).includes("Factory runtime coding policy"),
+            JSON.stringify(message.content).includes("Kabiro runtime coding policy"),
         )
       )
-        factoryPolicyRequests += 1;
+        kabiroPolicyRequests += 1;
       if (coding && messages.includes("Owned required Skill must be present before inference."))
         requiredSkillRequests += 1;
       if (failure) {
@@ -327,7 +327,7 @@ const control = createServer(async (request, response) => {
         browserTools,
         imageRequests,
         browserContextRequests,
-        factoryPolicyRequests,
+        kabiroPolicyRequests,
         requiredSkillRequests,
         summaryRequests,
       }),

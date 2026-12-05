@@ -2,10 +2,11 @@ import type {
   WikiGenerationOutput,
   WikiGenerationProgress,
   WikiPageSnapshot,
-} from "#knowledge-domain/generation";
+} from "#domain/knowledge/generation";
 import type { ModelUsageSink, ResolvedModelConnection } from "../models/inference-contracts";
 
 export type WikiGenerationInput = {
+  runId?: string;
   name: string;
   // Saved Project metadata; source-only analyses can use the native standard path.
   actorTemplatePath?: string;

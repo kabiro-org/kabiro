@@ -24,15 +24,15 @@ func (transport recoveryRoundTripper) RoundTrip(request *http.Request) (*http.Re
 func TestFailedRecoveryReadDoesNotPoisonAgentAdmission(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		t.Run(method, func(t *testing.T) {
-			requests := 0
+			var seen []string
 			assignment := validAssignment()
 			assignment.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/health"}}
 			runtime := &childRuntime{
 				assignment:    assignment,
 				agentRequests: make(chan func(), 16),
 				httpClient: &http.Client{Transport: recoveryRoundTripper(func(request *http.Request) (*http.Response, error) {
-					requests++
-					if requests == 1 {
+					seen = append(seen, request.Method+" "+request.URL.Path)
+					if len(seen) == 1 {
 						return nil, fmt.Errorf("owned pre-header response loss")
 					}
 					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"data":[],"hasMore":false}`))}, nil
@@ -56,11 +56,11 @@ func TestFailedRecoveryReadDoesNotPoisonAgentAdmission(t *testing.T) {
 				}
 			}
 			if method == http.MethodGet {
-				if runtime.agentUncertain || requests != 3 {
-					t.Fatalf("failed read blocked recovery: uncertain=%v requests=%d", runtime.agentUncertain, requests)
+				if runtime.agentUncertain || len(seen) != 3 {
+					t.Fatalf("failed read blocked recovery: uncertain=%v seen=%v", runtime.agentUncertain, seen)
 				}
-			} else if !runtime.agentUncertain || requests != 1 {
-				t.Fatalf("unknown mutation permitted later execution: uncertain=%v requests=%d", runtime.agentUncertain, requests)
+			} else if !runtime.agentUncertain || len(seen) != 2 || seen[1] != "GET /api/session/owned/inbox" {
+				t.Fatalf("unknown mutation must allow recovery reads while blocking later mutations: uncertain=%v seen=%v", runtime.agentUncertain, seen)
 			}
 		})
 	}
@@ -286,6 +286,8 @@ func exerciseHeldAgentAdmission(connection *websocket.Conn, interrupts <-chan bo
 	// establishes that the read loop consumed the preceding interrupt frame.
 	interruptError := ""
 	interruptAcknowledged := false
+	interruptStatus := 0
+	interruptEnded := false
 	for {
 		var message Message
 		if err := connection.ReadJSON(&message); err != nil {
@@ -296,12 +298,76 @@ func exerciseHeldAgentAdmission(connection *websocket.Conn, interrupts <-chan bo
 		}
 		if message.StreamID == "interrupt" && message.Type == "http-response" {
 			interruptAcknowledged = true
+			interruptStatus = message.Status
+		}
+		if message.StreamID == "interrupt" && message.Type == "stream-end" {
+			interruptEnded = true
 		}
 		if message.StreamID == "health" && message.Type == "stream-end" {
 			break
 		}
 	}
 	if uncertain {
+		if history {
+			if interruptError != "" {
+				return fmt.Errorf("uncertain mutation blocked read-only recovery read: %s", interruptError)
+			}
+			for !interruptEnded {
+				var message Message
+				if err := connection.ReadJSON(&message); err != nil {
+					return err
+				}
+				if message.StreamID != "interrupt" {
+					continue
+				}
+				if message.Type == "stream-error" {
+					return fmt.Errorf("uncertain mutation blocked read-only recovery read: %s", message.Error)
+				}
+				if message.Type == "http-response" {
+					interruptAcknowledged = true
+					interruptStatus = message.Status
+				}
+				if message.Type == "stream-end" {
+					interruptEnded = true
+				}
+			}
+			if !interruptAcknowledged || interruptStatus != expectedStatus {
+				return fmt.Errorf("recovery read returned status %d (acknowledged=%v)", interruptStatus, interruptAcknowledged)
+			}
+			select {
+			case <-interrupts:
+			case <-time.After(time.Second):
+				return fmt.Errorf("recovery read did not reach upstream inbox")
+			}
+			// A subsequent mutation must still be rejected while uncertain.
+			if err := connection.WriteJSON(Message{Type: "http-request", StreamID: "follow-up-interrupt", Channel: "agent", Method: http.MethodPost, Path: "/api/session/owned/interrupt"}); err != nil {
+				return err
+			}
+			for {
+				var message Message
+				if err := connection.ReadJSON(&message); err != nil {
+					return err
+				}
+				if message.StreamID != "follow-up-interrupt" {
+					continue
+				}
+				if message.Type == "http-response" {
+					return fmt.Errorf("unknown admission permitted a follow-up mutation")
+				}
+				if message.Type == "stream-error" {
+					if !strings.Contains(message.Error, "uncertain") {
+						return fmt.Errorf("uncertain admission was not explained: %s", message.Error)
+					}
+					break
+				}
+			}
+			select {
+			case <-interrupts:
+				return fmt.Errorf("unknown admission still reached upstream follow-up interrupt")
+			default:
+				return nil
+			}
+		}
 		if interruptAcknowledged {
 			return fmt.Errorf("unknown admission permitted an interrupt acknowledgement")
 		}

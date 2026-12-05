@@ -17,13 +17,6 @@ export const sourceWorkspaceViewSchema = z.object({
 });
 export type WorkspaceSourceView = z.infer<typeof sourceWorkspaceViewSchema>;
 
-export const developerIDEViewSchema = z.object({
-  serviceID: z.string(),
-  epoch: z.number().int().positive(),
-  state: z.enum(["create-intended", "preparing", "ready", "failed", "stop-intended", "stopped"]),
-  failure: z.string().nullable(),
-});
-
 export interface PersonalCodingTool {
   readonly name: string;
   readonly status: string;

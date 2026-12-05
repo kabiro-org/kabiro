@@ -9,7 +9,7 @@ import { renderSubstrateTemplate } from "./substrate-template";
 test("native templates keep legacy limits or freeze explicit positive finite resource selections", () => {
   const config = {
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-    workerSelector: { "kabiro.org/deployment": "owned" },
+    workerSelector: { "kabiro.dev/deployment": "owned" },
   };
   expect(substrateResourceReservation({})).toEqual({ cpuMilli: 1500, memoryMiB: 1024 });
   expect(

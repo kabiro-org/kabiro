@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { identityConfiguration } from "#identity-domain/configuration";
+import { identityConfiguration } from "#domain/identity/configuration";
 import { createIdentityConfiguration } from "../../apps/kabiro/src/access/identity-configuration";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { oidcProviderFixture } from "../fixtures/oidc-provider";
 
 test("protected sign-in intent recovers response loss, replays exactly, rejects untested activation and changes session policy live", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   type StoreValue = {
     commandID: string;
@@ -97,7 +97,7 @@ test("protected sign-in intent recovers response loss, replays exactly, rejects 
 }, 60_000);
 
 test("activation rolls back publication and session cleanup together, and concurrent candidates publish one exact version", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect(1);
   type StoreValue = {
     commandID: string;
@@ -135,10 +135,10 @@ test("activation rolls back publication and session cleanup together, and concur
     const sessionID = crypto.randomUUID();
     await database.client`INSERT INTO auth.session(id,user_id,token,expires_at,login_method)
       VALUES(${sessionID},${admin},${crypto.randomUUID()},now()+interval '1 day','identity-test')`;
-    await database.client`CREATE FUNCTION factory.reject_owned_identity_cleanup() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_owned_identity_cleanup() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned identity cleanup failed'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_identity_cleanup BEFORE DELETE ON auth.session
-      FOR EACH ROW EXECUTE FUNCTION factory.reject_owned_identity_cleanup()`;
+      FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_identity_cleanup()`;
     await expect(control.activate(admin, first.commandID)).rejects.toMatchObject({
       cause: expect.objectContaining({ message: "Owned identity cleanup failed" }),
     });
@@ -154,7 +154,7 @@ test("activation rolls back publication and session cleanup together, and concur
       1,
     );
     await database.client`DROP TRIGGER reject_owned_identity_cleanup ON auth.session`;
-    await database.client`DROP FUNCTION factory.reject_owned_identity_cleanup()`;
+    await database.client`DROP FUNCTION kabiro.reject_owned_identity_cleanup()`;
     const result = await Promise.allSettled(
       [first, second].map((input) => control.activate(admin, input.commandID)),
     );
@@ -185,7 +185,7 @@ test("activation rolls back publication and session cleanup together, and concur
 }, 60_000);
 
 test("native company sign-in check survives restart and unrelated state cookies without granting a product session", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const provider = await oidcProviderFixture();
   const previousBase = process.env["KABIRO_BASE_URL"];
@@ -240,7 +240,7 @@ test("native company sign-in check survives restart and unrelated state cookies 
       mode: "oidc",
       sessionDays: 7,
       issuer: provider.issuer,
-      clientID: "owned-factory",
+      clientID: "owned-kabiro",
       clientSecret: "owned-oidc-client-secret",
       domain: "company.test",
     });
@@ -262,7 +262,7 @@ test("native company sign-in check survives restart and unrelated state cookies 
     const response = await fetch(callback, {
       redirect: "manual",
       headers: {
-        cookie: `${adminCookie}; ${cookies(first)}; ${cookies(second)}; factory.state=unrelated`,
+        cookie: `${adminCookie}; ${cookies(first)}; ${cookies(second)}; kabiro.state=unrelated`,
       },
     });
     expect(response.headers.get("location")).toBe(`${fixture.base}/?identity-check=${secondID}`);

@@ -36,7 +36,7 @@ export function activityNavigation(
           part === "." ||
           part === ".." ||
           part === ".git" ||
-          part.startsWith(".factory-save-"),
+          part.startsWith(".kabiro-save-"),
       )
   )
     return;

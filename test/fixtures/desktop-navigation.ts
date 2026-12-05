@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { createRoot, createSignal, flush } from "solid-js";
 import { createDesktopNavigation, unavailableLink } from "../../apps/kabiro/src/navigation/desktop";
 import {
-  type FactoryLocation,
-  factoryLocation,
-  factoryPath,
+  type KabiroLocation,
+  kabiroLocation,
+  kabiroPath,
 } from "../../apps/kabiro/src/navigation/location";
 import { createWorkspaceState } from "../../apps/kabiro/src/workspace/state";
 import { fixtureValue } from "./value";
@@ -12,7 +12,7 @@ import { fixtureValue } from "./value";
 const projectID = "00000000-0000-4000-8000-000000000001";
 const ticketID = "00000000-0000-4000-8000-000000000002";
 const ticket = { view: "ticket", projectID, ticketID } as const;
-const ticketPath = factoryPath(ticket);
+const ticketPath = kabiroPath(ticket);
 const tick = async () => {
   flush();
   await Promise.resolve();
@@ -23,17 +23,17 @@ const stop = createRoot((dispose) => {
   const [path, setPath] = createSignal(ticketPath);
   const [ready, setReady] = createSignal(false);
   const [access, setAccess] = createSignal("allowed");
-  const calls: FactoryLocation[] = [];
+  const calls: KabiroLocation[] = [];
   const gates = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
   const currents: (() => boolean)[] = [];
   const coordinator = createDesktopNavigation({
     navigation: {
       path,
-      location: () => factoryLocation(path()),
+      location: () => kabiroLocation(path()),
       failure: () => "",
       retry() {},
       open(destination) {
-        setPath(factoryPath(destination));
+        setPath(kabiroPath(destination));
       },
     },
     ready,
@@ -45,7 +45,7 @@ const stop = createRoot((dispose) => {
       coordinator.publish({ view: "home" });
       if (access() !== "allowed") throw new Error("forbidden");
       if (destination.view === "unavailable") throw new Error("missing");
-      return gates.get(factoryPath(destination))?.promise;
+      return gates.get(kabiroPath(destination))?.promise;
     },
   });
   return { dispose, path, setPath, setReady, setAccess, calls, gates, currents, coordinator };
@@ -114,17 +114,17 @@ stop.dispose();
 assert.equal(disposedRead(), false);
 
 const initial = createRoot((dispose) => {
-  const [path, setPath] = createSignal(factoryPath({ view: "project", projectID }));
+  const [path, setPath] = createSignal(kabiroPath({ view: "project", projectID }));
   const [ready, setReady] = createSignal(false);
-  const restored: FactoryLocation[] = [];
+  const restored: KabiroLocation[] = [];
   const coordinator = createDesktopNavigation({
     navigation: {
       path,
-      location: () => factoryLocation(path()),
+      location: () => kabiroLocation(path()),
       failure: () => "",
       retry() {},
       open(location) {
-        setPath(factoryPath(location));
+        setPath(kabiroPath(location));
       },
     },
     ready,
@@ -149,7 +149,7 @@ assert.equal(
   0,
   "initial query completion cannot replay restoration over a newer explicit Project selection",
 );
-initial.setPath(factoryPath({ view: "project", projectID }));
+initial.setPath(kabiroPath({ view: "project", projectID }));
 await tick();
 assert.deepEqual(
   initial.restored,

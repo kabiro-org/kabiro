@@ -26,10 +26,15 @@ export type RepositoryPushHook = {
   branchFilter: string;
 };
 
-function pushHookConfig(targetURL: string, secret: string, branch: string) {
+function pushHookConfig(
+  targetURL: string,
+  secret: string,
+  branch: string,
+  events: string[] = ["push"],
+) {
   return {
     active: true,
-    events: ["push"],
+    events,
     branch_filter: branch,
     config: { url: targetURL, content_type: "json", secret },
   };
@@ -60,12 +65,13 @@ export function createForgeHooks(transport: ForgeTransport) {
       targetURL: string,
       secret: string,
       branch: string,
+      events: string[] = ["push"],
     ) {
       try {
         return hookResponse.parse(
           await transport.jsonBody(`${repositoryPath(repository)}/hooks`, "POST", {
             type: "forgejo",
-            ...pushHookConfig(targetURL, secret, branch),
+            ...pushHookConfig(targetURL, secret, branch, events),
           }),
         ).id;
       } catch (cause) {
@@ -80,12 +86,13 @@ export function createForgeHooks(transport: ForgeTransport) {
       targetURL: string,
       secret: string,
       branch: string,
+      events: string[] = ["push"],
     ) {
       return hookResponse.parse(
         await transport.jsonBody(
           `${repositoryPath(repository)}/hooks/${id}`,
           "PATCH",
-          pushHookConfig(targetURL, secret, branch),
+          pushHookConfig(targetURL, secret, branch, events),
         ),
       ).id;
     },

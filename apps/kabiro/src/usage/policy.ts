@@ -1,13 +1,5 @@
 import { createHash } from "node:crypto";
 import { eq, or, sql as query } from "drizzle-orm";
-import {
-  codingDecision,
-  defaultExecutionPolicy,
-  effectiveExecutionPolicy,
-  executionPolicy,
-  executionPolicyCommand,
-  tighterExecutionPolicy,
-} from "#conversation-domain/execution-policy";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   administrator,
@@ -15,6 +7,14 @@ import {
   executionPolicy as policyTable,
   usageOperation,
 } from "#db/schema";
+import {
+  codingDecision,
+  defaultExecutionPolicy,
+  effectiveExecutionPolicy,
+  executionPolicy,
+  executionPolicyCommand,
+  tighterExecutionPolicy,
+} from "#domain/conversation/execution-policy";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { computeAllocationIn } from "./allocation";
@@ -36,7 +36,7 @@ function fingerprint(value: unknown) {
 }
 
 type SQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
-export const usageAdmissionLock = "factory-usage-admission";
+export const usageAdmissionLock = "kabiro-usage-admission";
 export async function lockUsageIn(sql: SQL) {
   await sql`SELECT pg_advisory_xact_lock(hashtext(${usageAdmissionLock}))`;
 }
@@ -49,24 +49,24 @@ export async function policyIn(sql: SQL, projectID: string | null) {
       timezone: policyTable.timezone,
     })
     .from(policyTable)
-    .where(or(eq(policyTable.scope, "factory"), eq(policyTable.scope, projectID ?? query`NULL`)));
-  const factory = rows.find((row) => row.scope === "factory");
+    .where(or(eq(policyTable.scope, "kabiro"), eq(policyTable.scope, projectID ?? query`NULL`)));
+  const kabiro = rows.find((row) => row.scope === "kabiro");
   const project = rows.find((row) => row.scope === projectID);
-  const factoryPolicy = factory ? executionPolicy.parse(factory.policy) : defaultExecutionPolicy();
+  const kabiroPolicy = kabiro ? executionPolicy.parse(kabiro.policy) : defaultExecutionPolicy();
   const projectPolicy = project ? executionPolicy.parse(project.policy) : null;
   return {
-    factory: factoryPolicy,
+    kabiro: kabiroPolicy,
     project: projectPolicy,
-    effective: effectiveExecutionPolicy(factoryPolicy, projectPolicy),
-    timezone: factory?.timezone ?? "UTC",
-    version: Number(projectID ? (project?.version ?? 0) : (factory?.version ?? 0)),
+    effective: effectiveExecutionPolicy(kabiroPolicy, projectPolicy),
+    timezone: kabiro?.timezone ?? "UTC",
+    version: Number(projectID ? (project?.version ?? 0) : (kabiro?.version ?? 0)),
   };
 }
 export async function codingBudgetIn(sql: SQL, projectID: string | null, continuation: boolean) {
   await lockUsageIn(sql);
   const policy = await policyIn(sql, projectID);
   const scopes = [
-    { scope: null, policy: policy.factory },
+    { scope: null, policy: policy.kabiro },
     ...(projectID ? [{ scope: projectID, policy: policy.effective }] : []),
   ];
   const results = [];
@@ -118,7 +118,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       .where(eq(administrator.userId, actorID))
       .for("share");
     if (!projectID && !admin.length)
-      throw new CommandError("forbidden", "Factory usage requires System management");
+      throw new CommandError("forbidden", "Kabiro usage requires System management");
     const manager = projectID ? await projectAuthorityIn(sql, actorID, projectID) : true;
     if (manage && !manager) throw new CommandError("forbidden", "Project management is required");
     return { systemManager: Boolean(admin.length), manager };
@@ -172,7 +172,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
             : budget.scopes.filter((scope) => scope.scope === projectID),
           canEdit: rights.manager,
           summary,
-          detailScope: !projectID ? "factory" : rights.manager ? "project" : "own",
+          detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
           allocation: await computeAllocationIn(sql, projectID),
           projectAgentTotal: projectAgentTotal ?? { knownNanoUSD: "0", incomplete: false },
         };
@@ -184,7 +184,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         await authorize(sql, actorID, projectID, true);
         await lockUsageIn(sql);
         const db = drizzleTransaction(sql);
-        const scope = projectID ?? "factory";
+        const scope = projectID ?? "kabiro";
         const dedupeKey = `usage.policy_command:${input.commandID}`;
         const [old] = await db
           .select({
@@ -207,10 +207,13 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         const current = await policyIn(sql, projectID);
         if (current.version !== input.version)
           throw new CommandError("conflict", "Usage settings changed; reload before saving");
-        if (projectID && (input.timezone || !tighterExecutionPolicy(current.factory, input.policy)))
+        if (
+          projectID &&
+          (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
+        )
           throw new CommandError(
             "forbidden",
-            "Project settings may only tighten Factory restrictions",
+            "Project settings may only tighten Kabiro restrictions",
           );
         const timezone = projectID ? null : (input.timezone ?? current.timezone);
         if (!projectID && timezone !== current.timezone) {

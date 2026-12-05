@@ -1,0 +1,228 @@
+import { describe, expect, test } from "bun:test";
+import {
+  discoverRepoTargetFolders,
+  generateMastraAgentFiles,
+  isAgentSyncedWithRepo,
+  isMastraCandidatePath,
+  parseMastraRepoFiles,
+  projectAgentPublishBranch,
+  slugifyAgentName,
+} from "./agents";
+
+describe("project agents domain contracts", () => {
+  test("slugifyAgentName and projectAgentPublishBranch produce clean ASCII slugs and branch names", () => {
+    expect(slugifyAgentName("Kunden-Support Assistent (DE)")).toBe("kunden-support-assistent-de");
+    expect(slugifyAgentName("Tages-Update für Teams!")).toBe("tages-update-fur-teams");
+    expect(slugifyAgentName("   ")).toBe("agent");
+    expect(projectAgentPublishBranch("Support Helper!")).toBe("kabiro/agent-support-helper");
+  });
+
+  test("generateMastraAgentFiles outputs standard Mastra file-based agent structure", () => {
+    const files = generateMastraAgentFiles({
+      slug: "support-agent",
+      name: "Support Agent",
+      description: "Answers customer questions with clear escalation.",
+      instructions: "Always stay concise and polite.",
+      modelId: "gpt-6.1-sol",
+      defaultModelId: null,
+      temperature: 0.2,
+      memoryEnabled: true,
+      skills: [{ id: "s1", name: "Escalation Guide", content: "Hand off billing disputes." }],
+      knowledgeDocs: [
+        {
+          id: "k1",
+          name: "Refund Policy.pdf",
+          mediaType: "application/pdf",
+          content: "Refunds are allowed within 30 days.",
+          bytes: 36,
+          addedAt: "2026-12-04T00:00:00.000Z",
+        },
+      ],
+      evals: [{ name: "Refund window", prompt: "Can I get a refund?", expected: "30 days" }],
+    });
+
+    const paths = files.map((f) => f.path);
+    expect(paths).toEqual([
+      "src/mastra/agents/support-agent/config.ts",
+      "src/mastra/agents/support-agent/instructions.md",
+      "src/mastra/agents/support-agent/skills/escalation-guide/SKILL.md",
+      "src/mastra/agents/support-agent/knowledge/refund-policy.md",
+      "src/mastra/agents/support-agent/evals.json",
+    ]);
+    expect(files[0]?.content).toContain('model: "openai/gpt-6.1-sol"');
+    expect(files[0]?.content).toContain("temperature: 0.2");
+    expect(files[1]?.content).toContain("Always stay concise and polite.");
+    expect(files[3]?.content).toContain("Refunds are allowed within 30 days.");
+  });
+
+  test("parseMastraRepoFiles extracts file-based agents, tools, and workflow DAGs", () => {
+    const parsed = parseMastraRepoFiles([
+      {
+        path: "src/mastra/agents/triage/config.ts",
+        content: `import { agentConfig } from "@mastra/core/agent";
+export default agentConfig({ id: "triage", name: "Triage Agent", model: "openai/gpt-6.1-sol" });`,
+      },
+      {
+        path: "src/mastra/agents/triage/instructions.md",
+        content: "Classify incoming tickets by urgency.",
+      },
+      {
+        path: "src/mastra/tools/lookup-order.ts",
+        content: `import { createTool } from "@mastra/core/tools";
+export const lookupOrderTool = createTool({
+  id: "lookup-order",
+  description: "Fetch order status from ERP",
+  execute: async () => ({ status: "shipped" }),
+});`,
+      },
+      {
+        path: "src/mastra/workflows/onboarding.ts",
+        content: `import { createStep, createWorkflow } from "@mastra/core/workflows";
+const classifyStep = createStep({
+  id: "classify-request",
+  execute: async ({ mastra }) => mastra.getAgent("triage").generate("hi"),
+});
+const approveStep = createStep({
+  id: "manager-approval",
+  execute: async ({ suspend }) => suspend({ reason: "Needs manager sign-off" }),
+});
+const notifyStep = createStep({
+  id: "send-notification",
+  execute: async () => fetch("https://example.com/hook"),
+});
+export const onboardingWorkflow = createWorkflow({
+  id: "customer-onboarding",
+  description: "Customer Onboarding Pipeline",
+})
+  .then(classifyStep)
+  .branch([
+    [async () => true, approveStep],
+    [async () => false, notifyStep],
+  ])
+  .commit();`,
+      },
+    ]);
+
+    expect(parsed.repoAgents).toHaveLength(1);
+    expect(parsed.repoAgents[0]).toMatchObject({
+      id: "triage",
+      name: "Triage Agent",
+      model: "openai/gpt-6.1-sol",
+    });
+
+    expect(parsed.repoTools).toHaveLength(1);
+    expect(parsed.repoTools[0]).toMatchObject({
+      id: "lookup-order",
+      description: "Fetch order status from ERP",
+    });
+
+    expect(parsed.repoWorkflows).toHaveLength(1);
+    const wf = parsed.repoWorkflows[0];
+    expect(wf).toBeDefined();
+    if (!wf) throw new Error("Expected parsed workflow");
+    expect(wf.id).toBe("customer-onboarding");
+    expect(wf.nodes.map((n) => `${n.id}:${n.kind}`)).toEqual([
+      "__start__:start",
+      "classify-request:agent",
+      "branch-2:branch",
+      "manager-approval:suspend",
+      "send-notification:tool",
+      "__end__:end",
+    ]);
+    const branchNode = wf.nodes.find((n) => n.id === "branch-2");
+    expect(branchNode?.nextIds).toEqual(["manager-approval", "send-notification"]);
+  });
+
+  test("discovers nested monorepo mastra folders and respects custom mastraRoot when publishing", () => {
+    expect(isMastraCandidatePath("apps/assistant-api/src/mastra/agents/anna/config.ts")).toBe(true);
+    expect(isMastraCandidatePath("node_modules/@mastra/core/src/mastra/index.ts")).toBe(false);
+    expect(isMastraCandidatePath("dist/src/mastra/index.js")).toBe(false);
+
+    expect(
+      discoverRepoTargetFolders([
+        "package.json",
+        "apps/assistant-api/package.json",
+        "apps/web/package.json",
+        "packages/agent-core/package.json",
+        "node_modules/foo/package.json",
+      ]),
+    ).toEqual(["apps/assistant-api", "apps/web", "packages/agent-core"]);
+
+    const parsed = parseMastraRepoFiles([
+      {
+        path: "apps/assistant-api/src/mastra/agents/anna/config.ts",
+        content: `export default agentConfig({ id: "anna", name: "Anna", model: "google/gemini-3.1-flash-lite" });`,
+      },
+      {
+        path: "apps/assistant-api/src/mastra/agents/anna/instructions.md",
+        content: "Route ADAC member questions.",
+      },
+    ]);
+    expect(parsed.mastraRoots).toEqual(["apps/assistant-api/src/mastra"]);
+    expect(parsed.repoAgents[0]?.mastraRoot).toBe("apps/assistant-api/src/mastra");
+
+    const generated = generateMastraAgentFiles({
+      mastraRoot: "apps/assistant-api/src/mastra",
+      slug: "anna",
+      name: "Anna",
+      description: "",
+      instructions: "Route ADAC member questions.",
+      modelId: "gemini-3.1-flash-lite",
+      defaultModelId: null,
+      temperature: null,
+      memoryEnabled: true,
+      skills: [],
+      knowledgeDocs: [],
+      evals: [],
+    });
+    expect(generated[0]?.path).toBe("apps/assistant-api/src/mastra/agents/anna/config.ts");
+
+    const firstAgent = parsed.repoAgents[0];
+    expect(firstAgent).toBeDefined();
+    if (firstAgent) {
+      expect(
+        isAgentSyncedWithRepo(
+          {
+            instructions: "Route ADAC member questions.\n",
+            description: "",
+            skills: [],
+            knowledgeDocs: [],
+          },
+          firstAgent,
+        ),
+      ).toBe(true);
+      expect(
+        isAgentSyncedWithRepo(
+          {
+            instructions: "Changed instructions",
+            description: "",
+            skills: [],
+            knowledgeDocs: [],
+          },
+          firstAgent,
+        ),
+      ).toBe(false);
+    }
+  });
+
+  test("extracts branch condition labels from Mastra workflow .branch() calls", () => {
+    const parsed = parseMastraRepoFiles([
+      {
+        path: "src/mastra/workflows/refund-triage.ts",
+        content: [
+          'import { createStep, createWorkflow } from "@mastra/core/workflows";',
+          'const approveStep = createStep({ id: "billing-approval", execute: async ({ suspend }) => suspend({}) });',
+          'const replyStep = createStep({ id: "draft-reply", execute: async ({ mastra }) => mastra.getAgent("support").generate("hi") });',
+          'export const refundWorkflow = createWorkflow({ id: "refund-triage", description: "Refund Triage" })',
+          "  .branch([[async ({ inputData }) => inputData.amountEur > 500, approveStep], [async () => true, replyStep]])",
+          "  .commit();",
+        ].join("\n"),
+      },
+    ]);
+    const branchNode = parsed.repoWorkflows[0]?.nodes.find((n) => n.kind === "branch");
+    expect(branchNode?.edgeLabels).toEqual({
+      "billing-approval": "amountEur > 500",
+      "draft-reply": "Default",
+    });
+  });
+});

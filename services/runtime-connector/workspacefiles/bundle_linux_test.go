@@ -40,7 +40,7 @@ func bundleFixture(t *testing.T) (string, *Source) {
 	if err := os.Mkdir(root, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-b", "main", root}, {"-C", root, "config", "factory.repositoryIdentity", "owned-project"}, {"-C", root, "config", "user.name", "Owned"}, {"-C", root, "config", "user.email", "owned@example.invalid"}} {
+	for _, args := range [][]string{{"init", "-b", "main", root}, {"-C", root, "config", "kabiro.repositoryIdentity", "owned-project"}, {"-C", root, "config", "user.name", "Owned"}, {"-C", root, "config", "user.email", "owned@example.invalid"}} {
 		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("owned Git setup: %v %s", err, output)
 		}
@@ -72,7 +72,7 @@ func bundleFixture(t *testing.T) (string, *Source) {
 	if err := os.Symlink("tracked", filepath.Join(root, "relative-link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Lsetxattr(filepath.Join(root, "tracked"), "user.factory", []byte{0, 1, 255, 10}, 0); err != nil {
+	if err := unix.Lsetxattr(filepath.Join(root, "tracked"), "user.kabiro", []byte{0, 1, 255, 10}, 0); err != nil {
 		t.Fatal(err)
 	}
 	ns := time.Unix(1_790_000_000, 123456789)
@@ -123,7 +123,7 @@ func TestSourceBundlePreservesDirtyGitLinksXattrsAndExactNanoseconds(t *testing.
 		t.Fatal("Source nanosecond/mode/owner fidelity changed")
 	}
 	x := make([]byte, 16)
-	n, err := unix.Lgetxattr(filepath.Join(restored, "tracked"), "user.factory", x)
+	n, err := unix.Lgetxattr(filepath.Join(restored, "tracked"), "user.kabiro", x)
 	if err != nil || !bytes.Equal(x[:n], []byte{0, 1, 255, 10}) {
 		t.Fatal("binary xattr changed")
 	}
@@ -213,9 +213,9 @@ func TestSourceCheckpointProtocolFreezesDrainsAndRecoversLostReply(t *testing.T)
 	call := func(operation string, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/workspaces/owned-workspace/"+operation, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+access.Token)
-		r.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		r.Header.Set("X-Factory-Source-Epoch", "1")
-		r.Header.Set("X-Factory-Writer-Epoch", "1")
+		r.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		r.Header.Set("X-Kabiro-Source-Epoch", "1")
+		r.Header.Set("X-Kabiro-Writer-Epoch", "1")
 		w := httptest.NewRecorder()
 		service.ServeHTTP(w, r)
 		return w
@@ -285,9 +285,9 @@ func TestSourceOwnerCheckpointKeepsTheChangeWriterEpochIndependent(t *testing.T)
 	call := func(operation, epoch, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/workspaces/owned-roles/"+operation, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+access.Token)
-		r.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		r.Header.Set("X-Factory-Source-Epoch", "1")
-		r.Header.Set("X-Factory-Writer-Epoch", epoch)
+		r.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		r.Header.Set("X-Kabiro-Source-Epoch", "1")
+		r.Header.Set("X-Kabiro-Writer-Epoch", epoch)
 		w := httptest.NewRecorder()
 		service.ServeHTTP(w, r)
 		return w
@@ -335,9 +335,9 @@ func TestSourceOwnerCheckpointDoesNotReplaceOrReopenChangeWriterAuthority(t *tes
 	call := func(operation, epoch, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "/v1/workspaces/owned-workspace/"+operation, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+access.Token)
-		r.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		r.Header.Set("X-Factory-Source-Epoch", "1")
-		r.Header.Set("X-Factory-Writer-Epoch", epoch)
+		r.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		r.Header.Set("X-Kabiro-Source-Epoch", "1")
+		r.Header.Set("X-Kabiro-Writer-Epoch", epoch)
 		w := httptest.NewRecorder()
 		service.ServeHTTP(w, r)
 		return w

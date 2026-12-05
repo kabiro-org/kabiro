@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { FetchLike } from "@modelcontextprotocol/client";
-import type { MCPAssignment } from "#conversation-domain/mcp-library";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
 import { completeOAuthCallback, connectMCP } from "./connection-lifecycle";
 import {
@@ -18,7 +18,7 @@ export function createMCPConnections(
   database: MCPDatabase,
   secrets: MCPSecrets,
   signingKey: string,
-  factoryOrigin: string,
+  kabiroOrigin: string,
   fetcher: FetchLike = secureMCPFetch,
 ) {
   const library = createMCPLibrary(database);
@@ -28,7 +28,7 @@ export function createMCPConnections(
     library,
     fingerprint: (value: unknown) =>
       createHmac("sha256", signingKey).update(canonicalMCPJSON(value)).digest("hex"),
-    callback: new URL("/api/mcp/oauth/callback", factoryOrigin).href,
+    callback: new URL("/api/mcp/oauth/callback", kabiroOrigin).href,
     fetcher,
   };
 

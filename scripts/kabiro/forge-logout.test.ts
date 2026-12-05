@@ -14,7 +14,7 @@ test("Forge browser logout stays readable after a restrictive installer umask", 
       let copied;
       const commands = [];
       await installForgeBrowserLogout({
-        factoryURL: "https://factory.invalid",
+        kabiroURL: "https://kabiro.invalid",
         execute: async (args) => { commands.push(args); },
         copy: async (source, destination) => {
           copied = { source, destination, mode: (await stat(source)).mode & 0o777 };
@@ -31,7 +31,7 @@ test("Forge browser logout stays readable after a restrictive installer umask", 
   expect(result.code).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual({
     mode: 0o644,
-    destination: "/var/lib/gitea/custom/public/assets/factory-sign-out.html",
+    destination: "/var/lib/gitea/custom/public/assets/kabiro-sign-out.html",
     umask: 0o077,
     removed: true,
     commands: [["mkdir", "-p", "/var/lib/gitea/custom/public/assets"]],

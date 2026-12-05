@@ -6,18 +6,6 @@ export const REPOSITORY_INTENT_KIND = "projects.repository_intent";
 
 export type SetupDraftState = "draft" | "creating" | "checking" | "failed" | "created";
 
-export const SETUP_DRAFT_TRANSITIONS: Record<SetupDraftState, readonly SetupDraftState[]> = {
-  draft: ["creating"],
-  creating: ["checking", "failed", "created"],
-  checking: ["checking", "failed", "created"],
-  failed: ["checking", "failed", "created"],
-  created: [],
-};
-
-export function canTransitionSetupDraft(from: SetupDraftState, to: SetupDraftState): boolean {
-  return SETUP_DRAFT_TRANSITIONS[from].includes(to);
-}
-
 export type RepositoryIntentState =
   | "credential-intended"
   | "create-intended"
@@ -33,37 +21,11 @@ export const RECOVERABLE_INTENT_STATES = [
   "uncertain",
 ] as const;
 
-export const REPOSITORY_INTENT_TRANSITIONS: Record<
-  RepositoryIntentState,
-  readonly RepositoryIntentState[]
-> = {
-  "credential-intended": [
-    "create-intended",
-    "repository-ready",
-    "committed",
-    "uncertain",
-    "failed",
-  ],
-  "create-intended": ["repository-ready", "committed", "uncertain", "failed"],
-  "repository-ready": ["committed", "uncertain", "failed"],
-  uncertain: ["create-intended", "repository-ready", "committed", "uncertain", "failed"],
-  failed: ["create-intended", "repository-ready", "committed", "uncertain", "failed"],
-  committed: [],
-};
-
-export function canTransitionRepositoryIntent(
-  from: RepositoryIntentState,
-  to: RepositoryIntentState,
-): boolean {
-  return REPOSITORY_INTENT_TRANSITIONS[from].includes(to);
-}
-
 export type RepositoryIntentPayload = {
   setupId: string;
   name: string;
   slug: string;
   kind: "starter" | "import";
-  includeDemoTickets?: boolean;
   sourceUrl: string;
   credentialKey: string | null;
   fingerprint: string;
@@ -82,7 +44,6 @@ export type RepositoryIntentSnapshot = {
   name: string;
   slug: string;
   kind: "starter" | "import";
-  includeDemoTickets?: boolean;
   sourceURL: string;
   credentialKey: string | null;
   fingerprint: string;
@@ -120,7 +81,6 @@ export const initialDraftPayload = {
   name: "",
   slug: "",
   kind: "starter",
-  includeDemoTickets: true,
   sourceURL: "",
   commandID: null,
 };

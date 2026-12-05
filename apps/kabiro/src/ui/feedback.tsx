@@ -1,5 +1,8 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, createMemo, createSignal, Errored, Loading, Show } from "solid-js";
+import { plainErrorFor } from "../command-error";
 import { t } from "../i18n/client";
+import { Button } from "./button";
 import { createClipboardFeedback } from "./clipboard";
 import {
   type FeedbackState,
@@ -96,8 +99,7 @@ export function CopyButton(props: {
   const error = () => props.errorMessage ?? t("common.copyError");
   return (
     <>
-      <button
-        type="button"
+      <Button
         class={`copy-feedback inline-flex items-center justify-center gap-1.5 data-[feedback=error]:text-danger data-[feedback=success]:text-success${props.class ? ` ${props.class}` : ""}`}
         aria-label={props.accessibleLabel ?? props.label ?? t("common.copy")}
         title={
@@ -106,7 +108,7 @@ export function CopyButton(props: {
         aria-busy={clipboard.state() === "pending" ? "true" : "false"}
         data-feedback={clipboard.state()}
         data-icon-only={props.iconOnly ? "true" : undefined}
-        disabled={props.disabled}
+        {...(props.disabled !== undefined ? { disabled: props.disabled } : {})}
         onClick={() => void clipboard.copy(props.value)}
       >
         <span class="feedback-mark" aria-hidden="true" />
@@ -119,7 +121,7 @@ export function CopyButton(props: {
             <span>{localizedCopyFeedbackLabel(clipboard.state(), props.label)}</span>
           </span>
         </Show>
-      </button>
+      </Button>
       <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {clipboard.state() === "success" ? (props.successMessage ?? t("common.copied")) : ""}
       </span>
@@ -132,5 +134,62 @@ export function CopyButton(props: {
         </span>
       </Show>
     </>
+  );
+}
+
+function isChunkLoadError(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Loading chunk|ChunkLoadError/i.test(
+    message,
+  );
+}
+
+export function PaneBoundary(props: {
+  loading?: JSX.Element;
+  loadingLabel?: string;
+  errorLabel?: string;
+  class?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <Errored
+      fallback={(cause, reset) => {
+        const staleChunk = isChunkLoadError(cause);
+        return (
+          <div
+            class={`pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted${props.class ? ` ${props.class}` : ""}`}
+            role="alert"
+          >
+            <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
+              {staleChunk
+                ? t("common.appUpdatedReload")
+                : (props.errorLabel ?? plainErrorFor(cause))}
+            </p>
+            <button
+              type="button"
+              class="quiet-button"
+              onClick={() => (staleChunk ? window.location.reload() : reset())}
+            >
+              {staleChunk ? t("common.reloadPage") : t("common.retry")}
+            </button>
+          </div>
+        );
+      }}
+    >
+      <Loading
+        fallback={
+          props.loading ?? (
+            <div
+              class={`pane-loading-fallback empty-workspace flex flex-1 items-center justify-center p-6 text-sm text-ink-muted${props.class ? ` ${props.class}` : ""}`}
+              role="status"
+            >
+              <p class="m-0">{props.loadingLabel ?? t("common.loading")}</p>
+            </div>
+          )
+        }
+      >
+        {props.children}
+      </Loading>
+    </Errored>
   );
 }

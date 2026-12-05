@@ -4,28 +4,22 @@ import type { Change } from "../change/contracts";
 import { plainErrorMessage, untilReachable } from "../command-error";
 import { t } from "../i18n/client";
 import type { ActivityNavigationRequest } from "../ide-messages";
-import type { ConversationView } from "../project-agent/contracts";
 import type { RuntimeAttempt, RuntimeDockTarget } from "../runtime/contracts";
 import { retryableMainPreview } from "../runtime-workspace-state";
 import { serverCall } from "../server-functions/result";
-import { ensureStaging, startPersonalWorkspace } from "../server-functions/runtime";
+import { ensureStaging } from "../server-functions/runtime";
 import {
   ensureChangeSource,
   ensurePersonalSource,
   ensureWorkspaceSource,
 } from "../server-functions/workspaces";
 import type { WorkspaceTab } from "../workspace-tabs";
-import type { DesktopMutation, TicketDetail } from "./contracts";
+import type { DesktopMutation } from "./contracts";
 
 interface RuntimeNavigationDependencies {
   canDevelopProject: () => boolean;
   selectedProjectID: SourceAccessor<string | undefined>;
   changes: Accessor<Change[]>;
-  loadTicketContext: (ticketID: string, read?: boolean) => void;
-  setSelectedTicketID: Setter<string | undefined>;
-  setDetail: Setter<TicketDetail | undefined>;
-  resetAgentView: () => void;
-  setConversation: (value: ConversationView | undefined) => void;
   openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
   upsertBackgroundTab: (tab: WorkspaceTab) => void;
   onShowTicketIDE?: () => void;
@@ -44,29 +38,6 @@ interface RuntimeNavigationDependencies {
 
 export function createRuntimeNavigation(dependencies: RuntimeNavigationDependencies) {
   const preparingPreviews = new Set<string>();
-  async function startPersonalIDE() {
-    const projectID = dependencies.selectedProjectID();
-    const tab =
-      dependencies
-        .workspaceTabs()
-        .find((candidate) => candidate.id === `ide:personal:${projectID}`) ??
-      dependencies.activeWorkspaceTab();
-    if (
-      !projectID ||
-      !dependencies.canDevelopProject() ||
-      tab?.id !== `ide:personal:${projectID}` ||
-      tab.workspaceID
-    )
-      return;
-    await dependencies.mutate(async () => {
-      const attempt = await serverCall(startPersonalWorkspace({ data: [projectID] }));
-      if (!attempt.workspaceId) throw new Error(t("desktop.errWorkspaceStartUnconfirmed"));
-      const started = { ...tab, workspaceID: attempt.workspaceId, attemptID: attempt.id };
-      delete started.preparationFailure;
-      dependencies.updateWorkspaceTab(started, projectID);
-      await dependencies.refreshServerState();
-    });
-  }
 
   async function openIDETarget(target: RuntimeDockTarget, options?: { activate?: boolean }) {
     if (!dependencies.canDevelopProject()) return;
@@ -90,42 +61,46 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     };
     if (activate) dependencies.openWorkspaceTab(opening);
     else dependencies.upsertBackgroundTab(opening);
-    await dependencies.mutate(async () => {
-      const source = await untilReachable(() =>
-        serverCall(
-          target.workspaceId
-            ? ensureWorkspaceSource({ data: [target.workspaceId] })
-            : target.changeId
-              ? ensureChangeSource({ data: [target.changeId] })
-              : ensurePersonalSource({ data: [projectID] }),
-        ),
-      ).catch((cause: unknown) => {
+    await dependencies.mutate(
+      async () => {
+        const source = await untilReachable(() =>
+          serverCall(
+            target.workspaceId
+              ? ensureWorkspaceSource({ data: [target.workspaceId] })
+              : target.changeId
+                ? ensureChangeSource({ data: [target.changeId] })
+                : ensurePersonalSource({ data: [projectID] }),
+          ),
+        ).catch((cause: unknown) => {
+          dependencies.updateWorkspaceTab(
+            {
+              ...opening,
+              preparationFailure:
+                cause instanceof Error
+                  ? plainErrorMessage(cause.message)
+                  : t("desktop.errWorkspaceFilesFailed"),
+            },
+            projectID,
+          );
+          throw cause;
+        });
         dependencies.updateWorkspaceTab(
           {
-            ...opening,
-            preparationFailure:
-              cause instanceof Error
-                ? plainErrorMessage(cause.message)
-                : t("desktop.errWorkspaceFilesFailed"),
+            id: tabID,
+            view: "ide",
+            label: t("desktop.ideTabLabel", { label: target.label }),
+            workspaceID: source.workspaceID,
+            ...(target.attemptId ? { attemptID: target.attemptId } : {}),
+            ...(target.changeId ? { changeID: target.changeId } : {}),
+            ...(change ? { ticketID: change.ticketId } : {}),
           },
           projectID,
         );
-        throw cause;
-      });
-      dependencies.updateWorkspaceTab(
-        {
-          id: tabID,
-          view: "ide",
-          label: t("desktop.ideTabLabel", { label: target.label }),
-          workspaceID: source.workspaceID,
-          ...(target.attemptId ? { attemptID: target.attemptId } : {}),
-          ...(target.changeId ? { changeID: target.changeId } : {}),
-          ...(change ? { ticketID: change.ticketId } : {}),
-        },
-        projectID,
-      );
-      await dependencies.refreshServerState();
-    });
+        await dependencies.refreshServerState();
+      },
+      () => dependencies.selectedProjectID() === projectID,
+      `runtime:${tabID}`,
+    );
   }
 
   async function openChatActivity(message: AgentMessage, kind: "file" | "diff") {
@@ -198,20 +173,24 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
     if (!stagingProjectID) return;
     preparingPreviews.add(tabID);
     try {
-      await dependencies.mutate(async () => {
-        const attempt = await serverCall(ensureStaging({ data: [stagingProjectID] }));
-        dependencies.updateWorkspaceTab(
-          {
-            id: tabID,
-            view: "preview",
-            label: t("desktop.previewTabLabel", { label: target.label }),
-            attemptID: attempt.id,
-            ...(target.appChannel ? { appChannel: target.appChannel } : {}),
-          },
-          projectID,
-        );
-        await dependencies.refreshServerState();
-      });
+      await dependencies.mutate(
+        async () => {
+          const attempt = await serverCall(ensureStaging({ data: [stagingProjectID] }));
+          dependencies.updateWorkspaceTab(
+            {
+              id: tabID,
+              view: "preview",
+              label: t("desktop.previewTabLabel", { label: target.label }),
+              attemptID: attempt.id,
+              ...(target.appChannel ? { appChannel: target.appChannel } : {}),
+            },
+            projectID,
+          );
+          await dependencies.refreshServerState();
+        },
+        () => dependencies.selectedProjectID() === projectID,
+        `runtime:${tabID}`,
+      );
     } finally {
       preparingPreviews.delete(tabID);
     }
@@ -297,7 +276,6 @@ export function createRuntimeNavigation(dependencies: RuntimeNavigationDependenc
 
   return {
     openIDETarget,
-    startPersonalIDE,
     openChatActivity,
     openPreviewTarget,
     retryMainPreview,

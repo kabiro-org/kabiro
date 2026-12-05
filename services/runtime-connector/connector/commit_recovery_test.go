@@ -36,8 +36,8 @@ func commitRepository(t *testing.T) (string, Message) {
 	commitGit(t, workspace, "commit", "-m", "Owned base")
 	return workspace, Message{
 		OperationID: "owned-operation", ExpectedSHA: commitGit(t, workspace, "rev-parse", "HEAD"),
-		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "factory@localhost",
-		Branch: "factory/owned-change",
+		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost",
+		Branch: "kabiro/owned-change",
 	}
 }
 
@@ -75,15 +75,15 @@ func TestPrepareCommitRecoveryRejectsFalseIdentity(t *testing.T) {
 			}
 			commitFile(t, workspace, "app.txt", "implementation\n")
 			commitGit(t, workspace, "add", "-A")
-			body := message.CommitMessage + "\n\nFactory-Operation: " + message.OperationID
+			body := message.CommitMessage + "\n\nKabiro-Operation: " + message.OperationID
 			if variant == "prefix" {
 				body += "-different"
 			}
 			if variant == "body" {
-				body = message.CommitMessage + "\n\nQuoted Factory-Operation: " + message.OperationID
+				body = message.CommitMessage + "\n\nQuoted Kabiro-Operation: " + message.OperationID
 			}
 			if variant == "title" {
-				body = "Another implementation\n\nFactory-Operation: " + message.OperationID
+				body = "Another implementation\n\nKabiro-Operation: " + message.OperationID
 			}
 			commitGit(t, workspace, "commit", "-m", body)
 			if variant == "missing-id" {

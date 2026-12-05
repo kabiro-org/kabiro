@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
 import { createForgejoClient } from "#forge/forge";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { ownedMonitoringForge } from "../fixtures/monitoring-native";
 
 test("pinned Forgejo natively mirrors unmerged branches and tags, survives source loss and removes only the mirror", async () => {
@@ -11,7 +11,7 @@ test("pinned Forgejo natively mirrors unmerged branches and tags, survives sourc
     targetID = crypto.randomUUID();
   const directory = resolve(".kabiro/test-results/repository-mirrors", id);
   const targetDirectory = resolve(directory, "target");
-  const network = `factory-mirror-${id}`;
+  const network = `kabiro-mirror-${id}`;
   await mkdir(targetDirectory, { recursive: true, mode: 0o700 });
   async function stage(value: string) {
     console.info(`Owned mirror proof: ${value}`);
@@ -23,7 +23,7 @@ test("pinned Forgejo natively mirrors unmerged branches and tags, survives sourc
     if (await child.exited) throw new Error(`Owned mirror Docker ${args[0]} failed`);
     return output.trim();
   }
-  await docker(["network", "create", "--label", `factory.mirror-proof=${id}`, network]);
+  await docker(["network", "create", "--label", `kabiro.mirror-proof=${id}`, network]);
   let source: Awaited<ReturnType<typeof ownedMonitoringForge>> | undefined;
   let target: Awaited<ReturnType<typeof ownedMonitoringForge>> | undefined;
   let targetHost = "";
@@ -78,15 +78,15 @@ test("pinned Forgejo natively mirrors unmerged branches and tags, survives sourc
         "--set-string",
         "image=unused-mirror-proof:local",
         "--set-string",
-        `factorybox.image=registry.invalid/worker@sha256:${"a".repeat(64)}`,
+        `kabirobox.image=registry.invalid/worker@sha256:${"a".repeat(64)}`,
         "--set-string",
-        `factorybox.executableSHA256=${"b".repeat(64)}`,
+        `kabirobox.executableSHA256=${"b".repeat(64)}`,
         "--set",
-        "factorybox.architecture=amd64",
+        "kabirobox.architecture=amd64",
         "--set",
-        "factorybox.nodeName=unused-owned-node",
+        "kabirobox.nodeName=unused-owned-node",
         "--set",
-        "factorybox.kernel=unused-owned-kernel",
+        "kabirobox.kernel=unused-owned-kernel",
       ],
       { stdout: "pipe", stderr: "ignore" },
     );
@@ -175,7 +175,7 @@ test("pinned Forgejo natively mirrors unmerged branches and tags, survives sourc
       "The source branch was not copied",
       30_000,
     );
-    const branch = "factory/change-unmerged-proof";
+    const branch = "kabiro/change-unmerged-proof";
     await stage("checking sync-on-commit");
     await client.ensureBranch(repo, branch, base.headSha);
     const file = (await source.api(
@@ -303,7 +303,7 @@ test("pinned Forgejo natively mirrors unmerged branches and tags, survives sourc
         "network",
         "inspect",
         "--format",
-        '{{index .Labels "factory.mirror-proof"}}',
+        '{{index .Labels "kabiro.mirror-proof"}}',
         network,
       ]),
     ).toBe(id);

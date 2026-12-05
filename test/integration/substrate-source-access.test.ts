@@ -247,10 +247,10 @@ test("delivered read wake admits only the retained Source Parent during native R
     const request = (role: "parent" | "child") =>
       new Request("https://kabiro.test/internal/runtime-connect", {
         headers: {
-          "x-factory-runtime-attempt": f.attemptID,
-          "x-factory-runtime-generation": "1",
-          "x-factory-runtime-actor-uid": f.actor()?.metadata.uid ?? "",
-          "x-factory-connector-role": role,
+          "x-kabiro-runtime-attempt": f.attemptID,
+          "x-kabiro-runtime-generation": "1",
+          "x-kabiro-runtime-actor-uid": f.actor()?.metadata.uid ?? "",
+          "x-kabiro-connector-role": role,
         },
       });
     f.onResume(async () => {
@@ -422,7 +422,7 @@ test("background shared-editor synchronization never resumes paused canonical So
       edits: [{ offset: 8, deleteCount: 0, text: " unsaved shared buffer" }],
     });
     const savedBuffer = await f.database
-      .client`SELECT y_state,sync_state,disk_version FROM factory.workspace_shared_document
+      .client`SELECT y_state,sync_state,disk_version FROM kabiro.workspace_shared_document
         WHERE workspace_id=${f.workspaceID} AND path=${input.path}`;
     await f.runtime.pause(f.attemptID);
     const reads = f.requests.length;
@@ -432,7 +432,7 @@ test("background shared-editor synchronization never resumes paused canonical So
     expect(await f.source.lease(f.workspaceID)).toEqual(lease);
     expect(
       await f.database
-        .client`SELECT y_state,sync_state,disk_version FROM factory.workspace_shared_document
+        .client`SELECT y_state,sync_state,disk_version FROM kabiro.workspace_shared_document
         WHERE workspace_id=${f.workspaceID} AND path=${input.path}`,
     ).toEqual(savedBuffer);
     expect(f.resumes()).toBe(2);
@@ -688,7 +688,7 @@ test("Source shared-edit conflicts match literal path boundaries and rename dest
   const source = createSubstrateSources(f.database, f.hub);
   const controller = createWorkspaceSourceController(f.database, f.hub, source);
   try {
-    await f.database.client`INSERT INTO factory.workspace_shared_document
+    await f.database.client`INSERT INTO kabiro.workspace_shared_document
       (workspace_id,path,y_state,disk_version,sync_state)
       VALUES(${f.workspaceID},'dir%/unsaved.ts',${Buffer.alloc(0)},'owned-version','conflict')`;
     const request = (path: string, destination?: string) =>
@@ -737,7 +737,7 @@ async function mutationFixture(
     calls.push({
       operation,
       owner: lease.owner,
-      epoch: request.headers.get("X-Factory-Writer-Epoch"),
+      epoch: request.headers.get("X-Kabiro-Writer-Epoch"),
       input,
     });
     if (operation === "write") {
@@ -1067,7 +1067,7 @@ test.each([
     );
     try {
       await f.database
-        .client`INSERT INTO factory.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
+        .client`INSERT INTO kabiro.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
         VALUES(${f.workspaceID},'app.ts',${buffer},'saved-v1','dirty')`;
       if (scenario === "unauthorized")
         await f.database.client`UPDATE kabiro.project_membership SET role='product-contributor'
@@ -1089,7 +1089,7 @@ test.each([
       const [shared] = await f.database.client<
         { state: Buffer; syncState: string; version: string }[]
       >`
-        SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM factory.workspace_shared_document
+        SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM kabiro.workspace_shared_document
         WHERE workspace_id=${f.workspaceID} AND path='app.ts'`;
       expect(shared).toEqual({ state: buffer, syncState: "dirty", version: "saved-v1" });
     } finally {
@@ -1192,7 +1192,7 @@ test.each(["request-abort", "controller-close", "wake-ignores-abort"] as const)(
     let closed = false;
     try {
       await f.database
-        .client`INSERT INTO factory.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
+        .client`INSERT INTO kabiro.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
         VALUES(${f.workspaceID},'app.ts',${buffer},'saved-v1','dirty')`;
       outcome = controller
         .forward(
@@ -1219,7 +1219,7 @@ test.each(["request-abort", "controller-close", "wake-ignores-abort"] as const)(
       expect(f.saved).toEqual({ content: "saved bytes", version: "saved-v1" });
       const [shared] = await f.database.client<
         { state: Buffer; syncState: string; version: string }[]
-      >`SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM factory.workspace_shared_document
+      >`SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM kabiro.workspace_shared_document
         WHERE workspace_id=${f.workspaceID} AND path='app.ts'`;
       expect(shared).toEqual({ state: buffer, syncState: "dirty", version: "saved-v1" });
     } finally {

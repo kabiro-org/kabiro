@@ -4,13 +4,13 @@ import { connectOpenCodeBrowser, connectOpenCodeSources } from "./opencode-brows
 
 const admissions = [
   {
-    name: "factory_browser",
+    name: "kabiro_browser",
     connect: connectOpenCodeBrowser,
     url: "http://kabiro.test/internal/build-browser/owned/turn",
     timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
   },
   {
-    name: "factory_sources",
+    name: "kabiro_sources",
     connect: connectOpenCodeSources,
     url: "http://kabiro.test/internal/mcp/owned/turn",
     timeout: { startup: 10_000, catalog: 15_000, execution: 35_000 },

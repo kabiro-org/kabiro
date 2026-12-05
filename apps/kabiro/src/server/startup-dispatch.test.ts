@@ -26,7 +26,7 @@ test("source development needs no Helm callback readiness probe", async () => {
 });
 
 test("local Helm browsers dispatch only after the bound native HTTPS origin is ready", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-startup-dispatch-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-startup-dispatch-"));
   const caFile = join(directory, "public-ca.pem");
   await writeFile(caFile, "Owned public CA");
   const request = spyOn(globalThis, "fetch").mockImplementation(
@@ -34,7 +34,7 @@ test("local Helm browsers dispatch only after the bound native HTTPS origin is r
       expect(String(url)).toBe("https://native.example.test/health/ready?installation=complete");
       expect(options).toMatchObject({ tls: { ca: "Owned public CA" }, redirect: "error" });
       return new Response("ready", {
-        headers: { "x-open-factory": "ready", "x-open-factory-startup": "current" },
+        headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "current" },
       });
     }),
   );
@@ -55,7 +55,7 @@ test("local Helm browsers dispatch only after the bound native HTTPS origin is r
 });
 
 test("Helm dispatch requires verified HTTPS from its own startup, never a redirect or old Pod", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-startup-dispatch-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-startup-dispatch-"));
   const caFile = join(directory, "public-ca.pem");
   const ca = "Owned public CA";
   await writeFile(caFile, ca);
@@ -73,8 +73,8 @@ test("Helm dispatch requires verified HTTPS from its own startup, never a redire
       if (state === "redirect") return new Response(null, { status: 302 });
       return new Response("ready", {
         headers: {
-          "x-open-factory": state === "missing-identity" ? "other" : "ready",
-          "x-open-factory-startup": state === "old-startup" ? "previous" : "current",
+          "x-open-kabiro": state === "missing-identity" ? "other" : "ready",
+          "x-open-kabiro-startup": state === "old-startup" ? "previous" : "current",
         },
       });
     }),
@@ -132,7 +132,7 @@ test("Helm dispatch requires verified HTTPS from its own startup, never a redire
 });
 
 test("concurrent recovery jobs share one public startup observation", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-startup-dispatch-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-startup-dispatch-"));
   const caFile = join(directory, "public-ca.pem");
   await writeFile(caFile, "Owned public CA");
   const response = Promise.withResolvers<Response>();
@@ -152,7 +152,7 @@ test("concurrent recovery jobs share one public startup observation", async () =
     expect(request).toHaveBeenCalledTimes(1);
     response.resolve(
       new Response("ready", {
-        headers: { "x-open-factory": "ready", "x-open-factory-startup": "current" },
+        headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "current" },
       }),
     );
     expect(await one).toBe(true);

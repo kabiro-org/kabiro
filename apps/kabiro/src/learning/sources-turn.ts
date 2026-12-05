@@ -67,10 +67,7 @@ export async function collectTurnEvidence(
   if (!turn) return null;
 
   let ownerId: string | null = turn.ticketId ? null : turn.createdBy;
-  const activity =
-    turn.authority["mode"] === "investigate" && turn.input["kind"] === "project-message"
-      ? "research"
-      : String(turn.input["kind"] ?? operation.purpose);
+  const activity = String(turn.input["kind"] ?? operation.purpose);
   let developerOnly = turn.authority["mode"] === "build";
   let nativeTurnID: string | null = null;
   if (developerOnly && turn.state === "completed" && turn.nativeCoding) {

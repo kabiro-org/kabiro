@@ -392,7 +392,7 @@ test("a Project preserves earlier review evidence and automatically records its 
     });
     expect(
       await f.database.client`SELECT column_name FROM information_schema.columns
-        WHERE table_schema = 'kabiro' AND table_name='project' AND column_name='qa_recording_enabled'`,
+        WHERE table_schema='kabiro' AND table_name='project' AND column_name='qa_recording_enabled'`,
     ).toHaveLength(0);
     const previous = await media.read(f.changeID, f.userID, previousID, null);
     expect(previous.status).toBe(200);

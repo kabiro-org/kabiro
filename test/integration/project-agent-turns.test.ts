@@ -1,11 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as timers from "node:timers/promises";
-import type { ProjectAgentOutput } from "#conversation-domain/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
+import {
+  appendConversationEntry,
+  ensureConversationIn,
+} from "../../apps/kabiro/src/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 // Real controller, Mastra adapter and PostgreSQL. Only model output is injected.
 // Owned Docker/database setup and teardown need their own bounded integration budget.
@@ -18,7 +21,7 @@ async function fixture(
   searchSource?: "knowledge" | "ticket" | "epic",
   splitAnswer = false,
 ) {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const database = isolated.connect(maxConnections);
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -71,7 +74,7 @@ async function fixture(
       const common = {
         id: "chatcmpl-turn-regression",
         created: 1_789_423_600,
-        model: "factory-turn-regression",
+        model: "kabiro-turn-regression",
       };
       if (!body.stream) {
         return Response.json({
@@ -132,7 +135,7 @@ async function fixture(
     KABIRO_PLANNING_MODEL_API_KEY: "",
     KABIRO_MODEL_BASE_URL: `http://127.0.0.1:${model.port}/v1`,
     KABIRO_MODEL_API_KEY: "owned-test-model-not-a-credential",
-    KABIRO_PROJECT_AGENT_MODEL: "factory-turn-regression",
+    KABIRO_PROJECT_AGENT_MODEL: "kabiro-turn-regression",
   };
   const previousEnvironment = Object.keys(controlledEnvironment).map(
     (key) => [key, process.env[key]] as const,
@@ -252,7 +255,6 @@ test.each([false, true])(
           .client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
           VALUES(${ticketID},${owned.projectID},'Selected requirement','One selected Ticket',${owned.userID})`;
       const controller = owned.controller();
-      await controller.setMode(owned.projectID, ticketID, "plan", owned.userID);
       owned.release();
       const first = await controller.message(
         owned.projectID,
@@ -457,7 +459,6 @@ test("a Ticket interview receives its admitted Ticket and immutable Spec context
     await owned.database
       .client`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
       VALUES(${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${owned.userID})`;
-    await controller.setMode(owned.projectID, ticketID, "plan", owned.userID);
     response = controller.message(
       owned.projectID,
       ticketID,
@@ -636,8 +637,9 @@ test("a custom choice answer replans instead of publishing an obsolete prefetche
   });
   try {
     const controller = owned.controller();
-    const conversation = await controller.setMode(owned.projectID, undefined, "plan", owned.userID);
-    if (!conversation) throw new Error("Owned conversation required");
+    const conversation = await owned.database.client.begin((sql) =>
+      ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
+    );
     const firstQuestion = {
       type: "single-select" as const,
       prompt: "Who uses this?",
@@ -708,10 +710,9 @@ async function until(check: () => Promise<boolean>) {
 }
 
 async function pendingProject(owned: Awaited<ReturnType<typeof fixture>>) {
-  const current = await owned
-    .controller()
-    .setMode(owned.projectID, undefined, "investigate", owned.userID);
-  if (!current) throw new Error("Owned Conversation required");
+  const current = await owned.database.client.begin((sql) =>
+    ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
+  );
   const command = {
     kind: "project-message" as const,
     commandId: crypto.randomUUID(),
@@ -724,15 +725,15 @@ async function pendingProject(owned: Awaited<ReturnType<typeof fixture>>) {
   return createAgentTurnStore(owned.database).admit(
     command,
     {
-      mode: "investigate",
+      mode: "plan",
       conversationVersion: current.version,
-      modelId: "factory-turn-regression",
+      modelId: "kabiro-turn-regression",
     },
     (sql, turn) =>
       appendConversationEntry(sql, current.id, {
         kind: "user-message",
         actor: "user",
-        mode: "investigate",
+        mode: "plan",
         body: command.text,
         payload: { commandId: command.commandId, turnId: turn.id },
         citations: [],
@@ -752,7 +753,7 @@ test("Project startup recovery dispatches saved pending input once with its admi
     await Promise.all([owned.controller().recover(), owned.controller().recover()]);
     await until(async () => (await owned.turns())[0]?.state === "completed");
     expect(owned.requests()).toBe(1);
-    expect(owned.requestedModels).toEqual(["factory-turn-regression"]);
+    expect(owned.requestedModels).toEqual(["kabiro-turn-regression"]);
     expect((await owned.entries()).filter((entry) => entry.kind === "user-message")).toHaveLength(
       1,
     );
@@ -864,7 +865,8 @@ test("Project startup recovery rejects pending input whose Conversation authorit
   const owned = await fixture(answer);
   try {
     await pendingProject(owned);
-    await owned.controller().setMode(owned.projectID, undefined, "plan", owned.userID);
+    await owned.database
+      .client`UPDATE kabiro.ticket_conversation SET version = version + 1 WHERE project_id = ${owned.projectID}`;
     await owned.controller().recover();
     await until(async () => (await owned.turns())[0]?.state === "failed");
     expect(owned.requests()).toBe(0);
@@ -1067,7 +1069,7 @@ test("independent controllers cannot both dispatch work for one Conversation", a
   }
 });
 
-test("a late Plan question cannot publish after switching to Investigate", async () => {
+test("a late Plan question cannot publish after conversation authority advances", async () => {
   const owned = await fixture(
     {
       kind: "question",
@@ -1082,7 +1084,6 @@ test("a late Plan question cannot publish after switching to Investigate", async
   const controller = owned.controller();
   let pending: Promise<unknown> | undefined;
   try {
-    await controller.setMode(owned.projectID, undefined, "plan", owned.userID);
     pending = controller.message(
       owned.projectID,
       undefined,
@@ -1091,7 +1092,8 @@ test("a late Plan question cannot publish after switching to Investigate", async
       crypto.randomUUID(),
     );
     await owned.requested;
-    await controller.setMode(owned.projectID, undefined, "investigate", owned.userID);
+    await owned.database
+      .client`UPDATE kabiro.ticket_conversation SET version = version + 1 WHERE project_id = ${owned.projectID}`;
     owned.release();
     await Promise.allSettled([pending]);
     expect((await owned.entries()).filter((entry) => entry.kind === "question")).toHaveLength(0);
@@ -1129,7 +1131,7 @@ test("the same authenticated Project command replays before and after completion
       {
         commandId: commandID,
         state: "completed",
-        authority: { modelId: "factory-turn-regression" },
+        authority: { modelId: "kabiro-turn-regression" },
       },
     ]);
     const usage = await owned.database.client`
@@ -1139,7 +1141,7 @@ test("the same authenticated Project command replays before and after completion
       WHERE operation.project_id=${owned.projectID}`;
     expect(usage).toHaveLength(1);
     expect(usage[0]).toMatchObject({
-      purpose: "research",
+      purpose: "requirements",
       outcome: "completed",
       source: "step",
       counters: { output: 1, cacheRead: null, input: null },
@@ -1174,7 +1176,6 @@ test("replay of a draft bound to a Ticket does not create another draft or Requi
     },
   });
   try {
-    await owned.controller().setMode(owned.projectID, undefined, "plan", owned.userID);
     const commandID = crypto.randomUUID();
     owned.release();
     const first = await owned
@@ -1345,7 +1346,6 @@ test("interview answers are admitted once and invalid answers leave no turn or i
   });
   try {
     owned.release();
-    await owned.controller().setMode(owned.projectID, undefined, "plan", owned.userID);
     const first = await owned
       .controller()
       .message(owned.projectID, undefined, "Plan", owned.userID, crypto.randomUUID());
@@ -1400,13 +1400,14 @@ test("interview answers are admitted once and invalid answers leave no turn or i
   }
 });
 
-test("Interview supersession compares exact nullable context identity and ignores separate research", async () => {
+test("Interview supersession compares exact nullable context identity", async () => {
   const owned = await fixture(answer);
   const controller = owned.controller();
   try {
     owned.release();
-    const root = await controller.setMode(owned.projectID, undefined, "plan", owned.userID);
-    if (!root) throw new Error("Conversation required");
+    const root = await owned.database.client.begin((sql) =>
+      ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
+    );
     const research = await controller.newConversation(
       owned.projectID,
       undefined,
@@ -1462,12 +1463,10 @@ test("Interview supersession compares exact nullable context identity and ignore
       );
     const original = await question();
     await direction(contextID);
-    await direction(undefined, "project-research");
     expect(owned.requests()).toBe(0);
     await respond(original.id);
     const current = await question(contextID);
     await direction();
-    await direction(contextID, "project-research");
     await expect(respond(current.id)).rejects.toThrow("question not found");
     await respond(current.id, contextID);
     const obsolete = await question(contextID);
@@ -1481,7 +1480,7 @@ test("Interview supersession compares exact nullable context identity and ignore
   }
 });
 
-test("returning to Plan does not restore an earlier turn's authority", async () => {
+test("advancing conversation version does not restore an earlier turn's authority", async () => {
   const owned = await fixture({
     kind: "question",
     message: "Late decision",
@@ -1490,13 +1489,12 @@ test("returning to Plan does not restore an earlier turn's authority", async () 
   });
   let pending: Promise<unknown> | undefined;
   try {
-    await owned.controller().setMode(owned.projectID, undefined, "plan", owned.userID);
     pending = owned
       .controller()
       .message(owned.projectID, undefined, "Plan", owned.userID, crypto.randomUUID());
     await owned.requested;
-    await owned.controller().setMode(owned.projectID, undefined, "investigate", owned.userID);
-    await owned.controller().setMode(owned.projectID, undefined, "plan", owned.userID);
+    await owned.database
+      .client`UPDATE kabiro.ticket_conversation SET version = version + 2 WHERE project_id = ${owned.projectID}`;
     owned.release();
     await expect(pending).rejects.toMatchObject({ code: "conflict" });
     expect((await owned.entries()).filter((entry) => entry.kind === "question")).toHaveLength(0);

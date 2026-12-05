@@ -1,5 +1,5 @@
 import type { OAuthClientProvider, StoredOAuthTokens } from "@modelcontextprotocol/client";
-import { factoryMCPResource } from "#auth/mcp-registration";
+import { kabiroMCPResource } from "#auth/mcp-registration";
 
 const callback = "http://127.0.0.1:39999/owned-mcp-callback";
 
@@ -49,7 +49,7 @@ export async function ownedMCPAuthorization(base: string, cookie: string, work =
   if (!discovery.ok) throw new Error(`Owned MCP issuer discovery failed: ${discovery.status}`);
   const { issuer } = (await discovery.json()) as { issuer?: unknown };
   if (typeof issuer !== "string" || issuer !== `${base.replace(/\/$/, "")}/api/auth`)
-    throw new Error("Owned MCP issuer differs from this Factory");
+    throw new Error("Owned MCP issuer differs from this Kabiro");
   const registration = await fetch(`${base}/api/auth/mcp/register`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -70,7 +70,7 @@ export async function ownedMCPAuthorization(base: string, cookie: string, work =
     redirect_uri: callback,
     response_type: "code",
     scope,
-    resource: factoryMCPResource(base),
+    resource: kabiroMCPResource(base),
     state: crypto.randomUUID(),
     code_challenge_method: "S256",
     code_challenge: new Bun.CryptoHasher("sha256").update(verifier).digest("base64url"),
@@ -81,7 +81,7 @@ export async function ownedMCPAuthorization(base: string, cookie: string, work =
     throw new Error(`Owned OAuth consent prompt failed: ${prompted.status}`);
   const consent = new URL(prompted.headers.get("location") ?? "", base);
   if (consent.origin !== base || !consent.searchParams.has("sig"))
-    throw new Error("Owned consent did not target Factory");
+    throw new Error("Owned consent did not target Kabiro");
   const approved = await fetch(`${base}/api/auth/oauth2/consent`, {
     method: "POST",
     headers: {
@@ -105,7 +105,7 @@ export async function ownedMCPAuthorization(base: string, cookie: string, work =
       code,
       code_verifier: verifier,
       redirect_uri: callback,
-      resource: factoryMCPResource(base),
+      resource: kabiroMCPResource(base),
     }),
   });
   if (!exchanged.ok) throw new Error(`Owned OAuth exchange failed: ${exchanged.status}`);

@@ -1,5 +1,8 @@
+import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+import { CommandError } from "./command-error";
 import {
   type ConversationStreamEvent,
+  type ConversationView,
   conversationStreamEventSchema,
 } from "./project-agent/contracts";
 
@@ -48,4 +51,87 @@ export async function streamConversation(
     await reader?.cancel().catch(() => {});
     reader?.releaseLock();
   }
+}
+
+export interface ConversationObservation {
+  signal: AbortSignal;
+  reconnectDelayMs?: number | undefined;
+  onProgress?(turnId: string, progress: ProjectAgentProgress): void;
+  onAnswer(turnId: string, text: string): void;
+  onComplete(conversation: ConversationView): void;
+  onError?(message: string): void;
+}
+
+// Read-only turn observation may reconnect after a transient drop because it
+// never re-submits user input or starts inference.
+export function observeConversationStream(
+  options: ConversationObservation,
+  open: (signal: AbortSignal) => Promise<ReadableStream<ConversationStreamEvent>>,
+) {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, options.signal]);
+  const close = () => lifetime.abort();
+  const reconnectDelayMs = options.reconnectDelayMs ?? 1_500;
+  if (signal.aborted) return close;
+  void (async () => {
+    while (!signal.aborted) {
+      const connection = new AbortController();
+      const current = AbortSignal.any([signal, connection.signal]);
+      let reader: ReadableStreamDefaultReader<ConversationStreamEvent> | undefined;
+      const cancel = () => {
+        void reader?.cancel(current.reason).catch(() => {});
+      };
+      let terminal = false;
+      try {
+        reader = (await open(current)).getReader();
+        current.addEventListener("abort", cancel, { once: true });
+        while (!current.aborted) {
+          const chunk = await reader.read();
+          if (current.aborted) break;
+          if (chunk.done) throw new Error("Conversation observation disconnected");
+          const parsed = conversationStreamEventSchema.safeParse(chunk.value);
+          if (!parsed.success) {
+            terminal = true;
+            options.onError?.("Kabiro returned an invalid response stream.");
+            break;
+          }
+          const event = parsed.data;
+          if (event.type === "progress") {
+            options.onProgress?.(event.turnId, event.progress);
+          } else if (event.type === "answer") {
+            options.onAnswer(event.turnId, event.text);
+          } else if (event.type === "complete") {
+            terminal = true;
+            options.onComplete(event.conversation);
+            break;
+          } else if (event.type === "error") {
+            terminal = true;
+            options.onError?.(event.error);
+            break;
+          }
+        }
+      } catch (cause) {
+        if (cause instanceof CommandError) {
+          terminal = true;
+          options.onError?.(cause.message);
+        }
+      } finally {
+        current.removeEventListener("abort", cancel);
+        connection.abort();
+        await reader?.cancel().catch(() => {});
+        reader?.releaseLock();
+      }
+      if (terminal || signal.aborted) break;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, reconnectDelayMs);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    }
+  })();
+  return close;
 }

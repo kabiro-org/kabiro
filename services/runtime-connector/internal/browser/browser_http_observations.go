@@ -1,23 +1,14 @@
 package browser
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const browserObservationSocket = "/factory/browser/observations.sock"
 const browserHTTPHistorySize = 64
 const browserHTTPPageSize = 8
 const maxBrowserObservationCursor = 9_007_199_254_740_991
@@ -202,33 +193,8 @@ func (proxy *browserAppProxy) observeHTTP(route browserAppRoute, request *http.R
 	}
 }
 
-// This handler is mounted ONLY on its separate Unix control socket. The
-// browser's HTTP-proxy listener must never route absolute-form App requests here.
-func (proxy *browserAppProxy) serveObservations(w http.ResponseWriter, request *http.Request) {
-	if proxy.authority.Err() != nil {
-		http.Error(w, errBrowserAuthorityEnded.Error(), http.StatusGone)
-		return
-	}
-	query, err := url.ParseQuery(request.URL.RawQuery)
-	after, parseErr := strconv.ParseUint(query.Get("after"), 10, 64)
-	app := query.Get("app")
-	route, allowed := proxy.routes["http://"+app+".factory.invalid"]
-	if err != nil || parseErr != nil || after > maxBrowserObservationCursor ||
-		!allowed || route.app != app || len(query) != 2 || len(query["app"]) != 1 || len(query["after"]) != 1 ||
-		request.Method != http.MethodGet || request.URL.IsAbs() || request.URL.Host != "" ||
-		request.URL.Path != "/observations" || request.URL.Fragment != "" ||
-		request.ContentLength != 0 || len(request.TransferEncoding) != 0 {
-		http.Error(w, "unsupported browser observation read", http.StatusForbidden)
-		return
-	}
-	page := proxy.observationPage(app, after)
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(page)
-}
-
-// Native Browser control reads the same sanitized ring directly. The App
-// listener still cannot route an absolute-form page request to this method.
+// Native Browser control reads the sanitized ring directly. The App
+// listener cannot route an absolute-form page request to this method.
 func (proxy *browserAppProxy) observationPage(app string, after uint64) browserHTTPObservationPage {
 	page := browserHTTPObservationPage{
 		Observations: []browserHTTPObservation{}, NextAfter: after,
@@ -257,47 +223,4 @@ func (proxy *browserAppProxy) observationPage(app string, after uint64) browserH
 	}
 	proxy.observations.mu.Unlock()
 	return page
-}
-
-func readBrowserHTTPObservations(ctx context.Context, directory, app string, after uint64) (json.RawMessage, error) {
-	socketDirectory, err := os.Open(filepath.Join(directory, "socket"))
-	if err != nil {
-		return nil, errors.New("browser HTTP observation directory unavailable")
-	}
-	defer socketDirectory.Close()
-	address := filepath.Join(directory, "socket", "observations.sock")
-	if runtime.GOOS == "linux" {
-		// Native Docker volume paths exceed sockaddr_un's pathname bound.
-		// Pin the original directory through its open FD, not a shortened
-		// Session identity, global working-directory change or mutable alias.
-		address = "/proc/self/fd/" + strconv.Itoa(int(socketDirectory.Fd())) + "/observations.sock"
-	}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", address)
-		},
-	}
-	defer transport.CloseIdleConnections()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		"http://factory-browser-observations.invalid/observations?app="+url.QueryEscape(app)+"&after="+strconv.FormatUint(after, 10), nil)
-	if err != nil {
-		return nil, errors.New("browser HTTP observation read is invalid")
-	}
-	response, err := (&http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}).Do(request)
-	unavailable := errors.New("browser HTTP observations unavailable")
-	if err != nil {
-		return nil, unavailable
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, unavailable
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, (32<<10)+1))
-	if err != nil || len(body) > 32<<10 || !json.Valid(body) {
-		return nil, unavailable
-	}
-	return json.Marshal(map[string]any{"content": []map[string]string{{"type": "text", "text": string(body)}}})
 }

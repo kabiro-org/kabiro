@@ -4,7 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { chromium, expect as visible } from "@playwright/test";
 import { appRuntimeHeaders, scopeAppCookies } from "../../apps/kabiro/src/runtime/hub";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { starterApplication } from "../fixtures/starter-application";
 
 const ClientSocket = WebSocket as typeof WebSocket & {
@@ -177,10 +177,10 @@ test.each(["development", "production"] as const)(
           const url = new URL(request.url);
           if (
             ["127.0.0.1", "localhost"].includes(url.hostname) &&
-            url.pathname === "/factory-shell"
+            url.pathname === "/kabiro-shell"
           ) {
             return new Response(
-              `<h1>Factory shell</h1><iframe title="Starter preview" width="100%" height="680" src="http://${id.replaceAll("-", "")}-app.runtime.localhost:${url.port}${prefix}/"></iframe>`,
+              `<h1>Kabiro shell</h1><iframe title="Starter preview" width="100%" height="680" src="http://${id.replaceAll("-", "")}-app.runtime.localhost:${url.port}${prefix}/"></iframe>`,
               { headers: { "content-type": "text/html" } },
             );
           }
@@ -247,7 +247,7 @@ test.each(["development", "production"] as const)(
         expect(
           assetPaths.some((path) =>
             path.startsWith(
-              `${otherPrefix}/node_modules/.vite/factory/${createHash("sha256").update(otherPrefix).digest("hex")}/`,
+              `${otherPrefix}/node_modules/.vite/kabiro/${createHash("sha256").update(otherPrefix).digest("hex")}/`,
             ),
           ),
         ).toBe(true);
@@ -315,7 +315,7 @@ test.each(["development", "production"] as const)(
         expect(
           pageRequests.some((path) =>
             path.startsWith(
-              `${prefix}/node_modules/.vite/factory/${createHash("sha256").update(prefix).digest("hex")}/`,
+              `${prefix}/node_modules/.vite/kabiro/${createHash("sha256").update(prefix).digest("hex")}/`,
             ),
           ),
         ).toBe(true);
@@ -416,7 +416,7 @@ test.each(["development", "production"] as const)(
 
       const embeddedContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const embedded = await embeddedContext.newPage();
-      await embedded.goto(`http://127.0.0.1:${proxy.port}/factory-shell`);
+      await embedded.goto(`http://127.0.0.1:${proxy.port}/kabiro-shell`);
       const app = embedded.frameLocator('iframe[title="Starter preview"]');
       await app.getByRole("button", { name: "Create an account", exact: true }).click();
       await app.getByLabel("Name", { exact: true }).fill("Embedded app user");
@@ -436,7 +436,7 @@ test.each(["development", "production"] as const)(
       // Another top-level site must not inherit the embedded App session, even
       // though both pages use the same browser cookie jar and exact App origin.
       const otherShell = await embeddedContext.newPage();
-      await otherShell.goto(`http://localhost:${proxy.port}/factory-shell`);
+      await otherShell.goto(`http://localhost:${proxy.port}/kabiro-shell`);
       await visible(
         otherShell
           .frameLocator('iframe[title="Starter preview"]')

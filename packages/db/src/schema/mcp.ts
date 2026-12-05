@@ -11,10 +11,10 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const mcpLibrary = factorySchema.table(
+export const mcpLibrary = kabiroSchema.table(
   "mcp_library",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -64,7 +64,7 @@ export const mcpLibrary = factorySchema.table(
   ],
 );
 
-export const mcpRevision = factorySchema.table(
+export const mcpRevision = kabiroSchema.table(
   "mcp_revision",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -102,7 +102,7 @@ export type MCPProjectGrantRecord = {
   grantedAt: string;
 };
 
-export const mcpConnection = factorySchema.table(
+export const mcpConnection = kabiroSchema.table(
   "mcp_connection",
   {
     id: uuid("id").primaryKey().notNull(),

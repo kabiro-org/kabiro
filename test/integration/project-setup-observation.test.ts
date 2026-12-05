@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { callKabiroFunction } from "../fixtures/server-functions";
 
-test("the running Factory observes an ambiguous repository create without a manual check or another create", async () => {
+test("the running Kabiro observes an ambiguous repository create without a manual check or another create", async () => {
   let repository: unknown;
   let creates = 0;
   const forge = Bun.serve({
@@ -27,25 +27,25 @@ test("the running Factory observes an ambiguous repository create without a manu
       }
       if (request.method === "GET" && path.endsWith("/branches/main"))
         return Response.json({ name: "main", commit: { id: "a".repeat(40) } });
-      if (request.method === "GET" && /^\/api\/v1\/repos\/factory\/[^/]+$/.test(path))
+      if (request.method === "GET" && /^\/api\/v1\/repos\/kabiro\/[^/]+$/.test(path))
         return repository ? Response.json(repository) : new Response(null, { status: 404 });
       return new Response(null, { status: 404 });
     },
   });
-  const host = await factoryProcess(undefined, {
+  const host = await kabiroProcess(undefined, {
     KABIRO_FORGEJO_API_URL: `http://127.0.0.1:${forge.port}/api/v1/`,
-    KABIRO_FORGEJO_OWNER: "factory",
+    KABIRO_FORGEJO_OWNER: "kabiro",
     KABIRO_GIT_IMPORT_ORIGINS: "https://github.com",
   });
   try {
     await host.start();
     const cookie = await host.signIn();
     const draft = await serverCall(
-      callFactoryFunction(host.base, "beginSetupDraft", [], { cookie }),
+      callKabiroFunction(host.base, "beginSetupDraft", [], { cookie }),
     );
     if (!draft) throw new Error("Owned setup draft missing");
     const saved = await serverCall(
-      callFactoryFunction(
+      callKabiroFunction(
         host.base,
         "saveSetupDraft",
         [
@@ -62,7 +62,7 @@ test("the running Factory observes an ambiguous repository create without a manu
       ),
     );
     const submitted = await serverCall(
-      callFactoryFunction(
+      callKabiroFunction(
         host.base,
         "createSetupProject",
         [
@@ -77,7 +77,7 @@ test("the running Factory observes an ambiguous repository create without a manu
     );
     expect(submitted.state).toBe("checking");
     const finished = await eventually(
-      () => serverCall(callFactoryFunction(host.base, "getSetupDraft", [], { cookie })),
+      () => serverCall(callKabiroFunction(host.base, "getSetupDraft", [], { cookie })),
       (value) => value?.state === "created",
       "Repository setup required a manual status check",
       20_000,

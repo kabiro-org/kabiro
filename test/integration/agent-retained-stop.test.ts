@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { unknownCounters } from "#conversation-domain/usage";
+import { unknownCounters } from "#domain/conversation/usage";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
@@ -56,7 +56,7 @@ test("a stopped reused Session settles its saved Stop through exact retained nat
         stopID: before.stop_id,
         attemptID: owned.attemptID,
         sessionID: owned.sessionID,
-        promptID: `msg_factory_${admitted.turn.id.replaceAll("-", "")}`,
+        promptID: `msg_kabiro_${admitted.turn.id.replaceAll("-", "")}`,
         mode: "interrupt",
       },
     ]);

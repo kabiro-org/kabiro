@@ -1,11 +1,11 @@
 import type { Accessor } from "solid-js";
-import type { LibraryCoverKey } from "#conversation-domain/library-covers";
+import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import {
   type MCPChoice,
   type MCPLibraryView,
   type MCPRole,
   mcpSaveContent,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { plainErrorMessage } from "../command-error";
 import {
   acceptMCPSharing,

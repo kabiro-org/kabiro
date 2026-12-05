@@ -14,13 +14,13 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { MCPAssignment } from "#conversation-domain/mcp-library";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-export const monitoringPolicy = factorySchema.table(
+export const monitoringPolicy = kabiroSchema.table(
   "monitoring_policy",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -30,6 +30,7 @@ export const monitoringPolicy = factorySchema.table(
       .$type<"prepare-ticket" | "application-fix-and-delivery">()
       .notNull(),
     instructions: text("instructions"),
+    captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
     sourceIds: uuid("source_ids").array().default([]).notNull(),
     sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
   },
@@ -55,7 +56,7 @@ export const monitoringPolicy = factorySchema.table(
   ],
 );
 
-export const monitoringHook = factorySchema.table(
+export const monitoringHook = kabiroSchema.table(
   "monitoring_hook",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -91,7 +92,7 @@ export const monitoringHook = factorySchema.table(
   ],
 );
 
-export const monitoringIncident = factorySchema.table(
+export const monitoringIncident = kabiroSchema.table(
   "monitoring_incident",
   {
     id: uuid("id").primaryKey().notNull(),

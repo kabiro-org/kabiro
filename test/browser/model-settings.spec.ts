@@ -1,16 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import type { ModelConnectionView } from "#conversation-domain/model-connection";
-import { modelSettingsView } from "#conversation-domain/model-settings";
+import type { ModelConnectionView } from "#domain/conversation/model-connection";
+import { modelSettingsView } from "#domain/conversation/model-settings";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { test } from "../fixtures/browser-test";
-import { browserFunction, mockFactoryFunctions } from "../fixtures/server-functions";
+import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
-import { signIn } from "../support/factory-fixture";
+import { signIn } from "../support/kabiro-fixture";
 
 test.beforeEach(async ({ page }) => {
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Settings fixture owns no editor compute");
@@ -22,11 +22,11 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-async function openFactoryModels(page: Page) {
+async function openKabiroModels(page: Page) {
   await signIn(page);
   await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
   // This case tests model administration after initial Project selection, not
-  // opening a Factory-scope workspace while the planning projection connects.
+  // opening a Kabiro-scope workspace while the planning projection connects.
   const projects = await serverCall(browserFunction(page, "getProjects", []));
   if (projects.projects.length)
     await expect(page.getByRole("button", { name: /open project menu$/i })).not.toContainText(
@@ -37,12 +37,12 @@ async function openFactoryModels(page: Page) {
     .locator("#profile-popover")
     .getByRole("button", { name: /Settings/ })
     .click();
-  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
   await chooseSettingsPage(page, "Models", "AI & Agents");
-  const factoryScope = settings
+  const kabiroScope = settings
     .getByRole("group", { name: "Models scope", exact: true })
-    .getByRole("button", { name: "Factory defaults", exact: true });
-  if (await factoryScope.isVisible()) await factoryScope.click();
+    .getByRole("button", { name: "Kabiro defaults", exact: true });
+  if (await kabiroScope.isVisible()) await kabiroScope.click();
   return settings;
 }
 
@@ -52,8 +52,8 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 720 });
-  const models = ["factory-planning-model", "factory-coding-model"];
-  await mockFactoryFunctions(page, {
+  const models = ["kabiro-planning-model", "kabiro-coding-model"];
+  await mockKabiroFunctions(page, {
     models: {
       get: async () =>
         modelSettingsView.parse({
@@ -79,7 +79,7 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
       }),
     },
   });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   await expect(settings.getByRole("region", { name: "Coding", exact: true })).toContainText(
     "Not configured",
   );
@@ -87,8 +87,8 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   await expect(settings.getByRole("checkbox", { name: /^Use deployment connection/ })).toHaveCount(
     0,
   );
-  await expect(settings).not.toContainText("factory-planning-model");
-  await expect(settings).not.toContainText("factory-coding-model");
+  await expect(settings).not.toContainText("kabiro-planning-model");
+  await expect(settings).not.toContainText("kabiro-coding-model");
   for (const control of [
     settings.getByRole("heading", { name: "Planning & knowledge", exact: true }),
     settings.getByRole("heading", { name: "Coding", exact: true }),
@@ -102,7 +102,7 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await settings.getByRole("button", { name: "Add connection", exact: true }).click();
   await expect(settings.getByLabel("API key", { exact: true })).toHaveAttribute("type", "password");
-  await expect(settings.getByText(/Keys encrypted in OpenBao/)).toBeVisible();
+  await expect(page.getByRole("dialog").getByText(/API keys are encrypted at rest/)).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/model-settings/first-run-narrow.png" });
   expect(errors).toEqual([]);
 });
@@ -126,7 +126,7 @@ test("a newly adopted connection stays selected while its check runs and after t
   let adopted = false;
   const probing = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     models: {
       catalogue: async () => ({
         providers: [{ provider: "openai", label: "OpenAI", models: ["example-model"] }],
@@ -165,29 +165,25 @@ test("a newly adopted connection stays selected while its check runs and after t
       },
     },
   });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   const planning = settings.getByRole("region", { name: "Planning & knowledge", exact: true });
-  await planning.getByLabel("Connection", { exact: true }).selectOption(selected.connectionID);
-  await planning.getByLabel("Model", { exact: true }).selectOption("example-model");
+  const connectionTrigger = planning.getByRole("combobox", { name: "Connection", exact: true });
+  await connectionTrigger.click();
+  await page.getByRole("option", { name: /new-model\.example/ }).click();
+  const modelTrigger = planning.getByRole("combobox", { name: "Model", exact: true });
+  await modelTrigger.click();
+  await page.getByRole("option", { name: "example-model", exact: true }).click();
   await planning.getByRole("button", { name: "Save & check", exact: true }).click();
   await probing.promise;
   try {
-    await expect(planning.getByLabel("Connection", { exact: true })).toHaveValue(
-      selected.connectionID,
-      { timeout: 1000 },
-    );
+    await expect(connectionTrigger).toContainText("new-model.example", { timeout: 1000 });
   } finally {
     finish.resolve();
   }
   await expect(
     planning.getByRole("status").filter({ hasText: "Model saved. Access checked." }),
   ).toBeVisible();
-  await expect(planning.getByLabel("Connection", { exact: true })).toHaveValue(
-    selected.connectionID,
-  );
-  await expect(
-    planning.getByLabel("Connection", { exact: true }).locator("option:checked"),
-  ).toContainText("new-model.example");
+  await expect(connectionTrigger).toContainText("new-model.example");
 });
 
 test("model administration is readable and keyboard accessible at desktop and narrow widths", async ({
@@ -198,7 +194,7 @@ test("model administration is readable and keyboard accessible at desktop and na
   page.on("pageerror", (error) => errors.push(error.message));
   await mkdir(".kabiro/test-results/model-settings", { recursive: true });
   await page.setViewportSize({ width: 1440, height: 960 });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   const connections = await serverCall(browserFunction(page, "getModelConnections", []));
   await expect(settings.locator(".settings-content details")).toHaveCount(0);
   for (const role of connections.roles) {
@@ -264,7 +260,7 @@ test("model permissions save with exact version and retain the draft on conflict
       },
       connection: { configured: true, host: "provider.example" },
     });
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     models: {
       get: async () => view(),
       set: async (_actor, body) => {
@@ -282,7 +278,7 @@ test("model permissions save with exact version and retain the draft on conflict
       },
     },
   });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   await settings.getByRole("button", { name: "Edit permissions", exact: true }).click();
   await expect(settings.locator(".model-policy details")).toHaveCount(0);
   const planning = settings.getByRole("group", { name: "Planning permissions", exact: true });
@@ -331,7 +327,7 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
   let conflict = false;
   const connectionID = crypto.randomUUID();
   const writes: unknown[] = [];
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     models: {
       catalogue: async () => ({
         providers: [{ provider: "openai", label: "OpenAI", models: ["plan", "gpt-6.1-sol"] }],
@@ -389,26 +385,24 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
         }),
     },
   });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   const coding = settings.getByRole("region", { name: "Coding", exact: true });
-  const select = coding.getByLabel("Reasoning", { exact: true });
-  await expect(select).toHaveValue("medium");
-  expect(
-    await select
-      .locator("option")
-      .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value)),
-  ).toEqual(["medium", "high", "xhigh", "max"]);
-  await select.selectOption("high");
+  const select = coding.getByRole("combobox", { name: "Reasoning", exact: true });
+  await expect(select).toContainText("Medium");
+  await select.click();
+  await expect(page.getByRole("option")).toHaveText(["Medium", "High", "Extra high", "Maximum"]);
+  await page.getByRole("option", { name: "High", exact: true }).click();
   await coding.getByRole("button", { name: "Save & check", exact: true }).click();
   await expect(coding.getByText("Model saved. Access checked.", { exact: true })).toBeVisible();
   expect(reasoningEffort).toBe("high");
   conflict = true;
-  await select.selectOption("xhigh");
+  await select.click();
+  await page.getByRole("option", { name: "Extra high", exact: true }).click();
   await coding.getByRole("button", { name: "Save & check", exact: true }).click();
   await expect(settings.getByRole("alert")).toHaveText("Settings changed elsewhere");
-  await expect(select).toHaveValue("xhigh");
+  await expect(select).toContainText("Extra high");
   await settings.getByRole("button", { name: "Reload settings" }).click();
-  await expect(select).toHaveValue("high");
+  await expect(select).toContainText("High");
   expect(writes).toHaveLength(2);
   await mkdir(".kabiro/test-results/model-settings", { recursive: true });
   await select.scrollIntoViewIfNeeded();
@@ -427,7 +421,7 @@ test("connection setup is separate from model calls, recovers a rejected endpoin
   let saved: ModelConnectionView | undefined;
   const writes: Array<{ commandID: string }> = [];
   let roleCalls = 0;
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     models: {
       catalogue: async () => ({
         providers: [{ provider: "openai", label: "OpenAI", models: ["example-model"] }],
@@ -458,7 +452,7 @@ test("connection setup is separate from model calls, recovers a rejected endpoin
       },
     },
   });
-  const settings = await openFactoryModels(page);
+  const settings = await openKabiroModels(page);
   await settings.getByRole("button", { name: "Add connection", exact: true }).click();
   const key = settings.getByLabel("API key", { exact: true });
   await key.fill("owned-fake-provider-key");
@@ -471,7 +465,7 @@ test("connection setup is separate from model calls, recovers a rejected endpoin
   await endpoint.fill("https://owned.openai.azure.com/openai/v1");
   await settings.getByRole("button", { name: "Save connection", exact: true }).click();
   await expect(
-    settings.getByRole("status").filter({ hasText: "Connection encrypted in OpenBao." }),
+    settings.getByRole("status").filter({ hasText: "Connection saved and encrypted." }),
   ).toBeVisible();
   expect(roleCalls).toBe(0);
   expect(writes).toHaveLength(2);

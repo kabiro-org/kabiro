@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import {
   createOpenCodeClient,
   ensureOpenCodeMessageBoundary,
@@ -14,7 +14,7 @@ import {
   fixture as changeFixture,
   disableStarterSkillsIn,
 } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { observe, pinnedOpenCode } from "../fixtures/pinned-opencode";
 
 // No fixture may inherit the retained installation's forge token or artifacts.
@@ -161,7 +161,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     undefined,
     process.env["KABIRO_OPENCODE_SERVER_TEST_BINARY"],
   );
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const journal = createUsageJournal(database);
   try {
@@ -171,7 +171,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
     await fixture.client.session.create({
       id,
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(fixture.client, id);
     const operationID = `owned:${crypto.randomUUID()}`;
@@ -432,7 +432,7 @@ test("pinned native OpenCode durable log exposes fresh per-step consumption and 
 
 test("native failed steps distinguish local allowance denial from unknown provider usage", async () => {
   const fixture = await pinnedOpenCode();
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   try {
     for (const failure of ["deny", "fail"] as const) {
@@ -442,7 +442,7 @@ test("native failed steps distinguish local allowance denial from unknown provid
         id,
         title: "Owned failure proof",
         location: { directory: "/workspace/project" },
-        model: { providerID: "factory", id: buildModelID },
+        model: { providerID: "kabiro", id: buildModelID },
       });
       await ensureOpenCodeMessageBoundary(fixture.client, id);
       await fixture.client.session.prompt({
@@ -479,7 +479,7 @@ test("native failed steps distinguish local allowance denial from unknown provid
       id,
       title: "Owned interrupted proof",
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(fixture.client, id);
     await fixture.client.session.prompt({
@@ -548,7 +548,7 @@ test("native failed steps distinguish local allowance denial from unknown provid
 
 test("native paused Coding resumes only explicitly and journals one retained Session without replay", async () => {
   const native = await pinnedOpenCode();
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   let controller: ReturnType<Awaited<ReturnType<typeof changeFixture>>["controller"]> | undefined;
   try {
@@ -567,7 +567,7 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
       id: owned.sessionID,
       title: "Owned paused Coding",
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(native.client, owned.sessionID);
     controller = owned.controller();
@@ -592,8 +592,8 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     );
     const turn = await owned.turn(commandID);
     if (!turn) throw new Error("Owned native turn missing");
-    await database.client`INSERT INTO factory.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('factory',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
+    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
+      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
     await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
       VALUES(${crypto.randomUUID()},'usage.coding_pause','agent_turn',${turn.id},${`usage.coding_pause:${turn.id}`},'paused',
         ${JSON.stringify({ turnId: turn.id, reason: "finish-reserve-used", resumedByTurnId: null })}::jsonb)`;
@@ -624,7 +624,7 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     await expect(
       controller.resume(owned.changeID, owned.userID, crypto.randomUUID(), turn.id),
     ).rejects.toMatchObject({ code: "conflict" });
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
     await native.control("/clear", "POST");
     await native.control("/hold", "POST");
     expect((await native.control()).providerRequests).toBe(calls);

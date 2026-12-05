@@ -1,3 +1,4 @@
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { For } from "solid-js";
 import { t } from "../i18n/client";
 import { SettingsDialog } from "../ui/settings-dialog";
@@ -10,23 +11,19 @@ interface ShortcutGroup {
   }>;
 }
 
-const isMac = () =>
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? "");
-
 export function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => void }) {
-  const mod = () => (isMac() ? "⌘" : t("desktop.keyCtrl"));
-
   const groups = (): readonly ShortcutGroup[] => [
     {
       title: t("desktop.shortcutsGroupNavigation"),
       items: [
-        { label: t("desktop.shortcutQuickJump"), keys: [mod(), "K"] },
-        { label: t("desktop.shortcutToggleOrchestrator"), keys: [mod(), "J"] },
+        { label: t("desktop.shortcutQuickJump"), keys: [formatShortcut("mod+k")] },
+        { label: t("desktop.shortcutToggleOrchestrator"), keys: [formatShortcut("mod+j")] },
         { label: t("desktop.shortcutGoHome"), keys: ["G", "H"] },
+        { label: t("desktop.shortcutGoAgents"), keys: ["G", "A"] },
         { label: t("desktop.shortcutGoWiki"), keys: ["G", "W"] },
         { label: t("desktop.shortcutGoIde"), keys: ["G", "I"] },
         { label: t("desktop.shortcutGoPreview"), keys: ["G", "P"] },
-        { label: t("desktop.shortcutOpenSettings"), keys: [mod(), ","] },
+        { label: t("desktop.shortcutOpenSettings"), keys: [formatShortcut("mod+,")] },
       ],
     },
     {

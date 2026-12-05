@@ -2,7 +2,7 @@ import { and, desc, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
-import type { WikiPageSnapshot } from "#knowledge-domain/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import {
@@ -12,7 +12,7 @@ import {
   readCodePage,
 } from "./code-read";
 import { codeReadInput, codeReadResult } from "./contracts";
-import { factoryForgeSource } from "./forge-source";
+import { kabiroForgeSource } from "./forge-source";
 import { createRepositoryKnowledgeCache } from "./repository-cache";
 
 export type KnowledgeDatabase = ReturnType<typeof createDatabase>;
@@ -68,7 +68,7 @@ export function createKnowledgeRepository(
       .where(eq(projectTable.id, projectID));
     const value = rows[0];
     if (!value) throw new Error("Project not found");
-    const repository = factoryForgeSource(
+    const repository = kabiroForgeSource(
       value.repositoryURL,
       forgeOrigin.apiURL,
       forgeOrigin.owner,
@@ -233,7 +233,7 @@ export function createKnowledgeRepository(
       /(^|\/)(?:readme(?:\.mdx?)?|package\.json|go\.mod|pyproject\.toml|cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|gemfile|mix\.exs|package\.swift|pubspec\.yaml|deno\.jsonc?|makefile|justfile|dockerfile|containerfile|system\.json|main\.[a-z]+|index\.[jt]sx?)$/i.test(
         path,
       );
-    // Structural breadth-first seeding: native Factory config and root manifests/README first,
+    // Structural breadth-first seeding: native Kabiro config and root manifests/README first,
     // then one shallow manifest/README per distinct top-level directory so no single folder
     // crowds out the rest of a multi-component repository.
     const eligible = candidates

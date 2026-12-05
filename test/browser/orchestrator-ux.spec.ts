@@ -3,8 +3,8 @@ import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { browserBootstrap, mockFactoryFunctions } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.use({ viewport: { width: 1440, height: 920 }, reducedMotion: "reduce" });
 test.setTimeout(180_000);
@@ -26,11 +26,11 @@ test.afterEach(async () => {
   try {
     if (database && userID) {
       await database.client`
-        UPDATE auth."user" SET name = 'Factory Administrator', image = NULL WHERE id = ${userID}
+        UPDATE auth."user" SET name = 'Kabiro Administrator', image = NULL WHERE id = ${userID}
       `;
     }
     for (const id of createdProjects.splice(0)) {
-      await deleteFactoryProject(id, database);
+      await deleteKabiroProject(id, database);
     }
   } finally {
     await database?.client.end();
@@ -45,7 +45,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Owned UX fixture has no runtime");
@@ -125,7 +125,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
       INSERT INTO kabiro.change(
         id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by
       ) VALUES (
-        ${changeID}, ${projectID}, ${buildTicketID}, ${approvalID}, ${`factory/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
+        ${changeID}, ${projectID}, ${buildTicketID}, ${approvalID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
       )
     `;
     await sql`
@@ -158,12 +158,12 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     page.locator(".orchestrator-broadcast-bubble.is-attention .orchestrator-action-dismiss"),
   ).toHaveCount(0);
 
-  // 3. Decoupled Ticket click with Chat CLOSED keeps Chat CLOSED
+  // 3. Decoupled Ticket click with Chat CLOSED keeps Chat CLOSED (on normal Ticket card)
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
   await page
     .getByRole("region", { name: "Ticket board" })
-    .getByRole("button", { name: /Clarify billing flow/ })
+    .getByRole("button", { name: /Ship dark theme tokens/ })
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   await expect(page.locator(".stage-pane-chat")).toBeHidden();
@@ -176,6 +176,15 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   await expect(page.locator(".chat-header-back")).toBeVisible();
   await expect(page.locator(".chat-header-spec-link")).toBeVisible();
 
+  // Switch to the interview Ticket thread via the thread switcher
+  await page.locator(".chat-header-back").click();
+  await expect(page.locator(".chat-header-switcher-trigger")).toContainText("Orchestrator");
+  await page.locator(".chat-header-switcher-trigger").click();
+  await page
+    .locator(".chat-thread-switcher .chat-thread-row")
+    .filter({ hasText: "Clarify billing flow" })
+    .click();
+
   // Unified Interview Reply Flow (Model A Telegram-Poll bubble + zero Pause clutter + direct typing in ONE bottom composer)
   await expect(page.locator(".agent-message.assistant.conversation-question")).toContainText(
     "When should invoices generate?",
@@ -186,11 +195,11 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   ).toHaveCount(0);
   await expect(page.locator('.agent-panel textarea[name="message"]')).toHaveAttribute(
     "placeholder",
-    /custom answer or question/i,
+    /(?:custom|own) answer or question/i,
   );
   await expect(page.locator(".agent-panel textarea:visible")).toHaveCount(1);
 
-  // 5. DB persistence across full reload (factory.user_desktop_state)
+  // 5. DB persistence across full reload (kabiro.user_desktop_state)
   const db = database;
   await expect
     .poll(async () => {
@@ -198,7 +207,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
         { chat_open: boolean; active_thread_ticket_id: string | null }[]
       >`
         SELECT chat_open, active_thread_ticket_id
-        FROM factory.user_desktop_state
+        FROM kabiro.user_desktop_state
         WHERE user_id = ${userID} AND project_id = ${projectID}
       `;
       return row ?? null;
@@ -258,7 +267,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   }
   await expect(toolbar.locator(".voice-trigger-button")).toBeVisible();
 
-  await page.getByRole("button", { name: "Create as idea", exact: true }).click();
+  await page.getByRole("button", { name: "Save as idea", exact: true }).click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   expect(
     await database.client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID}`,
@@ -270,7 +279,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     .locator("#profile-popover")
     .getByRole("button", { name: /Settings/ })
     .click();
-  await expect(page.getByRole("region", { name: "Settings", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Settings", exact: true }).first()).toBeVisible();
   await page
     .getByRole("navigation", { name: "Settings navigation" })
     .getByRole("button", { name: "Profile & security", exact: true })
@@ -317,7 +326,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Owned craft fixture has no runtime");
@@ -360,7 +369,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
 
   // 1. OS-grade Smart Tooltip with warm-up intent transfer (0ms on adjacent hover) + <kbd> chips
   await page.locator(".dock-orchestrator-button").hover();
-  const tooltip = page.locator(".factory-smart-tooltip");
+  const tooltip = page.locator(".kabiro-smart-tooltip");
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toContainText("⌘J");
 
@@ -485,7 +494,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
     if (!stage) throw new Error("desktop-stage missing");
     const rect = stage.getBoundingClientRect();
     const dt = new DataTransfer();
-    dt.setData("application/x-factory-dock-item", JSON.stringify({ kind: "wiki" }));
+    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
     dt.setData("text/plain", "wiki");
     stage.dispatchEvent(
       new DragEvent("dragenter", {
@@ -514,7 +523,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
     if (!stage) throw new Error("desktop-stage missing");
     const rect = stage.getBoundingClientRect();
     const dt = new DataTransfer();
-    dt.setData("application/x-factory-dock-item", JSON.stringify({ kind: "wiki" }));
+    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
     dt.setData("text/plain", "wiki");
     stage.dispatchEvent(
       new DragEvent("drop", {
@@ -542,7 +551,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
     if (!stage) throw new Error("desktop-stage missing");
     const rect = stage.getBoundingClientRect();
     const dt = new DataTransfer();
-    dt.setData("application/x-factory-dock-item", JSON.stringify({ kind: "wiki" }));
+    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
     dt.setData("text/plain", "wiki");
     stage.dispatchEvent(
       new DragEvent("dragenter", {

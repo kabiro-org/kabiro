@@ -1,8 +1,4 @@
 import { and, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
-import {
-  type ModelConnectionReference,
-  modelConnectionReference,
-} from "#conversation-domain/model-connection";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -13,7 +9,11 @@ import {
   runtimeAttempt,
   workspaceCodingSession,
 } from "#db/schema";
-import { runtimeModelToken } from "#runtime-domain/identity";
+import {
+  type ModelConnectionReference,
+  modelConnectionReference,
+} from "#domain/conversation/model-connection";
+import { runtimeModelToken } from "#domain/runtime/identity";
 import { createAgentTurnStore } from "../agent/turns-api";
 import { json } from "../http";
 import { codingAllowanceDenial, codingBudgetIn } from "../usage/api";
@@ -29,17 +29,20 @@ export function createModelRelay(
     apiKey: process.env["KABIRO_MODEL_API_KEY"],
   },
   drainUsage?: (turnID: string, attemptID: string, sessionID: string) => Promise<void>,
+  connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
   const turns = createAgentTurnStore(database);
-  const connections = createModelConnections(
-    database,
-    createOpenBaoModelSecrets(),
-    secret,
-    process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-      ?.split(",")
-      .map((origin) => origin.trim())
-      .filter(Boolean) ?? [],
-  );
+  const connections =
+    connectionsOverride ??
+    createModelConnections(
+      database,
+      createOpenBaoModelSecrets(),
+      secret,
+      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? [],
+    );
   return async (request: Request, attemptID: string, suffix: string) => {
     if (
       request.method !== "POST" ||
@@ -98,7 +101,7 @@ export function createModelRelay(
           : connection;
         const provider = "provider" in resolved ? resolved.provider : "openai";
         if (!resolved.baseURL || !resolved.apiKey)
-          return json({ error: "Factory model relay is not configured" }, 503);
+          return json({ error: "Kabiro model relay is not configured" }, 503);
         const response = await fetch(`${resolved.baseURL.replace(/\/$/, "")}/${suffix}`, {
           method: "POST",
           headers: {
@@ -192,7 +195,7 @@ export function createModelRelay(
       )
         return json({ error: "Model transport does not match the admitted provider" }, 403);
       if (!resolved.baseURL || !resolved.apiKey)
-        return json({ error: "Factory model relay is not configured" }, 503);
+        return json({ error: "Kabiro model relay is not configured" }, 503);
       const apiKey = resolved.apiKey;
       await drainUsage?.(active.id, attemptID, active.sessionID);
       let upstream: Promise<Response> | undefined;

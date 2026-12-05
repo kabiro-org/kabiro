@@ -5,7 +5,7 @@ import (
 	"net/url"
 )
 
-// Factory strips client forwarding headers, then reconstructs this pair from
+// Kabiro strips client forwarding headers, then reconstructs this pair from
 // the authenticated App URL. Keep that browser authority without changing the
 // admitted loopback dial target. Internal requests have no proxy context.
 func appProxyHost(channel Channel, headers map[string]string) (string, error) {

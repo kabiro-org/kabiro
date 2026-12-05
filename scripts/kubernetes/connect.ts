@@ -5,17 +5,17 @@ import { z } from "zod";
 import { runCommand } from "#runtime-kubernetes/command";
 import upstream from "../../upstream.json";
 
-const help = `Connect to a local Helm-installed Factory:
+const help = `Connect to a local Helm-installed Kabiro:
 
-  mise exec -- bun run factory:connect [--namespace factory] [--release factory] [--context NAME]
+  mise exec -- bun run kabiro:connect [--namespace kabiro] [--release kabiro] [--context NAME]
 
-Reads the installed browser addresses and keeps Factory and planning loopback connections open.
+Reads the installed browser addresses and keeps Kabiro and planning loopback connections open.
 Forgejo keeps its configured HTTPS route and is not port-forwarded.
-Reconnecting never restarts Factory, changes its addresses or repeats model work.
+Reconnecting never restarts Kabiro, changes its addresses or repeats model work.
 Keep this command running. Ctrl+C disconnects without stopping the installation.`;
 
 export function connectArguments(args: string[]) {
-  const options = { namespace: "factory", release: "factory", context: "" };
+  const options = { namespace: "kabiro", release: "kabiro", context: "" };
   const flags = new Map<string, keyof typeof options>([
     ["--namespace", "namespace"],
     ["-n", "namespace"],
@@ -44,7 +44,7 @@ type ConnectedOptions = Options & { executable: string };
 
 async function pinnedKubectl() {
   const expected = `v${upstream.kubectl.version}`;
-  const message = `Local access requires kubectl ${expected} from mise. Run mise install, then restart factory:connect; Factory data is not changed.`;
+  const message = `Local access requires kubectl ${expected} from mise. Run mise install, then restart kabiro:connect; Kabiro data is not changed.`;
   try {
     const resolved = await runCommand(["mise", "which", "kubectl"], undefined, {
       timeoutMS: 10_000,
@@ -138,15 +138,15 @@ export function localAccessConfiguration(value: unknown, options: Options) {
     config.data["NODE_ENV"] !== "development"
   )
     throw new Error(
-      "Select the exact Factory development Helm release, not an Ingress installation.",
+      "Select the exact Kabiro development Helm release, not an Ingress installation.",
     );
-  const factory = loopbackURL(config.data["KABIRO_BASE_URL"], "/");
+  const kabiro = loopbackURL(config.data["KABIRO_BASE_URL"], "/");
   const forgejoURL = forgeOrigin(config.data["KABIRO_FORGEJO_PUBLIC_URL"]);
   const zero = loopbackURL(config.data["KABIRO_ZERO_CACHE_PUBLIC_URL"], "/zero");
-  if (zero.hostname !== factory.hostname)
-    throw new Error("Factory and the planning cache must use the same cookie hostname.");
+  if (zero.hostname !== kabiro.hostname)
+    throw new Error("Kabiro and the planning cache must use the same cookie hostname.");
   const targets = [
-    { role: "Factory", component: "kabiro", remotePort: 3000, url: factory },
+    { role: "Kabiro", component: "kabiro", remotePort: 3000, url: kabiro },
     { role: "Planning", component: "zero", remotePort: 4848, url: zero },
   ].map((target) => ({
     ...target,
@@ -156,7 +156,7 @@ export function localAccessConfiguration(value: unknown, options: Options) {
     service: `${name}-${target.component}`,
   }));
   if (new Set(targets.map((target) => target.port)).size !== targets.length)
-    throw new Error("Local Factory and planning access require distinct ports.");
+    throw new Error("Local Kabiro and planning access require distinct ports.");
   return { uid: config.metadata.uid, targets, forgejoURL };
 }
 type Target = ReturnType<typeof localAccessConfiguration>["targets"][number];
@@ -173,9 +173,7 @@ async function kubectl(options: ConnectedOptions, args: string[]) {
     { timeoutMS: 12_000, outputBytes: 512 * 1024 },
   );
   if (result.exitCode !== 0)
-    throw new Error(
-      "Cannot read the selected Kubernetes context or Factory release. Check access.",
-    );
+    throw new Error("Cannot read the selected Kubernetes context or Kabiro release. Check access.");
   return result.stdout.trim();
 }
 
@@ -245,7 +243,7 @@ async function forward(
     let failures = 0;
     let confirmed = false;
     const path =
-      target.component === "factory"
+      target.component === "kabiro"
         ? "/health/ready"
         : target.component === "forgejo"
           ? "/api/healthz"
@@ -345,7 +343,7 @@ async function forward(
   }
 }
 
-export async function connectLocalFactory(
+export async function connectLocalKabiro(
   input: Options,
   signal: AbortSignal,
   report: (message: string) => void = console.log,
@@ -390,7 +388,7 @@ export async function connectLocalFactory(
           JSON.stringify(localAccessConfiguration(observed, options)) !== JSON.stringify(original)
         )
           throw new Error(
-            "Factory installation identity or addresses changed. Reconnect explicitly.",
+            "Kabiro installation identity or addresses changed. Reconnect explicitly.",
           );
       }
       attempted = true;
@@ -405,7 +403,7 @@ export async function connectLocalFactory(
             for (const entry of original.targets) report(`  ${entry.role}: ${entry.url}`);
             report(`  Forgejo: ${original.forgejoURL}`);
             report("Forgejo keeps its configured HTTPS route.");
-            report("Keep this command running. Ctrl+C disconnects without stopping Factory.");
+            report("Keep this command running. Ctrl+C disconnects without stopping Kabiro.");
             announced = true;
           }
         }
@@ -449,7 +447,7 @@ if (import.meta.main) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);
     try {
-      await connectLocalFactory(connectArguments(args), controller.signal);
+      await connectLocalKabiro(connectArguments(args), controller.signal);
     } catch (cause) {
       if (!controller.signal.aborted) {
         console.error(cause instanceof Error ? cause.message : "Local access failed.");

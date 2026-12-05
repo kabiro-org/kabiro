@@ -1,11 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import { RuntimeChannelState } from "./hub-channels";
-import {
-  appRuntimeHeaders,
-  browserAppRequestHeaders,
-  safeRuntimeHeaders,
-  theiaConnectionToken,
-} from "./hub-frames";
+import { appRuntimeHeaders, browserAppRequestHeaders, safeRuntimeHeaders } from "./hub-frames";
 import { RuntimeOperationManager } from "./hub-operations";
 import { RuntimeStreamManager } from "./hub-streams";
 import {
@@ -74,7 +69,9 @@ export class RuntimeHub {
       this.#streams.openBrowser(socket);
       return;
     }
-    this.#channels.openConnector(socket);
+    this.#channels.openConnector(socket, (attemptID, message, connector) =>
+      this.#failAttemptStreams(attemptID, message, connector),
+    );
   }
 
   message(socket: ServerWebSocket<RuntimeSocketData>, raw: string | Buffer) {
@@ -121,13 +118,10 @@ export class RuntimeHub {
       () => ({
         headers:
           channel === "source"
-            ? { "x-factory-writer-epoch": request.headers.get("X-Factory-Writer-Epoch") ?? "" }
+            ? { "x-kabiro-writer-epoch": request.headers.get("X-Kabiro-Writer-Epoch") ?? "" }
             : this.hasAppChannel(attemptID, channel)
               ? appRuntimeHeaders(request, path, originScoped)
               : safeRuntimeHeaders(request.headers),
-        ...(channel === "ide"
-          ? { theiaConnectionToken: theiaConnectionToken(request.headers) }
-          : {}),
       }),
       beforeSend,
       accessToken,
@@ -146,7 +140,7 @@ export class RuntimeHub {
   }
 
   // Internal native Browser relay only: request carries isolated App credentials,
-  // never Factory endpoint authentication. Its owner must authorize the actual send.
+  // never Kabiro endpoint authentication. Its owner must authorize the actual send.
   async requestBrowserApp(
     attemptID: string,
     channel: string,

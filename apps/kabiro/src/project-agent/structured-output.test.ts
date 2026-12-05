@@ -15,7 +15,7 @@ const answer = (citation: unknown) => ({
 });
 
 test("new product interviews offer concrete choices rather than only free text", () => {
-  const schema = projectAgentProviderOutputFor("plan", true);
+  const schema = projectAgentProviderOutputFor(true);
   const free = { type: "free-text", prompt: "Which product decision is intended?" };
   expect(schema.safeParse({ output: { kind: "question", question: free } }).success).toBe(false);
   expect(schema.safeParse({ output: { kind: "round", questions: [free] } }).success).toBe(false);
@@ -49,12 +49,12 @@ test("an explicitly commissioned Ticket interview cannot finish with only a prom
       citations: [],
     },
   };
-  expect(projectAgentProviderOutputFor("plan", true).safeParse(noProposal).success).toBe(false);
-  expect(() => parseProjectAgentOutput(noProposal, "plan", false, true)).toThrow();
+  expect(projectAgentProviderOutputFor(true).safeParse(noProposal).success).toBe(false);
+  expect(() => parseProjectAgentOutput(noProposal, false, true)).toThrow();
   // Ordinary questions in Planning remain ordinary answers. Only the explicit
   // Interview action requires the next question or a confirmable proposal.
-  expect(parseProjectAgentOutput(noProposal, "plan").kind).toBe("answer");
-  const interview = projectAgentProviderOutputFor("plan", true);
+  expect(parseProjectAgentOutput(noProposal).kind).toBe("answer");
+  const interview = projectAgentProviderOutputFor(true);
   expect(
     interview.safeParse({
       output: {
@@ -106,16 +106,15 @@ test("generated choice questions retain their type and always admit a custom ans
     placeholder: "Describe it",
   };
   for (const question of choices) {
-    const result = parseProjectAgentOutput({ output: { kind: "question", question } }, "plan");
+    const result = parseProjectAgentOutput({ output: { kind: "question", question } });
     expect(result.kind).toBe("question");
     if (result.kind === "question") {
       expect(result.question).toMatchObject({ ...question, allowCustom: true });
     }
   }
-  const result = parseProjectAgentOutput(
-    { output: { kind: "round", questions: [...choices, free] } },
-    "plan",
-  );
+  const result = parseProjectAgentOutput({
+    output: { kind: "round", questions: [...choices, free] },
+  });
   expect(result.kind).toBe("round");
   if (result.kind === "round") {
     expect(result.questions).toMatchObject([
@@ -132,13 +131,11 @@ test.each(["ticket", "epic", "knowledge"])(
   (source) => {
     const result = parseProjectAgentOutput(
       answer({ source, id, label: "Observed source", reference: null }),
-      "investigate",
     );
     expect(result.citations).toEqual([{ source, id, label: "Observed source" }]);
     expect(() =>
       parseProjectAgentOutput(
         answer({ source, id, label: "Observed source", commitSha: "", path: "" }),
-        "investigate",
       ),
     ).toThrow();
   },
@@ -153,7 +150,7 @@ test("Code citations keep exact provenance and reject missing or invented empty 
     commitSha: "a".repeat(40),
     path: "src/app.ts",
   };
-  expect(parseProjectAgentOutput(answer(source), "investigate").citations).toEqual([source]);
+  expect(parseProjectAgentOutput(answer(source)).citations).toEqual([source]);
   for (const change of [
     { commitSha: null },
     { path: null },
@@ -161,38 +158,28 @@ test("Code citations keep exact provenance and reject missing or invented empty 
     { path: "" },
     { commitSha: "main" },
   ])
-    expect(() =>
-      parseProjectAgentOutput(answer({ ...source, ...change }), "investigate"),
-    ).toThrow();
+    expect(() => parseProjectAgentOutput(answer({ ...source, ...change }))).toThrow();
 });
 
-test("provider output never widens research authority or bypasses domain refinements", () => {
-  expect(
-    projectAgentProviderOutputFor("investigate").safeParse({
-      output: { kind: "round", questions: [{ type: "free-text", prompt: "Change?" }] },
-    }).success,
-  ).toBe(false);
+test("provider output never bypasses domain refinements", () => {
   expect(() =>
-    parseProjectAgentOutput(
-      {
-        output: {
-          kind: "epic",
-          message: "A grouping",
-          citations: [],
-          proposal: {
-            epic: { title: "Goal" },
-            members: ["first", "second"].map((key) => ({
-              key,
-              title: key,
-              existingTicketId: id,
-              expectedVersion: 1,
-              requirement: { summary: key, acceptanceCriteria: ["Observable outcome"] },
-            })),
-          },
+    parseProjectAgentOutput({
+      output: {
+        kind: "epic",
+        message: "A grouping",
+        citations: [],
+        proposal: {
+          epic: { title: "Goal" },
+          members: ["first", "second"].map((key) => ({
+            key,
+            title: key,
+            existingTicketId: id,
+            expectedVersion: 1,
+            requirement: { summary: key, acceptanceCriteria: ["Observable outcome"] },
+          })),
         },
       },
-      "plan",
-    ),
+    }),
   ).toThrow("Reuse each Ticket once");
 });
 
@@ -218,11 +205,8 @@ test("only the explicit technical task admits a Technical Design output", () => 
       citations: [],
     },
   };
-  expect(projectAgentProviderOutputFor("plan").safeParse(technical).success).toBe(false);
-  expect(
-    projectAgentProviderOutputFor("investigate", false, false, true).safeParse(technical).success,
-  ).toBe(false);
-  expect(parseProjectAgentOutput(technical, "plan", true).kind).toBe("technical-design");
+  expect(projectAgentProviderOutputFor().safeParse(technical).success).toBe(false);
+  expect(parseProjectAgentOutput(technical, true).kind).toBe("technical-design");
 });
 
 test("Technical Planning retains a substantive explanation under the ordinary answer limit", () => {
@@ -236,9 +220,9 @@ test("Technical Planning retains a substantive explanation under the ordinary an
       citations: [],
     },
   };
-  expect(parseProjectAgentOutput(value, "plan", true).message).toBe(message.trim());
+  expect(parseProjectAgentOutput(value, true).message).toBe(message.trim());
   expect(
-    projectAgentProviderOutputFor("plan", false, false, true).safeParse({
+    projectAgentProviderOutputFor(false, false, true).safeParse({
       output: { ...value.output, message: "x".repeat(12_001) },
     }).success,
   ).toBe(false);
@@ -259,7 +243,6 @@ test("Technical Planning retains a substantive explanation under the ordinary an
           ],
         },
       },
-      "plan",
       true,
     ),
   ).toThrow();
@@ -276,7 +259,7 @@ test("validation diagnostics retain only schema paths and codes, never provider 
       },
       request: { authorization: "private-provider-token", body: "private model input" },
     },
-    projectAgentProviderOutputFor("plan"),
+    projectAgentProviderOutputFor(),
   );
   expect(error.diagnostic).toBe("design: invalid_type");
   expect(error.retainedMessage).toContain("design: invalid_type");
@@ -314,7 +297,7 @@ test("native SDK validation without a Zod cause retains only locally revalidated
     },
   });
   expect(native.cause).toBeUndefined();
-  const error = new ProjectAgentOutputError(native, projectAgentProviderOutputFor("plan"));
+  const error = new ProjectAgentOutputError(native, projectAgentProviderOutputFor());
   expect(error.diagnostic).toBe("output.message: invalid_type");
   expect(error.retainedMessage).not.toContain("private-provider-content");
   expect(JSON.stringify(error)).not.toContain("private-provider-content");
@@ -338,7 +321,7 @@ test.each([
         text: "SDK rejection",
         details: { value },
       }),
-      projectAgentProviderOutputFor("plan"),
+      projectAgentProviderOutputFor(),
     );
     expect(error.diagnostic).toBe("STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED");
     expect(error.retainedMessage).not.toContain("private-provider-content");

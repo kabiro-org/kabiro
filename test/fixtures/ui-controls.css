@@ -13,8 +13,8 @@
   margin-block-end: var(--space-6);
 }
 /* Exercise desktop control inheritance without adding wallpaper to the catalog. */
-.control-catalog.factory-desktop::before,
-.control-catalog.factory-desktop::after {
+.control-catalog.kabiro-desktop::before,
+.control-catalog.kabiro-desktop::after {
   display: none;
 }
 .control-catalog h1 {

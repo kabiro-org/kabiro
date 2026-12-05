@@ -658,7 +658,7 @@ func TestNativeInputStopParentDeathBoundary(t *testing.T) {
 			t.Error("restore owned shadow worker:", err)
 		}
 	})
-	directory, err := os.MkdirTemp(inputStopGit, ".factory-parent-death-")
+	directory, err := os.MkdirTemp(inputStopGit, ".kabiro-parent-death-")
 	if err != nil {
 		t.Fatal(err)
 	}

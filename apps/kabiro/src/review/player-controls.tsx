@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { adjacentScenario, reviewTime, timedScenarios } from "./playback";

@@ -1,10 +1,13 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal } from "solid-js";
 import { APIRequestError } from "../api-client";
 import { genericFailure } from "../command-error";
 import { getInbox, markInboxItem } from "../server-functions/inbox";
 import { serverCall } from "../server-functions/result";
-import { observeFactoryRead } from "../zero/reads";
+import { observeKabiroRead } from "../zero/reads";
 import type { InboxItem, InboxView } from "./contracts";
+
+export type InboxMarkAction = "read" | "unread" | "archive";
+export type PendingInboxAction = { readonly eventId: string; readonly action: InboxMarkAction };
 
 // Transport failures carry framework wording. People see a plain sentence instead.
 function failureMessage(cause: unknown, fallback: string) {
@@ -13,20 +16,45 @@ function failureMessage(cause: unknown, fallback: string) {
   return fallback;
 }
 
+function applyOptimisticAction(item: InboxItem, action: InboxMarkAction): InboxItem {
+  if (action === "archive") return { ...item, archived: true, unread: false };
+  if (action === "read") return { ...item, unread: false, archived: false };
+  return { ...item, unread: true, archived: false };
+}
+
 export function createInboxClient() {
-  const [view, setView] = createSignal<InboxView>();
+  const [rawView, setRawView] = createSignal<InboxView>();
   const [loading, setLoading] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
+  const [pendingActions, setPendingActions] = createSignal<Record<string, PendingInboxAction>>({});
   const [error, setError] = createSignal("");
   let generation = 0,
     disposed = false;
+
+  const view = createMemo<InboxView | undefined>(() => {
+    const base = rawView();
+    if (!base) return undefined;
+    const pending = pendingActions();
+    if (Object.keys(pending).length === 0) return base;
+    const items = base.items.map((item) => {
+      const override = pending[item.id];
+      if (!override || override.eventId !== item.eventId) return item;
+      return applyOptimisticAction(item, override.action);
+    });
+    const count = items.filter(
+      (item) => item.needsAction || (!item.archived && item.unread),
+    ).length;
+    return { ...base, items, count };
+  });
+
+  const busy = () => Object.keys(pendingActions()).length > 0;
+
   async function refresh() {
     const read = ++generation;
     setLoading(true);
     try {
       const next = await serverCall(getInbox({ data: [] }));
       if (!disposed && read === generation) {
-        setView(next);
+        setRawView(next);
         setError("");
       }
     } catch (cause) {
@@ -41,21 +69,48 @@ export function createInboxClient() {
       if (!disposed && read === generation) setLoading(false);
     }
   }
-  async function mark(item: InboxItem, action: "read" | "unread" | "archive") {
-    if (busy()) return;
-    setBusy(true);
+  async function mark(item: InboxItem, action: InboxMarkAction) {
+    if (pendingActions()[item.id]) return;
+    setPendingActions((current) => ({
+      ...current,
+      [item.id]: { eventId: item.eventId, action },
+    }));
     generation++;
     try {
       await serverCall(
         markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] }),
       );
-      await refresh();
+      if (!disposed) {
+        setRawView((base) => {
+          if (!base) return base;
+          const items = base.items.map((entry) =>
+            entry.id === item.id && entry.eventId === item.eventId
+              ? applyOptimisticAction(entry, action)
+              : entry,
+          );
+          const count = items.filter(
+            (entry) => entry.needsAction || (!entry.archived && entry.unread),
+          ).length;
+          return { ...base, items, count };
+        });
+      }
+      setPendingActions((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
+      if (!disposed && Object.keys(pendingActions()).length === 0) {
+        void refresh();
+      }
     } catch (cause) {
+      setPendingActions((current) => {
+        const next = { ...current };
+        delete next[item.id];
+        return next;
+      });
       setError(
         `${failureMessage(cause, "Your Inbox change could not be confirmed.")} Refresh the Inbox, then repeat the action if needed.`,
       );
-    } finally {
-      setBusy(false);
     }
   }
   createEffect(
@@ -65,19 +120,19 @@ export function createInboxClient() {
         if (!document.hidden && !busy()) void refresh();
       };
       void refresh();
-      window.addEventListener("factory-review-changed", wake);
+      window.addEventListener("kabiro-review-changed", wake);
       return () => {
         disposed = true;
         generation++;
-        window.removeEventListener("factory-review-changed", wake);
+        window.removeEventListener("kabiro-review-changed", wake);
       };
     },
   );
-  observeFactoryRead(
+  observeKabiroRead(
     () => "inbox",
     () => refresh(),
   );
-  return { view, loading, busy, error, refresh, mark };
+  return { view, loading, busy, pendingActions, error, refresh, mark };
 }
 
 export function revealInboxSource(selector: string, signal: AbortSignal) {

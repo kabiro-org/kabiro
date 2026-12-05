@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
@@ -112,16 +112,16 @@ test("native Verification continues initial capacity rejection on its exact-job 
     database: f.config.database,
     connection: f.config.connection,
     provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-    editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
     connectorURL: f.config.connectorURL,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },
     profile: f.config.profile,
     runtime: f.config.runtime,
     workerSelector: {
-      "factory.runtime/profile": f.config.profile,
-      "kabiro.org/deployment": "owned",
+      "kabiro.runtime/profile": f.config.profile,
+      "kabiro.dev/deployment": "owned",
     },
     egressHosts: ["git.native.test"],
   };
@@ -474,12 +474,12 @@ test("native Verification continues initial capacity rejection on its exact-job 
       expect(creates.get(kind)).toBe(1);
     expect(await f.database.client`SELECT * FROM kabiro.development_workspace`).toEqual(workspaces);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
     ]).toEqual([{ source: null }]);
     expect(await f.database.client`SELECT * FROM kabiro.substrate_source`).toHaveLength(1);
     expect(await codingState()).toEqual(retainedCoding);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     const [environment] = await f.database.client`
       SELECT payload->>'environment' AS environment,(payload->>'version')::int AS version
@@ -490,8 +490,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect(environment).toEqual({ environment: "development", version: 0 });
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
-    const factoryCA = await Bun.file(configuration.factoryCAFile).text();
-    expect(bootstrap.factoryCA).toBe(`${factoryCA.trimEnd()}\n${registryCA}`);
+    const kabiroCA = await Bun.file(configuration.kabiroCAFile).text();
+    expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
     expect(bootstrap.sourceHandoff).toBe(false);
     expect(bootstrap.assignment.revision).toBe(revision);
     expect(bootstrap.assignment.actorTemplatePath).toBe(nativeProjectTemplate.path);
@@ -597,7 +597,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
       resources: { limits: { cpuMillicores: "3000", memoryBytes: "6442450944" } },
     });
     expect(successorTemplate.containers.map(({ name, image }) => ({ name, image }))).toEqual([
-      { name: "factory-control", image: `registry.test/native@sha256:${"b".repeat(64)}` },
+      { name: "kabiro-control", image: `registry.test/native@sha256:${"b".repeat(64)}` },
       ...nativeProjectDefinition.containers.map(({ name, image }) => ({ name, image })),
     ]);
     expect([

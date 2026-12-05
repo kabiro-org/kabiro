@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { type RuntimeHub, RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
 import {
   createPersonalGit,
@@ -7,14 +7,14 @@ import {
 } from "../../apps/kabiro/src/workspace/personal-git";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 import { fixtureValue } from "../fixtures/value";
 
 test("personal Git retains intent before dispatch, rechecks authority and never replays uncertain writes", async () => {
   const previousInternalURL = process.env["KABIRO_INTERNAL_URL"];
-  process.env["KABIRO_INTERNAL_URL"] = "http://factory-internal.release.svc:3000";
-  const processFixture = await factoryProcess();
+  process.env["KABIRO_INTERNAL_URL"] = "http://kabiro-internal.release.svc:3000";
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -31,7 +31,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
       createdBy: owned.userID,
       parentHash: "c".repeat(64),
       childHash: "d".repeat(64),
-      connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
     });
     let currentAttemptID = attemptID;
     let mode: "success" | "lost" | "rejected" | "stopped" | "revoked" = "success";
@@ -61,12 +61,12 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
           expect(intent?.state).toBe("attempted");
           if (input.action === "fetch" || input.action === "pull") {
             const callback = new URL(input.repository ?? "");
-            expect(callback.origin).toBe("https://owned-build.factory.invalid");
+            expect(callback.origin).toBe("https://owned-build.kabiro.invalid");
             expect(callback.pathname).toStartWith(
               `/internal/personal-git/${operation.operationId}/`,
             );
             expect(await personalGitRepository(database, operation.operationId)).toEqual({
-              repository: "https://owned-build.factory.invalid/owned/owned-build.git",
+              repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
               allowPush: false,
             });
           }
@@ -101,7 +101,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
       await database.client`SELECT id FROM kabiro.operation WHERE kind='workspace.personal_git' AND scope_type='workspace' AND scope_id=${workspaceID}`,
     ).toHaveLength(0);
     const peer = crypto.randomUUID();
-    await database.client`INSERT INTO auth."user"(id,name,email)VALUES(${peer},'Git collaborator',${`${peer}@factory.invalid`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email)VALUES(${peer},'Git collaborator',${`${peer}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)VALUES(${owned.projectID},${peer},'developer',${owned.userID})`;
     await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
     await createWorkspaceSharing(database, () => {}).decide(owned.userID, {
@@ -189,7 +189,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
       createdBy: owned.userID,
       parentHash: "e".repeat(64),
       childHash: "f".repeat(64),
-      connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
     });
     mode = "success";
     await expect(git.mutate(workspaceID, owned.userID, "fetch", lost)).rejects.toThrow(

@@ -1,29 +1,31 @@
 import { expect, test } from "bun:test";
 import {
   applyEditorObservedReady,
+  editorFrameOverlayMessage,
+  editorPlaceholderMessage,
+  initialEditorPhase,
+  markEditorFailed,
+  markEditorReadyMessage,
+  markEditorWorkspaceSelected,
+  resetEditorForScopeChange,
+  resumeEditorFromFailure,
+  setEditorSlowPhase,
+} from "./developer-ide-model";
+import {
+  createDeveloperIDESession,
+  createWaitTimers,
+  postWorkspaceSelection,
+} from "./developer-ide-session";
+import {
   applySourceChecked,
   applySourceObserved,
   beginSourceCheck,
   beginSourceObservation,
-  createDeveloperIDESession,
-  createWaitTimers,
-  editorFrameOverlayMessage,
-  editorPlaceholderMessage,
-  finishEditorRestarting,
-  initialEditorPhase,
   initialSourcePhase,
-  markEditorFailed,
-  markEditorReadyMessage,
-  markEditorRestarting,
-  markEditorWorkspaceSelected,
-  postWorkspaceSelection,
-  resetEditorForScopeChange,
-  resumeEditorFromFailure,
-  setEditorSlowPhase,
   sourceWaitDetailMessage,
-} from "./developer-ide-state";
+} from "./developer-ide-source-model";
 
-test("editor phase transitions preserve attachment across ready, failure, resume, and restart", () => {
+test("editor phase transitions preserve attachment across ready, failure, and resume", () => {
   const preparing = initialEditorPhase();
   expect(editorPlaceholderMessage(preparing)).toBe("Preparing your editor…");
 
@@ -47,10 +49,7 @@ test("editor phase transitions preserve attachment across ready, failure, resume
   expect(resumed.kind).toBe("ready");
   expect(resumed.kind === "ready" && resumed.selectedWorkspaceID).toBe("ws-1");
 
-  const restarting = markEditorRestarting(resumed);
-  expect(editorPlaceholderMessage(restarting)).toBe("Restarting your editor…");
-  expect(finishEditorRestarting(restarting).kind).toBe("preparing");
-  expect(resetEditorForScopeChange(restarting).kind).toBe("preparing");
+  expect(resetEditorForScopeChange(resumed).kind).toBe("ready");
 });
 
 test("source phase transitions handle paused, ready, terminal, and check flows", () => {
@@ -151,7 +150,7 @@ test("postWorkspaceSelection suppresses redundant selection messages once confir
   postWorkspaceSelection(frame, "https://editor.example", true, true, true, "ws-1", "ws-1");
   expect(posted).toEqual([
     {
-      message: { type: "factory:select-workspace", workspaceID: "ws-1" },
+      message: { type: "kabiro:select-workspace", workspaceID: "ws-1" },
       origin: "https://editor.example",
     },
   ]);
@@ -164,7 +163,7 @@ test("postWorkspaceSelection suppresses redundant selection messages once confir
   postWorkspaceSelection(frame, "https://editor.example", true, true, true, "ws-2", "ws-2", "ws-1");
   expect(posted).toHaveLength(2);
   expect(posted[1]).toEqual({
-    message: { type: "factory:select-workspace", workspaceID: "ws-2" },
+    message: { type: "kabiro:select-workspace", workspaceID: "ws-2" },
     origin: "https://editor.example",
   });
 });

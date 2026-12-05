@@ -85,7 +85,7 @@ function namespaceOwner(
 ) {
   if (
     namespace.labels["app.kubernetes.io/managed-by"] !== "kabiro" ||
-    namespace.labels["kabiro.org/runtime-owner"] !== input.identity.userID ||
+    namespace.labels["kabiro.dev/runtime-owner"] !== input.identity.userID ||
     (input.namespaceUID && input.namespaceUID !== namespace.uid)
   )
     throw new DeveloperIDEIntentConflict("Developer IDE namespace ownership differs from intent");

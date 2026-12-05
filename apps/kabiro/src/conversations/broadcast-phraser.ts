@@ -65,6 +65,7 @@ export function createBroadcastPhraser(deps: {
           name: "Orchestrator Broadcast Phraser",
           instructions: CHIEF_OF_STAFF_INSTRUCTIONS,
           model,
+          durable: false,
         });
         const response = await agent.generate(buildGatePrompt(input), {
           abortSignal: AbortSignal.timeout(5_000),

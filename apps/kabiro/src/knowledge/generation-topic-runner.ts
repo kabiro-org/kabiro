@@ -1,5 +1,3 @@
-import { Mastra } from "@mastra/core";
-import { noopLogger } from "@mastra/core/logger";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
 import {
@@ -8,7 +6,8 @@ import {
   type WikiGenerationProgress,
   type WikiPageSnapshot,
   wikiGenerationOutput,
-} from "#knowledge-domain/generation";
+} from "#domain/knowledge/generation";
+import { getKabiroMastraRuntime } from "../mastra/runtime-api";
 import type { WikiGenerationInput } from "./generation-contracts";
 import {
   WikiSourceEvidenceError,
@@ -192,7 +191,7 @@ export async function runTopic(
         const content = z.object(
           wikiGenerationOutput.shape.pages.element.pick({ body: true, sources: true }).shape,
         );
-        // An existing page keeps its Factory-owned identity, so any extra key is refused. A new
+        // An existing page keeps its Kabiro-owned identity, so any extra key is refused. A new
         // topic's identity comes from the plan, so a stray title or slug is dropped, not fatal.
         const writingSchema = topic.pageIDs.length
           ? z
@@ -261,7 +260,7 @@ export async function runTopic(
         );
         const pages = getPages();
         // Only published pages can be linked: a guide planned for later or a mistyped slug
-        // becomes plain text, and a stray footer is Factory's to supply.
+        // becomes plain text, and a stray footer is Kabiro's to supply.
         const published = new Set(
           pages.filter((page) => page.state === "active").map((page) => page.slug),
         );
@@ -325,7 +324,7 @@ export async function runTopic(
               `Shorten the new root overview from ${page.body.length} to at most 2400 characters; put interfaces/tests in child guides`,
             );
           if (/^(?:#{1,6}\s+)?sources\s*:?\s*$/im.test(page.body))
-            issues.push("Source footer belongs in Factory");
+            issues.push("Source footer belongs in Kabiro");
           issues.push(...wikiLinkIssues(page.body, pages));
         }
         if (issues.length) {
@@ -343,16 +342,17 @@ export async function runTopic(
               else if (!sources.read.has(path)) sourceRejections.knownUnreadCitations++;
             }
           }
-          // Factory-authored messages only; a checker's issues are model prose and stay out.
+          // Kabiro-authored messages only; a checker's issues are model prose and stay out.
           console.error(
-            `[factory] Wiki topic ${topic.slug} round ${inputData.round + 1} rejected before the check: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
+            `[kabiro] Wiki topic ${topic.slug} round ${inputData.round + 1} rejected before the check: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
           );
           return { round: inputData.round + 1, issues, output, publication };
         }
-        // Nothing to publish, or only rewording of checked pages whose cited files are unchanged:
+        // Only rewording of checked pages whose cited files are unchanged:
         // the independent check is for new facts, so a wording pass does not pay two more calls.
         if (
           topic.pageIDs.length &&
+          publication.pages.length > 0 &&
           publication.pages.every((page) => {
             const current = pages.find((candidate) => candidate.id === page.id);
             return (
@@ -411,7 +411,7 @@ export async function runTopic(
       }),
   });
   const workflow = createWorkflow({
-    id: "factory-wiki-topic",
+    id: "kabiro-wiki-topic",
     retryConfig: { attempts: 0 },
     inputSchema: z.object({}),
     outputSchema: loopSchema,
@@ -427,7 +427,7 @@ export async function runTopic(
         providerRequests?.remaining === 0,
     )
     .commit();
-  const mastra = new Mastra({ workflows: { topic: workflow }, logger: noopLogger });
+  const mastra = getKabiroMastraRuntime().createHost({ workflows: { topic: workflow } });
   let outcome = "failed";
   try {
     const result = await (await mastra.getWorkflow("topic").createRun()).start({ inputData: {} });
@@ -439,7 +439,7 @@ export async function runTopic(
     outcome = "published";
   } finally {
     console.info(
-      `[factory] Wiki ${metrics.topicLine(
+      `[kabiro] Wiki ${metrics.topicLine(
         topic.slug,
         `${outcome} merged=${merged} rounds=${rounds} checksSkipped=${checksSkipped}`,
       )}`,

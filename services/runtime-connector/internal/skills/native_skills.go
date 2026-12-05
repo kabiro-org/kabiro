@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const (

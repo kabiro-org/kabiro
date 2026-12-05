@@ -6,7 +6,7 @@ export function kubernetesCommand(
 ) {
   const context = env["KABIRO_KUBERNETES_CONTEXT"] ?? "";
   if (context.includes("\0") || context.trim() !== context)
-    throw new Error("Invalid Factory Kubernetes context");
+    throw new Error("Invalid Kabiro Kubernetes context");
   return ["kubectl", ...(context ? ["--context", context] : []), ...args];
 }
 

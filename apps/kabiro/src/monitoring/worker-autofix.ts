@@ -14,6 +14,7 @@ import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
 import type { createChangeController } from "../change/api";
 import { CommandError } from "../command-error";
+import { broadcastWorkerGateForChangeIn } from "../conversations/api";
 import type { createDeliveryController } from "../delivery/api";
 import { monitoringAuthorityIn } from "./authority";
 import {
@@ -66,7 +67,7 @@ export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
       if (!writer.available || writer.state === "human" || writer.state === "handoff") return;
       const db = drizzleTransaction(sql);
       const latestReview = alias(candidateReview, "latest_review");
-      await db
+      const updated = await db
         .update(monitoringIncident)
         .set({
           state: "blocked",
@@ -170,7 +171,16 @@ export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
                 ),
             ),
           ),
-        );
+        )
+        .returning({ id: monitoringIncident.id });
+      if (updated.length > 0) {
+        await broadcastWorkerGateForChangeIn(sql, {
+          changeId,
+          gate: "blocked",
+          gateKey: `monitoring-blocked:${incidentId}:${reviewId}`,
+          summary: "Independent review is incomplete — needs a human decision.",
+        });
+      }
     });
   }
 

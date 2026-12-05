@@ -11,7 +11,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import { drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision, operation } from "#db/schema";
 import {
@@ -134,7 +134,7 @@ export async function resolveGenerationConnection(
   const modelConnections = createModelConnections(
     database,
     createOpenBaoModelSecrets(),
-    factorySigningSecret(),
+    kabiroSigningSecret(),
     process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
       ?.split(",")
       .map((origin) => origin.trim())

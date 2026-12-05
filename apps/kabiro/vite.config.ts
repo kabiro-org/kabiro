@@ -2,20 +2,23 @@ import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 import { defineConfig } from "vite";
-import { factoryDevelopmentProxy } from "../../scripts/kabiro/dev-proxy";
-import { factoryBuildDirectory } from "./src/build-directory";
+import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy";
+import { kabiroBuildDirectory } from "./src/build-directory";
 
 export default defineConfig(() => ({
   root: import.meta.dirname,
+  optimizeDeps: {
+    exclude: ["@ui-sdk/core"],
+  },
   plugins: [
     tailwindcss(),
     tanstackStart({ server: { entry: "./start-server.ts" }, serverFns: { base: "/_server" } }),
     solid({ ssr: true }),
-    factoryDevelopmentProxy(),
+    kabiroDevelopmentProxy(),
   ],
   build: {
     target: "esnext",
-    outDir: factoryBuildDirectory(),
+    outDir: kabiroBuildDirectory(),
     emptyOutDir: true,
     rolldownOptions: {
       output: {
@@ -34,6 +37,7 @@ export default defineConfig(() => ({
               name: "framework-vendor",
               test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
             },
+            { name: "ui-primitives", test: /node_modules\/@ui-sdk\// },
           ],
         },
       },

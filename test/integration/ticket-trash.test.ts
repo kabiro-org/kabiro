@@ -4,11 +4,11 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createTicketTrashController } from "../../apps/kabiro/src/change/trash";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 test("Trash fences admission before Stop, retains workspace and approval, and Restore dispatches nothing", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   let controller: ReturnType<typeof createTicketTrashController> | undefined;
   let scope: Awaited<ReturnType<typeof fixture>> | undefined;
@@ -179,7 +179,7 @@ test("Trash fences admission before Stop, retains workspace and approval, and Re
 }, 60_000);
 
 test("Trash prevents an already dispatched Interview from publishing or retaining execution authority", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   let controller: ReturnType<typeof createTicketTrashController> | undefined;
   let scope: Awaited<ReturnType<typeof fixture>> | undefined;
@@ -203,7 +203,7 @@ test("Trash prevents an already dispatched Interview from publishing or retainin
         createdBy: owned.userID,
         text: "Investigate",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: buildModelID, skillRevisionIds: [] },
+      { mode: "plan", conversationVersion: 1, modelId: buildModelID, skillRevisionIds: [] },
     );
     const owner = await turns.claimPending(project.turn.id);
     if (!owner?.ownerToken) throw new Error("Project owner required");
@@ -247,7 +247,7 @@ test("Trash prevents an already dispatched Interview from publishing or retainin
 }, 60_000);
 
 test("Trash retains unknown Stop outcomes, rechecks access and recovers only its persisted attempts", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   let controller: ReturnType<typeof createTicketTrashController> | undefined;
   let scope: Awaited<ReturnType<typeof fixture>> | undefined;

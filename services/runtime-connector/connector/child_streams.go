@@ -5,9 +5,82 @@ import (
 	"encoding/base64"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+const (
+	childWSWriteQueueSize = 32
+	childWSWriteTimeout   = 10 * time.Second
+)
+
+type wsFrame struct {
+	messageType int
+	data        []byte
+}
+
+type wsStream struct {
+	conn      *websocket.Conn
+	writes    chan wsFrame
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newWSStream(conn *websocket.Conn) *wsStream {
+	return &wsStream{
+		conn:   conn,
+		writes: make(chan wsFrame, childWSWriteQueueSize),
+		done:   make(chan struct{}),
+	}
+}
+
+func (stream *wsStream) enqueue(frame wsFrame) bool {
+	select {
+	case <-stream.done:
+		return false
+	default:
+	}
+	select {
+	case <-stream.done:
+		return false
+	case stream.writes <- frame:
+		return true
+	default:
+		return false
+	}
+}
+
+func (stream *wsStream) close() {
+	stream.closeOnce.Do(func() {
+		close(stream.done)
+		_ = stream.conn.Close()
+	})
+}
+
+func (stream *wsStream) writeLoop(onFailure func()) {
+	for {
+		select {
+		case <-stream.done:
+			return
+		case frame := <-stream.writes:
+			select {
+			case <-stream.done:
+				return
+			default:
+			}
+			if err := stream.conn.SetWriteDeadline(time.Now().Add(childWSWriteTimeout)); err != nil {
+				onFailure()
+				return
+			}
+			if err := stream.conn.WriteMessage(frame.messageType, frame.data); err != nil {
+				onFailure()
+				return
+			}
+		}
+	}
+}
 
 func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message) {
 	if message.StreamID == "" {
@@ -38,7 +111,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 	headers := http.Header{}
 	for name, value := range message.Headers {
 		lower := strings.ToLower(name)
-		if allowedRequestHeader(name) && !strings.HasPrefix(lower, "x-factory-") &&
+		if allowedRequestHeader(name) && !strings.HasPrefix(lower, "x-kabiro-") &&
 			!strings.HasPrefix(lower, "ate-") && !strings.HasPrefix(lower, "proxy-") {
 			headers.Set(name, value)
 		}
@@ -69,17 +142,29 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 		return
 	}
 	connection.SetReadLimit(maxMessageBytes)
+	stream := newWSStream(connection)
 	runtime.streamLock.Lock()
+	if runtime.streams == nil {
+		runtime.streams = make(map[string]*wsStream)
+	}
 	if _, exists := runtime.streams[message.StreamID]; exists {
 		runtime.streamLock.Unlock()
 		connection.Close()
 		runtime.sendError(message.StreamID, "stream already exists")
 		return
 	}
-	runtime.streams[message.StreamID] = connection
+	runtime.streams[message.StreamID] = stream
 	runtime.streamLock.Unlock()
+	writeDone := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		stream.writeLoop(func() { runtime.closeWebSocketStream(message.StreamID, stream) })
+	}()
+	defer func() {
+		runtime.closeWebSocketStream(message.StreamID, stream)
+		<-writeDone
+	}()
 	if err := runtime.send(Message{Type: "websocket-ready", StreamID: message.StreamID, Protocol: connection.Subprotocol()}); err != nil {
-		runtime.closeStream(message.StreamID)
 		return
 	}
 	for {
@@ -99,7 +184,8 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 			break
 		}
 	}
-	runtime.closeStream(message.StreamID)
+	runtime.closeWebSocketStream(message.StreamID, stream)
+	<-writeDone
 	_ = runtime.send(Message{Type: "stream-close", StreamID: message.StreamID})
 }
 
@@ -125,15 +211,24 @@ func (runtime *childRuntime) writeWebSocket(message Message) {
 		return
 	}
 	runtime.streamLock.Lock()
-	connection := runtime.streams[message.StreamID]
+	stream := runtime.streams[message.StreamID]
 	runtime.streamLock.Unlock()
-	if connection == nil {
+	if stream == nil {
 		runtime.sendError(message.StreamID, "unknown stream")
 		return
 	}
-	if err := connection.WriteMessage(message.MessageType, data); err != nil {
-		runtime.closeStream(message.StreamID)
+	if !stream.enqueue(wsFrame{messageType: message.MessageType, data: data}) {
+		runtime.closeWebSocketStream(message.StreamID, stream)
 	}
+}
+
+func (runtime *childRuntime) closeWebSocketStream(streamID string, stream *wsStream) {
+	runtime.streamLock.Lock()
+	if runtime.streams[streamID] == stream {
+		delete(runtime.streams, streamID)
+	}
+	runtime.streamLock.Unlock()
+	stream.close()
 }
 
 func (runtime *childRuntime) closeStream(streamID string) {
@@ -144,11 +239,11 @@ func (runtime *childRuntime) closeStream(streamID string) {
 		return
 	}
 	runtime.streamLock.Lock()
-	connection := runtime.streams[streamID]
+	stream := runtime.streams[streamID]
 	cancel := runtime.httpCancels[streamID]
 	if runtime.agentMutations[streamID] {
 		// OpenCode admission is uninterruptible. Keep observing its response
-		// even after the Factory HTTP consumer detaches, or Stop could pass it.
+		// even after Kabiro HTTP consumer detaches, or Stop could pass it.
 		// Ordered reads have no external effect and must release this queue
 		// when their consumer times out or disconnects.
 		cancel = nil
@@ -158,8 +253,8 @@ func (runtime *childRuntime) closeStream(streamID string) {
 	if cancel != nil {
 		cancel()
 	}
-	if connection != nil {
-		connection.Close()
+	if stream != nil {
+		stream.close()
 	}
 }
 
@@ -172,13 +267,13 @@ func (runtime *childRuntime) disconnectStreams() {
 			cancels = append(cancels, cancel)
 		}
 	}
-	runtime.streams = make(map[string]*websocket.Conn)
+	runtime.streams = make(map[string]*wsStream)
 	runtime.streamLock.Unlock()
 	for _, cancel := range cancels {
 		cancel()
 	}
-	for _, connection := range streams {
-		connection.Close()
+	for _, stream := range streams {
+		stream.close()
 	}
 	runtime.terminals.DetachAll()
 	if runtime.languages != nil {

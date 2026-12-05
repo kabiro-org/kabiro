@@ -4,10 +4,10 @@ import { codeReadInput } from "../../apps/kabiro/src/knowledge/contracts";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { technicalPlanningOutstandingIn } from "../../apps/kabiro/src/technical-design/store";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("the real planning controller publishes a source-grounded design when its optional diagram cannot render", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const owned = await fixture(undefined, undefined, database);
   const ticketID = crypto.randomUUID();
@@ -168,7 +168,6 @@ test("the real planning controller publishes a source-grounded design when its o
       },
     });
     const planner = controller();
-    await planner.setMode(owned.projectID, ticketID, "plan", owned.userID);
     const result = await planner.message(
       owned.projectID,
       ticketID,

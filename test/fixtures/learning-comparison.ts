@@ -1,4 +1,4 @@
-import type { LearningCase, LearningEdit, LearningResult } from "#conversation-domain/learning";
+import type { LearningCase, LearningEdit, LearningResult } from "#domain/conversation/learning";
 
 export const comparisonBefore =
   "When the retained source conflicts with a cached value, report the cached value without qualification.";

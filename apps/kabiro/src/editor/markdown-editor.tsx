@@ -1,7 +1,13 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { VoiceInputButton } from "../ui/voice-input";
-import { DocumentLinkEditor } from "./document-link-editor";
+import {
+  bindFloatingPopoverLifecycle,
+  DocumentSelectionToolbar,
+  DocumentSlashMenu,
+  handleSlashMenuKeyDown,
+  placeFloatingEditorPopover,
+} from "./document-editor-popovers";
 import {
   type DocumentEditor,
   type DocumentFormat,
@@ -13,7 +19,6 @@ import {
   localizedDocumentBlocks,
   voiceSlashCommand,
 } from "./document-slash";
-import { editorCommandHeight, editorPopoverPosition } from "./editor-popover-position";
 import { RichDocumentSurface } from "./rich-document-surface";
 
 type MarkdownSlashItem = {
@@ -27,6 +32,12 @@ const getMarkdownSlashItems = (): readonly MarkdownSlashItem[] => [
   ...localizedDocumentBlocks(),
   voiceSlashCommand,
 ];
+
+const WIKI_TOOLBAR_CLASS =
+  "selection-toolbar document-floating-control glass-document-popover absolute! z-[var(--layer-menu)] flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink transition-none [&>button]:min-h-7 [&>button]:rounded-xs [&>button]:px-2 [&>button]:py-1 [&>button]:text-xs [&>button]:font-medium [&>button]:text-ink [&>button:hover]:bg-accent [&.is-link-editing]:w-[min(var(--editor-link-width),calc(100%-var(--space-4)))] [&.is-link-editing]:p-2.5";
+
+const WIKI_COMMAND_MENU_CLASS =
+  "specification-command-menu caret-command-menu document-floating-control glass-menu absolute! z-[var(--layer-menu)] grid max-h-[min(24rem,50vh)] min-w-[var(--editor-command-min-width)] max-w-[calc(100%-var(--space-4))] gap-1 overflow-y-auto [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:justify-between [&>button]:gap-3 [&>button]:rounded-menu-item [&>button]:px-2.5 [&>button]:py-1.5 [&>button]:text-left [&>button]:text-sm [&>button]:text-ink [&>button:hover]:bg-accent [&>button.active]:bg-accent [&>button.active]:text-river-deep";
 
 export function MarkdownEditor(props: {
   value: string;
@@ -72,6 +83,7 @@ export function MarkdownEditor(props: {
       setIndex(0);
     } else setMenu(undefined);
   }
+
   function format(command: DocumentFormat) {
     const selected = menu()?.slash ? undefined : menu()?.range;
     if (menu()?.slash) editor?.removeSlash();
@@ -80,6 +92,7 @@ export function MarkdownEditor(props: {
     setToolbarVoiceActive(false);
     editor?.format(command, selected);
   }
+
   function selectSlash(command: MarkdownSlashItem["id"]) {
     if (command === "voice") {
       editor?.removeSlash();
@@ -91,28 +104,32 @@ export function MarkdownEditor(props: {
     }
     format(command);
   }
+
   function keyDown(event: KeyboardEvent) {
     const current = menu();
+    if (current?.slash) {
+      if (
+        handleSlashMenuKeyDown(event, {
+          items: blocks(),
+          activeIndex: index(),
+          setActiveIndex: setIndex,
+          onSelect: (block) => selectSlash(block.id),
+          onClose: () => {
+            setMenu(undefined);
+            setLinkEditing(false);
+          },
+        })
+      ) {
+        return;
+      }
+    }
     if (event.key === "Escape") {
       if (toolbarVoiceActive()) return;
       setMenu(undefined);
       setLinkEditing(false);
-      return;
-    }
-    if (!current?.slash || event.isComposing) return;
-    const options = blocks();
-    if (!options.length) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      setIndex(
-        (value) => (value + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length,
-      );
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      const block = options[index()];
-      if (block) selectSlash(block.id);
     }
   }
+
   function closeFormatting() {
     const range = menu()?.range;
     setMenu(undefined);
@@ -126,18 +143,21 @@ export function MarkdownEditor(props: {
       selected?.addRange(range);
     }
   }
+
   function applyLink(href: string) {
     editor?.link(href, menu()?.range);
     setMenu(undefined);
     setLinkEditing(false);
     setToolbarVoiceActive(false);
   }
+
   function applyToolbarVoice(transcript: string, range: Range) {
     setToolbarVoiceActive(false);
     setMenu(undefined);
     setLinkEditing(false);
     editor?.insertText(transcript, range);
   }
+
   createEffect(
     () => ({
       menu: menu(),
@@ -147,64 +167,27 @@ export function MarkdownEditor(props: {
     }),
     ({ menu: current, element }) => {
       if (!current || !element || !root) return;
-      let disposed = false;
-      const place = () => {
-        if (disposed) return;
-        if (!element.isConnected || !root) return;
-        const viewport =
-          root.closest(".knowledge-content")?.getBoundingClientRect() ??
-          root.getBoundingClientRect();
-        const gap = parseFloat(getComputedStyle(element).getPropertyValue("--space-2"));
-        const anchor = current.range.getBoundingClientRect();
-        const bounds = {
-          left: Math.max(0, viewport.left) + gap,
-          right: Math.min(innerWidth, viewport.right) - gap,
-          top: Math.max(0, viewport.top) + gap,
-          bottom: Math.min(innerHeight, viewport.bottom) - gap,
-        };
-        if (current.slash)
-          element.style.maxHeight = `${editorCommandHeight(anchor, bounds, gap, parseFloat(getComputedStyle(element).getPropertyValue("--space-12")) * 2)}px`;
-        const size = element.getBoundingClientRect();
-        const position = editorPopoverPosition({
-          anchor,
-          bounds,
-          width: size.width,
-          height: size.height,
-          gap,
-          preferBelow: current.slash,
-          align:
-            current.slash || element.classList.contains("is-link-editing") ? "start" : "center",
-        });
-        if (!position) return;
-        const origin = root.getBoundingClientRect();
-        element.style.left = `${position.left - origin.left}px`;
-        element.style.top = `${position.top - origin.top}px`;
-        element.setAttribute("data-positioned", "true");
-      };
-      const viewport = root.closest(".knowledge-content");
-      const dismiss = (event: PointerEvent) => {
-        if (toolbarVoiceActive()) return;
-        if (event.target instanceof Node && !element.contains(event.target)) {
+      const viewport = root.closest<HTMLElement>(".knowledge-content");
+      return bindFloatingPopoverLifecycle({
+        element,
+        viewport,
+        shouldKeepOpen: toolbarVoiceActive,
+        onDismiss: () => {
           setMenu(undefined);
           setLinkEditing(false);
-        }
-      };
-      const observer = new ResizeObserver(place);
-      observer.observe(element);
-      if (viewport) observer.observe(viewport);
-      viewport?.addEventListener("scroll", place);
-      window.addEventListener("resize", place);
-      document.addEventListener("pointerdown", dismiss);
-      onSettled(place);
-      return () => {
-        disposed = true;
-        observer.disconnect();
-        viewport?.removeEventListener("scroll", place);
-        window.removeEventListener("resize", place);
-        document.removeEventListener("pointerdown", dismiss);
-      };
+        },
+        position: () =>
+          placeFloatingEditorPopover({
+            element,
+            anchor: current.range,
+            root,
+            viewport,
+            preferBelow: current.slash,
+          }),
+      });
     },
   );
+
   return (
     <div
       class="markdown-editor group/editor relative flex min-h-0 flex-1 flex-col has-[.editor-voice-anchor_.voice-input-control]:[&_.visual-editor]:pe-10"
@@ -268,96 +251,20 @@ export function MarkdownEditor(props: {
           <Show
             when={current().slash}
             fallback={
-              <div
-                class={`selection-toolbar document-floating-control glass-document-popover absolute! z-[var(--layer-menu)] flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink transition-none [&>button]:min-h-7 [&>button]:rounded-xs [&>button]:px-2 [&>button]:py-1 [&>button]:text-xs [&>button]:font-medium [&>button]:text-ink [&>button:hover]:bg-accent [&.is-link-editing]:w-[min(var(--editor-link-width),calc(100%-var(--space-4)))] [&.is-link-editing]:p-2.5${linkEditing() ? " is-link-editing" : ""}${toolbarVoiceActive() ? " is-voice-active" : ""}`}
-                role="toolbar"
-                aria-label={t("tickets.editorWikiFormattingAria")}
+              <DocumentSelectionToolbar
                 ref={setControl}
-                onMouseDown={(event) => {
-                  if (!linkEditing()) event.preventDefault();
-                }}
-                onKeyDown={(event) => {
-                  if (event.key !== "Escape" || toolbarVoiceActive()) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  closeFormatting();
-                }}
-              >
-                <Show
-                  when={!linkEditing()}
-                  fallback={
-                    <DocumentLinkEditor
-                      inputLabel={t("tickets.editorLinkAddress")}
-                      onInsert={applyLink}
-                      onCancel={closeFormatting}
-                    />
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => format("heading")}
-                    aria-label={t("tickets.blockHeading")}
-                    title={t("tickets.blockHeading")}
-                  >
-                    H
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => format("bullet-list")}
-                    aria-label={t("tickets.blockBulletList")}
-                    title={t("tickets.blockBulletList")}
-                  >
-                    •
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => format("checklist")}
-                    aria-label={t("tickets.blockChecklist")}
-                    title={t("tickets.blockChecklist")}
-                  >
-                    ☐
-                  </button>
-                  <span
-                    class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
-                    aria-hidden="true"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => format("bold")}
-                    aria-label={t("tickets.editorFormatBold")}
-                  >
-                    B
-                  </button>
-                  <button
-                    type="button"
-                    class="italic"
-                    onClick={() => format("italic")}
-                    aria-label={t("tickets.editorFormatItalic")}
-                  >
-                    I
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => format("code")}
-                    aria-label={t("tickets.editorFormatCode")}
-                  >
-                    {t("tickets.editorFormatCode")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLinkEditing(true);
-                    }}
-                  >
-                    {t("tickets.editorFormatLink")}
-                  </button>
-                  <span class="selection-toolbar-voice inline-flex flex-none items-center">
-                    <VoiceInputButton
-                      compact
-                      onStateChange={setToolbarVoiceActive}
-                      onTranscript={(transcript) => applyToolbarVoice(transcript, current().range)}
-                    />
-                  </span>
+                class={WIKI_TOOLBAR_CLASS}
+                ariaLabel={t("tickets.editorWikiFormattingAria")}
+                linkEditing={linkEditing()}
+                linkInputLabel={t("tickets.editorLinkAddress")}
+                voiceActive={toolbarVoiceActive()}
+                onFormat={format}
+                onStartLink={() => setLinkEditing(true)}
+                onApplyLink={applyLink}
+                onClose={closeFormatting}
+                onVoiceStateChange={setToolbarVoiceActive}
+                onVoiceTranscript={(transcript) => applyToolbarVoice(transcript, current().range)}
+                extraActions={
                   <Show when={props.onCreateTicket}>
                     {(onCreateTicket) => (
                       <>
@@ -381,45 +288,19 @@ export function MarkdownEditor(props: {
                       </>
                     )}
                   </Show>
-                </Show>
-              </div>
+                }
+              />
             }
           >
-            <div
-              class="specification-command-menu caret-command-menu document-floating-control glass-menu absolute! z-[var(--layer-menu)] grid max-h-[min(24rem,50vh)] min-w-[var(--editor-command-min-width)] max-w-[calc(100%-var(--space-4))] gap-1 overflow-y-auto [&>button]:flex [&>button]:w-full [&>button]:items-center [&>button]:justify-between [&>button]:gap-3 [&>button]:rounded-menu-item [&>button]:px-2.5 [&>button]:py-1.5 [&>button]:text-left [&>button]:text-sm [&>button]:text-ink [&>button:hover]:bg-accent [&>button.active]:bg-accent [&>button.active]:text-river-deep"
-              role="menu"
-              aria-label={t("tickets.editorWikiBlocksAria")}
+            <DocumentSlashMenu
               ref={setControl}
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <For each={blocks()}>
-                {(block, position) => (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class={position() === index() ? "active" : ""}
-                    onClick={() => selectSlash(block.id)}
-                  >
-                    <span class="slash-menu-label min-w-0 flex-1">{block.label}</span>
-                    <Show when={block.command}>
-                      {(command) => (
-                        <span
-                          class="slash-command-hint font-mono text-xs leading-none font-normal text-ink-faint"
-                          aria-hidden="true"
-                        >
-                          {command()}
-                        </span>
-                      )}
-                    </Show>
-                  </button>
-                )}
-              </For>
-              <Show when={!blocks().length}>
-                <small class="px-2 py-1 text-xs text-ink-muted">
-                  {t("tickets.editorNoMatchingBlocks")}
-                </small>
-              </Show>
-            </div>
+              class={WIKI_COMMAND_MENU_CLASS}
+              itemClass=""
+              ariaLabel={t("tickets.editorWikiBlocksAria")}
+              items={blocks()}
+              activeIndex={index()}
+              onSelect={(block) => selectSlash(block.id)}
+            />
           </Show>
         )}
       </Show>

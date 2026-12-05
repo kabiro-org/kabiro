@@ -1,5 +1,5 @@
-import type { ModelProvider } from "#conversation-domain/model-connection";
-import type { UsageCounters } from "#conversation-domain/usage";
+import type { ModelProvider } from "#domain/conversation/model-connection";
+import type { UsageCounters } from "#domain/conversation/usage";
 
 export type ResolvedModelConnection = {
   provider?: ModelProvider;

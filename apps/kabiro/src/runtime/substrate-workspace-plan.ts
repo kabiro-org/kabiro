@@ -183,12 +183,12 @@ export async function prepareWorkspaceProvisionPlan(options: {
   const apps = systemContract === null ? [] : systemContract.apps;
   const appName = (id: string) => (id === systemContract?.primaryApp ? "app" : `app-${id}`);
   const connectorURL = new URL(config.connectorURL);
-  const factoryOrigin = `https://${connectorURL.host}`;
+  const kabiroOrigin = `https://${connectorURL.host}`;
   const runtimeAllowedHost = `.runtime.${connectorURL.hostname}`;
   const origins =
     systemContract === null
       ? undefined
-      : runtimeAppOrigins(factoryOrigin, attemptID, systemContract);
+      : runtimeAppOrigins(kabiroOrigin, attemptID, systemContract);
   const channels: SubstrateAssignmentChannel[] = [
     { name: "ide", kind: "ide", target: "", healthPath: "" },
     ...apps.map((app) => ({

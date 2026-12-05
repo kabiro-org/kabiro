@@ -1,6 +1,6 @@
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
 import { serviceForwardTimeoutMS } from "./service-forward";
-// Fixed trusted service connections only. IPC disconnection owns cleanup after Factory death.
+// Fixed trusted service connections only. IPC disconnection owns cleanup after Kabiro death.
 export async function runServiceForward(args: readonly string[]) {
   const [namespace, podName] = args;
   const namespacePattern = /^kabiro-editor-[a-f0-9]{32}$/;

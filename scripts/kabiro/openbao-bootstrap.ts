@@ -8,15 +8,15 @@ const bootstrapSchema = z.object({
 });
 const loginSchema = z.object({ role_id: z.string().min(1), secret_id: z.string().min(1) });
 export const openBaoPolicy =
-  'path "factory/data/projects/*" { capabilities = ["create", "read", "update"] }\npath "factory/data/models/*" { capabilities = ["create", "read", "update"] }\npath "factory/data/mcp/*" { capabilities = ["create", "read"] }\npath "factory/data/identity/*" { capabilities = ["create", "read", "update"] }\npath "factory/data/imports/*" { capabilities = ["create", "read", "update"] }\npath "factory/metadata/imports/*" { capabilities = ["delete"] }\npath "factory/data/release-access/*" { capabilities = ["create", "read"] }\npath "factory/data/release-publish/*" { capabilities = ["create", "read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
+  'path "kabiro/data/projects/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/models/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/mcp/*" { capabilities = ["create", "read"] }\npath "kabiro/data/identity/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/data/imports/*" { capabilities = ["create", "read", "update"] }\npath "kabiro/metadata/imports/*" { capabilities = ["delete"] }\npath "kabiro/data/release-access/*" { capabilities = ["create", "read"] }\npath "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
 export const backupPolicy =
   'path "sys/storage/raft/snapshot" { capabilities = ["read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
 // Writes only the two policies and two AppRoles below. It cannot touch mounts, seal state or its own
 // policy, and its token lives 15 minutes. Initial bootstrap fixes this administrator's authority.
 export const adminPolicy = [
-  'path "sys/policies/acl/factory-environments" { capabilities = ["create", "read", "update"] }',
+  'path "sys/policies/acl/kabiro-environments" { capabilities = ["create", "read", "update"] }',
   'path "sys/policies/acl/kabiro-backup" { capabilities = ["create", "read", "update"] }',
-  'path "auth/approle/role/factory-environments" { capabilities = ["create", "read", "update"] }',
+  'path "auth/approle/role/kabiro-environments" { capabilities = ["create", "read", "update"] }',
   'path "auth/approle/role/kabiro-backup" { capabilities = ["create", "read", "update"] }',
   'path "auth/approle/role/kabiro-backup/role-id" { capabilities = ["read"] }',
   'path "auth/approle/role/kabiro-backup/custom-secret-id" { capabilities = ["update"] }',
@@ -31,7 +31,7 @@ export const openBaoPolicyVersion = new Bun.CryptoHasher("sha256")
   .digest("hex");
 
 const applicationRole = {
-  token_policies: ["factory-environments"],
+  token_policies: ["kabiro-environments"],
   token_no_default_policy: true,
   token_period: "24h",
   secret_id_num_uses: 0,
@@ -46,7 +46,7 @@ const backupRole = {
   secret_id_ttl: 0,
 };
 const adminRole = {
-  token_policies: ["factory-admin"],
+  token_policies: ["kabiro-admin"],
   token_no_default_policy: true,
   token_ttl: "15m",
   token_max_ttl: "15m",
@@ -76,12 +76,10 @@ async function privateWrite(file: string, content: unknown) {
   await rename(temporary, file);
 }
 
-export type OpenBaoLogin = z.output<typeof loginSchema>;
-
 // Bootstrap is infrastructure work. Only the scoped, renewable AppRole token is
 // handed to the running application; the root token is revoked before readiness.
 // A least-privilege backup login is returned for the backup Job. Later policy updates use a
-// short-lived retained `factory-admin` AppRole. Missing administrator credentials refuse an
+// short-lived retained `kabiro-admin` AppRole. Missing administrator credentials refuse an
 // upgrade without generating another root token or changing the retained store's identity.
 export async function bootstrapOpenBao(input: {
   directory: string;
@@ -130,11 +128,11 @@ export async function bootstrapOpenBao(input: {
   }
   if (!health) throw new Error("OpenBao did not become reachable over verified TLS");
   const bootstrapFile = resolve(input.directory, "bootstrap.json");
-  const loginFile = resolve(input.directory, "factory-login.json");
-  const tokenFile = resolve(input.directory, "factory-token");
-  const policyFile = resolve(input.directory, "factory-policy-version");
+  const loginFile = resolve(input.directory, "kabiro-login.json");
+  const tokenFile = resolve(input.directory, "kabiro-token");
+  const policyFile = resolve(input.directory, "kabiro-policy-version");
   const backupFile = resolve(input.directory, "kabiro-backup-login.json");
-  const adminFile = resolve(input.directory, "factory-admin-login.json");
+  const adminFile = resolve(input.directory, "kabiro-admin-login.json");
   const previous = await retained(bootstrapFile);
   if (!health.initialized) {
     if (previous !== null)
@@ -235,9 +233,9 @@ export async function bootstrapOpenBao(input: {
     intent: resolve(input.directory, "openbao-admin-secret-id.json"),
   };
   async function provisionPolicies(token: string) {
-    await api("sys/policies/acl/factory-environments", { policy: openBaoPolicy }, token);
+    await api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, token);
     await api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, token);
-    await api("auth/approle/role/factory-environments", applicationRole, token);
+    await api("auth/approle/role/kabiro-environments", applicationRole, token);
     await api("auth/approle/role/kabiro-backup", backupRole, token);
     await ensureLogin("kabiro-backup", backupFiles, token);
   }
@@ -245,15 +243,15 @@ export async function bootstrapOpenBao(input: {
     const mounts = z
       .record(z.string(), z.unknown())
       .parse(await api("sys/mounts", undefined, root));
-    if (!mounts["factory/"])
-      await api("sys/mounts/factory", { type: "kv", options: { version: "2" } }, root);
+    if (!mounts["kabiro/"])
+      await api("sys/mounts/kabiro", { type: "kv", options: { version: "2" } }, root);
     const auth = z.record(z.string(), z.unknown()).parse(await api("sys/auth", undefined, root));
     if (!auth["approle/"]) await api("sys/auth/approle", { type: "approle" }, root);
-    await api("sys/policies/acl/factory-admin", { policy: adminPolicy }, root);
-    await api("auth/approle/role/factory-admin", adminRole, root);
+    await api("sys/policies/acl/kabiro-admin", { policy: adminPolicy }, root);
+    await api("auth/approle/role/kabiro-admin", adminRole, root);
     await provisionPolicies(root);
-    await ensureLogin("factory-environments", applicationFiles, root);
-    await ensureLogin("factory-admin", adminFiles, root);
+    await ensureLogin("kabiro-environments", applicationFiles, root);
+    await ensureLogin("kabiro-admin", adminFiles, root);
     await writeFile(policyFile, openBaoPolicyVersion, { mode: 0o600 });
   }
 

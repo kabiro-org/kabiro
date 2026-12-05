@@ -93,10 +93,10 @@ test("the editor forwarding child retains its existing independent editor bounda
 
 test("editor forwarding refuses obsolete Source names and arbitrary Kubernetes targets", async () => {
   for (const [namespace, pod] of [
-    [`factory-workspace-${"a".repeat(12)}`, "source-1"],
-    [`factory-box-${"a".repeat(32)}`, "source-1"],
-    [`factory-box-${"a".repeat(32)}`, "worker"],
-    [`factory-box-${"a".repeat(32)}`, `source-${"b".repeat(32)}-0`],
+    [`kabiro-workspace-${"a".repeat(12)}`, "source-1"],
+    [`kabiro-box-${"a".repeat(32)}`, "source-1"],
+    [`kabiro-box-${"a".repeat(32)}`, "worker"],
+    [`kabiro-box-${"a".repeat(32)}`, `source-${"b".repeat(32)}-0`],
     [`kabiro-editor-${"a".repeat(32)}`, `source-${"b".repeat(32)}-1`],
     [`kabiro-editor-${"a".repeat(32)}`, "editor-0"],
     [`kabiro-editor-${"a".repeat(32)}`, "worker"],

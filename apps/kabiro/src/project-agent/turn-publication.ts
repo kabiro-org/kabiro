@@ -1,6 +1,6 @@
 import type { z } from "zod";
-import type { ProjectAgentOutput } from "#conversation-domain/conversation";
-import type { technicalPlanningBaseInput } from "#requirement-domain/technical-design";
+import type { ProjectAgentOutput } from "#domain/conversation/conversation";
+import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { createAgentTurnStore } from "../agent/turns-api";
 import { CommandError } from "../command-error";
@@ -36,7 +36,26 @@ export function authorityFailure(cause: unknown) {
   return undefined;
 }
 
+export class ProjectTurnStoppedError extends Error {
+  constructor() {
+    super("Stopped by user. Your input is saved.");
+    this.name = "ProjectTurnStoppedError";
+  }
+}
+
+export function isProjectTurnStopped(cause: unknown, abortReason: unknown): boolean {
+  return cause instanceof ProjectTurnStoppedError || abortReason instanceof ProjectTurnStoppedError;
+}
+
 export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
+  if (isProjectTurnStopped(cause, abortReason)) {
+    const error = new ProjectTurnStoppedError();
+    return {
+      status: "stopped" as const,
+      summary: error.message,
+      errorToThrow: error,
+    };
+  }
   const lostAuthority = authorityFailure(cause) ?? authorityFailure(abortReason);
   if (lostAuthority) {
     return {

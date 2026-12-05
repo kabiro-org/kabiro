@@ -1,9 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  kubernetesPodRequestedResources,
-  kubernetesResourceQuantity,
-  selectWorkerNodeResources,
-} from "./worker-resource-admission";
+import { kubernetesResourceQuantity, selectWorkerNodeResources } from "./worker-resource-admission";
 
 const policy = {
   nodeName: "owned-node",
@@ -29,37 +25,6 @@ const memory = (name: string, value: string) => ({
 const pod = (value: string) => ({
   spec: { nodeName: policy.nodeName, containers: [memory("app", value)] },
   status: { phase: "Running" },
-});
-
-test("shared Pod reservation accounting reports scheduler quantities, not samples or liveness", () => {
-  const input = {
-    ...pod("1Gi"),
-    spec: {
-      ...pod("1Gi").spec,
-      containers: [
-        {
-          name: "app",
-          resources: { requests: { memory: "1Gi", cpu: "500m" } },
-        },
-      ],
-      resources: { requests: { memory: "2Gi", cpu: "1" } },
-      overhead: { memory: "128Mi", cpu: "50m" },
-    },
-  };
-  expect(kubernetesPodRequestedResources(input)).toEqual({
-    cpuMilli: 1050,
-    memoryBytes: 2176 * 1024 ** 2,
-  });
-  expect(kubernetesPodRequestedResources({ ...input, status: { phase: "Failed" } })).toEqual({
-    cpuMilli: 0,
-    memoryBytes: 0,
-  });
-  expect(() => kubernetesPodRequestedResources({})).toThrow();
-  expect(() => kubernetesPodRequestedResources(pod("unknown"))).toThrow();
-  expect(kubernetesPodRequestedResources(pod("0.001"))).toEqual({
-    cpuMilli: 0,
-    memoryBytes: 1,
-  });
 });
 
 test("native node budgets charge init peaks, sidecars, overhead and ignore only terminal Pods", () => {

@@ -1,12 +1,10 @@
 import { z } from "zod";
 import {
-  type ConversationMode,
   type InterviewQuestion,
   interviewQuestionInput,
-  projectAgentAnswerOutput,
   projectAgentOutput,
   sourceCitationInput,
-} from "#conversation-domain/conversation";
+} from "#domain/conversation/conversation";
 
 const fields = sourceCitationInput.shape;
 const projectCitation = z
@@ -57,35 +55,29 @@ const technical = z.discriminatedUnion("kind", [
 // Strict provider schemas require every property. Non-applicable Git fields must
 // be absent from non-code variants, and an unused footnote is explicitly null.
 export function projectAgentProviderOutputFor(
-  mode: ConversationMode,
   requirementsInterview = false,
   inputTask = false,
   technicalPlanning = false,
 ) {
   return z
     .object({
-      output:
-        mode === "investigate"
-          ? projectAgentAnswerOutput.extend({ citations })
-          : technicalPlanning
-            ? technical
-            : inputTask
-              ? automaticInput
-              : requirementsInterview
-                ? interview
-                : planning,
+      output: technicalPlanning
+        ? technical
+        : inputTask
+          ? automaticInput
+          : requirementsInterview
+            ? interview
+            : planning,
     })
     .strict();
 }
 
 export function parseProjectAgentOutput(
   value: unknown,
-  mode: ConversationMode,
   technicalPlanning = false,
   requirementsInterview = false,
 ) {
   const { output } = projectAgentProviderOutputFor(
-    mode,
     requirementsInterview,
     false,
     technicalPlanning,

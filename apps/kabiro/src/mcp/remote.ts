@@ -4,7 +4,7 @@ import {
   type OAuthClientProvider,
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
-import { type MCPTool, mcpTool } from "#conversation-domain/mcp-library";
+import { type MCPTool, mcpTool } from "#domain/conversation/mcp-library";
 import { mcpDigest } from "./controller";
 import { secureMCPFetch } from "./network";
 
@@ -17,7 +17,7 @@ export function createRemoteMCP(
   const lifetime = new AbortController();
   const cancellation = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
   const deadline = () => AbortSignal.any([cancellation, AbortSignal.timeout(30_000)]);
-  const client = new Client({ name: "Factory", version: "1.0.0" });
+  const client = new Client({ name: "Kabiro", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
     ...(authentication ? { authProvider: authentication } : {}),
     // OAuth discovery and renewal do not always use the transport's request signal.

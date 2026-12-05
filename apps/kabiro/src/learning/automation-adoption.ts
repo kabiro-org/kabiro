@@ -8,13 +8,13 @@ import {
   learningCase,
   learningProposal,
   learningResult,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import {
   comparisonRubric,
   learningComparisonPlan,
   replayableCase,
-} from "#conversation-domain/learning-comparison";
-import { skillContentInput } from "#conversation-domain/skills";
+} from "#domain/conversation/learning-comparison";
+import { skillContentInput } from "#domain/conversation/skills";
 import { drizzleTransaction } from "#db/client";
 import { learningReview, operation } from "#db/schema";
 import { CommandError } from "../command-error";

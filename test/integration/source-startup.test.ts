@@ -8,7 +8,7 @@ import {
   substrateSource,
   workspaceSharedDocument,
 } from "#db/schema";
-import type { SetupInspectionOutput } from "#project-domain/setup";
+import type { SetupInspectionOutput } from "#domain/project/setup";
 import { sourceStartupConfiguration } from "../../apps/kabiro/src/workspace/source-startup";
 import type { SubstrateSourceLease } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";
@@ -724,7 +724,7 @@ test("unsafe selected template paths are rejected before Source reads or setup w
       ".kabiro/./actor-template.json",
       ".kabiro//actor-template.json",
       ".kabiro/actor-template.json/",
-      ".factory\\actor-template.json",
+      ".kabiro\\actor-template.json",
       "C:/actor-template.json",
       "actor\0-template.json",
       "actor\n-template.json",

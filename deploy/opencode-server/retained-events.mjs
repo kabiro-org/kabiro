@@ -13,7 +13,7 @@ import { dirname } from "node:path";
 
 // Run only before the native server starts. 2.0.3 persisted v1 step starts without
 // the dispatch timestamp now required by 2.0.27. Event emission is the historical
-// boundary we actually retained; it cannot recover provider wait time. Factory
+// boundary we actually retained; it cannot recover provider wait time. Kabiro
 // consumption uses the unchanged step-ended counters, never this timing field.
 export function migrateRetainedEvents(path) {
   if (!path || !existsSync(path)) return { migrated: 0 };

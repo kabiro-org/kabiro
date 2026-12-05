@@ -3,8 +3,8 @@ import {
   type ModelConnectionMetadata,
   type ModelProvider,
   modelProvider,
-} from "#conversation-domain/model-connection";
-import { modelIdInput } from "#conversation-domain/model-settings";
+} from "#domain/conversation/model-connection";
+import { modelIdInput } from "#domain/conversation/model-settings";
 import { CommandError } from "../command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
@@ -31,7 +31,7 @@ export async function providerCatalogue() {
       provider,
       label: upstream.name,
       // The upstream catalogue includes image, embedding and Realtime models.
-      // These are not candidates for Factory's text/tool conversation roles.
+      // These are not candidates for Kabiro's text/tool conversation roles.
       // Explicit deployment/connection model IDs remain separately configurable.
       models: upstream.models.filter(
         (id) =>

@@ -3,8 +3,9 @@ import {
   type ModelConnectionView,
   type ModelProvider,
   modelProvider,
-} from "#conversation-domain/model-connection";
+} from "#domain/conversation/model-connection";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsCard } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
 import {
@@ -123,19 +124,17 @@ export function ModelConnectionCredentials(props: {
                 >
                   {t("settingsCore.modelsProviderLabel")}
                 </label>
-                <select
+                <ChoiceSelect
                   id="connection-provider"
                   class="w-full"
                   value={form().provider}
                   disabled={locked() || Boolean(form().target)}
-                  onChange={(event) =>
-                    props.onProviderChange(modelProvider.parse(event.currentTarget.value))
-                  }
-                >
-                  <For each={props.data.providers}>
-                    {(entry) => <option value={entry.provider}>{entry.label}</option>}
-                  </For>
-                </select>
+                  options={props.data.providers.map((entry) => ({
+                    value: entry.provider,
+                    label: entry.label,
+                  }))}
+                  onChange={(value) => props.onProviderChange(modelProvider.parse(value))}
+                />
               </div>
               <div class="model-role grid gap-1.5 border-t-0 py-0">
                 <label for="connection-key" class="grid gap-1 text-xs font-medium text-ink-muted">

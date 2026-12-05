@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { type SkillContent, skillRevisionInput } from "#conversation-domain/skills";
+import { type SkillContent, skillRevisionInput } from "#domain/conversation/skills";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
+import {
+  appendConversationEntry,
+  ensureConversationIn,
+} from "../../apps/kabiro/src/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import type { ServerResult } from "../../apps/kabiro/src/server-functions/result";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
@@ -14,10 +17,10 @@ import {
   buildModelID,
   disableStarterSkillsIn,
 } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
@@ -80,7 +83,7 @@ async function fixture(live = false) {
     modelID: live ? process.env["KABIRO_PROJECT_AGENT_MODEL"] : "controlled-skill-planning",
   };
   if (!initial.modelID || (live && (!initial.baseURL || !initial.apiKey)))
-    throw new Error("Genuine Skill planning requires the configured Factory model");
+    throw new Error("Genuine Skill planning requires the configured Kabiro model");
   const observations: Array<{
     model: string;
     instructions: boolean;
@@ -136,7 +139,7 @@ async function fixture(live = false) {
       }
       const instructions = observations.at(-1)?.instructions;
       const reference = observations.at(-1)?.reference;
-      const skillName = messages.match(/factory-[a-f0-9-]{36}/)?.[0];
+      const skillName = messages.match(/kabiro-[a-f0-9-]{36}/)?.[0];
       const toolCall =
         skillName && (!instructions || !reference)
           ? {
@@ -213,7 +216,7 @@ async function fixture(live = false) {
     KABIRO_PROJECT_AGENT_MODEL: initial.modelID,
   };
   const previous = Object.keys(controlled).map((key) => [key, process.env[key]] as const);
-  const processFixture = await factoryProcess(undefined, {
+  const processFixture = await kabiroProcess(undefined, {
     KABIRO_PROJECT_AGENT_MODEL: initial.modelID,
   });
   const database = processFixture.connect();
@@ -250,7 +253,7 @@ async function fixture(live = false) {
       actor: "system" | "developer" = "system",
     ): Promise<ServerResult<unknown>> => {
       const response = await fetch(
-        await factoryFunctionRequest(processFixture.base, name, args, {
+        await kabiroFunctionRequest(processFixture.base, name, args, {
           cookie: actor === "system" ? cookie : developerCookie,
         }),
       );
@@ -339,7 +342,6 @@ test("System publication is immutable, idempotent and role-scoped; Plan really l
     });
     expect(await owned.command("saveSkillChoice", [choice])).toMatchObject({ ok: true });
     const commandID = crypto.randomUUID();
-    await owned.agent.setMode(owned.projectID, undefined, "plan", owned.userID);
     await owned.agent.message(
       owned.projectID,
       undefined,
@@ -424,13 +426,9 @@ test("withdrawn content remains exact for a pending admitted Plan; fresh work bl
       administrator,
     );
     await requireSkill(owned.skills, id, "planning");
-    const conversation = await owned.agent.setMode(
-      owned.projectID,
-      undefined,
-      "plan",
-      owned.userID,
+    const conversation = await owned.database.client.begin((sql) =>
+      ensureConversationIn(sql, owned.projectID, undefined, owned.userID),
     );
-    if (!conversation) throw new Error("Owned planning Conversation missing");
     const turns = createAgentTurnStore(owned.database);
     const { turn } = await owned.database.client.begin(async (sql) =>
       turns.admitIn(
@@ -605,7 +603,7 @@ test("canonical Skill commands enforce required baselines, per-library Reset, me
 }, 30_000);
 
 test("Build installs exact native packages, records actual loading and keeps them across viewers and withdrawal", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   let owned: Awaited<ReturnType<typeof buildFixture>> | undefined;
   try {
     await processFixture.start();
@@ -651,7 +649,7 @@ test("Build installs exact native packages, records actual loading and keeps the
     const payload = z
       .object({ text: z.string(), skills: z.array(z.object({ id: z.string() })).optional() })
       .parse(owned.payloads[0]);
-    expect(payload.skills).toEqual([{ id: `factory-${revisionID}` }]);
+    expect(payload.skills).toEqual([{ id: `kabiro-${revisionID}` }]);
     expect(payload.text).not.toContain(content.instructions);
     expect(payload.text).not.toContain(content.references[0]?.body ?? "missing reference");
     expect(payload.text).toContain(revisionID);
@@ -668,7 +666,7 @@ test("Build installs exact native packages, records actual loading and keeps the
     );
     expect(await native.session.instructions.entry.list({ sessionID: owned.sessionID })).toEqual([
       {
-        key: `factory-skill-factory-${revisionID}`,
+        key: `kabiro-skill-kabiro-${revisionID}`,
         value: Buffer.from(firstIntent.skillManifest?.files[0]?.body ?? "", "base64").toString(),
       },
     ]);
@@ -748,12 +746,11 @@ test.skipIf(process.env["KABIRO_LIVE_SKILL_PLAN"] !== "1")(
         administrator,
       );
       await requireSkill(owned.skills, revisionID, "planning");
-      await owned.agent.setMode(owned.projectID, undefined, "plan", owned.userID);
       const commandID = crypto.randomUUID();
       const response = await owned.agent.message(
         owned.projectID,
         undefined,
-        "We want an Inbox for Factory notifications. Explain which real human decisions remain before proposing requirements. Do not invent Project facts. Answer with a short assessment, not a Requirement yet.",
+        "We want an Inbox for Kabiro notifications. Explain which real human decisions remain before proposing requirements. Do not invent Project facts. Answer with a short assessment, not a Requirement yet.",
         owned.userID,
         commandID,
       );

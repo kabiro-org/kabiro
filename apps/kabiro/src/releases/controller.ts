@@ -21,7 +21,7 @@ import {
   releasePackageOwner,
   releaseSettingsView,
   versionSuggestions,
-} from "#project-domain/release";
+} from "#domain/project/release";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";

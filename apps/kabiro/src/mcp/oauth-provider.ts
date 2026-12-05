@@ -89,7 +89,7 @@ async function createOAuthProvider(
   const provider: OAuthClientProvider = {
     redirectUrl: ctx.callback,
     clientMetadata: {
-      client_name: "Factory",
+      client_name: "Kabiro",
       redirect_uris: [ctx.callback],
       response_types: ["code"],
       grant_types: ["authorization_code", "refresh_token"],
@@ -108,9 +108,10 @@ async function createOAuthProvider(
     tokens: (context) =>
       !context || data.tokens?.issuer === context.issuer ? data.tokens : undefined,
     saveTokens: async (tokens) => {
-      if (data.tokens?.scope && tokens.scope) {
-        const granted = new Set(data.tokens.scope.split(/\s+/).filter(Boolean));
-        if (tokens.scope.split(/\s+/).some((scope) => scope && !granted.has(scope))) {
+      if (refreshId || data.tokens) {
+        const granted = new Set((data.tokens?.scope ?? "").split(/\s+/).filter(Boolean));
+        const incoming = (tokens.scope ?? "").split(/\s+/).filter(Boolean);
+        if (granted.size === 0 || incoming.some((scope) => !granted.has(scope))) {
           if (refreshId)
             await completeOperation(
               ctx.database.db,
@@ -125,7 +126,11 @@ async function createOAuthProvider(
           );
         }
       }
-      data = { ...data, tokens };
+      const nextTokens =
+        tokens.scope === undefined && data.tokens?.scope
+          ? { ...tokens, scope: data.tokens.scope }
+          : tokens;
+      data = { ...data, tokens: nextTokens };
       delete data.verifier;
       await persistMaterial(ctx, id, data, epoch, refreshId);
       refreshId = undefined;
@@ -185,7 +190,7 @@ async function createOAuthProvider(
         registration &&
         typeof registration === "object" &&
         "client_name" in registration &&
-        registration.client_name === "Factory" &&
+        registration.client_name === "Kabiro" &&
         "redirect_uris" in registration
       ) {
         await markConnectionReconnect(ctx.database.db, id, epoch);

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { workspaceCommandInput, workspaceCommandRead } from "#workspace-domain/commands";
+import { workspaceCommandInput, workspaceCommandRead } from "#domain/workspace/commands";
 import { type ExternalToolContext, lifecycleInput, workspaceInput } from "./external-schemas";
 
 export function registerCommandTools({ services, actor, tool }: ExternalToolContext) {

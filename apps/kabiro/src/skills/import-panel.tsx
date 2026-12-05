@@ -1,7 +1,8 @@
 import { createSignal, Show } from "solid-js";
-import type { SkillContent } from "#conversation-domain/skills";
+import type { SkillContent } from "#domain/conversation/skills";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { serverCall } from "../server-functions/result";
 import { previewRepositorySkill, previewSkillImport } from "../server-functions/skills";
 
@@ -72,21 +73,23 @@ export function SkillImportPanel(props: {
         <h3 tabindex="-1">{t("settingsOps.skillsImportTitle")}</h3>
         <p>{t("settingsOps.skillsImportDesc")}</p>
       </header>
-      <label>
-        {t("settingsOps.skillsImportSource")}
-        <select
+      <div class="grid gap-1">
+        <span class="text-sm font-medium">{t("settingsOps.skillsImportSource")}</span>
+        <ChoiceSelect
+          aria-label={t("settingsOps.skillsImportSource")}
           value={source()}
           disabled={busy()}
-          onChange={(event) => {
-            setSource(event.currentTarget.value);
+          options={[
+            { value: "file", label: t("settingsOps.skillsImportSourceFile") },
+            { value: "directory", label: t("settingsOps.skillsImportSourceDirectory") },
+            { value: "repository", label: t("settingsOps.skillsImportSourceRepository") },
+          ]}
+          onChange={(value) => {
+            setSource(value);
             setError("");
           }}
-        >
-          <option value="file">{t("settingsOps.skillsImportSourceFile")}</option>
-          <option value="directory">{t("settingsOps.skillsImportSourceDirectory")}</option>
-          <option value="repository">{t("settingsOps.skillsImportSourceRepository")}</option>
-        </select>
-      </label>
+        />
+      </div>
       <Show when={source() === "file"}>
         <label>
           SKILL.md

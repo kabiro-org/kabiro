@@ -11,10 +11,10 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { change } from "./delivery";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { runtimeAttempt } from "./runtime";
 
-export const accountAccess = factorySchema.table(
+export const accountAccess = kabiroSchema.table(
   "account_access",
   {
     userId: uuid("user_id").primaryKey().notNull(),
@@ -37,7 +37,7 @@ export const accountAccess = factorySchema.table(
   ],
 );
 
-export const administrator = factorySchema.table(
+export const administrator = kabiroSchema.table(
   "administrator",
   {
     userId: uuid("user_id").primaryKey().notNull(),
@@ -52,7 +52,7 @@ export const administrator = factorySchema.table(
   ],
 );
 
-export const changeWriter = factorySchema.table(
+export const changeWriter = kabiroSchema.table(
   "change_writer",
   {
     changeId: uuid("change_id").primaryKey().notNull(),

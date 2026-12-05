@@ -26,7 +26,7 @@ test("native OpenCode 2 retains queued work through process loss, executes once 
       id: sessionID,
       title: "Owned native Build proof",
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     expect((await process.client.session.get({ sessionID })).permissions).toBeUndefined();
     await ensureOpenCodeMessageBoundary(process.client, sessionID);
@@ -35,7 +35,7 @@ test("native OpenCode 2 retains queued work through process loss, executes once 
     ]);
     expect(
       (await process.client.model.list({})).data.some(
-        (model) => model.providerID === "factory" && model.id === buildModelID,
+        (model) => model.providerID === "kabiro" && model.id === buildModelID,
       ),
     ).toBe(true);
     expect((await promptRecordedOpenCodeInput(process.client, input, false)).state).toBe("queued");

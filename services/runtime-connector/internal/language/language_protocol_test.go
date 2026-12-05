@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func validAssignment() protocol.Assignment {
@@ -24,7 +24,7 @@ func validAssignment() protocol.Assignment {
 		Generation:            1,
 		WorkspaceFolder:       "/workspace/outer",
 		RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL:         "file:///factory/source/project.bundle",
+		RepositoryURL:         "file:///kabiro/source/project.bundle",
 		RepositoryIdentity:    "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision:              "main",
 		ActorTemplatePath:     ".devcontainer/devcontainer.json",
@@ -68,7 +68,7 @@ func TestLanguageDependencyReadsAreReadOnlyAndBoundToReportedSessionAndAttempt(t
 	}
 	session := &languageSession{scope: languageURIs{"workspace-a", "/workspace"}, attemptID: "attempt-a", language: "python", documents: make(map[string]string)}
 	virtual, err := session.toEditor("file://" + dependency)
-	if err != nil || !strings.HasPrefix(virtual, "factory-language://workspace-a/attempt-a/python/") {
+	if err != nil || !strings.HasPrefix(virtual, "kabiro-language://workspace-a/attempt-a/python/") {
 		t.Fatalf("%s %v", virtual, err)
 	}
 	var response protocol.Message
@@ -92,7 +92,7 @@ func TestLanguageDependencyReadsAreReadOnlyAndBoundToReportedSessionAndAttempt(t
 	if manager.readDocument("other", other, request(virtual)) == nil {
 		t.Fatal("another session adopted a reported document")
 	}
-	for _, method := range []string{"factory/writeDocument", "factory/execute", "textDocument/formatting"} {
+	for _, method := range []string{"kabiro/writeDocument", "kabiro/execute", "textDocument/formatting"} {
 		if allowedLanguageMethod(method) {
 			t.Fatalf("unimplemented write operation %s is exposed", method)
 		}
@@ -113,7 +113,7 @@ func TestLanguageDependencyReadsAreReadOnlyAndBoundToReportedSessionAndAttempt(t
 
 func TestLanguageURIsKeepExactWorkspaceAndNeverRewriteDocumentText(t *testing.T) {
 	scope := languageURIs{"workspace-a", "/workspaces/original"}
-	uri := "factory-workspace://workspace-a/src/%C3%BCber.ts"
+	uri := "kabiro-workspace://workspace-a/src/%C3%BCber.ts"
 	actual, err := scope.toRuntime(uri)
 	if err != nil || actual != "file:///workspaces/original/src/%C3%BCber.ts" {
 		t.Fatalf("%s %v", actual, err)
@@ -123,11 +123,11 @@ func TestLanguageURIsKeepExactWorkspaceAndNeverRewriteDocumentText(t *testing.T)
 		t.Fatalf("%s %v", reversed, err)
 	}
 	for _, uri := range []string{
-		"factory-workspace://workspace-b/src/app.ts",
-		"factory-workspace://workspace-a/../secret",
-		"factory-workspace://workspace-a/%2e%2e/secret",
+		"kabiro-workspace://workspace-b/src/app.ts",
+		"kabiro-workspace://workspace-a/../secret",
+		"kabiro-workspace://workspace-a/%2e%2e/secret",
 		"file:///etc/passwd",
-		"factory-workspace://workspace-a/file.ts?other",
+		"kabiro-workspace://workspace-a/file.ts?other",
 	} {
 		if _, err := scope.toRuntime(uri); err == nil {
 			t.Fatalf("accepted %s", uri)
@@ -138,7 +138,7 @@ func TestLanguageURIsKeepExactWorkspaceAndNeverRewriteDocumentText(t *testing.T)
 			t.Fatalf("accepted %s", uri)
 		}
 	}
-	text := "const uri = 'factory-workspace://workspace-b/secret';"
+	text := "const uri = 'kabiro-workspace://workspace-b/secret';"
 	mapped, err := mapLanguageURIs(map[string]any{"textDocument": map[string]any{"uri": uri, "text": text}}, scope.toRuntime, false)
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestLanguageClientCannotChooseExecutablesRootsPluginsOrApplyChanges(t *test
 			t.Fatalf("accepted %s", method)
 		}
 	}
-	if _, err := message(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": map[string]any{"textDocument": map[string]any{"uri": "factory-workspace://workspace-b/secret"}}}); err == nil {
+	if _, err := message(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": map[string]any{"textDocument": map[string]any{"uri": "kabiro-workspace://workspace-b/secret"}}}); err == nil {
 		t.Fatal("accepted another Workspace")
 	}
 }

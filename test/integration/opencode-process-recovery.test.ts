@@ -46,8 +46,8 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
       () => true,
     );
     expect((await client.server.info()).version).toBe(upstream.openCode.version);
-    const sessionID = `ses_factory_${id.replaceAll("-", "")}`;
-    const model = { providerID: "factory", id: buildModelID };
+    const sessionID = `ses_kabiro_${id.replaceAll("-", "")}`;
+    const model = { providerID: "kabiro", id: buildModelID };
     const input = {
       id: sessionID,
       title: "Owned process proof",
@@ -60,7 +60,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
     expect((await client.session.create(input)).id).toBe(sessionID);
     const prompt = {
       sessionID,
-      id: `msg_factory_${crypto.randomUUID().replaceAll("-", "")}`,
+      id: `msg_kabiro_${crypto.randomUUID().replaceAll("-", "")}`,
       text: "Reply with the owned process proof only. Do not use tools.",
       delivery: "queue" as const,
       resume: false,
@@ -87,7 +87,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
         false,
       ),
     ).rejects.toThrow("does not match its recorded input");
-    // Native retries identify the retained input. Factory validates that receipt,
+    // Native retries identify the retained input. Kabiro validates that receipt,
     // rather than assuming a changed retry payload replaces it or is rejected upstream.
     expect(await client.session.inbox.list({ sessionID })).toMatchObject([
       { id: prompt.id, delivery: "queue", payload: { text: prompt.text } },
@@ -160,7 +160,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
     await control("/hold", "POST");
     const interrupted = {
       ...prompt,
-      id: `msg_factory_${crypto.randomUUID().replaceAll("-", "")}`,
+      id: `msg_kabiro_${crypto.randomUUID().replaceAll("-", "")}`,
       resume: true,
     };
     expect((await client.session.prompt(interrupted)).id).toBe(interrupted.id);
@@ -193,7 +193,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
     ).toBe("promoted");
     expect((await control()).providerRequests).toBe(2);
     // A queue wake is not an explicit forced Session resume. Even if promotion
-    // races Factory's queued observation, repeating this ID cannot replay the
+    // races Kabiro's queued observation, repeating this ID cannot replay the
     // already promoted interrupted provider attempt when no inputs are pending.
     expect((await client.session.prompt({ ...interrupted, resume: true })).id).toBe(interrupted.id);
     await Bun.sleep(150);
@@ -227,7 +227,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
       providerRequests: (await control()).providerRequests,
     });
     expect((await control()).providerRequests).toBe(2);
-    // Real PostgreSQL + Factory controller/client + pinned OpenCode. Only inference
+    // Real PostgreSQL + Kabiro controller/client + pinned OpenCode. Only inference
     // content and the eventual forge commit/push are controlled fixture responses.
     const owned = await fixture();
     try {
@@ -241,7 +241,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
           if (loseControllerResponse) {
             loseControllerResponse = false;
             await response.arrayBuffer();
-            throw new Error("Owned Factory response loss after actual OpenCode admission");
+            throw new Error("Owned Kabiro response loss after actual OpenCode admission");
           }
         }
         return response;
@@ -279,7 +279,7 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
       expect(acceptedControllerPrompts).toBe(1);
       expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
       expect((await control()).providerRequests).toBe(3);
-      console.log("Actual Factory/controller/PostgreSQL recovery passed", {
+      console.log("Actual Kabiro/controller/PostgreSQL recovery passed", {
         acceptedControllerPrompts,
         providerRequests: 3,
         commits: owned.commitCalls.length,
@@ -287,9 +287,9 @@ test("pinned OpenCode retains exact queued admission across actual process loss"
     } finally {
       await owned.dispose();
     }
-    // Seed Factory's actual dispatched intent/expired lease, then recover a
+    // Seed Kabiro's actual dispatched intent/expired lease, then recover a
     // real pinned queued admission. This is controller/SQL proof, not an HTTP
-    // admission crash or a Factory server process kill.
+    // admission crash or a Kabiro server process kill.
     const queuedOwned = await fixture();
     try {
       await client.session.create({ ...input, id: queuedOwned.sessionID });

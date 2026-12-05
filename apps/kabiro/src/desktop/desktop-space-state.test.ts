@@ -197,7 +197,7 @@ describe("desktop-space-state", () => {
     expect(resolveTimelineItemChapter({ kind: "activity-group" }, true)).toBe("Implementation");
     expect(
       resolveTimelineItemChapter(
-        { kind: "conversation", entry: { mode: "investigate", kind: "user-message" } },
+        { kind: "conversation", entry: { mode: "plan", kind: "user-message" } },
         true,
       ),
     ).toBe("Review & revisions");

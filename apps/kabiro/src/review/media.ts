@@ -78,7 +78,7 @@ export function createReviewMedia(
         ),
       );
     if (!storage) throw new Error("Installation storage identity is unavailable");
-    return `factory-review/${storage.id}/${z.uuid().parse(id).toLowerCase()}`;
+    return `kabiro-review/${storage.id}/${z.uuid().parse(id).toLowerCase()}`;
   }
   async function stage(id: string, data: Uint8Array) {
     const sha = createHash("sha256").update(data).digest("hex");

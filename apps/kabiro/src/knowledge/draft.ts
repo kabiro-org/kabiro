@@ -1,4 +1,4 @@
-import { mergeDocumentText, withoutRepeatedTitle } from "#knowledge-domain/document-merge";
+import { mergeDocumentText, withoutRepeatedTitle } from "#domain/knowledge/document-merge";
 
 export type PageSnapshot = { id: string; version: number; title: string; body: string };
 export type KnowledgeDraft = { base: PageSnapshot; title: string; body: string; conflict: boolean };

@@ -3,7 +3,7 @@ import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
 import { codingAllowanceDenial, drainOpenCodeUsage, openCodeUsageEntry } from "./opencode";
 
 test.each(["generate", "title", "compaction"] as const)(
-  "native %s usage retains its counters in the Factory journal",
+  "native %s usage retains its counters in Kabiro journal",
   (source) => {
     const event: SessionUsageRecorded = {
       id: "event-owned",

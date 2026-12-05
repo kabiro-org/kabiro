@@ -3,8 +3,8 @@ import {
   type LearningResult,
   LearningResultRejected,
   validateLearningResult,
-} from "#conversation-domain/learning";
-import { comparisonCases, learningComparisonPlan } from "#conversation-domain/learning-comparison";
+} from "#domain/conversation/learning";
+import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
 import { calibratedResult } from "../../../../test/fixtures/learning";
 import {
   comparisonAfter,

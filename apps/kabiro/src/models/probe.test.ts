@@ -23,7 +23,7 @@ test.each(["gpt-6-luna", "gpt-6.1-sol"])(
         expect(body.model).toBe(modelID);
         expect(body.store).toBe(false);
         expect(body.reasoning?.effort).not.toBe("none");
-        if (requests === 2) expect(JSON.stringify(body.input)).toContain("factory-connection-ok");
+        if (requests === 2) expect(JSON.stringify(body.input)).toContain("kabiro-connection-ok");
         const item =
           requests === 1
             ? {
@@ -41,7 +41,7 @@ test.each(["gpt-6-luna", "gpt-6.1-sol"])(
                   {
                     type: "output_text" as const,
                     annotations: [] as never[],
-                    text: JSON.stringify({ verified: true, value: "factory-connection-ok" }),
+                    text: JSON.stringify({ verified: true, value: "kabiro-connection-ok" }),
                   },
                 ],
               };
@@ -91,7 +91,7 @@ test("actual native probe executes a tool and structured output in two requests 
         messages: unknown[];
       };
       expect(body.tools.some((tool) => tool.name === "probe")).toBe(true);
-      if (requests === 2) expect(JSON.stringify(body.messages)).toContain("factory-connection-ok");
+      if (requests === 2) expect(JSON.stringify(body.messages)).toContain("kabiro-connection-ok");
       return Response.json(
         {
           id: `msg_${requests}`,
@@ -104,7 +104,7 @@ test("actual native probe executes a tool and structured output in two requests 
               : [
                   {
                     type: "text",
-                    text: JSON.stringify({ verified: true, value: "factory-connection-ok" }),
+                    text: JSON.stringify({ verified: true, value: "kabiro-connection-ok" }),
                   },
                 ],
           stop_reason: requests === 1 ? "tool_use" : "end_turn",

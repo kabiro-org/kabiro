@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { verificationReviewReasons } from "#conversation-domain/verification";
+import { verificationReviewReasons } from "#domain/conversation/verification";
 import {
   auditEvent,
   changeCommitOperation,

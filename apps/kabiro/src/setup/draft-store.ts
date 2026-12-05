@@ -1,7 +1,7 @@
 import { and, desc, eq, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { type ProjectSetupView, projectSetupView } from "#project-domain/setup";
+import { type ProjectSetupView, projectSetupView } from "#domain/project/setup";
 import {
   RECOVERABLE_INTENT_STATES,
   REPOSITORY_INTENT_KIND,
@@ -26,7 +26,6 @@ export function parseDraftRow(row: typeof operation.$inferSelect): ProjectSetupV
     name: payload["name"],
     slug: payload["slug"],
     kind: payload["kind"],
-    includeDemoTickets: payload["includeDemoTickets"] === true,
     sourceURL: payload["sourceURL"],
     state: row.state,
     projectID: typeof result?.["projectID"] === "string" ? result["projectID"] : null,
@@ -95,7 +94,6 @@ export async function loadRepositoryIntent(
     name: payload.name,
     slug: payload.slug,
     kind: payload.kind,
-    includeDemoTickets: payload.includeDemoTickets === true,
     sourceURL: payload.sourceUrl,
     credentialKey: payload.credentialKey ?? null,
     fingerprint: payload.fingerprint,

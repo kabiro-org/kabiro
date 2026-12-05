@@ -11,41 +11,7 @@ import {
   requestChangeEditing,
   takeOverIdleEditing,
 } from "./server-functions/writer";
-
-function localizedWriterStatus(view: WriterView): string {
-  if (view.stopPending) return t("workspace.writerStopPending");
-  if (view.state === "human") {
-    if (view.canWrite) return t("workspace.writerYouAreEditing");
-    const name = view.actor?.user?.name ?? t("workspace.writerAnotherDeveloper");
-    return view.presence?.idle
-      ? t("workspace.writerHoldsEditingIdle", { name })
-      : t("workspace.writerIsEditing", { name });
-  }
-  if (view.state === "handoff") {
-    if (view.handoffKind === "release") return t("workspace.writerReleasing");
-    return view.requester
-      ? t("workspace.writerTransferringTo", { name: view.requester.name })
-      : t("workspace.writerHandoffInProgress");
-  }
-  if (view.state === "agent" || view.state === "agent-preparing") {
-    const work = view.actor?.workState;
-    const label =
-      work === "uncertain"
-        ? t("workspace.writerAgentOutcomeUnconfirmed")
-        : work === "failed"
-          ? t("workspace.writerAgentWorkFailed")
-          : ["completed", "stopped"].includes(work ?? "")
-            ? t("workspace.writerAgentWorkSettled")
-            : view.state === "agent-preparing"
-              ? t("workspace.writerAgentPreparing")
-              : t("workspace.writerAgentWorking");
-    if (!view.actor?.user) return label;
-    return view.actor.delegated
-      ? t("workspace.writerAgentDelegatedBy", { label, name: view.actor.user.name })
-      : t("workspace.writerAgentRequestedBy", { label, name: view.actor.user.name });
-  }
-  return t("workspace.writerEditingAvailable");
-}
+import { writerStatusText } from "./writer-status-label";
 
 export function ChangeWriterStatus(props: {
   changeID: string | undefined;
@@ -81,7 +47,15 @@ export function ChangeWriterStatus(props: {
       if (!id || !active) return;
       const cancellation = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let inFlight = false;
+      const scheduleNext = () => {
+        clearTimeout(timer);
+        if (cancellation.signal.aborted || document.hidden) return;
+        timer = setTimeout(() => void read(), 2_000);
+      };
       const read = async () => {
+        if (cancellation.signal.aborted || document.hidden || inFlight) return;
+        inFlight = true;
         const fence = readFence;
         try {
           const current = await serverCall(
@@ -96,19 +70,26 @@ export function ChangeWriterStatus(props: {
             setUnavailable(false);
           }
         } catch {
+          // Preserve last known view across transient polling errors.
           if (!cancellation.signal.aborted && scope === generation && fence === readFence) {
-            setView(undefined);
             setUnavailable(true);
           }
         } finally {
-          if (!cancellation.signal.aborted) timer = setTimeout(() => void read(), 2_000);
+          inFlight = false;
+          scheduleNext();
         }
       };
+      const onVisibilityChange = () => {
+        if (document.hidden) clearTimeout(timer);
+        else void read();
+      };
+      document.addEventListener("visibilitychange", onVisibilityChange);
       void read();
       return () => {
         if (generation === scope) generation++;
         cancellation.abort();
         clearTimeout(timer);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
       };
     },
   );
@@ -180,7 +161,7 @@ export function ChangeWriterStatus(props: {
   const status = () => {
     const current = view();
     return current
-      ? localizedWriterStatus(current)
+      ? writerStatusText(current)
       : unavailable()
         ? t("workspace.writerStatusUnavailable")
         : t("workspace.writerCheckingStatus");

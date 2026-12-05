@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { eq, sql as expression } from "drizzle-orm";
-import { type MCPTool, mcpRevision } from "#conversation-domain/mcp-library";
+import { type MCPTool, mcpRevision } from "#domain/conversation/mcp-library";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   administrator,

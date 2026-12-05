@@ -46,7 +46,7 @@ export {
 };
 
 // Fresh personal and Ticket Workspaces. Native provisioning facts use the existing
-// Workspace lock; Substrate, not Factory, owns the runtime's transitions.
+// Workspace lock; Substrate, not Kabiro, owns the runtime's transitions.
 export function createSubstrateWorkspaces(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
@@ -120,7 +120,6 @@ export function createSubstrateWorkspaces(
   }
 
   return {
-    matchesProject: (id: string) => id === config.projectID,
     async forAttempt(
       attemptID: string,
       sql: typeof database.client | DatabaseTransaction = database.client,

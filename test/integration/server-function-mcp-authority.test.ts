@@ -2,26 +2,26 @@ import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { mcpLibraryView } from "#conversation-domain/mcp-library";
-import { monitoringView } from "#conversation-domain/monitoring";
+import { mcpLibraryView } from "#domain/conversation/mcp-library";
+import { monitoringView } from "#domain/conversation/monitoring";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { createMCPService } from "../../apps/kabiro/src/mcp/service";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { createInputService } from "../../apps/kabiro/src/monitoring/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 test("compiled MCP and Input commands enforce current SQL authority, exact revisions, CAS and no inference on settings changes", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const manager = crypto.randomUUID(),
     member = crypto.randomUUID(),
@@ -49,7 +49,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     wake.push(id),
   );
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
-    pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href
+    pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
   );
   const actors: readonly string[] = [manager, member, outsider];
   const endpoint = createServerFunctionEndpoint({
@@ -57,7 +57,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     services: {
       mcp: createMCPService(connections),
       inputs: createInputService(monitoring, createAccessController(database)),
-    } as FactoryServices,
+    } as KabiroServices,
     session: async (request) => {
       const actor = request.headers.get("x-owned-sql-actor");
       return actor && actors.includes(actor) ? { user: { id: actor } } : null;
@@ -73,7 +73,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
   ): Promise<ServerResult<unknown>> {
     const value = await decodeResponse<ServerResult<unknown>>(
       await endpoint(
-        await factoryFunctionRequest(origin, name, args, { "x-owned-sql-actor": actor }),
+        await kabiroFunctionRequest(origin, name, args, { "x-owned-sql-actor": actor }),
       ),
     );
     if (!value) throw new Error("Compiled SQL command returned no result");

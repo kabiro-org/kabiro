@@ -1,13 +1,13 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- /*
-Ingress is denied for every Pod of this release, then each flow Factory uses is allowed:
-  Factory   <- Factory (MCP public keys), Zero, Forgejo (callbacks, OIDC discovery), editor namespaces, ingress controller
-  Forgejo   <- Factory, ingress controller
-  Zero      <- Factory, ingress controller (/zero)
-  PostgreSQL<- Factory, Zero, the pre-upgrade maintenance Job, the backup Job
-  OpenBao   <- Factory, the backup Job
-  Garage    <- Factory, the backup Job
-`kubectl port-forward` (factory:connect, Source/editor forwards) enters through the Pod's own
+Ingress is denied for every Pod of this release, then each flow Kabiro uses is allowed:
+  Kabiro   <- Kabiro (MCP public keys), Zero, Forgejo (callbacks, OIDC discovery), editor namespaces, ingress controller
+  Forgejo   <- Kabiro, ingress controller
+  Zero      <- Kabiro, ingress controller (/zero)
+  PostgreSQL<- Kabiro, Zero, the pre-upgrade maintenance Job, the backup Job
+  OpenBao   <- Kabiro, the backup Job
+  Garage    <- Kabiro, the backup Job
+`kubectl port-forward` (kabiro:connect, Source/editor forwards) enters through the Pod's own
 loopback and is not subject to these policies. Probes come from the kubelet on the node.
 Editor namespaces carry app.kubernetes.io/managed-by=kabiro.
 Native Actors use their admitted public HTTPS/WSS origins through the TLS ingress,

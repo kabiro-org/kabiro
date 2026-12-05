@@ -113,13 +113,13 @@ test("a current custom answer appears once with selected IDs and its question as
   expect(JSON.parse(context).currentInput.answer.hasCustomText).toBe(true);
 });
 
-test("committed Factory actions remain in core context when ordinary background is omitted", () => {
+test("committed Kabiro actions remain in core context when ordinary background is omitted", () => {
   const ticketID = crypto.randomUUID();
   const receipt = entry(1, {
     actor: "system",
     kind: "agent-message",
     body: "The requested Ticket was created.",
-    payload: { factoryAction: { kind: "create-ticket", result: { id: ticketID, state: "ready" } } },
+    payload: { kabiroAction: { kind: "create-ticket", result: { id: ticketID, state: "ready" } } },
   });
   const background = Array.from({ length: 10 }, (_, index) =>
     entry(index + 2, {
@@ -136,7 +136,45 @@ test("committed Factory actions remain in core context when ordinary background 
   );
   expect(data.omittedBackgroundEntries).toBeGreaterThan(0);
   expect(
-    data.conversation.find((value: { id: string }) => value.id === receipt.id).payload.factoryAction
+    data.conversation.find((value: { id: string }) => value.id === receipt.id).payload.kabiroAction
       .result.id,
   ).toBe(ticketID);
+});
+
+test("recent workerBroadcast entries stay pinned in core context with ticketId and gate metadata", () => {
+  const ticketID = crypto.randomUUID();
+  const broadcast = entry(1, {
+    actor: "project-agent",
+    kind: "agent-message",
+    body: "Auth Refresh (TCK-123456) hit a snag — missing REDIS_URL.",
+    payload: {
+      workerBroadcast: {
+        ticketId: ticketID,
+        gate: "blocked",
+        gateKey: "blocked:1",
+        summary: "missing REDIS_URL",
+      },
+    },
+  });
+  const background = Array.from({ length: 12 }, (_, index) =>
+    entry(index + 2, {
+      actor: "project-agent",
+      kind: "agent-message",
+      body: "Ordinary prose ".repeat(2_000),
+    }),
+  );
+  const data = JSON.parse(
+    projectModelContext({
+      prompt: "Tell that worker to use the in-memory fallback.",
+      history: [broadcast, ...background],
+    }),
+  );
+  const preserved = data.conversation.find((value: { id: string }) => value.id === broadcast.id);
+  expect(preserved).toBeDefined();
+  expect(preserved.payload.workerBroadcast).toEqual({
+    ticketId: ticketID,
+    gate: "blocked",
+    gateKey: "blocked:1",
+    summary: "missing REDIS_URL",
+  });
 });

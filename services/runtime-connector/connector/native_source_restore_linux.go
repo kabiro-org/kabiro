@@ -23,7 +23,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 	"golang.org/x/sys/unix"
 )
 
@@ -87,12 +87,12 @@ func validateSourceRestoreLease(reply sourceRestoreResponse, workspaceID, actorU
 		return errors.New("input Stop requires the original read-only Source checkpoint")
 	}
 	bundle := saved.Bundle
-	// Factory binds this checkpoint's producer to the current Source lease.
+	// Kabiro binds this checkpoint's producer to the current Source lease.
 	// A fresh Actor may consume its positively stopped predecessor's export;
 	// it never adopts that Actor's runtime identity or resumes its snapshot.
 	actorCheckpoint := saved.ActorUID == reply.CheckpointActorUID && sourceRestoreUUID.MatchString(saved.ActorUID) &&
 		saved.SeedID == nil && reply.CheckpointSeedID == nil
-	// Factory proves that no predecessor acquired Source before admitting a seed,
+	// Kabiro proves that no predecessor acquired Source before admitting a seed,
 	// including successors of stopped, never-granted Actors. Generation alone
 	// cannot establish that proof. A Stop-only restore still requires its Actor.
 	seedCheckpoint := saved.ActorUID == "" && reply.CheckpointActorUID == "" &&
@@ -402,7 +402,7 @@ func restoreSubstrateBootstrap(ctx context.Context, b bootstrap) error {
 		return errors.New("Source restore trust unavailable")
 	}
 	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(append(append(trust, '\n'), []byte(b.FactoryCA)...)) {
+	if !roots.AppendCertsFromPEM(append(append(trust, '\n'), []byte(b.KabiroCA)...)) {
 		return errors.New("Source restore serving CA invalid")
 	}
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}, Timeout: 180 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -427,16 +427,16 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		return err
 	}
 	lease.Header.Set("Authorization", "Bearer "+b.ParentToken)
-	lease.Header.Set("X-Factory-Runtime-Actor-UID", actorUID)
-	lease.Header.Set("X-Factory-Runtime-Generation", fmt.Sprint(b.Assignment.Generation))
-	lease.Header.Set("X-Factory-Source-Protocol", "2")
+	lease.Header.Set("X-Kabiro-Runtime-Actor-UID", actorUID)
+	lease.Header.Set("X-Kabiro-Runtime-Generation", fmt.Sprint(b.Assignment.Generation))
+	lease.Header.Set("X-Kabiro-Source-Protocol", "2")
 	request := func(query string, epoch uint64) ([]byte, error) {
 		u := *endpoint
 		u.RawQuery = query
 		r := lease.Clone(ctx)
 		r.URL = &u
 		if epoch != 0 {
-			r.Header.Set("X-Factory-Source-Writer-Epoch", fmt.Sprint(epoch))
+			r.Header.Set("X-Kabiro-Source-Writer-Epoch", fmt.Sprint(epoch))
 		}
 		return readSubstrateSourceRestore(ctx, client, r)
 	}
@@ -473,7 +473,7 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 	if saved := reply.Checkpoint; saved != nil {
 		finishDownload := startupPhase("source-restore-download")
 		bundle := saved.Bundle
-		staging, err := os.MkdirTemp(filepath.Dir(b.Assignment.WorkspaceFolder), ".factory-source-restore-")
+		staging, err := os.MkdirTemp(filepath.Dir(b.Assignment.WorkspaceFolder), ".kabiro-source-restore-")
 		if err != nil {
 			return errors.New("private Source staging unavailable")
 		}
@@ -534,7 +534,7 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		if err != nil {
 			return errors.New("Source metadata/materialization rejected; old data retained")
 		}
-		git := exec.CommandContext(ctx, "git", "-c", "safe.directory="+project, "-C", project, "config", "--no-includes", "--local", "--get", "factory.repositoryIdentity")
+		git := exec.CommandContext(ctx, "git", "-c", "safe.directory="+project, "-C", project, "config", "--no-includes", "--local", "--get", "kabiro.repositoryIdentity")
 		git.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 		identity, err := git.Output()
 		if err != nil || strings.TrimSpace(string(identity)) != b.Source.ProjectID {

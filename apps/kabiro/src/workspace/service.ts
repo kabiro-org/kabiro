@@ -2,7 +2,7 @@ import { and, asc, eq, exists, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { authUser, developmentWorkspace, ticket, workspaceShare } from "#db/schema";
-import type { WorkspaceShareInput } from "#workspace-domain/sharing";
+import type { WorkspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";

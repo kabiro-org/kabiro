@@ -13,12 +13,12 @@ export function migrationFiles(names: string[]): MigrationFile[] {
     .map((file) => ({ name: file.name, version: Number(file.match?.[1]) }))
     .sort((a, b) => a.version - b.version || a.name.localeCompare(b.name));
   if (files.length === 0 || files[0]?.name !== "0001_baseline.sql" || files[0]?.version !== 1)
-    throw new Error("Factory requires 0001_baseline.sql as its initial migration");
+    throw new Error("Kabiro requires 0001_baseline.sql as its initial migration");
   for (let index = 0; index < files.length; index++) {
     const file = files[index];
     if (!file || file.version !== index + 1)
       throw new Error(
-        `Factory migration versions must be contiguous starting at 0001 (got ${file?.name ?? "missing"})`,
+        `Kabiro migration versions must be contiguous starting at 0001 (got ${file?.name ?? "missing"})`,
       );
   }
   return files;
@@ -27,15 +27,15 @@ export function migrationFiles(names: string[]): MigrationFile[] {
 /** Applied versions must be a contiguous prefix [1..k] of the shipped migrations. */
 export function pendingMigrations(files: MigrationFile[], applied: number[]) {
   if (files.length === 0 || files[0]?.name !== "0001_baseline.sql" || files[0]?.version !== 1)
-    throw new Error("Factory requires 0001_baseline.sql as its initial migration");
+    throw new Error("Kabiro requires 0001_baseline.sql as its initial migration");
   if (applied.length === 0 || applied.length > files.length)
     throw new Error(
-      "Factory Greenfield baseline migration history is ahead of or incompatible with this image; existing schemas were not changed",
+      "Kabiro Greenfield baseline migration history is ahead of or incompatible with this image; existing schemas were not changed",
     );
   for (let index = 0; index < applied.length; index++) {
     if (applied[index] !== index + 1 || files[index]?.version !== index + 1)
       throw new Error(
-        "Factory Greenfield baseline migration history is non-contiguous or incompatible with this image; existing schemas were not changed",
+        "Kabiro Greenfield baseline migration history is non-contiguous or incompatible with this image; existing schemas were not changed",
       );
   }
   return files.slice(applied.length);
@@ -56,7 +56,7 @@ export function baselineDigest(source: string) {
     /^INSERT INTO kabiro\.schema_migration\(version,source_digest\) VALUES\(1,'([a-f0-9]{64})'\);\nCOMMIT;\n$/,
   );
   if (parts.length !== 2 || registered?.[1] !== digest)
-    throw new Error("Factory native baseline registration differs from its exact SQL source");
+    throw new Error("Kabiro native baseline registration differs from its exact SQL source");
   return digest;
 }
 

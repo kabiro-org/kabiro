@@ -2,6 +2,7 @@ export type WorkspaceView =
   | "ticket-draft"
   | "ticket"
   | "epic-proposal"
+  | "agents"
   | "knowledge"
   | "ide"
   | "preview"

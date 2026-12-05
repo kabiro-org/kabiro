@@ -1,18 +1,13 @@
 import type { ServerWebSocket } from "bun";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import { runtimeWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
-import { json, maximumHTTPRequestBytes, sameFactoryOrigin } from "../http";
-import { serveFactory } from "../http-listener";
+import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "../http";
+import { serveKabiro } from "../http-listener";
 import { installationInMaintenance } from "../installation/maintenance";
-import { factoryRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import { createRuntimeWriterBoundary } from "../runtime/browser-writer";
-import {
-  appRuntimeSocketContext,
-  RuntimeHub,
-  type RuntimeSocketData,
-  theiaConnectionToken,
-} from "../runtime/hub";
+import { appRuntimeSocketContext, RuntimeHub, type RuntimeSocketData } from "../runtime/hub";
 import { runtimeAppRequest } from "../runtime-app-request";
 import { runtimeAppOriginRoute } from "../runtime-origins";
 import {
@@ -21,24 +16,24 @@ import {
   type VoiceStreamSocketData,
 } from "../voice/stream";
 import type { DeveloperEditorSocketData } from "../workspace/developer-ide-edge";
-import type { FactoryApplication } from "./application";
-import { createFactoryProtocols, type FactoryProtocolServices } from "./protocols";
+import type { KabiroApplication } from "./application";
+import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
 
-type FactoryTransportServices = FactoryProtocolServices &
+type KabiroTransportServices = KabiroProtocolServices &
   Pick<
-    FactoryApplication,
-    "factoryHost" | "startFetch" | "staticAssets" | "serverFunctionEndpoint"
+    KabiroApplication,
+    "kabiroHost" | "runtimeController" | "startFetch" | "staticAssets" | "serverFunctionEndpoint"
   > & {
-    voiceStreamHandler?: FactoryApplication["voiceStreamHandler"];
+    voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
   };
 
-export function startFactoryTransport(application: FactoryTransportServices) {
+export function startKabiroTransport(application: KabiroTransportServices) {
   const {
     accessController,
     database,
     developerIDEEdge,
-    factoryHost,
-    factoryOrigin,
+    kabiroHost,
+    kabiroOrigin,
     requireSession,
     runtimeAccess,
     runtimeController,
@@ -46,9 +41,9 @@ export function startFactoryTransport(application: FactoryTransportServices) {
     runtimeReady,
     voiceStreamHandler,
   } = application;
-  const protocols = createFactoryProtocols(application);
+  const protocols = createKabiroProtocols(application);
   const { KABIRO_PORT } = process.env;
-  type FactorySocketData = RuntimeSocketData | DeveloperEditorSocketData | VoiceStreamSocketData;
+  type KabiroSocketData = RuntimeSocketData | DeveloperEditorSocketData | VoiceStreamSocketData;
   const runtimeWriter = createRuntimeWriterBoundary(runtimeHub, async (data, send) => {
     if (data.kind !== "browser" || !data.accessToken)
       throw new Error("Interactive identity is required");
@@ -84,27 +79,27 @@ export function startFactoryTransport(application: FactoryTransportServices) {
   function renderPrometheusMetrics(): Response {
     const memory = process.memoryUsage();
     const lines = [
-      "# HELP factory_up Whether the Factory HTTP server is running.",
-      "# TYPE factory_up gauge",
-      "factory_up 1",
-      "# HELP factory_process_uptime_seconds Process uptime in seconds.",
-      "# TYPE factory_process_uptime_seconds gauge",
-      `factory_process_uptime_seconds ${process.uptime().toFixed(3)}`,
-      "# HELP factory_process_resident_memory_bytes Resident set size in bytes.",
-      "# TYPE factory_process_resident_memory_bytes gauge",
-      `factory_process_resident_memory_bytes ${memory.rss}`,
-      "# HELP factory_process_heap_used_bytes JS heap used in bytes.",
-      "# TYPE factory_process_heap_used_bytes gauge",
-      `factory_process_heap_used_bytes ${memory.heapUsed}`,
-      "# HELP factory_http_requests_total Total HTTP requests handled.",
-      "# TYPE factory_http_requests_total counter",
-      `factory_http_requests_total ${httpRequestsTotal}`,
-      "# HELP factory_http_errors_total Total 5xx HTTP responses.",
-      "# TYPE factory_http_errors_total counter",
-      `factory_http_errors_total ${httpErrorsTotal}`,
-      "# HELP factory_websockets_active Active WebSocket connections.",
-      "# TYPE factory_websockets_active gauge",
-      `factory_websockets_active ${activeWebSockets}`,
+      "# HELP kabiro_up Whether Kabiro HTTP server is running.",
+      "# TYPE kabiro_up gauge",
+      "kabiro_up 1",
+      "# HELP kabiro_process_uptime_seconds Process uptime in seconds.",
+      "# TYPE kabiro_process_uptime_seconds gauge",
+      `kabiro_process_uptime_seconds ${process.uptime().toFixed(3)}`,
+      "# HELP kabiro_process_resident_memory_bytes Resident set size in bytes.",
+      "# TYPE kabiro_process_resident_memory_bytes gauge",
+      `kabiro_process_resident_memory_bytes ${memory.rss}`,
+      "# HELP kabiro_process_heap_used_bytes JS heap used in bytes.",
+      "# TYPE kabiro_process_heap_used_bytes gauge",
+      `kabiro_process_heap_used_bytes ${memory.heapUsed}`,
+      "# HELP kabiro_http_requests_total Total HTTP requests handled.",
+      "# TYPE kabiro_http_requests_total counter",
+      `kabiro_http_requests_total ${httpRequestsTotal}`,
+      "# HELP kabiro_http_errors_total Total 5xx HTTP responses.",
+      "# TYPE kabiro_http_errors_total counter",
+      `kabiro_http_errors_total ${httpErrorsTotal}`,
+      "# HELP kabiro_websockets_active Active WebSocket connections.",
+      "# TYPE kabiro_websockets_active gauge",
+      `kabiro_websockets_active ${activeWebSockets}`,
       "",
     ];
     return new Response(lines.join("\n"), {
@@ -116,21 +111,21 @@ export function startFactoryTransport(application: FactoryTransportServices) {
     });
   }
 
-  const servers = serveFactory<FactorySocketData>(factoryHost, {
+  const servers = serveKabiro<KabiroSocketData>(kabiroHost, {
     port: Number(KABIRO_PORT ?? 3000),
     maxRequestBodySize: maximumHTTPRequestBytes,
     idleTimeout: 180,
     async fetch(request, server) {
       httpRequestsTotal++;
       const connectionRequest = request;
-      request = runtimeAppRequest(request, factoryOrigin);
-      const url = factoryRequestURL(request, factoryOrigin);
+      request = runtimeAppRequest(request, kabiroOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       if (request.method === "GET" && url.pathname === "/metrics") {
-        if (!isInternalMetricsRequest(connectionRequest, factoryOrigin))
+        if (!isInternalMetricsRequest(connectionRequest, kabiroOrigin))
           return new Response("Not found", { status: 404 });
         return renderPrometheusMetrics();
       }
-      const originApp = runtimeAppOriginRoute(factoryOrigin, url);
+      const originApp = runtimeAppOriginRoute(kabiroOrigin, url);
       if (
         request.method === "GET" &&
         [
@@ -138,12 +133,12 @@ export function startFactoryTransport(application: FactoryTransportServices) {
           "/.well-known/oauth-protected-resource/api/mcp",
         ].includes(url.pathname)
       )
-        return json(await application.factoryAuth.mcpResourceMetadata());
+        return json(await application.kabiroAuth.mcpResourceMetadata());
       if (
         request.method === "GET" &&
         url.pathname === "/.well-known/oauth-authorization-server/api/auth"
       )
-        return json(await application.factoryAuth.mcpDiscovery());
+        return json(await application.kabiroAuth.mcpDiscovery());
       if (/^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(url.pathname))
         // Cold image preparation has its own 180-second bound, followed by the
         // bounded container and cold Chrome setup. Do not time out transport first.
@@ -152,8 +147,8 @@ export function startFactoryTransport(application: FactoryTransportServices) {
         url.pathname === "/api/voice/stream" &&
         request.headers.get("upgrade")?.toLowerCase() === "websocket"
       ) {
-        if (!sameFactoryOrigin(request)) {
-          return json({ error: "Factory command origin is invalid" }, 403);
+        if (!sameKabiroOrigin(request)) {
+          return json({ error: "Kabiro command origin is invalid" }, 403);
         }
         if (process.env["KABIRO_HELM_RELEASE"] && (await installationInMaintenance(database))) {
           return json(
@@ -204,7 +199,7 @@ export function startFactoryTransport(application: FactoryTransportServices) {
         request.headers.get("upgrade")?.toLowerCase() === "websocket"
       ) {
         try {
-          const data = url.pathname.includes("/__factory/")
+          const data = url.pathname.includes("/__kabiro/")
             ? await developerIDEEdge.executionSocketData(request)
             : await developerIDEEdge.socketData(request);
           if (data instanceof Response) return data;
@@ -230,56 +225,29 @@ export function startFactoryTransport(application: FactoryTransportServices) {
         }
         return undefined;
       }
-      const factoryTerminalSocket = url.pathname.match(
-        /^\/runtime\/([0-9a-f-]+)\/ide\/__factory\/terminal\/([a-zA-Z0-9_-]{1,64})$/,
+      const appSocket = url.pathname.match(
+        /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/,
       );
-      if (factoryTerminalSocket && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        const attemptID = factoryTerminalSocket[1];
-        const terminalID = factoryTerminalSocket[2];
-        const accessToken = attemptID
-          ? await runtimeAccess.authorize(request, attemptID, "ide")
-          : undefined;
-        if (!attemptID || !accessToken) {
-          return new Response("Runtime access required", { status: 401 });
-        }
-        if (!(await runtimeReady(attemptID))) {
-          return new Response("Runtime is not ready", { status: 409 });
-        }
-        if (
-          !server.upgrade(connectionRequest, {
-            data: {
-              kind: "browser",
-              attemptID,
-              channel: "terminal",
-              path: `/${terminalID}`,
-              accessToken,
-            },
-          })
-        ) {
-          return new Response("Upgrade failed", { status: 500 });
-        }
-        return undefined;
-      }
-      const appPreviewSocket = url.pathname.match(
-        /^\/runtime\/([0-9a-f-]+)\/preview\/(app(?:-[a-z][a-z0-9-]{0,26})?)(\/.*)?$/,
-      );
-      if (appPreviewSocket && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        const [, attemptID, appChannel, suffix] = appPreviewSocket;
-        const accessToken = attemptID
-          ? await runtimeAccess.authorize(request, attemptID, "app", appChannel)
-          : undefined;
+      if (appSocket && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const [, attemptID, directChannel, previewChannel, suffix] = appSocket;
+        const appChannel = previewChannel ?? directChannel;
+        const accessToken =
+          attemptID && appChannel
+            ? await runtimeAccess.authorize(request, attemptID, "app", appChannel)
+            : undefined;
         if (!attemptID || !appChannel || !accessToken) {
           return new Response("Runtime access required", { status: 401 });
         }
         if (!(await runtimeReady(attemptID))) {
           return new Response("Runtime is not ready", { status: 409 });
         }
-        if (!runtimeHub.hasAppChannel(attemptID, appChannel)) {
+        if (previewChannel && !runtimeHub.hasAppChannel(attemptID, appChannel)) {
           return new Response("Declared App is not available", { status: 404 });
         }
+        const path = `${suffix || "/"}${url.search}`;
         const socketContext = appRuntimeSocketContext(
           request,
-          `${suffix || "/"}${url.search}`,
+          path,
           originApp?.attemptID === attemptID && originApp.channel === appChannel,
         );
         if (
@@ -291,7 +259,7 @@ export function startFactoryTransport(application: FactoryTransportServices) {
               kind: "browser",
               attemptID,
               channel: appChannel,
-              path: `${suffix || "/"}${url.search}`,
+              path,
               ...socketContext,
               accessToken,
             },
@@ -299,45 +267,6 @@ export function startFactoryTransport(application: FactoryTransportServices) {
         ) {
           return new Response("Upgrade failed", { status: 500 });
         }
-        return undefined;
-      }
-      const channelSocket = url.pathname.match(/^\/runtime\/([0-9a-f-]+)\/(app|ide)(\/.*)?$/);
-      if (channelSocket && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        const [, attemptID, channel, suffix] = channelSocket;
-        if (!attemptID || (channel !== "app" && channel !== "ide"))
-          return new Response("Not found", { status: 404 });
-        const accessToken = await runtimeAccess.authorize(request, attemptID, channel);
-        if (!accessToken) return new Response("Runtime access required", { status: 401 });
-        if (!(await runtimeReady(attemptID)))
-          return new Response("Runtime is not ready", { status: 409 });
-        const path = `${suffix || "/"}${url.search}`;
-        const connectionToken =
-          channel === "ide" ? theiaConnectionToken(request.headers) : undefined;
-        const socketContext: { headers?: Record<string, string>; protocol?: string } =
-          channel === "app"
-            ? appRuntimeSocketContext(
-                request,
-                path,
-                originApp?.attemptID === attemptID && originApp.channel === channel,
-              )
-            : {};
-        if (
-          !server.upgrade(connectionRequest, {
-            ...(socketContext.protocol
-              ? { headers: { "sec-websocket-protocol": socketContext.protocol } }
-              : {}),
-            data: {
-              kind: "browser",
-              attemptID,
-              channel,
-              path,
-              accessToken,
-              ...socketContext,
-              ...(connectionToken ? { theiaConnectionToken: connectionToken } : {}),
-            },
-          })
-        )
-          return new Response("Upgrade failed", { status: 500 });
         return undefined;
       }
       if (url.pathname === "/_server" || url.pathname.startsWith("/_server/")) {

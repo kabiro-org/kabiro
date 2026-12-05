@@ -32,8 +32,8 @@ export async function requireObjectStorage(
       ),
     );
   if (!storage) throw new Error("Installation storage identity is unavailable");
-  const bytes = new TextEncoder().encode(`Factory private storage ${storage.id}\n`);
-  const key = `factory-storage/${storage.id}/identity`;
+  const bytes = new TextEncoder().encode(`Kabiro private storage ${storage.id}\n`);
+  const key = `kabiro-storage/${storage.id}/identity`;
   const deadline = Date.now() + 180_000;
   let present = false;
   for (;;) {
@@ -70,7 +70,7 @@ export async function requireObjectStorage(
         return {
           sha256: item.sha256,
           bytes: item.bytes,
-          key: `factory-review/${storage.id}/${item.id}`,
+          key: `kabiro-review/${storage.id}/${item.id}`,
         };
       }),
     ];

@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createExternalFactoryMCP } from "./external";
+import { createExternalKabiroMCP } from "./external";
 
 async function checkoutPages(content: Uint8Array) {
   const workspaceID = crypto.randomUUID();
   const userID = crypto.randomUUID();
   let version = "owned-version";
   let reads = 0;
-  const handler = createExternalFactoryMCP({
-    factoryOrigin: "http://127.0.0.1",
-    factoryAuth: {
+  const handler = createExternalKabiroMCP({
+    kabiroOrigin: "http://127.0.0.1",
+    kabiroAuth: {
       async mcpSession(request: Request) {
         if (request.headers.get("x-owned-test-principal") !== userID)
           throw new Error("Unknown owned principal");
@@ -32,7 +32,7 @@ async function checkoutPages(content: Uint8Array) {
         throw new Error("Checkout paging must not start compute");
       },
     },
-  } as unknown as Parameters<typeof createExternalFactoryMCP>[0]);
+  } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
   const client = new Client({ name: "owned-checkout-pages", version: "1.0.0" });
   try {

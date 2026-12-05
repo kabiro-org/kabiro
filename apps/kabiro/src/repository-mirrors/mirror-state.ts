@@ -1,4 +1,4 @@
-import type { RepositoryMirror, RepositoryMirrorProject } from "#project-domain/repository-mirror";
+import type { RepositoryMirror, RepositoryMirrorProject } from "#domain/project/repository-mirror";
 import { formatDateTime, t } from "../i18n/client";
 
 export type ProjectsLoadState =

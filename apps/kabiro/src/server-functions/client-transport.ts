@@ -5,7 +5,7 @@ import { sharedReadFetch } from "./shared-reads";
 // invocation channel. Use the native request hook for draft retention instead.
 // Start still owns identities, serialization and dispatch; no request is replayed.
 // Registered reads that overlap in flight share one request (see shared-reads.ts).
-export function configureFactoryFunctionClient(retainDraft: unknown) {
+export function configureKabiroFunctionClient(retainDraft: unknown) {
   const id = (retainDraft as { serverFnMeta?: { id?: unknown } }).serverFnMeta?.id;
   if (typeof id !== "string" || !id)
     throw new Error("Compiled draft-retention function identity is missing");

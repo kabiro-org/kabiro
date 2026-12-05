@@ -1,14 +1,14 @@
 import { eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { change, ticket, ticketConversation } from "#db/schema";
 import {
   agentTurnCommandInput,
   changeAgentPromptInput,
   changeAgentRepairInput,
   changeAgentStartInput,
-} from "#conversation-domain/agent-turn";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, ticket, ticketConversation } from "#db/schema";
+} from "#domain/conversation/agent-turn";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { ensureConversationIn } from "../conversations/api";
@@ -56,31 +56,6 @@ export type ChangeContext = {
   contextID: string | null;
   nativeConfirmed: boolean;
 };
-
-export type AdmissionPhase =
-  | "validating"
-  | "replayed"
-  | "context-locked"
-  | "policy-checked"
-  | "admitted";
-
-export const ADMISSION_PHASE_TRANSITIONS: Record<AdmissionPhase, readonly AdmissionPhase[]> = {
-  validating: ["replayed", "context-locked"],
-  replayed: [],
-  "context-locked": ["policy-checked"],
-  "policy-checked": ["admitted"],
-  admitted: [],
-};
-
-export function canTransitionAdmissionPhase(from: AdmissionPhase, to: AdmissionPhase): boolean {
-  return ADMISSION_PHASE_TRANSITIONS[from].includes(to);
-}
-
-export function transitionAdmissionPhase(from: AdmissionPhase, to: AdmissionPhase): AdmissionPhase {
-  if (!canTransitionAdmissionPhase(from, to))
-    throw new Error(`Invalid admission transition from ${from} to ${to}`);
-  return to;
-}
 
 export function parseChangeAgentInput(input: ChangeAgentInput): void {
   if (input.kind === "change-start")

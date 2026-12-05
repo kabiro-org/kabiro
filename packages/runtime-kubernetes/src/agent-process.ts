@@ -1,4 +1,4 @@
-import type { CodingReasoning } from "#conversation-domain/model-settings";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { nativeToolShell } from "./native-tool";
 import { openCodeModelConfiguration, openCodeModelMetadata } from "./opencode-model";
 
@@ -21,9 +21,9 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
     command: [
       "sh",
       "-c",
-      `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/factory-opencode.db"
+      `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
 ${nativeToolShell("bun")}
-exec "$factory_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
+exec "$kabiro_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
     ],
     env: {
       KABIRO_BUILD_BROWSER_URL: agent.browserURL,
@@ -33,13 +33,13 @@ exec "$factory_runtime" /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`
       KABIRO_OPENCODE_TOKEN: agent.modelToken,
       KABIRO_OPENCODE_CONFIG: JSON.stringify({
         skills: ["/run/kabiro-skills/admitted"],
-        model: `factory/${agent.modelID}`,
+        model: `kabiro/${agent.modelID}`,
         providers: {
-          factory: {
+          kabiro: {
             package: openCodeModelConfiguration(agent).package,
             canonical: agent.provider ?? "openai",
             env: ["KABIRO_OPENCODE_TOKEN"],
-            name: "Factory",
+            name: "Kabiro",
             settings: {
               transport: "http",
               compaction: { type: "summary" },

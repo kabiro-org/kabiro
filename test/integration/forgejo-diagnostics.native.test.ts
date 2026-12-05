@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createForgejoClient } from "#forge/forge";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { ownedMonitoringForge } from "../fixtures/monitoring-native";
 import { fixtureValue } from "../fixtures/value";
 
 test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native log reads", async () => {
   const id = crypto.randomUUID();
   const directory = resolve(".kabiro/test-results/verification-diagnostics", id);
-  const network = `factory-diagnostics-${id}`;
+  const network = `kabiro-diagnostics-${id}`;
   const runner = `${network}-runner`;
   let forge: Awaited<ReturnType<typeof ownedMonitoringForge>> | undefined;
   let runnerCreated = false;
@@ -22,7 +22,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
     return output.trim();
   }
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  await command(["network", "create", "--label", `factory.diagnostics=${id}`, network]);
+  await command(["network", "create", "--label", `kabiro.diagnostics=${id}`, network]);
   try {
     forge = await ownedMonitoringForge(directory, id, network);
     const version = (await forge.api("version")) as { version: string };
@@ -36,7 +36,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
       message: "Owned diagnostic workflow",
       content: Buffer.from(
         [
-          "name: Factory Verification",
+          "name: Kabiro Verification",
           "on: [pull_request]",
           "jobs:",
           "  checks:",
@@ -106,7 +106,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
         "  workdir_parent: /tmp/kabiro-actions",
         "server:",
         "  connections:",
-        "    factory:",
+        "    kabiro:",
         "      url: http://forge:3000",
         `      uuid: ${registration.uuid}`,
         `      token: ${registration.token}`,
@@ -124,7 +124,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
       "--name",
       runner,
       "--label",
-      `factory.diagnostics=${id}`,
+      `kabiro.diagnostics=${id}`,
       "--volume",
       `${directory}:/proof:ro`,
       "--entrypoint",
@@ -192,7 +192,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
         await command([
           "inspect",
           "--format",
-          '{{index .Config.Labels "factory.diagnostics"}}',
+          '{{index .Config.Labels "kabiro.diagnostics"}}',
           runner,
         ]),
       ).toBe(id);
@@ -204,7 +204,7 @@ test("pinned Forgejo 17 exposes exact failed-step diagnostics and bounded native
         "network",
         "inspect",
         "--format",
-        '{{index .Labels "factory.diagnostics"}}',
+        '{{index .Labels "kabiro.diagnostics"}}',
         network,
       ]),
     ).toBe(id);

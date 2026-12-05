@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { createForgejoClient } from "#forge/forge";
-import { runtimeIdentity } from "#runtime-domain/identity";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
 import { deliveryViewSchema } from "../../apps/kabiro/src/delivery/contracts";
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
 import { retryPromotion } from "../../apps/kabiro/src/delivery/promotion-retry";
 import { retryVerificationBootstrap } from "../../apps/kabiro/src/delivery/verification-retry";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 function rollbackRetryDatabase(database: ReturnType<typeof createDatabase>) {
@@ -29,7 +29,7 @@ function rollbackRetryDatabase(database: ReturnType<typeof createDatabase>) {
 }
 
 async function deliveryFixture() {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   let scope: Awaited<ReturnType<typeof candidateReviewFixture>> | undefined;
   let jobs: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -40,7 +40,7 @@ async function deliveryFixture() {
     const sha = owned.commit;
     await database.client`DELETE FROM kabiro.candidate_review WHERE id=${owned.reviewID}`;
     await database.client`DELETE FROM kabiro.verification WHERE id=${owned.verificationID}`;
-    await database.client`UPDATE kabiro.project SET repository_url = 'https://owned-build.factory.invalid/owned/build.git'
+    await database.client`UPDATE kabiro.project SET repository_url = 'https://owned-build.kabiro.invalid/owned/build.git'
       WHERE id = ${owned.projectID}`;
     jobs = await nativeJobsFixture(database, owned.projectID);
     const native = jobs;
@@ -69,7 +69,7 @@ async function deliveryFixture() {
         state: "open",
         baseBranch: "main",
         baseSha: base,
-        headBranch: "factory/owned",
+        headBranch: "kabiro/owned",
       }),
       getDefaultBranch: async () => ({ name: "main", headSha: base }),
       getFile: async () => "owned protected workflow",
@@ -253,7 +253,7 @@ test("failed Verification compute is visible while human editing fences reconcil
     const beforeReads = f.native.calls.length;
     for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
       await f.database
-        .client`UPDATE kabiro.runtime_attempt SET state=${state}::factory.runtime_attempt_state WHERE id=${attemptID}`;
+        .client`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${attemptID}`;
       expect(await delivery.get(f.owned.changeID)).toMatchObject({
         verificationState: "failed",
         verificationFailureKind: "execution-failed",
@@ -399,7 +399,7 @@ test("failed Verification compute is visible while human editing fences reconcil
       turn_id=${f.owned.initial.id} WHERE change_id=${f.owned.changeID}`;
     for (const state of ["pending", "runner-starting"] as const) {
       await f.database
-        .client`UPDATE kabiro.verification SET state=${state}::factory.verification_state WHERE id=${verificationID}`;
+        .client`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state WHERE id=${verificationID}`;
       expect(await deliveryRead()).toMatchObject({
         verificationId: verificationID,
         verificationState: state,
@@ -475,7 +475,7 @@ test("failed Verification compute is visible while human editing fences reconcil
       WHERE kind='runtime.compute_wait' AND scope_type='runtime_attempt' AND scope_id=${replacementID}`;
     for (const state of ["running", "cancelled", "succeeded"] as const) {
       await f.database
-        .client`UPDATE kabiro.verification SET state=${state}::factory.verification_state,
+        .client`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state,
         completed_at=CASE WHEN ${state !== "running"} THEN now() END WHERE id=${verificationID}`;
       expect((await deliveryRead()).verificationComputeWait).toBe(false);
     }
@@ -484,7 +484,7 @@ test("failed Verification compute is visible while human editing fences reconcil
     expect((await deliveryRead()).verificationComputeWait).toBe(true);
     for (const state of ["failed", "cleanup-failed", "stopped"] as const) {
       await f.database.client`UPDATE kabiro.runtime_attempt
-        SET state=${state}::factory.runtime_attempt_state,failure='Check environment could not start'
+        SET state=${state}::kabiro.runtime_attempt_state,failure='Check environment could not start'
         WHERE id=${replacementID}`;
       expect(await deliveryRead()).toMatchObject({
         verificationState: "failed",
@@ -1058,7 +1058,7 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     expect(typeof controller.retryPromotion).toBe("function");
     for (const state of ["starting", "ready", "pausing", "stopping", "cleanup-failed"]) {
       await f.database.client`UPDATE kabiro.runtime_attempt
-        SET state=${state}::factory.runtime_attempt_state WHERE id=${failed}`;
+        SET state=${state}::kabiro.runtime_attempt_state WHERE id=${failed}`;
       await expect(
         controller.retryPromotion(f.owned.changeID, f.owned.userID, command, promotion),
       ).rejects.toThrow("cleanup are confirmed");

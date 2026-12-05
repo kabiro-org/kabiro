@@ -165,9 +165,9 @@ export class RuntimeChannelState {
 
   authorize(request: Request, hashToken: (token: string) => string): RuntimeSocketData | null {
     const authorization = request.headers.get("authorization");
-    const role = request.headers.get("x-factory-connector-role");
-    const attemptID = request.headers.get("x-factory-runtime-attempt");
-    const generation = Number(request.headers.get("x-factory-runtime-generation"));
+    const role = request.headers.get("x-kabiro-connector-role");
+    const attemptID = request.headers.get("x-kabiro-runtime-attempt");
+    const generation = Number(request.headers.get("x-kabiro-runtime-generation"));
     if (
       !authorization?.startsWith("Bearer ") ||
       (role !== "parent" && role !== "child") ||
@@ -180,7 +180,7 @@ export class RuntimeChannelState {
       !expected ||
       expected.generation !== generation ||
       (expected.actorUID !== undefined &&
-        request.headers.get("x-factory-runtime-actor-uid") !== expected.actorUID) ||
+        request.headers.get("x-kabiro-runtime-actor-uid") !== expected.actorUID) ||
       (role === "parent" ? expected.parentHash : expected.childHash) !==
         hashToken(authorization.slice(7))
     )
@@ -188,18 +188,35 @@ export class RuntimeChannelState {
     return { kind: "connector", role, attemptID, generation };
   }
 
-  openConnector(socket: ServerWebSocket<RuntimeSocketData>) {
+  openConnector(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    failAttemptStreams?: (
+      attemptID: string,
+      message: string,
+      connector?: ServerWebSocket<RuntimeSocketData>,
+    ) => void,
+  ) {
     if (socket.data.kind !== "connector") return;
-    const connections = socket.data.role === "parent" ? this.parents : this.children;
-    if (connections.has(socket.data.attemptID)) {
-      socket.close(1008, "Connector role is already connected");
-      return;
-    }
+    const { attemptID, role } = socket.data;
+    const connections = role === "parent" ? this.parents : this.children;
+    const existing = connections.get(attemptID);
     this.readyChildren.delete(socket);
     this.sourceParents.delete(socket);
     this.failedSourceParents.delete(socket);
-    connections.set(socket.data.attemptID, socket);
-    this.touch(socket.data.attemptID);
+    connections.set(attemptID, socket);
+    if (existing && existing !== socket) {
+      this.readyChildren.delete(existing);
+      this.sourceParents.delete(existing);
+      this.failedSourceParents.delete(existing);
+      this.sourceEpochs.delete(existing);
+      failAttemptStreams?.(attemptID, "Runtime channel superseded", existing);
+      try {
+        existing.close(1000, "Connector superseded");
+      } catch {
+        // Half-open socket may already be closed at the transport layer.
+      }
+    }
+    this.touch(attemptID);
   }
 
   isCurrentConnector(socket: ServerWebSocket<RuntimeSocketData>): boolean {

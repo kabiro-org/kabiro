@@ -1,7 +1,8 @@
 import { For, Show } from "solid-js";
-import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { formatPlural, t } from "../i18n/client";
 import { TicketActionBar } from "../tickets/ticket-action-bar";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ReviewComposer } from "./composer";
 import { FeedbackItem } from "./feedback-item";
 import {
@@ -311,7 +312,7 @@ export function ReviewFeedbackList(props: {
           {feedbackRow}
         </For>
         <Show when={props.visibleFeedback.some((item) => item.state === "resolved")}>
-          <details
+          <Collapsible
             class="review-resolved mt-3"
             open={
               props.resolvedOpen ||
@@ -320,20 +321,22 @@ export function ReviewFeedbackList(props: {
                 (item) => item.id === props.feedbackID && item.state === "resolved",
               )
             }
-            onToggle={(event) => props.onResolvedOpen(event.currentTarget.open)}
+            onOpenChange={(next) => props.onResolvedOpen(next)}
           >
-            <summary class="cursor-pointer [overflow-wrap:anywhere] text-xs pointer-coarse:box-border pointer-coarse:min-h-11 pointer-coarse:py-3">
+            <CollapsibleTrigger class="cursor-pointer [overflow-wrap:anywhere] text-xs pointer-coarse:box-border pointer-coarse:min-h-11 pointer-coarse:py-3">
               {t("workspace.reviewResolvedCount", {
                 count: props.visibleFeedback.filter((item) => item.state === "resolved").length,
               })}
-            </summary>
-            <For
-              each={props.visibleFeedback.filter((item) => item.state === "resolved")}
-              keyed={(item) => item.id}
-            >
-              {feedbackRow}
-            </For>
-          </details>
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <For
+                each={props.visibleFeedback.filter((item) => item.state === "resolved")}
+                keyed={(item) => item.id}
+              >
+                {feedbackRow}
+              </For>
+            </CollapsiblePanel>
+          </Collapsible>
         </Show>
       </Show>
     </div>

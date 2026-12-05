@@ -1,4 +1,4 @@
-import { type LearningCase, sampleLearningCase } from "#conversation-domain/learning";
+import { type LearningCase, sampleLearningCase } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import { learningCase as savedCase } from "#db/schema";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";

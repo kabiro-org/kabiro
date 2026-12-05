@@ -66,7 +66,7 @@ spec:
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
           startupProbe:
             exec:
-              command: [pg_isready, -U, factory, -d, factory, -t, "3"]
+              command: [pg_isready, -U, kabiro, -d, kabiro, -t, "3"]
             timeoutSeconds: 5
             periodSeconds: 2
             failureThreshold: 150

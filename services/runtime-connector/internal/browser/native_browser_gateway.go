@@ -18,11 +18,11 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
-	nativeBrowserPath     = "/internal/factory-browser"
+	nativeBrowserPath     = "/internal/kabiro-browser"
 	nativeBrowserProtocol = "kabiro-native-browser-v1"
 	nativeBrowserMaxFrame = 4 << 20
 )
@@ -67,7 +67,7 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	if err != nil || !protocol.UUIDPattern.MatchString(uid) {
 		return errors.New("native Browser Actor identity is unavailable")
 	}
-	for _, path := range []string{"/factory", nativeBrowserDirectory, filepath.Join(nativeBrowserDirectory, "config")} {
+	for _, path := range []string{"/kabiro", nativeBrowserDirectory, filepath.Join(nativeBrowserDirectory, "config")} {
 		if err := os.MkdirAll(path, 0755); err != nil {
 			return errors.New("native Browser control storage is unavailable")
 		}
@@ -128,9 +128,9 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	if request.Method != http.MethodGet || request.URL.Path != nativeBrowserPath || request.URL.RawQuery != "" ||
 		request.Header.Get("Origin") != "" || len(request.Header.Values("Authorization")) != 1 ||
 		len(authorization) != len(expected) || subtle.ConstantTimeCompare([]byte(authorization), []byte(expected)) != 1 ||
-		len(request.Header.Values("X-Factory-Actor-UID")) != 1 || request.Header.Get("X-Factory-Actor-UID") != gateway.uid ||
-		len(request.Header.Values("X-Factory-Browser-Session")) != 1 ||
-		request.Header.Get("X-Factory-Browser-Session") != gateway.bootstrap.Scope.SessionID ||
+		len(request.Header.Values("X-Kabiro-Actor-UID")) != 1 || request.Header.Get("X-Kabiro-Actor-UID") != gateway.uid ||
+		len(request.Header.Values("X-Kabiro-Browser-Session")) != 1 ||
+		request.Header.Get("X-Kabiro-Browser-Session") != gateway.bootstrap.Scope.SessionID ||
 		len(protocols) != 1 || protocols[0] != nativeBrowserProtocol {
 		http.Error(writer, "native Browser scope is not admitted", http.StatusForbidden)
 		return
@@ -140,8 +140,9 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		return
 	}
 	upgrader := websocket.Upgrader{Subprotocols: []string{nativeBrowserProtocol}}
-	connection, err := upgrader.Upgrade(writer, request, http.Header{"X-Factory-Actor-Uid": {gateway.uid}})
+	connection, err := upgrader.Upgrade(writer, request, http.Header{"X-Kabiro-Actor-Uid": {gateway.uid}})
 	if err != nil {
+		gateway.connected.Store(false)
 		return
 	}
 	live, cancel := context.WithCancel(gateway.ctx)
@@ -165,7 +166,7 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 			if ctx.Err() != nil || proxy.authority.Err() != nil || after > maxBrowserObservationCursor {
 				return nil, errBrowserAuthorityEnded
 			}
-			if route, ok := proxy.routes["http://"+app+".factory.invalid"]; !ok || route.app != app {
+			if route, ok := proxy.routes["http://"+app+".kabiro.invalid"]; !ok || route.app != app {
 				return nil, errBrowserTargetDenied
 			}
 			page, _ := json.Marshal(proxy.observationPage(app, after))

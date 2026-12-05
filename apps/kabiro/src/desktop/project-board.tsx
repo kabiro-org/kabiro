@@ -1,111 +1,63 @@
-import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createEffect, Show, untrack } from "solid-js";
-import type { DesktopBackgroundKey } from "#interface-domain/background";
-import type { BoardStage } from "#interface-domain/ticket-board";
-import type { PrerequisiteView } from "#ticket-domain/dependency";
-import type { DesktopBackground } from "../artworks";
-import type { Change, PersonalTicketDraft, Ticket } from "../change/contracts";
+import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import type { Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
-import type { InboxItem } from "../inbox/contracts";
-import type { Epic } from "../projects/contracts";
-import type { createProjectPlanning } from "../projects/planning";
 import { ticketReference } from "../projects/ticket-content";
-import type { EpicEdit } from "../tickets/epic-controls";
 import { TicketBoardContents } from "../tickets/ticket-board";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
 import { DesktopEmpty } from "../workspace-chrome";
-import type { WorkspaceTab } from "../workspace-tabs";
-import type { DesktopProject } from "./contracts";
 import { HomeBrainDump } from "./home-brain-dump";
+import type { ProjectBoardModel } from "./kabiro-view-models";
 import { writeDockDragPayload } from "./top-dock";
 import { WallpaperPickerPopover } from "./wallpaper-picker-popover";
-import type { DesktopMenuOverlay } from "./window-state-machine";
 
-export interface ProjectBoardModel {
-  workspaceVisible: SourceAccessor<boolean>;
-  agentOverlay: () => boolean;
-  setupVisible: () => boolean;
-  selectedProject: Accessor<DesktopProject | undefined>;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  projectsLoading: () => boolean;
-  setProjectMenuOpen: (value: boolean | ((previous: boolean) => boolean)) => boolean;
-  narrowViewport: Accessor<boolean>;
-  railCollapsed: Accessor<boolean>;
-  historyTickets: () => Ticket[];
-  boardHasMore: () => boolean;
-  ticketLimit: ReturnType<typeof createProjectPlanning>["ticketLimit"];
-  boardHistoryOpen: SourceAccessor<boolean>;
-  setBoardHistoryOpen: Setter<boolean>;
-  history: ReturnType<typeof createProjectPlanning>["history"];
-  historyLimit: ReturnType<typeof createProjectPlanning>["historyLimit"];
-  boardPageLoading: () => boolean;
-  setHistoryLimit: ReturnType<typeof createProjectPlanning>["setHistoryLimit"];
-  setTicketLimit: ReturnType<typeof createProjectPlanning>["setTicketLimit"];
-  boardPageLabel: () => string;
-  foundTickets: ReturnType<typeof createProjectPlanning>["foundTickets"];
-  setFind: ReturnType<typeof createProjectPlanning>["setFind"];
-  boardStatus: (ticket: Ticket) => string;
-  selectTicket: (
-    ticketID: string,
-    fromInbox?: boolean,
-    read?: boolean,
-    publish?: boolean,
-    initialArtifactMode?: "none" | "document",
-  ) => void;
-  openTicketBeside: (ticketID: string) => void;
-  openTicketThread?: (ticketID: string) => void;
-  changes?: () => readonly Change[];
-  trashTicket: (ticket: Ticket) => Promise<void>;
-  needsYouItems: () => readonly InboxItem[];
-  openInboxItem: (item: InboxItem, beside?: boolean) => Promise<void>;
-  archiveInboxItem: (item: InboxItem) => Promise<void>;
-  askFromHome: (message: string) => Promise<void>;
-  chatOpen: () => boolean;
-  openOrchestrator: () => void;
-  saveDirectTicket: (title: string, description: string) => Promise<boolean>;
-  pending: () => boolean;
-  openTicketDraft: (proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") => void;
-  openWorkspaceTab: (tab: WorkspaceTab, publish?: boolean) => void;
-  activeMenu: Accessor<DesktopMenuOverlay>;
-  setActiveMenu: (menu: DesktopMenuOverlay) => void;
-  toggleMenu: (menu: Exclude<DesktopMenuOverlay, "none">) => void;
-  closeMenus: () => void;
-  wallpaperControlElement: HTMLDivElement | undefined;
-  boardMenuPopover: HTMLElement | undefined;
-  wallpaperPopover: HTMLElement | undefined;
-  canManageProject: () => boolean;
-  backgroundSaves: SourceAccessor<Record<string, boolean>>;
-  backgroundChoices: SourceAccessor<DesktopBackground[]>;
-  backgroundPickerExpanded: Accessor<boolean>;
-  desktopBackgroundKey: () => DesktopBackgroundKey;
-  chooseDesktopBackground: (key: DesktopBackgroundKey) => Promise<void>;
-  setBackgroundPickerExpanded: (value: boolean | ((previous: boolean) => boolean)) => boolean;
-  scopedTickets: () => Ticket[];
-  epicList: () => {
-    readonly id: string;
-    readonly projectId: string;
-    readonly parentId: string | null;
-    readonly title: string;
-    readonly description: string;
-    readonly version: number;
-    readonly createdBy: string;
-    readonly createdAt: number;
-    readonly updatedAt: number;
-  }[];
-  lane: (ticket: Ticket) => BoardStage | "history";
-  selectedTicketID: SourceAccessor<string | undefined>;
-  blockersFor: (ticketID: string) => PrerequisiteView[];
-  selectedEpicID: ReturnType<typeof createProjectPlanning>["selectedEpicID"];
-  setSelectedEpicID: ReturnType<typeof createProjectPlanning>["setSelectedEpicID"];
-  saveEpic: (input: EpicEdit, current?: Epic) => Promise<boolean>;
-  tickets: ReturnType<typeof createProjectPlanning>["tickets"];
-}
+export type { ProjectBoardModel };
 
 export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolean }) {
   // The model identity is stable; its accessors retain live state.
   const model = untrack(() => props.model);
   const contextMenu = createContextMenu();
+  const [copyFeedback, setCopyFeedback] = createSignal<
+    { id: number; message: string; kind: "accent" | "danger" } | undefined
+  >();
+  const [exitingTicketIDs, setExitingTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
+  let copyFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(copyFeedbackTimer));
+
+  async function trashWithHitstop(ticket: Ticket) {
+    if (exitingTicketIDs().has(ticket.id)) return;
+    setExitingTicketIDs((previous) => new Set([...previous, ticket.id]));
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    try {
+      await new Promise<void>((resolve) => setTimeout(resolve, reducedMotion ? 1 : 110));
+      await model.trashTicket(ticket);
+    } finally {
+      setExitingTicketIDs((previous) => {
+        if (!previous.has(ticket.id)) return previous;
+        const next = new Set(previous);
+        next.delete(ticket.id);
+        return next;
+      });
+    }
+  }
+
+  function copyWithFeedback(text: string, label: string) {
+    const show = (message: string, kind: "accent" | "danger") => {
+      clearTimeout(copyFeedbackTimer);
+      setCopyFeedback({ id: Date.now(), message, kind });
+      copyFeedbackTimer = setTimeout(() => setCopyFeedback(undefined), 1_800);
+    };
+    if (!navigator.clipboard?.writeText) {
+      show(t("common.copyFailed"), "danger");
+      return;
+    }
+    void navigator.clipboard.writeText(text).then(
+      () => show(`${t("common.copied")} · ${label}`, "accent"),
+      () => show(t("common.copyFailed"), "danger"),
+    );
+  }
 
   const isVisible = () => (props.visible !== undefined ? props.visible : !model.workspaceVisible());
 
@@ -212,7 +164,7 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
         id: "copy-ref",
         label: t("desktop.copyRef", { ref }),
         icon: "ticket",
-        onSelect: () => void navigator.clipboard?.writeText(ref),
+        onSelect: () => copyWithFeedback(ref, ref),
       },
     ];
     if (projectID) {
@@ -222,8 +174,9 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
         label: t("desktop.copyLink"),
         icon: "link",
         onSelect: () =>
-          void navigator.clipboard?.writeText(
+          copyWithFeedback(
             `${location.origin}/projects/${encodeURIComponent(projectID)}/tickets/${encodeURIComponent(ticket.id)}`,
+            ref,
           ),
       });
     }
@@ -236,7 +189,7 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
           label: t("desktop.moveToTrash"),
           icon: "trash",
           danger: true,
-          onSelect: () => void model.trashTicket(ticket),
+          onSelect: () => void trashWithHitstop(ticket),
         },
       );
     }
@@ -260,30 +213,20 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
           )
         }
       >
-        {/* Popover anchor for WallpaperPicker triggered from canvas right-click or ⌘K */}
-        <div
-          class="home-wallpaper-anchor pointer-events-none absolute top-1 right-2 z-[calc(var(--layer-modal)+2)] size-0 [&>.floating-menu]:pointer-events-auto"
-          ref={(element) => {
-            model.wallpaperControlElement = element;
-          }}
-        >
-          <Show when={model.activeMenu() === "wallpaper-menu"}>
-            <WallpaperPickerPopover
-              selectedProject={model.selectedProject}
-              selectedProjectID={model.selectedProjectID}
-              canManageProject={model.canManageProject}
-              backgroundSaves={model.backgroundSaves}
-              backgroundChoices={model.backgroundChoices}
-              backgroundPickerExpanded={model.backgroundPickerExpanded}
-              desktopBackgroundKey={model.desktopBackgroundKey}
-              chooseDesktopBackground={model.chooseDesktopBackground}
-              setBackgroundPickerExpanded={model.setBackgroundPickerExpanded}
-              popoverRef={(element) => {
-                model.wallpaperPopover = element;
-              }}
-            />
-          </Show>
-        </div>
+        {/* WallpaperPicker triggered from canvas right-click or ⌘K */}
+        <WallpaperPickerPopover
+          open={model.activeMenu() === "wallpaper-menu"}
+          onClose={() => model.setActiveMenu("none")}
+          selectedProject={model.selectedProject}
+          selectedProjectID={model.selectedProjectID}
+          canManageProject={model.canManageProject}
+          backgroundSaves={model.backgroundSaves}
+          backgroundChoices={model.backgroundChoices}
+          backgroundPickerExpanded={model.backgroundPickerExpanded}
+          desktopBackgroundKey={model.desktopBackgroundKey}
+          chooseDesktopBackground={model.chooseDesktopBackground}
+          setBackgroundPickerExpanded={model.setBackgroundPickerExpanded}
+        />
 
         {/* Whisper-quiet History Pill Bar (only when viewing History) */}
         <Show when={model.boardHistoryOpen()}>
@@ -346,6 +289,7 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
             model.setTicketLimit((limit) => limit + 200);
             model.setHistoryLimit((limit) => limit + 50);
           }}
+          exitingTicketIDs={exitingTicketIDs()}
         />
 
         {/* 2. Bottom-Center Floating Composer (NEVER rendered when Chat is open — zero double inputs) */}
@@ -388,6 +332,26 @@ export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolea
             </button>
           </div>
         </Show>
+      </Show>
+      <Show when={copyFeedback()}>
+        {(feedback) => (
+          <div
+            class="pointer-events-none fixed bottom-20 left-1/2 z-[var(--layer-toast)] -translate-x-1/2"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              class={`glass-chrome inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-xs font-medium ${
+                feedback().kind === "danger"
+                  ? "border-line-danger text-danger"
+                  : "border-line-accent text-river-deep"
+              }`}
+              data-impact={feedback().kind}
+            >
+              {feedback().message}
+            </span>
+          </div>
+        )}
       </Show>
       <ContextMenuPopover state={contextMenu.state} onClose={contextMenu.close} />
     </section>

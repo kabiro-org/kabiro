@@ -1,4 +1,4 @@
-import { factoryProcess } from "./factory-process";
+import { kabiroProcess } from "./kabiro-process";
 import { ownedPostgresServer } from "./postgres-server";
 
 const shutdown = Promise.withResolvers<void>();
@@ -11,10 +11,10 @@ const identity = JSON.parse(process.env["KABIRO_TEST_POSTGRES"] ?? "null") as {
   owner: string;
 } | null;
 if (!identity) throw new Error("Owned browser PostgreSQL identity missing");
-let fixture: Awaited<ReturnType<typeof factoryProcess>> | undefined;
+let fixture: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
 try {
-  fixture = await factoryProcess();
-  await fixture.startPlanningCache(false, 1, `factory-test-postgres-${identity.owner}`);
+  fixture = await kabiroProcess();
+  await fixture.startPlanningCache(false, 1, `kabiro-test-postgres-${identity.owner}`);
   await fixture.start();
   console.log(
     JSON.stringify({ fixtureBase: fixture.base, id: fixture.id, databaseURL: fixture.databaseURL }),

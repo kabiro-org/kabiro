@@ -25,7 +25,7 @@ import {
   requireNativeStarterImages,
 } from "../kabiro/native-installation";
 import { bootstrapOpenBao } from "../kabiro/openbao-bootstrap";
-import { waitForFactory } from "../kabiro/readiness";
+import { waitForKabiro } from "../kabiro/readiness";
 import { requireWritableRuntimeStorage } from "../kabiro/storage-readiness";
 
 function required(name: string) {
@@ -85,7 +85,7 @@ async function applySecret(namespace: string, name: string, manifest: Record<str
   if (useInClusterAPI) {
     const res = await inClusterKubernetesRequest(
       "PATCH",
-      `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(name)}?fieldManager=factory-bootstrap&force=true`,
+      `/api/v1/namespaces/${encodeURIComponent(namespace)}/secrets/${encodeURIComponent(name)}?fieldManager=kabiro-bootstrap&force=true`,
       manifest,
       { contentType: "application/apply-patch+yaml" },
     );
@@ -96,7 +96,7 @@ async function applySecret(namespace: string, name: string, manifest: Record<str
       "apply",
       "--server-side",
       "--force-conflicts",
-      "--field-manager=factory-bootstrap",
+      "--field-manager=kabiro-bootstrap",
       "-n",
       namespace,
       "-f",
@@ -126,13 +126,13 @@ requireNativeRuntimeArtifact(nativeConfiguration, artifacts);
 await mkdir(directory, { recursive: true, mode: 0o700 });
 await chmod(directory, 0o700);
 if ((await realpath(directory)) !== resolve(directory))
-  throw new Error("Factory state must not be redirected");
+  throw new Error("Kabiro state must not be redirected");
 await rm(readyFile, { force: true });
 const connectionDirectory = "/tmp/kabiro-kubernetes";
 await mkdir(connectionDirectory, { recursive: true, mode: 0o700 });
 const kubeconfig = resolve(connectionDirectory, "config.json");
 await writeFile(kubeconfig, JSON.stringify(serviceAccountConfiguration()), { mode: 0o600 });
-if (required("KUBECONFIG") !== kubeconfig || required("KABIRO_KUBERNETES_CONTEXT") !== "factory")
+if (required("KUBECONFIG") !== kubeconfig || required("KABIRO_KUBERNETES_CONTEXT") !== "kabiro")
   throw new Error("Use the chart's projected ServiceAccount connection configuration");
 runtimeVolumeClaimSpec();
 
@@ -141,7 +141,7 @@ const release = required("KABIRO_HELM_RELEASE");
 const forgePod = required("KABIRO_FORGEJO_POD");
 if (![namespace, release, forgePod].every((value) => /^[a-z0-9][a-z0-9-]{0,62}$/.test(value)))
   throw new Error("Invalid Kubernetes installation identity");
-const factoryURL = required("KABIRO_BASE_URL");
+const kabiroURL = required("KABIRO_BASE_URL");
 const internalURL = required("KABIRO_INTERNAL_URL");
 const forgeURL = required("KABIRO_FORGEJO_PUBLIC_URL");
 const apiURL = required("KABIRO_FORGEJO_API_URL");
@@ -149,7 +149,7 @@ const identity = {
   runtime: "substrate",
   namespace,
   release,
-  factoryURL,
+  kabiroURL,
   forgeURL,
   storageClass: process.env["KABIRO_STORAGE_CLASS"] ?? "",
 };
@@ -287,7 +287,7 @@ const openbaoTask = (async () => {
     metadata: {
       name: secretName,
       labels: {
-        "app.kubernetes.io/name": "factory",
+        "app.kubernetes.io/name": "kabiro",
         "app.kubernetes.io/instance": release,
         "app.kubernetes.io/component": "backup",
       },
@@ -322,18 +322,18 @@ const forgeTokensTask = (async () => {
 
   // Single combined exec creates both Forgejo service users and tokens idempotently.
   const output = await shell(`umask 077
-mkdir -p /var/lib/gitea/factory-bootstrap
+mkdir -p /var/lib/gitea/kabiro-bootstrap
 USERS="$(forgejo admin user list)"
 ensure_token() {
   user="$1"
   is_admin="$2"
   scopes="$3"
-  file="/var/lib/gitea/factory-bootstrap/$user"
+  file="/var/lib/gitea/kabiro-bootstrap/$user"
   if ! printf '%s\n' "$USERS" | grep -qw "$user"; then
     if [ "$is_admin" = "1" ]; then
-      forgejo admin user create --username "$user" --random-password --email "$user@factory.invalid" --must-change-password=false --admin >/dev/null
+      forgejo admin user create --username "$user" --random-password --email "$user@kabiro.invalid" --must-change-password=false --admin >/dev/null
     else
-      forgejo admin user create --username "$user" --random-password --email "$user@factory.invalid" --must-change-password=false >/dev/null
+      forgejo admin user create --username "$user" --random-password --email "$user@kabiro.invalid" --must-change-password=false >/dev/null
     fi
   fi
   if [ ! -s "$file" ]; then
@@ -342,7 +342,7 @@ ensure_token() {
     else
       [ ! -e "$file.intended" ] || { echo 'Token creation is unconfirmed' >&2; exit 1; }
       : > "$file.intended"
-      forgejo admin user generate-access-token --username "$user" --token-name factory-kubernetes --scopes "$scopes" --raw > "$file.pending"
+      forgejo admin user generate-access-token --username "$user" --token-name kabiro-kubernetes --scopes "$scopes" --raw > "$file.pending"
       [ -s "$file.pending" ]
       mv "$file.pending" "$file"
     fi
@@ -350,7 +350,7 @@ ensure_token() {
   cat "$file"
 }
 MUTATION_TOKEN="$(ensure_token kabiro-mutation 0 write:repository,write:user)"
-ADMIN_TOKEN="$(ensure_token factory-identity-control 1 all)"
+ADMIN_TOKEN="$(ensure_token kabiro-identity-control 1 all)"
 printf '%s\n%s\n' "$MUTATION_TOKEN" "$ADMIN_TOKEN"`);
   const [mutation = "", admin = ""] = output.split("\n").map((line) => line.trim());
   const parsed = forgeTokenSchema.parse({ mutation, admin });
@@ -374,7 +374,7 @@ const child = Bun.spawn([process.execPath, "apps/kabiro/src/server.ts"], {
     ...process.env,
     ...runtimeEnvironment,
     KABIRO_OPENBAO_TOKEN_FILE: openbao.tokenFile,
-    KABIRO_OPENBAO_MOUNT: "factory",
+    KABIRO_OPENBAO_MOUNT: "kabiro",
     KABIRO_WIKI_WEBHOOK_URL: internalURL,
     KABIRO_FORGEJO_TOKEN: forgeTokens.mutation,
     KABIRO_FORGEJO_ADMIN_TOKEN: forgeTokens.admin,
@@ -398,7 +398,7 @@ process.once("SIGINT", stop);
 
 try {
   const loopback = `http://127.0.0.1:${process.env["KABIRO_PORT"] ?? "3000"}`;
-  await waitForFactory({ server: child, baseURL: loopback, startupID });
+  await waitForKabiro({ server: child, baseURL: loopback, startupID });
   const sourceFile = resolve(directory, "forge-identity.json");
   const retainedSource = await readFile(sourceFile, "utf8").catch(
     (cause: NodeJS.ErrnoException) => {
@@ -411,13 +411,13 @@ try {
     retainedSource !== null &&
     previousIdentity !== null &&
     (await readFile(resolve(directory, "forge-identity-ready.json"), "utf8").catch(() => null)) ===
-      JSON.stringify({ factoryURL, forgeURL });
+      JSON.stringify({ kabiroURL, forgeURL });
 
   const forgeIdentityTask = warmForgeIdentity
     ? Promise.resolve()
     : (async () => {
         const configured = await ensureLocalForgeIdentity({
-          factoryURL,
+          kabiroURL,
           transportURL: loopback,
           forgeURL,
           discoveryURL: required("KABIRO_FORGE_DISCOVERY_URL"),
@@ -466,7 +466,7 @@ try {
           },
           installLogout: () =>
             installForgeBrowserLogout({
-              factoryURL,
+              kabiroURL,
               execute: (args) => shell(args.map(quote).join(" ")),
               copy: async (source, destination) => {
                 await shell(
@@ -478,7 +478,7 @@ try {
         await writeFile(sourceFile, JSON.stringify(configured), { mode: 0o600 });
         await writeFile(
           resolve(directory, "forge-identity-ready.json"),
-          JSON.stringify({ factoryURL, forgeURL }),
+          JSON.stringify({ kabiroURL, forgeURL }),
           { mode: 0o600 },
         );
       })();
@@ -489,7 +489,7 @@ try {
   ]);
   await writeFile(readyFile, JSON.stringify({ startupID }), { mode: 0o600 });
   console.log(
-    `Factory Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,
+    `Kabiro Kubernetes installation is ready in ${((Date.now() - bootStart) / 1000).toFixed(1)}s`,
   );
   process.exitCode = await child.exited;
 } finally {

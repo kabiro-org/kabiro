@@ -1,16 +1,16 @@
 import { and, eq, gt, sql as typedSQL } from "drizzle-orm";
-import { LearningResultRejected, validateLearningResult } from "#conversation-domain/learning";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type LearningTrialStepRecord, operation } from "#db/schema";
+import { LearningResultRejected, validateLearningResult } from "#domain/conversation/learning";
 import {
   comparisonCases,
   comparisonPassed,
   type ReplayAnswers,
   validateReplayAnswers,
-} from "#conversation-domain/learning-comparison";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { type LearningTrialStepRecord, operation } from "#db/schema";
+} from "#domain/conversation/learning-comparison";
 import { CommandError } from "../command-error";
 import { knownModelRejection } from "../models/execution-policy";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import { grantIn, loadedIn } from "./automation-candidates";
 import { settleTrialOutcome } from "./automation-settlement";

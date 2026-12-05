@@ -11,12 +11,12 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ModelProvider } from "#conversation-domain/model-connection";
+import type { ModelProvider } from "#domain/conversation/model-connection";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const modelSettings = factorySchema.table(
+export const modelSettings = kabiroSchema.table(
   "model_settings",
   {
     scopeType: text("scope_type")
@@ -83,7 +83,7 @@ export const modelSettings = factorySchema.table(
   ],
 );
 
-export const modelConnectionVersion = factorySchema.table(
+export const modelConnectionVersion = kabiroSchema.table(
   "model_connection_version",
   {
     connectionId: uuid("connection_id").notNull(),

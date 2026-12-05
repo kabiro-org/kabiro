@@ -1,4 +1,4 @@
-import { factoryProcess } from "./factory-process";
+import { kabiroProcess } from "./kabiro-process";
 import { ownedPostgresServer } from "./postgres-server";
 
 const started = performance.now();
@@ -14,15 +14,15 @@ for (const signal of ["SIGTERM", "SIGINT"] as const)
 phase("postgres-starting");
 const previous = process.env["KABIRO_TEST_POSTGRES"];
 let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
-let fixture: Awaited<ReturnType<typeof factoryProcess>> | undefined;
+let fixture: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
 try {
   postgres = previous ? undefined : await ownedPostgresServer();
   phase("postgres-ready");
   if (postgres) process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
   if (!stopping) {
-    phase("factory-preparing");
-    fixture = await factoryProcess();
-    phase("factory-prepared");
+    phase("kabiro-preparing");
+    fixture = await kabiroProcess();
+    phase("kabiro-prepared");
   }
   if (fixture && !stopping) {
     phase("cache-starting");

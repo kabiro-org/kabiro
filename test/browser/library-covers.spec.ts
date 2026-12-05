@@ -7,7 +7,7 @@ import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
 
-test("owned Factory saves thirty-choice covers across reloads without changing content or MCP access", async ({
+test("owned Kabiro saves thirty-choice covers across reloads without changing content or MCP access", async ({
   page,
 }) => {
   test.setTimeout(360_000);
@@ -63,7 +63,7 @@ test("owned Factory saves thirty-choice covers across reloads without changing c
     return route.abort("failed");
   });
   async function openLibrary(name: "Skills" | "MCP connections") {
-    const settings = page.getByRole("region", { name: "Settings", exact: true });
+    const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
     if (!(await settings.isVisible())) {
       await page.goto(new URL("/settings", fixture.fixtureBase).href);
       await expect(settings).toBeVisible();
@@ -79,7 +79,7 @@ test("owned Factory saves thirty-choice covers across reloads without changing c
     await page.getByLabel("Email", { exact: true }).fill(`owned-${fixture.id}@kabiro.local`);
     await page.getByLabel("Password", { exact: true }).fill("owned-process-password-not-a-secret");
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     for (const kind of ["skill", "mcp"] as const) {
       const name = `Owned ${kind} cover`;
       const libraryName = kind === "skill" ? "Skills" : "MCP connections";
@@ -99,9 +99,8 @@ test("owned Factory saves thirty-choice covers across reloads without changing c
         await page.getByRole("button", { name: "Add MCP", exact: true }).click();
         await page.getByLabel("Name", { exact: true }).fill(name);
         await page.getByLabel("MCP endpoint", { exact: true }).fill("https://owned.example/mcp");
-        await page
-          .getByRole("combobox", { name: "Authentication", exact: true })
-          .selectOption("none");
+        await page.getByRole("combobox", { name: "Authentication", exact: true }).click();
+        await page.getByRole("option", { name: "No authentication", exact: true }).click();
         await page.getByRole("button", { name: "Save definition", exact: true }).click();
       }
       const detail = page.getByRole("region", {

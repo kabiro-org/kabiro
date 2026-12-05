@@ -10,7 +10,7 @@ import {
   ticket,
   workspaceShare,
 } from "#db/schema";
-import { workspaceShareInput } from "#workspace-domain/sharing";
+import { workspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
@@ -45,7 +45,7 @@ export function registerWorkspaceTools(
 ) {
   const {
     database,
-    factoryOrigin,
+    kabiroOrigin,
     workspaceSources,
     workspaceSharing,
     runtimeController,
@@ -117,7 +117,7 @@ export function registerWorkspaceTools(
 
   tool(
     "takeOverTicketEditing",
-    "Deliberately take over the exact observed Ticket writer epoch through Factory's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Factory's request/release rules.",
+    "Deliberately take over the exact observed Ticket writer epoch through Kabiro's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Kabiro's request/release rules.",
     workspaceInput.extend({
       requestID: z.uuid(),
       epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -145,7 +145,7 @@ export function registerWorkspaceTools(
 
   tool(
     "listProjects",
-    "List Projects currently accessible to your Factory account. Starts no compute or inference.",
+    "List Projects currently accessible to your Kabiro account. Starts no compute or inference.",
     z.strictObject({}),
     false,
     () => services.projects.list(userID),
@@ -289,7 +289,7 @@ export function registerWorkspaceTools(
 
   tool(
     "getPreview",
-    "Get a private one-use Preview link for a declared App. The local browser uses it; browser credentials are not copied into Factory.",
+    "Get a private one-use Preview link for a declared App. The local browser uses it; browser credentials are not copied into Kabiro.",
     workspaceInput.extend({
       app: z
         .string()
@@ -322,7 +322,7 @@ export function registerWorkspaceTools(
       });
       const url = new URL(
         `/runtime/${attemptID}/preview/${app}/`,
-        appRuntimeOrigin(factoryOrigin, attemptID, app),
+        appRuntimeOrigin(kabiroOrigin, attemptID, app),
       );
       url.searchParams.set("kabiro-grant", token);
       return {

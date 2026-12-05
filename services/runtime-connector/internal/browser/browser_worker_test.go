@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func browserScreenshotReply(t *testing.T, data []byte) []byte {
@@ -149,7 +149,7 @@ func TestBrowserWorkerFixedConfiguration(t *testing.T) {
 		"--no-category-experimental-webmcp", "--no-category-experimental-third-party",
 		"--proxy-server=http://127.0.0.1:3128", "--chrome-arg=--proxy-bypass-list=<-loopback>",
 		"--screenshot-max-width=1280", "--screenshot-max-height=720",
-		"--allowed-url-pattern=http://web.factory.invalid/*",
+		"--allowed-url-pattern=http://web.kabiro.invalid/*",
 		"--allowed-url-pattern=http://127.0.0.1:3000/*",
 	} {
 		if !strings.Contains(flags, expected) {

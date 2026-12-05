@@ -18,7 +18,7 @@ import (
 
 const MaxFileBytes = 2 << 20
 const maxDirectoryEntries = 10_000
-const savePrefix = ".factory-save-"
+const savePrefix = ".kabiro-save-"
 
 var (
 	ErrPath     = errors.New("source path is not accessible")
@@ -59,7 +59,7 @@ func Open(checkout string) (*Source, error) {
 }
 
 // An independent Source process receives only this already-pinned checkout
-// descriptor, not access to its Factory-private ancestor directories.
+// descriptor, not access to its Kabiro-private ancestor directories.
 func OpenDescriptor(file *os.File) (*Source, error) {
 	var stat unix.Stat_t
 	if err := unix.Fstat(int(file.Fd()), &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFDIR || stat.Uid != 1000 || stat.Gid != 1000 {

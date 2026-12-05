@@ -73,7 +73,7 @@ attachments:
   messageBytes: 20971520
 
 # Optional extra CA for private runtime image registries. The Secret must have
-# a ca.crt key. Without it, Factory uses the image's normal system trust bundle.
+# a ca.crt key. Without it, Kabiro uses the image's normal system trust bundle.
 registryCASecret: ""
 modelAllowedOrigins: []
 # Extra public HTTPS Git hosts shared by Project import and native push mirrors.
@@ -91,7 +91,7 @@ existingSecrets:
   objects: ""
   # Keys: ca.crt, tls.crt, tls.key. The certificate needs the OpenBao Service DNS names and 127.0.0.1.
   openbaoTLS: ""
-  # Bump to roll Factory, Zero, Garage and OpenBao after changing an existing Secret when the
+  # Bump to roll Kabiro, Zero, Garage and OpenBao after changing an existing Secret when the
   # renderer cannot `lookup` it (Argo CD). Helm and Flux roll them from the Secret contents.
   revision: ""
 
@@ -102,7 +102,7 @@ backup:
   # Cron expression in the controller's time zone (normally UTC).
   schedule: "17 2 * * *"
   # Complete backup sets kept on the claim. Each holds a PostgreSQL dump, a Forgejo dump, the
-  # Factory state and an OpenBao snapshot. The object-store mirror is kept once beside them.
+  # Kabiro state and an OpenBao snapshot. The object-store mirror is kept once beside them.
   retention: 7
   # Size for retention x (database + Forgejo + state) plus one copy of the object store.
   size: 40Gi
@@ -113,7 +113,7 @@ backup:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
   openbao:
-    # Override. By default the Job logs in with the least-privilege AppRole that Factory creates
+    # Override. By default the Job logs in with the least-privilege AppRole that Kabiro creates
     # and stores in the Secret `<release>-backup-openbao`. To use your own credential instead, set
     # a Secret with a `token` key: `read` on sys/storage/raft/snapshot, `update` on
     # auth/token/renew-self. Each run renews that token.
@@ -121,14 +121,14 @@ backup:
   remote:
     # Secret with an `rclone.conf` key that defines the remote named in `path`.
     existingSecret: ""
-    # For example `backup:my-bucket/factory`. Empty keeps backups on the claim only.
+    # For example `backup:my-bucket/kabiro`. Empty keeps backups on the claim only.
     path: ""
 
-# Default-deny ingress for this release's Pods plus the flows Factory uses. Requires a CNI
+# Default-deny ingress for this release's Pods plus the flows Kabiro uses. Requires a CNI
 # that enforces NetworkPolicy; without one the objects are accepted and ignored.
 networkPolicy:
   enabled: true
-  # Namespaces whose Pods may reach Factory, Forgejo and Zero on their HTTP ports when
+  # Namespaces whose Pods may reach Kabiro, Forgejo and Zero on their HTTP ports when
   # ingress.enabled is true. Empty allows every namespace; set the controller's namespace
   # labels, for example {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}.
   ingressControllerNamespaceSelector: {}

@@ -5,7 +5,7 @@ import { createServer as createViteServer, type ViteDevServer } from "vite";
 import { appProxyContext } from "./proxy.ts";
 
 // Vite compiles absolute development module/HMR URLs against its base. Each
-// Factory mount needs its own module graph; Start owns all application routing.
+// Kabiro mount needs its own module graph; Start owns all application routing.
 const servers = new Map<string, Promise<ViteDevServer>>();
 const server = createServer(async (request, response) => {
   try {
@@ -32,7 +32,7 @@ function developmentServer(basePath: string) {
       // graphs must not replace each other's lazy dependency chunks.
       cacheDir: fileURLToPath(
         new URL(
-          `../node_modules/.vite/factory/${createHash("sha256").update(basePath).digest("hex")}`,
+          `../node_modules/.vite/kabiro/${createHash("sha256").update(basePath).digest("hex")}`,
           import.meta.url,
         ),
       ),

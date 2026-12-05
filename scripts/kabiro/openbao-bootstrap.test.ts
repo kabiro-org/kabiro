@@ -48,7 +48,7 @@ class Bao {
         ? this.rootActive
         : identity === "root"
           ? true
-          : identity === "factory-admin"
+          : identity === "kabiro-admin"
             ? allowed(adminPolicy, path, capability)
             : false;
     let result: Response;
@@ -71,9 +71,9 @@ class Bao {
         return this.rootActive ? ok({ data: {} }) : forbidden();
       case path === "sys/mounts":
         return authorized("read") ? ok(this.mounts) : forbidden();
-      case path === "sys/mounts/factory":
+      case path === "sys/mounts/kabiro":
         if (!authorized("update")) return forbidden();
-        this.mounts["factory/"] = {};
+        this.mounts["kabiro/"] = {};
         return ok();
       case path === "sys/auth":
         return authorized("read") ? ok(this.auth) : forbidden();
@@ -111,8 +111,7 @@ class Bao {
         const name = String(body.role_id).replace("id-of-", "");
         expect(body.secret_id).toBe(this.secretIDs[name]);
         this.tokensCreated++;
-        const token =
-          name === "factory-environments" ? "scoped-application-token" : `${name}-token`;
+        const token = name === "kabiro-environments" ? "scoped-application-token" : `${name}-token`;
         this.tokens[token] = name;
         return ok({ auth: { client_token: token } });
       }
@@ -139,7 +138,7 @@ class Bao {
 async function fixture(
   run: (input: Parameters<typeof bootstrapOpenBao>[0], bao: Bao) => Promise<void>,
 ) {
-  const directory = await mkdtemp(resolve(tmpdir(), "factory-bao-bootstrap-"));
+  const directory = await mkdtemp(resolve(tmpdir(), "kabiro-bao-bootstrap-"));
   try {
     const caFile = resolve(directory, "ca.crt");
     await writeFile(caFile, "test CA");
@@ -164,7 +163,7 @@ test("bootstrap retains encrypted-store identity and renews only a scoped token 
     bao.sealed = true;
     await bootstrapOpenBao(input);
     expect(bao.initializedCount).toBe(1);
-    expect(bao.secretsCreated["factory-environments"]).toBe(1);
+    expect(bao.secretsCreated["kabiro-environments"]).toBe(1);
     expect(bao.tokensCreated).toBe(1);
   });
 });
@@ -207,7 +206,7 @@ test("a lost initialization response never authorizes resetting the encrypted st
   });
 });
 
-test.each(["factory-environments", "kabiro-backup", "factory-admin"])(
+test.each(["kabiro-environments", "kabiro-backup", "kabiro-admin"])(
   "interrupted initial bootstrap reuses the persisted %s secret",
   async (role) => {
     await fixture(async (input, bao) => {
@@ -239,7 +238,7 @@ async function secrets(directory: string) {
     };
   return {
     backup: await read("kabiro-backup-login.json"),
-    admin: await read("factory-admin-login.json"),
+    admin: await read("kabiro-admin-login.json"),
   };
 }
 
@@ -250,26 +249,26 @@ test("first bootstrap creates a least-privilege backup login and a short-lived a
     expect(backupPolicy).toContain('path "sys/storage/raft/snapshot" { capabilities = ["read"] }');
     expect(backupPolicy).toContain('path "auth/token/renew-self" { capabilities = ["update"] }');
     expect(backupPolicy.split("\n")).toHaveLength(2);
-    expect(bao.policies["factory-environments"]).toBe(openBaoPolicy);
-    expect(bao.policies["factory-admin"]).toBe(adminPolicy);
-    // The admin policy is limited to the two policies and two roles Factory owns, never mounts or itself.
+    expect(bao.policies["kabiro-environments"]).toBe(openBaoPolicy);
+    expect(bao.policies["kabiro-admin"]).toBe(adminPolicy);
+    // The admin policy is limited to the two policies and two roles Kabiro owns, never mounts or itself.
     expect(adminPolicy).not.toContain("sys/mounts");
-    expect(adminPolicy).not.toContain("factory-admin");
+    expect(adminPolicy).not.toContain("kabiro-admin");
     expect(adminPolicy).not.toContain("snapshot");
     expect(bao.roles["kabiro-backup"]).toMatchObject({
       token_policies: ["kabiro-backup"],
       token_no_default_policy: true,
       token_max_ttl: "2h",
     });
-    expect(bao.roles["factory-admin"]).toMatchObject({ token_max_ttl: "15m" });
+    expect(bao.roles["kabiro-admin"]).toMatchObject({ token_max_ttl: "15m" });
     const files = await secrets(input.directory);
     expect(result.backup).toEqual(files.backup);
     expect(result.backup).toEqual({
       role_id: "id-of-kabiro-backup",
       secret_id: bao.secretIDs["kabiro-backup"] as string,
     });
-    expect(files.admin.secret_id).toBe(bao.secretIDs["factory-admin"] as string);
-    for (const name of ["kabiro-backup-login.json", "factory-admin-login.json"])
+    expect(files.admin.secret_id).toBe(bao.secretIDs["kabiro-admin"] as string);
+    for (const name of ["kabiro-backup-login.json", "kabiro-admin-login.json"])
       expect((await stat(resolve(input.directory, name))).mode & 0o777).toBe(0o600);
     // The second start reads retained state and issues nothing.
     bao.calls.length = 0;
@@ -285,13 +284,13 @@ test("a retained installation updates policies after an upgrade through the admi
     const first = await bootstrapOpenBao(input);
     bao.policies = {};
     bao.roles = {};
-    await writeFile(resolve(input.directory, "factory-policy-version"), "older-policy");
+    await writeFile(resolve(input.directory, "kabiro-policy-version"), "older-policy");
     bao.calls.length = 0;
     const second = await bootstrapOpenBao(input);
-    expect(await readFile(resolve(input.directory, "factory-policy-version"), "utf8")).toBe(
+    expect(await readFile(resolve(input.directory, "kabiro-policy-version"), "utf8")).toBe(
       openBaoPolicyVersion,
     );
-    expect(bao.policies["factory-environments"]).toBe(openBaoPolicy);
+    expect(bao.policies["kabiro-environments"]).toBe(openBaoPolicy);
     expect(bao.policies["kabiro-backup"]).toBe(backupPolicy);
     expect(second.backup).toEqual(first.backup);
     expect(bao.secretsCreated["kabiro-backup"]).toBe(1);
@@ -299,7 +298,7 @@ test("a retained installation updates policies after an upgrade through the admi
     expect(bao.calls.filter((call) => /generate-root|sys\/mounts|sys\/auth$/.test(call))).toEqual(
       [],
     );
-    expect(bao.tokens["factory-admin-token"]).toBeUndefined();
+    expect(bao.tokens["kabiro-admin-token"]).toBeUndefined();
     expect(Object.values(bao.tokens)).not.toContain("root");
   });
 });
@@ -308,23 +307,23 @@ test("a lost policy-upgrade response revokes the admin token and retries with re
   await fixture(async (input, bao) => {
     const first = await bootstrapOpenBao(input);
     const before = await secrets(input.directory);
-    await writeFile(resolve(input.directory, "factory-policy-version"), "older-policy");
+    await writeFile(resolve(input.directory, "kabiro-policy-version"), "older-policy");
     bao.calls.length = 0;
     bao.lose = "sys/policies/acl/kabiro-backup";
     await expect(bootstrapOpenBao(input)).rejects.toThrow("Response lost");
-    expect(bao.tokens["factory-admin-token"]).toBeUndefined();
-    expect(await readFile(resolve(input.directory, "factory-policy-version"), "utf8")).toBe(
+    expect(bao.tokens["kabiro-admin-token"]).toBeUndefined();
+    expect(await readFile(resolve(input.directory, "kabiro-policy-version"), "utf8")).toBe(
       "older-policy",
     );
     expect((await bootstrapOpenBao(input)).backup).toEqual(first.backup);
     expect(await secrets(input.directory)).toEqual(before);
-    expect(await readFile(resolve(input.directory, "factory-policy-version"), "utf8")).toBe(
+    expect(await readFile(resolve(input.directory, "kabiro-policy-version"), "utf8")).toBe(
       openBaoPolicyVersion,
     );
     expect(bao.secretsCreated).toEqual({
-      "factory-environments": 1,
+      "kabiro-environments": 1,
       "kabiro-backup": 1,
-      "factory-admin": 1,
+      "kabiro-admin": 1,
     });
     expect(bao.calls.some((call) => /generate-root|sys\/mounts|sys\/auth$/.test(call))).toBe(false);
   });
@@ -338,7 +337,7 @@ test("a missing backup login is recovered with its original intended secret thro
     const second = await bootstrapOpenBao(input);
     expect(second.backup).toEqual(first.backup);
     expect(bao.secretsCreated["kabiro-backup"]).toBe(1);
-    expect(bao.tokens["factory-admin-token"]).toBeUndefined();
+    expect(bao.tokens["kabiro-admin-token"]).toBeUndefined();
     expect(bao.calls.some((call) => /generate-root|sys\/mounts|sys\/auth$/.test(call))).toBe(false);
   });
 });
@@ -348,14 +347,14 @@ test.each(["older-policy", openBaoPolicyVersion])(
   async (version) => {
     await fixture(async (input, bao) => {
       await bootstrapOpenBao(input);
-      await rm(resolve(input.directory, "factory-admin-login.json"));
-      await writeFile(resolve(input.directory, "factory-policy-version"), version);
+      await rm(resolve(input.directory, "kabiro-admin-login.json"));
+      await writeFile(resolve(input.directory, "kabiro-policy-version"), version);
       const paths = [
         "bootstrap.json",
-        "factory-login.json",
-        "factory-token",
+        "kabiro-login.json",
+        "kabiro-token",
         "kabiro-backup-login.json",
-        "factory-policy-version",
+        "kabiro-policy-version",
       ].map((name) => resolve(input.directory, name));
       const before = await Promise.all(paths.map((path) => readFile(path, "utf8")));
       bao.calls.length = 0;
@@ -372,12 +371,12 @@ test("a refused administrator login leaves the old policy marker and original cr
   await fixture(async (input, bao) => {
     await bootstrapOpenBao(input);
     const before = await secrets(input.directory);
-    await writeFile(resolve(input.directory, "factory-policy-version"), "older-policy");
+    await writeFile(resolve(input.directory, "kabiro-policy-version"), "older-policy");
     bao.reject = "auth/approle/login";
     bao.calls.length = 0;
     await expect(bootstrapOpenBao(input)).rejects.toThrow("returned HTTP 403");
     expect(await secrets(input.directory)).toEqual(before);
-    expect(await readFile(resolve(input.directory, "factory-policy-version"), "utf8")).toBe(
+    expect(await readFile(resolve(input.directory, "kabiro-policy-version"), "utf8")).toBe(
       "older-policy",
     );
     expect(bao.calls).toEqual(["sys/seal-status", "sys/health", "auth/approle/login"]);

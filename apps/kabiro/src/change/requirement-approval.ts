@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-orm";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,

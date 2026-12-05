@@ -8,13 +8,13 @@ import {
   type WorkspaceCommandRead,
   workspaceCommandInput,
   workspaceCommandRead,
-} from "#workspace-domain/commands";
+} from "#domain/workspace/commands";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../access/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { createRuntimeController } from "../runtime/api";
 import type { RuntimeHub } from "../runtime/transport-api";
-import { createWorkspaceComputeAccess } from "./compute-api";
+import { createWorkspaceComputeAccess } from "./compute-access";
 
 const nativeView = z.object({
   id: z.uuid(),
@@ -162,7 +162,7 @@ export function createWorkspaceCommands(
     write: boolean,
     output = false,
   ) {
-    if (write && closing) throw new CommandError("unavailable", "Factory is stopping");
+    if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
     const response = await hub.childRequest(
       record.attemptID,
       {
@@ -227,7 +227,7 @@ export function createWorkspaceCommands(
       value: WorkspaceCommandInput,
       kind: "shell" | "terminal" = "shell",
     ) {
-      if (closing) throw new CommandError("unavailable", "Factory is stopping");
+      if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const pending = (async () => {
         const input = workspaceCommandInput.parse(value);
         const definition = {

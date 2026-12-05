@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { eq, sql as query } from "drizzle-orm";
-import type { BuildBrowserCall, BuildBrowserResult } from "#conversation-domain/browser-tools";
-import { candidateReviewCallInput } from "#conversation-domain/candidate-review";
+import type { BuildBrowserCall, BuildBrowserResult } from "#domain/conversation/browser-tools";
+import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { candidateReview } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";

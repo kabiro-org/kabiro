@@ -9,15 +9,13 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 type childRuntime struct {
 	assignment     Assignment
 	control        *controlConnection
 	httpClient     *http.Client
-	streams        map[string]*websocket.Conn
+	streams        map[string]*wsStream
 	httpCancels    map[string]context.CancelFunc
 	agentMutations map[string]bool
 	agentRequests  chan func()
@@ -35,7 +33,7 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 	ctx, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
 	if token == "" {
-		return errors.New("Factory connector token is required")
+		return errors.New("Kabiro connector token is required")
 	}
 	resetStartupTimings()
 	var backoff reconnectBackoff
@@ -82,7 +80,7 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 				return http.ErrUseLastResponse
 			},
 		},
-		streams:       make(map[string]*websocket.Conn),
+		streams:       make(map[string]*wsStream),
 		processes:     processes,
 		agentRequests: make(chan func(), 16),
 	}
@@ -185,7 +183,7 @@ func dialInitialControl(ctx context.Context, assignment Assignment, token string
 			backoff.Reset()
 			return control
 		}
-		// Injection can finish while Factory is restarting. The admitted child
+		// Injection can finish while Kabiro is restarting. The admitted child
 		// must survive first-connect downtime just as it survives later disconnects.
 		select {
 		case <-ctx.Done():
@@ -229,7 +227,7 @@ func (runtime *childRuntime) readLoop(ctx context.Context, control *controlConne
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("read Factory control message: %w", err)
+			return fmt.Errorf("read Kabiro control message: %w", err)
 		}
 		switch message.Type {
 		case "http-request":
@@ -239,7 +237,7 @@ func (runtime *childRuntime) readLoop(ctx context.Context, control *controlConne
 				if message.AppAuthorization != "" {
 					runtime.sendError(message.StreamID, "invalid App authorization")
 				} else {
-					runtime.languages.Attach(message)
+					go runtime.languages.Attach(message)
 				}
 			} else {
 				go runtime.openWebSocket(ctx, message)
@@ -273,7 +271,7 @@ func (runtime *childRuntime) send(message Message) error {
 	control := runtime.control
 	runtime.controlLock.RUnlock()
 	if control == nil {
-		return errors.New("Factory control connection is unavailable")
+		return errors.New("Kabiro control connection is unavailable")
 	}
 	return control.Write(message)
 }

@@ -19,7 +19,7 @@ test("the actual editor bounds explicit and unknown-language code blocks without
   const highlight = spyOn(codeHighlighter, "highlight");
   const highlightAuto = spyOn(codeHighlighter, "highlightAuto");
   try {
-    for (const language of ["ts", "factory-unknown"]) {
+    for (const language of ["ts", "kabiro-unknown"]) {
       const editor = new Editor({
         element: null,
         injectCSS: false,
@@ -82,7 +82,7 @@ test("unknown editor languages still auto-detect within the code limit", () => {
     injectCSS: false,
     extensions: documentExtensions(),
     contentType: "markdown",
-    content: "```factory-unknown\nconst ready: boolean = true;\n```",
+    content: "```kabiro-unknown\nconst ready: boolean = true;\n```",
   });
   const highlightAuto = spyOn(codeHighlighter, "highlightAuto");
   try {
@@ -93,7 +93,7 @@ test("unknown editor languages still auto-detect within the code limit", () => {
     });
     expect(highlightAuto).toHaveBeenCalledWith("const ready: boolean = true;");
     expect(codeDecorations(state).length).toBeGreaterThan(0);
-    expect(editor.getMarkdown()).toContain("```factory-unknown");
+    expect(editor.getMarkdown()).toContain("```kabiro-unknown");
   } finally {
     highlightAuto.mockRestore();
     editor.destroy();
@@ -158,7 +158,7 @@ test("table header removal retains authored cells and stabilizes canonical GFM o
   }
 });
 
-test("Factory image references round-trip in the rich editor without admitting remote images", () => {
+test("Kabiro image references round-trip in the rich editor without admitting remote images", () => {
   const id = crypto.randomUUID();
   const body = `## Design\n\n![Visual reference](/api/attachments/${id})\n\n[Brief.pdf](/api/attachments/${crypto.randomUUID()})`;
   expect(supportsDocumentMarkdown(body)).toBe(true);

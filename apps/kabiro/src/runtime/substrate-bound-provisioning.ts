@@ -99,7 +99,7 @@ export function boundNativeProvisioningChecks(
   label: "Workspace" | "Verification" | "isolated",
   atespace: string,
   editorPrincipal: string,
-  template: ReturnType<typeof import("./substrate-template").renderSubstrateTemplate>,
+  template: { metadata: { name: string } } & Record<string, unknown>,
   templateSHA256: string,
   sharedAtespace = false,
 ) {

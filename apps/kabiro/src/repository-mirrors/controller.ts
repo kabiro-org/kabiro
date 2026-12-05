@@ -13,8 +13,8 @@ import {
   type RepositoryMirrorView,
   repositoryMirrorCreate,
   repositoryMirrorRemove,
-} from "#project-domain/repository-mirror";
-import { projectImportURL } from "#project-domain/setup";
+} from "#domain/project/repository-mirror";
+import { projectImportURL } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -73,7 +73,7 @@ export function createRepositoryMirrorController(options: {
     return boundForgeRepositoryFromURL(
       row.url,
       options,
-      () => new CommandError("conflict", "Project does not identify this Factory's repository"),
+      () => new CommandError("conflict", "Project does not identify this Kabiro's repository"),
     );
   }
   async function commands(projectID: string, sql: SQL = database.client) {

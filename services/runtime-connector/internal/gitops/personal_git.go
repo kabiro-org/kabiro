@@ -13,9 +13,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/repositoryurl"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
 type personalGitRequest struct {
@@ -93,7 +93,7 @@ func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (
 	command := procutil.OwnedCommand(ctx, "git", append(base, args...)...)
 	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"GIT_REFLOG_ACTION=factory-personal-git"}
+		"GIT_REFLOG_ACTION=kabiro-personal-git"}
 	if os.Geteuid() == 0 {
 		if command.SysProcAttr == nil {
 			command.SysProcAttr = &syscall.SysProcAttr{}
@@ -451,12 +451,12 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				}
 			}
 			if _, err := git("-c", "user.name="+input.AuthorName, "-c", "user.email="+input.AuthorEmail,
-				"commit", "--cleanup=verbatim", "-m", input.Message+"\n\nFactory-Operation: "+message.OperationID); err != nil {
+				"commit", "--cleanup=verbatim", "-m", input.Message+"\n\nKabiro-Operation: "+message.OperationID); err != nil {
 				return "", err
 			}
 		} else if input.Action == "push" {
 			if !repositoryurl.Valid(input.Repository) {
-				return "", errors.New("Push requires its Factory-scoped repository access")
+				return "", errors.New("Push requires its Kabiro-scoped repository access")
 			}
 			if status.Branch == input.Branch && !input.AllowDefaultBranch {
 				return "", errors.New("Direct push to the default branch requires confirmation or a new branch")
@@ -466,7 +466,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			}
 		} else {
 			if !repositoryurl.Valid(input.Repository) {
-				return "", errors.New("Fetch requires its Factory-scoped repository access")
+				return "", errors.New("Fetch requires its Kabiro-scoped repository access")
 			}
 			if input.Action == "pull" && len(status.Files) != 0 {
 				return "", errors.New("Commit your saved changes before pulling. No files were stashed or reset")

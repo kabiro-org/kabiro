@@ -16,7 +16,7 @@ test("the pinned native S3 service retains private bytes, reconciles exact write
     const ranged = await objects.open(key, { start: 0, end: 7 });
     expect(ranged.status).toBe(206);
     expect(await ranged.text()).toBe("Retained");
-    expect((await fetch(`${owned.endpoint}/factory-attachments/${key}`)).status).toBe(403);
+    expect((await fetch(`${owned.endpoint}/kabiro-attachments/${key}`)).status).toBe(403);
     await expect(objects.put(key, new Uint8Array([0]), "text/plain")).rejects.toThrow("immutable");
     await objects.put(other, new TextEncoder().encode("Unrelated owned control"), "text/plain");
     await objects.remove(key);

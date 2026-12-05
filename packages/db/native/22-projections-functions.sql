@@ -1,6 +1,6 @@
 -- Projections routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.invalidate_factory_reads() RETURNS trigger
+CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 <<projection>>
@@ -212,7 +212,7 @@ BEGIN
   IF project IS NOT NULL THEN
     PERFORM kabiro.touch_read_version(project,target_scope,project);
   ELSE
-    -- Shared Factory source changes invalidate authorized Project reads, not
+    -- Shared Kabiro source changes invalidate authorized Project reads, not
     -- personal choices or private connection contents.
     FOR project IN SELECT id FROM kabiro.project ORDER BY id LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);

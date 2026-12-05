@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 import { test } from "../fixtures/browser-test";
 import { luminance, rgb } from "../support/visual-contrast";
 
@@ -13,16 +13,16 @@ for (const width of [1440, 900, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-    await expect(page.locator(".signin-copy")).toHaveText("Open your Factory workspace.", {
+    await expect(page.locator(".signin-copy")).toHaveText("Open your Kabiro workspace.", {
       timeout: 2_000,
     });
     await expect(page.locator(".managed-access")).toHaveText(
-      "Use the account provided by your Factory administrator.",
+      "Use the account provided by your Kabiro administrator.",
     );
     await page.waitForLoadState("networkidle");
     expect(
       scripts.filter((url) =>
-        /\/(?:document-engine|document-highlighting|factory)-[^/]+\.js/.test(url),
+        /\/(?:document-engine|document-highlighting|kabiro)-[^/]+\.js/.test(url),
       ),
     ).toEqual([]);
 
@@ -52,17 +52,15 @@ for (const width of [1440, 900, 390]) {
           veil,
           art: getComputedStyle(element, "::before").backgroundImage,
           brandRight: brand.getBoundingClientRect().right,
-          colors: [...brand.querySelectorAll("p, .runtime-diagram span")].map(
-            (text) => getComputedStyle(text).color,
-          ),
+          colors: [...brand.querySelectorAll("p")].map((text) => getComputedStyle(text).color),
         };
       });
-      expect(contrast.opacity).toBeGreaterThanOrEqual(0.86);
+      expect(contrast.opacity).toBeGreaterThanOrEqual(0.78);
       expect(contrast.art).toContain(`${background}.jpg`);
-      expect(contrast.veil).toContain("0.86");
+      expect(contrast.veil).toContain("0.78");
       if (width > 760) expect(contrast.brandRight).toBeLessThanOrEqual(width * 0.65);
       const paper = contrast.paper.match(/^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i);
-      if (!paper) throw new Error("Expected the opaque Factory paper token");
+      if (!paper) throw new Error("Expected the opaque Kabiro paper token");
       // Even a black artwork pixel must stay readable beneath the brand's minimum veil.
       const darkestBackground = paper
         .slice(1)

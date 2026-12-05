@@ -6,7 +6,7 @@ import { z } from "zod";
 import { fakeResponsesOutput } from "../../../../test/support/fake-openai-responses";
 import { nativeModel } from "./native";
 
-// Qualification of the official router, not a second Factory provider implementation.
+// Qualification of the official router, not a second Kabiro provider implementation.
 test.each(["anthropic", "deepseek", "openai"])(
   "Mastra URL overrides select compatible Chat, not the native %s adapter",
   async (provider) => {

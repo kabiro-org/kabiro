@@ -1,4 +1,4 @@
-import type { WikiGenerationOutput } from "#knowledge-domain/generation";
+import type { WikiGenerationOutput } from "#domain/knowledge/generation";
 import type { WikiGenerationInput } from "./generation-contracts";
 
 export async function generateWiki(input: WikiGenerationInput): Promise<WikiGenerationOutput> {

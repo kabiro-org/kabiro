@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createMembershipCommands } from "../../apps/kabiro/src/access/membership";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
-import { authenticatedBootstrap, callFactoryFunction } from "../fixtures/server-functions";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
 test("Product leads manage without code, cannot self-upgrade, and serialize last-manager removal", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();
@@ -31,7 +31,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       const email = `${crypto.randomUUID()}@kabiro.local`;
       const password = "owned-access-password-not-a-secret";
       const result = await serverCall(
-        callFactoryFunction(process.base, "createAccount", [{ name, email, password }], { cookie }),
+        callKabiroFunction(process.base, "createAccount", [{ name, email, password }], { cookie }),
       );
       const { id } = z.object({ id: z.uuid() }).parse(result);
       const login = await command("/api/auth/sign-in/email", "", "POST", { email, password });
@@ -72,7 +72,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     ] as const)
       expect((await command(path, cookie, method, body)).status).toBe(404);
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -87,13 +87,13 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       ),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [projectID], {
+      await callKabiroFunction(process.base, "getProjectMembers", [projectID], {
         cookie: lead.cookie,
       }),
     ).toMatchObject({ ok: true });
     await database.client`UPDATE auth.session SET authenticated_at=now()-interval '6 minutes' WHERE user_id=${lead.id}`;
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -107,13 +107,13 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(process.base, "removeProjectMember", [projectID, developer.id], {
+      await callKabiroFunction(process.base, "removeProjectMember", [projectID, developer.id], {
         cookie: lead.cookie,
       }),
     ).toMatchObject({ ok: false, status: 403 });
     await database.client`UPDATE auth.session SET authenticated_at=now() WHERE user_id=${lead.id}`;
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -133,12 +133,12 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       "Developer access required",
     );
     expect(
-      await callFactoryFunction(process.base, "getRepositoryDocuments", [projectID], {
+      await callKabiroFunction(process.base, "getRepositoryDocuments", [projectID], {
         cookie: lead.cookie,
       }),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -153,17 +153,17 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     ).toMatchObject({ ok: true });
     expect(await access.canDevelop(developer.id, projectID)).toBe(true);
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [projectID], {
+      await callKabiroFunction(process.base, "getProjectMembers", [projectID], {
         cookie: developer.cookie,
       }),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(process.base, "removeProjectMember", [projectID, lead.id], {
+      await callKabiroFunction(process.base, "removeProjectMember", [projectID, lead.id], {
         cookie,
       }),
     ).toMatchObject({ ok: false, status: 409 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -197,7 +197,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     );
     expect(
       await serverCall(
-        callFactoryFunction(process.base, "getBootstrap", [], { cookie: developer.cookie }),
+        callKabiroFunction(process.base, "getBootstrap", [], { cookie: developer.cookie }),
       ),
     ).toMatchObject({ session: null });
   } finally {
@@ -207,7 +207,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
 }, 60_000);
 
 test("browser session termination leaves admitted work valid; account disablement fences work and new login", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   try {
     await fixture.start();
@@ -219,7 +219,7 @@ test("browser session termination leaves admitted work valid; account disablemen
     const email = `${crypto.randomUUID()}@kabiro.local`;
     const password = "owned-session-password-value";
     const { id: userID } = await serverCall(
-      callFactoryFunction(
+      callKabiroFunction(
         fixture.base,
         "createAccount",
         [{ name: "Owned session", email, password }],
@@ -256,13 +256,13 @@ test("browser session termination leaves admitted work valid; account disablemen
         ticketId: null,
         text: "Owned background work",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: "owned", skillRevisionIds: [] },
+      { mode: "plan", conversationVersion: 1, modelId: "owned", skillRevisionIds: [] },
     );
     const owned = await store.claimPending(turn.id);
     if (!owned?.ownerToken) throw new Error("Turn not owned");
     expect(await store.beginDispatch(owned.id, owned.ownerToken)).not.toBeNull();
     await serverCall(
-      callFactoryFunction(fixture.base, "endAccountSessions", [userID], { cookie: adminCookie }),
+      callKabiroFunction(fixture.base, "endAccountSessions", [userID], { cookie: adminCookie }),
     );
     expect(await store.validateExecution(owned.id, owned.ownerToken)).toBe(true);
     expect(
@@ -275,11 +275,11 @@ test("browser session termination leaves admitted work valid; account disablemen
       .map((value) => value.split(";")[0])
       .join("; ");
     await serverCall(
-      callFactoryFunction(fixture.base, "endOwnSessions", [], { cookie: anotherCookie }),
+      callKabiroFunction(fixture.base, "endOwnSessions", [], { cookie: anotherCookie }),
     );
     expect(await store.validateExecution(owned.id, owned.ownerToken)).toBe(true);
     await serverCall(
-      callFactoryFunction(fixture.base, "setAccountAccess", [userID, true], {
+      callKabiroFunction(fixture.base, "setAccountAccess", [userID, true], {
         cookie: adminCookie,
       }),
     );
@@ -289,13 +289,13 @@ test("browser session termination leaves admitted work valid; account disablemen
     );
     expect((await signIn()).status).toBe(403);
     await serverCall(
-      callFactoryFunction(fixture.base, "setAccountAccess", [userID, false], {
+      callKabiroFunction(fixture.base, "setAccountAccess", [userID, false], {
         cookie: adminCookie,
       }),
     );
     expect((await signIn()).status).toBe(200);
     expect(
-      await callFactoryFunction(fixture.base, "setAccountAccess", [admin, true], {
+      await callKabiroFunction(fixture.base, "setAccountAccess", [admin, true], {
         cookie: adminCookie,
       }),
     ).toMatchObject({ ok: false, status: 409 });
@@ -304,7 +304,7 @@ test("browser session termination leaves admitted work valid; account disablemen
     >`SELECT id FROM auth.session WHERE user_id=${admin}`;
     if (!fresh) throw new Error("Admin session missing");
     await database.client`UPDATE auth.session SET authenticated_at=now()-interval '10 minutes' WHERE id=${fresh.id}`;
-    const stale = await callFactoryFunction(fixture.base, "setAccountAccess", [userID, true], {
+    const stale = await callKabiroFunction(fixture.base, "setAccountAccess", [userID, true], {
       cookie: adminCookie,
     });
     expect(stale).toMatchObject({ ok: false, status: 403 });
@@ -315,7 +315,7 @@ test("browser session termination leaves admitted work valid; account disablemen
 }, 60_000);
 
 test("personal App previews stay private until shared and current Project development rights remain required", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();
@@ -339,7 +339,7 @@ test("personal App previews stay private until shared and current Project develo
       createdBy: owner,
       parentHash: "b".repeat(64),
       childHash: "c".repeat(64),
-      connectorURL: "wss://owned-preview.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
     });
     const access = createAccessController(database);
     await expect(access.requireRuntime(contributor, attempt, "app")).rejects.toThrow(
@@ -353,7 +353,7 @@ test("personal App previews stay private until shared and current Project develo
     );
     expect(await previews(project, contributor)).toEqual([]);
     expect(await previews(project, collaborator)).toEqual([]);
-    await database.client`INSERT INTO factory.workspace_share(workspace_id,user_id,permission,granted_by) VALUES(${workspace},${collaborator},'observe',${owner})`;
+    await database.client`INSERT INTO kabiro.workspace_share(workspace_id,user_id,permission,granted_by) VALUES(${workspace},${collaborator},'observe',${owner})`;
     await access.requireRuntime(collaborator, attempt, "app");
     const visible = await previews(project, collaborator);
     expect(visible).toHaveLength(2);

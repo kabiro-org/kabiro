@@ -8,7 +8,7 @@ import {
 } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import { enDictionary, type FactoryDictionary } from "./locales/en/index";
+import { enDictionary, type KabiroDictionary } from "./locales/en/index";
 import type { LocalePreference, SupportedLocale } from "./types";
 
 export { SUPPORTED_LOCALES } from "./types";
@@ -17,12 +17,12 @@ export { type RichTextTags, richText };
 
 export const LOCALE_STORAGE_KEY = "kabiro:locale";
 
-type SectionKey<S extends keyof FactoryDictionary> =
-  `${S & string}.${keyof FactoryDictionary[S] & string}`;
+type SectionKey<S extends keyof KabiroDictionary> =
+  `${S & string}.${keyof KabiroDictionary[S] & string}`;
 
 export type TranslationKey = {
-  [S in keyof FactoryDictionary]: SectionKey<S>;
-}[keyof FactoryDictionary];
+  [S in keyof KabiroDictionary]: SectionKey<S>;
+}[keyof KabiroDictionary];
 
 export type TranslationParams = Record<string, string | number | boolean | null | undefined>;
 export type RichTranslationParams = Record<string, string | number | JSX.Element>;

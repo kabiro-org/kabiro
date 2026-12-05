@@ -6,14 +6,14 @@ import ts from "typescript";
 const root = resolve(import.meta.dir, "../..");
 const sourceExtension = /\.[cm]?tsx?$/;
 const testModule = /\.(?:test|spec)\.[cm]?tsx?$/;
-const domain = /^packages\/[^/]+-domain\/src\//;
+const domain = /^packages\/domain\/src\//;
 const product = /^(?:apps\/kabiro\/src\/|packages\/[^/]+\/src\/)/;
 const browserEntry =
   /^apps\/kabiro\/src\/(?:.*\.tsx$|(?:desktop|ui|navigation)\/|[^/]+\/(?:contracts|client)\.[cm]?ts$|optional-values\.ts$)/;
 const domainLibraries = new Set(["zod", "diff", "node:crypto", "node:path"]);
 const nodeLibraries = new Set(builtinModules.map((name) => name.replace(/^node:/, "")));
 const browserServerLibraries =
-  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/server(?:\/|$)|@rocicorp\/zero\/server(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
+  /^(?:postgres(?:\/|$)|drizzle-orm(?:\/|$)|@(?:ai-sdk|mastra|opencode)\/|@modelcontextprotocol\/(?:server|client)(?:\/|$)|@napi-rs\/canvas(?:\/|$)|mammoth(?:\/|$)|pdfjs-dist(?:\/|$)|stream-json(?:\/|$)|@rocicorp\/zero\/server(?:\/|$)|@tanstack\/solid-start\/server(?:\/|$)|bun$)/;
 // Feature directories also contain public contracts, validators and browser helpers.
 // Classify implementation owners, not entire features. Their other helpers are
 // checked through the resolved graph, including type-only edges.
@@ -152,7 +152,7 @@ function imports(file: string, source: string): Module {
     )
       esmViolations.push(
         `${file}:${syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1}: ` +
-          "Factory ESM product code rejects TypeScript CommonJS assignments. Use ESM imports/exports.",
+          "Kabiro ESM product code rejects TypeScript CommonJS assignments. Use ESM imports/exports.",
       );
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) inspect(node, node.moduleSpecifier);
@@ -196,6 +196,7 @@ function serverLibrary(name: string) {
 function forbidden(edge: ImportEdge, boundary: string) {
   const { name, target: local, library } = edge;
   if (name === undefined) return true;
+  if (name.startsWith("#") && local === undefined) return true;
   const outside = local?.startsWith("../") || local?.includes("node_modules/");
   if (outside) return true;
   if (boundary === "domain")
@@ -286,7 +287,6 @@ const publicFeatureEntries = new Set([
   // Public browser state/input adapters and shared infrastructure ports.
   "attachments/composer",
   "attachments/mention-text",
-  "models/reasoning",
   "models/probe-result",
   "library-covers/catalog",
   "secrets/openbao",
@@ -338,13 +338,13 @@ function featureViolations(graph: ReadonlyMap<string, Module>) {
         const chain = [...trail, location];
         if (edge.name === undefined) {
           errors.push(
-            `${location}: Factory feature boundary requires a literal module path to check its owner.`,
+            `${location}: Kabiro feature boundary requires a literal module path to check its owner.`,
           );
           continue;
         }
         if (canonicalAPI && edge.reExport && !edge.namedReExport) {
           errors.push(
-            `${location}: Factory feature boundary rejects ${edge.name} [${edge.target ?? edge.library ?? edge.name}]. ` +
+            `${location}: Kabiro feature boundary rejects ${edge.name} [${edge.target ?? edge.library ?? edge.name}]. ` +
               "A canonical API/client must select named exports, not expose a wildcard or namespace barrel.",
           );
           continue;
@@ -364,7 +364,7 @@ function featureViolations(graph: ReadonlyMap<string, Module>) {
           (ownContract || (edge.reExport && !(canonicalAPI && edge.namedReExport)));
         if (privateCrossing || privateExposure || implementationContract) {
           errors.push(
-            `${location}: Factory feature boundary rejects ${edge.name} [${target}]. ` +
+            `${location}: Kabiro feature boundary rejects ${edge.name} [${target}]. ` +
               (privateExposure || implementationContract
                 ? "Use a canonical API/client for named operations; public contracts must be independent of private implementations."
                 : `Feature ${owner} must use ${targetOwner}'s public API, authority or contract, not its private implementation.`) +
@@ -414,6 +414,7 @@ function cycles(graph: ReadonlyMap<string, Module>) {
     state.set(file, "active");
     stack.push(file);
     for (const edge of graph.get(file)?.edges ?? []) {
+      if (edge.typeOnly) continue;
       const target = edge.target;
       if (!target || !graph.has(target) || !cycleEdge(file, target)) continue;
       if (state.get(target) === "active") {
@@ -423,8 +424,8 @@ function cycles(graph: ReadonlyMap<string, Module>) {
           return `${path}:${step?.line}`;
         });
         errors.push(
-          `${file}:${edge.line}: Factory dependency cycle: ${[...chain, target].join(" -> ")}. ` +
-            "Move shared contracts or helpers to their owner; type imports count too.",
+          `${file}:${edge.line}: Kabiro runtime dependency cycle: ${[...chain, target].join(" -> ")}. ` +
+            "Move shared runtime helpers to their owner or use `import type` for type-only edges.",
         );
       } else if (!state.has(target)) {
         steps.push(edge);
@@ -495,6 +496,33 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
         const installed = target.match(/(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)(\/.*)?$/);
         if (installed) edge.library = `${installed[1]}${installed[2] ?? ""}`;
       }
+      if (edge.target === undefined && edge.name.startsWith("#")) {
+        const rootPkgRaw = host.readFile(resolve(repositoryRoot, "package.json"));
+        if (rootPkgRaw) {
+          const pkgImports = (JSON.parse(rootPkgRaw) as { imports?: Record<string, string> })
+            .imports;
+          if (pkgImports) {
+            const exact = pkgImports[edge.name];
+            let mapped = exact;
+            if (!mapped) {
+              for (const [pattern, target] of Object.entries(pkgImports)) {
+                if (!pattern.includes("*")) continue;
+                const [prefix = "", suffix = ""] = pattern.split("*");
+                if (edge.name.startsWith(prefix) && edge.name.endsWith(suffix)) {
+                  const stem = edge.name.slice(prefix.length, edge.name.length - suffix.length);
+                  mapped = target.replace("*", stem);
+                  break;
+                }
+              }
+            }
+            if (mapped) {
+              const candidate = sourcePath(resolve(repositoryRoot, mapped), repositoryRoot);
+              if (files.has(candidate) || host.fileExists(resolve(repositoryRoot, candidate)))
+                edge.target = candidate;
+            }
+          }
+        }
+      }
       if (edge.target === undefined && (edge.name.startsWith(".") || edge.name.startsWith("/")))
         edge.target = sourcePath(
           resolve(dirname(resolve(repositoryRoot, file)), edge.name),
@@ -531,7 +559,7 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
         const chain = [...trail, location];
         if (forbidden(edge, boundary)) {
           errors.push(
-            `${location}: Factory ${boundary} boundary ${
+            `${location}: Kabiro ${boundary} boundary ${
               edge.name === undefined
                 ? "requires a literal module path"
                 : `rejects ${edge.name}${edge.target || edge.library ? ` [${edge.target ?? edge.library}]` : ""}`
@@ -583,9 +611,16 @@ if (import.meta.main) {
     throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
   const result = analyzeArchitecture(sources, { compilerOptions: parsed.options });
+  if (result.ownedModules === 0 || result.browserModules.length === 0)
+    throw new Error("Kabiro architecture check scanned 0 owned or browser modules");
+  for (const entry of publicFeatureEntries) {
+    const base = `apps/kabiro/src/${entry}`;
+    if (![".ts", ".tsx", ".mts", ".cts"].some((ext) => sources.has(`${base}${ext}`)))
+      result.violations.push(`stale publicFeatureEntries entry in architecture.ts: ${entry}`);
+  }
   for (const error of result.violations) console.error(error);
   console.log(
-    `Factory architecture: ${result.ownedModules} owned modules, ${result.violations.length} violations`,
+    `Kabiro architecture: ${result.ownedModules} owned modules, ${result.violations.length} violations`,
   );
   process.exitCode = result.violations.length ? 1 : 0;
 }

@@ -3,8 +3,8 @@ import type {
   ModelConnectionWrite,
   ModelProbeResult,
   ModelProvider,
-} from "#conversation-domain/model-connection";
-import type { CodingReasoning, ModelSettingsView } from "#conversation-domain/model-settings";
+} from "#domain/conversation/model-connection";
+import type { CodingReasoning, ModelSettingsView } from "#domain/conversation/model-settings";
 import type { getModelConnections } from "../server-functions/models";
 import { modelProbeExplanation } from "./probe-explanation";
 

@@ -1,15 +1,10 @@
 import { z } from "zod";
 import type { ForgeRepository } from "./contracts";
-import type { ForgeBranches } from "./forge-branches";
 import {
   encodeRepoFilePath,
-  ForgeAmbiguousWriteError,
-  ForgeConflictError,
   type ForgeTransport,
   hasInvalidRelativePath,
-  isAmbiguousError,
   isNotFound,
-  readAfterWrite,
   repositoryPath,
   segment,
   sha,
@@ -36,20 +31,11 @@ const treeResponse = z
   })
   .loose();
 
-const fileUpdateResponse = z
-  .object({ commit: z.object({ sha }).loose(), content: z.object({ sha }).loose() })
-  .loose();
-
-const batchCommitResponse = z.object({ commit: z.object({ sha }).loose() }).loose();
-
 type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
 
 const MAXIMUM_TREE_ENTRIES = 100_000;
 
-export function createForgeFiles(
-  transport: ForgeTransport,
-  branches: Pick<ForgeBranches, "getBranch">,
-) {
+export function createForgeFiles(transport: ForgeTransport) {
   async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const encodedPath = encodeRepoFilePath(path);
     const value = contentResponse.parse(
@@ -131,138 +117,49 @@ export function createForgeFiles(
         .filter((entry) => entry.type === "blob")
         .map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 }));
     },
-    async updateFile(input: {
+    async upsertFiles(input: {
       repository: ForgeRepository;
       branch: string;
-      expectedBranchSha: string;
-      path: string;
-      expectedBlobSha: string;
-      content: string;
-      message: string;
-    }) {
-      const encodedPath = encodeRepoFilePath(input.path);
-      const current = await branches.getBranch(input.repository, input.branch);
-      if (current?.headSha !== input.expectedBranchSha) {
-        const observed = await getFileInfo(input.repository, input.path, input.branch);
-        if (current && observed.content === input.content) {
-          return { commitSha: current.headSha, blobSha: observed.sha };
-        }
-        throw new ForgeConflictError("Repository Document branch moved before save");
-      }
-      try {
-        const updated = fileUpdateResponse.parse(
-          await transport.jsonBody(
-            `${repositoryPath(input.repository)}/contents/${encodedPath}`,
-            "PUT",
-            {
-              branch: input.branch,
-              sha: input.expectedBlobSha,
-              message: input.message,
-              content: Buffer.from(input.content).toString("base64"),
-            },
-          ),
-        );
-        return { commitSha: updated.commit.sha, blobSha: updated.content.sha };
-      } catch (error) {
-        if (!isAmbiguousError(error)) throw error;
-        const [observedBranch, observedFile] = await readAfterWrite(
-          error,
-          async () =>
-            [
-              await branches.getBranch(input.repository, input.branch),
-              await getFileInfo(input.repository, input.path, input.branch),
-            ] as const,
-          "Repository Document update outcome is unknown",
-        );
-        if (
-          observedBranch &&
-          observedBranch.headSha !== input.expectedBranchSha &&
-          observedFile.content === input.content
-        ) {
-          return { commitSha: observedBranch.headSha, blobSha: observedFile.sha };
-        }
-        throw new ForgeAmbiguousWriteError("Repository Document update outcome is unknown");
-      }
-    },
-    async commitBranchFiles(input: {
-      repository: ForgeRepository;
-      branch: string;
-      expectedBranchSha: string;
       message: string;
       files: readonly { path: string; content: string }[];
-    }) {
-      if (
-        !input.files.length ||
-        input.files.length > 32 ||
-        input.files.some((file) => hasInvalidRelativePath(file.path))
-      )
-        throw new ForgeConflictError("Invalid branch file set");
-      const matchesExpected = async (ref: string) => {
-        for (const file of input.files) {
-          try {
-            const observed = await getFileInfo(input.repository, file.path, ref);
-            if (observed.content !== file.content) return false;
-          } catch (cause) {
-            if (isNotFound(cause)) return false;
-            throw cause;
-          }
+    }): Promise<{ commitSha: string }> {
+      if (!input.files.length || input.files.length > 50)
+        throw new Error("Invalid file batch size");
+      const batch: Array<
+        | { operation: "create"; path: string; content: string }
+        | { operation: "update"; path: string; sha: string; content: string }
+      > = [];
+      for (const file of input.files) {
+        if (hasInvalidRelativePath(file.path)) throw new Error(`Invalid file path: ${file.path}`);
+        const encoded = Buffer.from(file.content).toString("base64");
+        try {
+          const existing = await getFileInfo(input.repository, file.path, input.branch);
+          batch.push({
+            operation: "update",
+            path: file.path,
+            sha: existing.sha,
+            content: encoded,
+          });
+        } catch (cause) {
+          if (!isNotFound(cause)) throw cause;
+          batch.push({
+            operation: "create",
+            path: file.path,
+            content: encoded,
+          });
         }
-        return true;
-      };
-      const current = await branches.getBranch(input.repository, input.branch);
-      if (!current) throw new ForgeConflictError("Target branch does not exist");
-      if (current.headSha !== input.expectedBranchSha) {
-        if (await matchesExpected(input.branch)) return { commitSha: current.headSha };
-        throw new ForgeConflictError("Target branch moved before commit");
       }
-      const operations = await Promise.all(
-        input.files.map(async (file) => {
-          try {
-            const existing = await getFileInfo(
-              input.repository,
-              file.path,
-              input.expectedBranchSha,
-            );
-            return {
-              operation: "update" as const,
-              path: file.path,
-              sha: existing.sha,
-              content: Buffer.from(file.content).toString("base64"),
-            };
-          } catch (cause) {
-            if (!isNotFound(cause)) throw cause;
-            return {
-              operation: "create" as const,
-              path: file.path,
-              content: Buffer.from(file.content).toString("base64"),
-            };
-          }
-        }),
-      );
-      try {
-        const committed = batchCommitResponse.parse(
+      const response = z
+        .object({ commit: z.object({ sha }).loose() })
+        .loose()
+        .parse(
           await transport.jsonBody(`${repositoryPath(input.repository)}/contents`, "POST", {
             branch: input.branch,
             message: input.message,
-            files: operations,
+            files: batch,
           }),
         );
-        return { commitSha: committed.commit.sha };
-      } catch (error) {
-        if (!isAmbiguousError(error)) throw error;
-        const observedBranch = await readAfterWrite(
-          error,
-          () => branches.getBranch(input.repository, input.branch),
-          "Branch file commit outcome is unknown",
-        );
-        if (
-          observedBranch &&
-          observedBranch.headSha !== input.expectedBranchSha &&
-          (await matchesExpected(input.branch))
-        )
-          return { commitSha: observedBranch.headSha };
-        throw new ForgeAmbiguousWriteError("Branch file commit outcome is unknown");
-      }
+      return { commitSha: response.commit.sha };
     },
   };
 }

@@ -12,14 +12,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-const nativeBrowserDirectory = "/factory/browser"
+const nativeBrowserDirectory = "/kabiro/browser"
 
 // One local tool process in one dedicated native Browser Actor. The Actor's
-// creation/deletion, image, placement and resource limits belong to Factory's
+// creation/deletion, image, placement and resource limits belong to Kabiro's
 // persisted native binding and Substrate, never this process owner.
 type nativeBrowserWorker struct {
 	assignment protocol.Assignment
@@ -269,7 +269,7 @@ func (worker *nativeBrowserWorker) call(scope browserRuntimeRequest) (string, er
 		position = readBrowserRecordingPosition(bounded, worker.command, false)
 	}
 	var raw json.RawMessage
-	if dispatch.Name == "factory_http_observations" {
+	if dispatch.Name == "kabiro_http_observations" {
 		raw, err = worker.httpRead(bounded, runtime.app, dispatch.After)
 		if err != nil {
 			return `{"isError":true,"content":[{"type":"text","text":"Browser HTTP observations unavailable. No App request ran; missing metadata remains unknown."}]}`, nil

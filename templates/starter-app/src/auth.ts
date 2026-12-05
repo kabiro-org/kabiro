@@ -6,7 +6,7 @@ import * as schema from "./db/schema.ts";
 export function trustedAppOrigins(baseURL: string) {
   const base = new URL(baseURL);
   const origins = [base.origin];
-  // Factory's isolated browser dials the assigned loopback App port. Accept
+  // Kabiro's isolated browser dials the assigned loopback App port. Accept
   // only its exact local alias, never arbitrary hosts, ports or forwarded input.
   if (base.protocol === "http:" && ["localhost", "127.0.0.1"].includes(base.hostname)) {
     const alias = new URL(base.origin);

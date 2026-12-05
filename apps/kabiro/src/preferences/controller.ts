@@ -5,7 +5,7 @@ import {
   type DesktopBackgroundKey,
   defaultDesktopBackgroundKey,
   isDesktopBackgroundKey,
-} from "#interface-domain/background";
+} from "#domain/interface/background";
 
 const UI_PREFERENCE_KIND = "user.ui_preference";
 

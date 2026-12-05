@@ -1,23 +1,23 @@
 import { configuredSubstrateInstallation } from "./runtime/substrate-workspaces";
-import { createFactoryApplication } from "./server/application";
-import { startFactoryLifecycle } from "./server/lifecycle";
+import { createKabiroApplication } from "./server/application";
+import { startKabiroLifecycle } from "./server/lifecycle";
 import { createStartupDispatchGate } from "./server/startup-dispatch";
-import { startFactoryTransport } from "./server/transport";
+import { startKabiroTransport } from "./server/transport";
 
-const application = await createFactoryApplication();
-const servers = startFactoryTransport(application);
+const application = await createKabiroApplication();
+const servers = startKabiroTransport(application);
 const nativeInstallation = configuredSubstrateInstallation();
-const closeBackgroundWork = startFactoryLifecycle(
+const closeBackgroundWork = startKabiroLifecycle(
   application,
   createStartupDispatchGate({
     required: Boolean(process.env["KABIRO_HELM_RELEASE"]),
-    origin: application.factoryOrigin,
+    origin: application.kabiroOrigin,
     nativeBinding: nativeInstallation,
     startupID: application.startupID,
-    caFile: nativeInstallation?.factoryCAFile,
+    caFile: nativeInstallation?.kabiroCAFile,
   }),
 );
-for (const server of servers) console.log(`Factory listening on ${server.url}`);
+for (const server of servers) console.log(`Kabiro listening on ${server.url}`);
 
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const)
@@ -31,7 +31,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     })().then(
       () => process.exit(0),
       (cause) => {
-        console.error("Factory shutdown is incomplete", cause);
+        console.error("Kabiro shutdown is incomplete", cause);
         process.exit(1);
       },
     );

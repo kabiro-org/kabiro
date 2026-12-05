@@ -18,7 +18,7 @@ export { ForgeAmbiguousWriteError, ForgeConflictError, type RepositoryPushHook }
 export function createForgejoClient(options: ForgeClientOptions) {
   const transport = createForgeTransport(options);
   const branches = createForgeBranches(transport);
-  const files = createForgeFiles(transport, branches);
+  const files = createForgeFiles(transport);
   const pulls = createForgePullRequests(transport, branches, files);
   const setup = createForgeSetup(transport, branches, files);
   const hooks = createForgeHooks(transport);

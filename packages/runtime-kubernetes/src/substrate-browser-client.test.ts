@@ -95,10 +95,10 @@ function peer(
     fetch(request, server) {
       if (
         request.headers.get("authorization") !== `Bearer ${config.token}` ||
-        request.headers.get("x-factory-actor-uid") !== config.actorUID ||
-        request.headers.get("x-factory-browser-session") !== config.scope.sessionId ||
+        request.headers.get("x-kabiro-actor-uid") !== config.actorUID ||
+        request.headers.get("x-kabiro-browser-session") !== config.scope.sessionId ||
         request.headers.get("ate-target-actor") !== `${config.atespace}/${config.actorName}` ||
-        new URL(request.url).pathname !== "/internal/factory-browser"
+        new URL(request.url).pathname !== "/internal/kabiro-browser"
       )
         return new Response(null, { status: 403 });
       if (

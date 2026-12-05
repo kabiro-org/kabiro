@@ -10,14 +10,14 @@ import (
 
 func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBundle(t *testing.T) {
 	native, nativeCA := bootstrapTrustServer(t, "native roots")
-	factory, factoryCA := bootstrapTrustServer(t, "Factory")
+	kabiro, kabiroCA := bootstrapTrustServer(t, "Kabiro")
 	unrelated, _ := bootstrapTrustServer(t, "unrelated")
 	directory := filepath.Join(t.TempDir(), "connector")
-	beforeNative, beforeFactory := bytes.Clone(nativeCA), bytes.Clone(factoryCA)
-	if _, err := PrepareBootstrapTrust(directory, nativeCA, string(factoryCA), false); err == nil {
+	beforeNative, beforeKabiro := bytes.Clone(nativeCA), bytes.Clone(kabiroCA)
+	if _, err := PrepareBootstrapTrust(directory, nativeCA, string(kabiroCA), false); err == nil {
 		t.Fatal("readiness/Parent created missing cold trust")
 	}
-	path, err := PrepareBootstrapTrust(directory, nativeCA, string(factoryCA), true)
+	path, err := PrepareBootstrapTrust(directory, nativeCA, string(kabiroCA), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +27,9 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 		t.Fatal("native bootstrap trust changed its fixed paths")
 	}
 	combined, err := os.ReadFile(path)
-	expected := append(append(bytes.Clone(nativeCA), '\n'), factoryCA...)
+	expected := append(append(bytes.Clone(nativeCA), '\n'), kabiroCA...)
 	if err != nil || !bytes.Equal(combined, expected) ||
-		!bytes.Equal(nativeCA, beforeNative) || !bytes.Equal(factoryCA, beforeFactory) {
+		!bytes.Equal(nativeCA, beforeNative) || !bytes.Equal(kabiroCA, beforeKabiro) {
 		t.Fatal("bootstrap replaced native roots or modified frozen public inputs")
 	}
 	for path, mode := range map[string]os.FileMode{directory: os.ModeDir | 0700, path: 0600} {
@@ -43,7 +43,7 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	for _, endpoint := range []string{native.URL, factory.URL} {
+	for _, endpoint := range []string{native.URL, kabiro.URL} {
 		response, err := client.Get(endpoint)
 		if err != nil {
 			t.Fatal("combined cold trust lost an admitted TLS root:", err)
@@ -59,7 +59,7 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 		t.Fatal(err)
 	}
 	for _, prepare := range []bool{false, true, false} {
-		if selected, err := PrepareBootstrapTrust(directory, nativeCA, string(factoryCA), prepare); err != nil || selected != path {
+		if selected, err := PrepareBootstrapTrust(directory, nativeCA, string(kabiroCA), prepare); err != nil || selected != path {
 			t.Fatalf("same cold trust could not be reused: %q %v", selected, err)
 		}
 	}
@@ -67,16 +67,16 @@ func TestNativeBootstrapTrustPublishesBothPublicRootsAndParentOnlyReusesExactBun
 	if err != nil || !os.SameFile(original, retained) || original.ModTime() != retained.ModTime() {
 		t.Fatal("readiness/Parent rewrote the daemon's selected bundle")
 	}
-	_, nextCA := bootstrapTrustServer(t, "next frozen Factory CA")
+	_, nextCA := bootstrapTrustServer(t, "next frozen Kabiro CA")
 	if _, err := PrepareBootstrapTrust(directory, nativeCA, string(nextCA), false); err == nil {
-		t.Fatal("Parent adopted another frozen Factory CA")
+		t.Fatal("Parent adopted another frozen Kabiro CA")
 	}
 	if _, err := PrepareBootstrapTrust(directory, nativeCA, string(nextCA), true); err != nil {
 		t.Fatal("cold step could not replace owned stale trust:", err)
 	}
 	rotated, err := os.ReadFile(path)
-	if err != nil || bytes.Contains(rotated, factoryCA) || !bytes.Contains(rotated, nativeCA) || !bytes.Contains(rotated, nextCA) {
-		t.Fatal("cold trust accumulated a previous Factory CA or lost native roots")
+	if err != nil || bytes.Contains(rotated, kabiroCA) || !bytes.Contains(rotated, nativeCA) || !bytes.Contains(rotated, nextCA) {
+		t.Fatal("cold trust accumulated a previous Kabiro CA or lost native roots")
 	}
 }
 
@@ -92,15 +92,15 @@ func TestNativeBootstrapTrustRejectsInvalidOrPrivateInputsBeforeWriting(t *testi
 		"too-large":             bytes.Repeat([]byte("x"), BootstrapTrustLimit+1),
 	} {
 		for _, invalidNative := range []bool{true, false} {
-			t.Run(name+map[bool]string{true: "/native", false: "/Factory"}[invalidNative], func(t *testing.T) {
+			t.Run(name+map[bool]string{true: "/native", false: "/Kabiro"}[invalidNative], func(t *testing.T) {
 				directory := filepath.Join(t.TempDir(), "connector")
-				native, factory := certificate, certificate
+				native, kabiro := certificate, certificate
 				if invalidNative {
 					native = invalid
 				} else {
-					factory = invalid
+					kabiro = invalid
 				}
-				if _, err := PrepareBootstrapTrust(directory, native, string(factory), true); err == nil {
+				if _, err := PrepareBootstrapTrust(directory, native, string(kabiro), true); err == nil {
 					t.Fatal("invalid/private trust was published")
 				}
 				if _, err := os.Lstat(directory); !os.IsNotExist(err) {

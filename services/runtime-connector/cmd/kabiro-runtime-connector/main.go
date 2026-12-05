@@ -10,7 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/connector"
 )
 
 // takeConnectorToken reads the inherited token and removes it from the process
@@ -54,7 +54,7 @@ func main() {
 	}
 	if os.Args[1] == "native-project" {
 		if len(os.Args) != 2 {
-			fail("native Project entry accepts only its Factory configuration")
+			fail("native Project entry accepts only its Kabiro configuration")
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
@@ -118,8 +118,8 @@ func main() {
 	}
 	flags := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	assignmentPath := flags.String("assignment", "", "path to the runtime assignment")
-	tokenPath := flags.String("token-file", "", "path to a short-lived Factory connector token")
-	tokenStdin := flags.Bool("token-stdin", false, "read a short-lived Factory connector token from stdin")
+	tokenPath := flags.String("token-file", "", "path to a short-lived Kabiro connector token")
+	tokenStdin := flags.Bool("token-stdin", false, "read a short-lived Kabiro connector token from stdin")
 	if err := flags.Parse(os.Args[2:]); err != nil {
 		fail(err.Error())
 	}

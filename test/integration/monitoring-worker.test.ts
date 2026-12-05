@@ -13,7 +13,7 @@ import type { clarifyProjectInput } from "../../apps/kabiro/src/project-agent/in
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
@@ -507,7 +507,7 @@ test("Autofix freezes shared configuration, creates one delegated scope and fenc
             if (!approved) throw new Error("Missing delegated requirements");
             const changeId = crypto.randomUUID();
             await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-            VALUES(${changeId},${f.projectId},${ticketId},${approved.id},${`factory/change-${changeId.replaceAll("-", "").slice(0, 12)}`},${codeCommit},'active',${userId})`;
+            VALUES(${changeId},${f.projectId},${ticketId},${approved.id},${`kabiro/change-${changeId.replaceAll("-", "").slice(0, 12)}`},${codeCommit},'active',${userId})`;
             await implementation.admitBuild(sql, changeId);
           });
           return null;

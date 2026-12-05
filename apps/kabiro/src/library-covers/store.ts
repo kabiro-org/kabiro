@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
-import { type LibraryCoverKey, libraryCoverState } from "#conversation-domain/library-covers";
+import { type LibraryCoverKey, libraryCoverState } from "#domain/conversation/library-covers";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpLibrary, skillLibrary } from "#db/schema";
 import { CommandError } from "../command-error";

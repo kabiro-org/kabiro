@@ -17,13 +17,11 @@ test("does not interpret Markdown or HTML inside code", () => {
 });
 test("structured human mentions render as inert labels, never executable or external links", () => {
   const id = "10000000-0000-4000-8000-000000000001";
-  expect(markdownHTML(`[@Lisa](factory-person:${id})`)).toContain(
-    '<span class="factory-mention">@Lisa</span>',
+  expect(markdownHTML(`[@Lisa](kabiro-person:${id})`)).toContain(
+    '<span class="kabiro-mention">@Lisa</span>',
   );
-  expect(markdownHTML(`[@<script>](factory-person:${id})`)).not.toContain("<script>");
-  expect(markdownHTML(`\`[@Lisa](factory-person:${id})\``)).not.toContain(
-    'class="factory-mention"',
-  );
+  expect(markdownHTML(`[@<script>](kabiro-person:${id})`)).not.toContain("<script>");
+  expect(markdownHTML(`\`[@Lisa](kabiro-person:${id})\``)).not.toContain('class="kabiro-mention"');
 });
 test("renders tables, nested lists and disabled tasks consistently in read views", () => {
   const rendered = markdownHTML(
@@ -55,7 +53,7 @@ test("raw HTML, unsafe and encoded URLs cannot create executable markup", () => 
   );
 });
 
-test("only authenticated Factory image paths render and file links retain their download identity", () => {
+test("only authenticated Kabiro image paths render and file links retain their download identity", () => {
   const id = crypto.randomUUID();
   const image = markdownHTML(`![Visual <reference>](/api/attachments/${id})`);
   expect(image).toContain(`src="/api/attachments/${id}/previews/0"`);
@@ -65,13 +63,13 @@ test("only authenticated Factory image paths render and file links retain their 
   expect(markdownHTML("![External](https://example.invalid/track.png)")).not.toContain("<img");
   expect(markdownHTML("![Inline](data:image/png;base64,AAAA)")).not.toContain("<img");
   expect(markdownHTML(`[Brief.pdf](/api/attachments/${id})`)).toContain(
-    'class="factory-attachment-file" download',
+    'class="kabiro-attachment-file" download',
   );
 });
 test("duplicate title suppression never removes or matches a different authored heading", () => {
-  expect(documentRepeatsTitle("\n# Factory starter\n\nBody", "Factory starter")).toBe(true);
-  expect(documentRepeatsTitle("# Factory starter guide\n", "Factory starter")).toBe(false);
-  expect(documentRepeatsTitle("## Purpose\n", "Factory starter")).toBe(false);
+  expect(documentRepeatsTitle("\n# Kabiro starter\n\nBody", "Kabiro starter")).toBe(true);
+  expect(documentRepeatsTitle("# Kabiro starter guide\n", "Kabiro starter")).toBe(false);
+  expect(documentRepeatsTitle("## Purpose\n", "Kabiro starter")).toBe(false);
   expect(documentRepeatsTitle("No heading", "")).toBe(false);
 });
 test("document code controls copy text without interpreting language or code markup", () => {

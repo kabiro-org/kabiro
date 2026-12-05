@@ -1,6 +1,6 @@
 const inFlightOperations = new Set<Promise<unknown>>();
 
-// Factory waits for admitted native work during shutdown. Substrate owns its
+// Kabiro waits for admitted native work during shutdown. Substrate owns its
 // lifecycle locks; there is no second worker scheduler or dispatch semaphore.
 export function trackNativeOperation<T>(operation: Promise<T>) {
   inFlightOperations.add(operation);

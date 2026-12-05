@@ -1,5 +1,5 @@
 {{- if or .Values.attachments.endpoint .Values.attachments.bucket .Values.attachments.existingSecret }}
-{{- fail "Factory now manages one object store. Transfer retained external attachments and state-volume review media explicitly before upgrading; do not silently replace their storage." }}
+{{- fail "Kabiro now manages one object store. Transfer retained external attachments and state-volume review media explicitly before upgrading; do not silently replace their storage." }}
 {{- end }}
 {{- if include "kabiro.objectStorageEnabled" . }}
 {{- $name := printf "%s-objects" (include "kabiro.name" .) -}}
@@ -88,7 +88,7 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
         app.kubernetes.io/component: objects
       annotations:
-        kabiro.org/upgrade-revision: {{ .Release.Revision | quote }}
+        kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}
         {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.objects)) }}
         {{- if $existing }}
         checksum/existing-secrets: {{ $existing }}
@@ -113,7 +113,7 @@ spec:
             {{- include "kabiro.containerSecurity" . | nindent 12 }}
           env:
             - name: GARAGE_DEFAULT_BUCKET
-              value: factory
+              value: kabiro
             - name: GARAGE_DEFAULT_ACCESS_KEY
               valueFrom:
                 secretKeyRef: {name: {{ $secretName | quote }}, key: access-key-id}

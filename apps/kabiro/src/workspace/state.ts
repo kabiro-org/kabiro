@@ -11,10 +11,10 @@ import {
 // The URL selects a resource. It never owns the other open tabs or their drafts.
 export function createWorkspaceState(projectID: Accessor<string | undefined>) {
   const [states, setStates] = createSignal<Record<string, ProjectWorkspaceState>>({});
-  const current = () => states()[projectID() ?? "factory"];
+  const current = () => states()[projectID() ?? "kabiro"];
   const tabs = () => current()?.tabs ?? [];
   function updateCurrent(update: (state: ProjectWorkspaceState) => ProjectWorkspaceState) {
-    const key = projectID() ?? "factory";
+    const key = projectID() ?? "kabiro";
     setStates((all) => ({ ...all, [key]: update(all[key] ?? { tabs: [] }) }));
   }
   return {

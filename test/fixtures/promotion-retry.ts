@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { createAgentCommandIds } from "../../apps/kabiro/src/agent-command-ids";
 import { deliveryViewSchema } from "../../apps/kabiro/src/delivery/contracts";
 
-// Separate process: replacements never affect another test or a running Factory.
+// Separate process: replacements never affect another test or a running Kabiro.
 const scenario = process.argv[2] ?? "failed";
 const changeID = crypto.randomUUID();
 const projectID = crypto.randomUUID();

@@ -11,9 +11,8 @@ import {
 import { t } from "../i18n/client";
 import { ticketReference } from "../projects/ticket-content";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
-import { CopyButton } from "../ui/feedback";
-import { workspacePanelID } from "../workspace-tabbar";
-import { AssistantPanel, type AssistantPanelModel } from "./assistant-panel";
+import { CopyButton, PaneBoundary } from "../ui/feedback";
+import { AssistantPanel } from "./assistant-panel";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   planSplitDrop,
@@ -21,10 +20,9 @@ import {
   type SplitPaneSlot,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
-import type { DocumentWindowModel } from "./document-window-model";
-import { isSettingsTabActive } from "./document-window-model";
 import { DocumentWindowPanels } from "./document-window-panels";
-import { ProjectBoard, type ProjectBoardModel } from "./project-board";
+import type { KabiroViewModels } from "./kabiro-view-models";
+import { ProjectBoard } from "./project-board";
 import { TiledDesktopSplit } from "./tiled-desktop-split";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 import { WindowHeader } from "./window-header";
@@ -33,19 +31,27 @@ const SettingsWorkspace = lazy(async () => ({
   default: (await import("../settings-workspace")).SettingsWorkspace,
 }));
 
-export function DesktopStage(props: {
-  projectBoardModel: ProjectBoardModel;
-  documentWindowModel: DocumentWindowModel;
-  assistantPanelModel: AssistantPanelModel;
-}) {
-  const doc = untrack(() => props.documentWindowModel);
-  const assistant = untrack(() => props.assistantPanelModel);
+export function DesktopStage(props: { models: KabiroViewModels }) {
+  const doc = untrack(() => props.models.documentWindowModel);
+  const assistant = untrack(() => props.models.assistantPanelModel);
   const headerMenu = createContextMenu();
+
+  const SPLIT_HYSTERESIS_PX = 32;
+  const DRAG_LEAVE_GRACE_MS = 90;
 
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
+  let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearDragLeaveTimer() {
+    if (dragLeaveTimer !== undefined) {
+      clearTimeout(dragLeaveTimer);
+      dragLeaveTimer = undefined;
+    }
+  }
 
   function resetDrag() {
+    clearDragLeaveTimer();
     setDockDragActive(false);
     setDropSide(null);
   }
@@ -59,6 +65,7 @@ export function DesktopStage(props: {
     window.addEventListener("drop", resetDrag, false);
     window.addEventListener("blur", resetDrag);
     return () => {
+      clearDragLeaveTimer();
       window.removeEventListener("dragstart", onDragStart, true);
       window.removeEventListener("dragend", resetDrag, true);
       window.removeEventListener("drop", resetDrag, false);
@@ -239,23 +246,32 @@ export function DesktopStage(props: {
     );
   }
 
-  function sideFromPointer(event: DragEvent): "left" | "right" {
+  function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "left" | "right" {
     const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    return event.clientX < rect.left + rect.width / 2 ? "left" : "right";
+    const mid = rect.left + rect.width / 2;
+    if (current === "left") {
+      return event.clientX > mid + SPLIT_HYSTERESIS_PX ? "right" : "left";
+    }
+    if (current === "right") {
+      return event.clientX < mid - SPLIT_HYSTERESIS_PX ? "left" : "right";
+    }
+    return event.clientX < mid ? "left" : "right";
   }
 
   function handleDragEnter(event: DragEvent) {
     if (!isDockDrag(event) && !dockDragActive()) return;
     event.preventDefault();
+    clearDragLeaveTimer();
     setDockDragActive(true);
-    setDropSide(sideFromPointer(event));
+    setDropSide(sideFromPointer(event, dropSide()));
   }
 
   function handleDragOver(event: DragEvent) {
     if (!isDockDrag(event) && !dockDragActive()) return;
     event.preventDefault();
+    clearDragLeaveTimer();
     if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-    setDropSide(sideFromPointer(event));
+    setDropSide(sideFromPointer(event, dropSide()));
   }
 
   function handleDragLeave(event: DragEvent) {
@@ -274,7 +290,11 @@ export function DesktopStage(props: {
     ) {
       return;
     }
-    setDropSide(null);
+    clearDragLeaveTimer();
+    dragLeaveTimer = setTimeout(() => {
+      dragLeaveTimer = undefined;
+      setDropSide(null);
+    }, DRAG_LEAVE_GRACE_MS);
   }
 
   function applyDesiredLeft(desiredLeft: SplitPaneSlot) {
@@ -306,7 +326,7 @@ export function DesktopStage(props: {
       return;
     }
     event.preventDefault();
-    const side = sideFromPointer(event);
+    const side = sideFromPointer(event, dropSide());
     const before = layout();
     resetDrag();
     const payload = readDockDragPayload(event);
@@ -338,6 +358,13 @@ export function DesktopStage(props: {
       applyDesiredLeft(plan.desiredLeft);
       return;
     }
+    if (payload.kind === "agents") {
+      if (space() === "agents" && positionExistingPane("document", side)) return;
+      const plan = planSplitDrop(before, "document", side);
+      doc.openAgentsSpace(true, plan.companion);
+      applyDesiredLeft(plan.desiredLeft);
+      return;
+    }
     if (payload.kind === "wiki") {
       if (space() === "wiki" && positionExistingPane("document", side)) return;
       const plan = planSplitDrop(before, "document", side);
@@ -363,6 +390,8 @@ export function DesktopStage(props: {
     switch (space()) {
       case "ticket":
         return ticketRef();
+      case "agents":
+        return t("desktop.agentsProjectTitle", { project: projectName() });
       case "wiki":
         return t("desktop.wikiProjectTitle", { project: projectName() });
       case "settings":
@@ -382,6 +411,8 @@ export function DesktopStage(props: {
     switch (space()) {
       case "ticket":
         return "ticket" as const;
+      case "agents":
+        return "agents" as const;
       case "wiki":
         return "knowledge" as const;
       case "settings":
@@ -401,7 +432,7 @@ export function DesktopStage(props: {
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
     <div
-      class="desktop-stage data-[dock-dragging=true]:[&_iframe]:pointer-events-none has-[.home-wallpaper-anchor_.floating-menu]:pointer-events-none has-[.home-wallpaper-anchor_.floating-menu]:z-[calc(var(--layer-modal)+1)]"
+      class="desktop-stage data-[dock-dragging=true]:[&_iframe]:pointer-events-none"
       data-space={space()}
       data-split={layout().split ? "true" : "false"}
       data-dock-dragging={dockDragActive() || dropSide() ? "true" : undefined}
@@ -472,7 +503,7 @@ export function DesktopStage(props: {
               onContextMenu={(event) => openHeaderContextMenu(event, "board")}
             />
           </Show>
-          <ProjectBoard model={props.projectBoardModel} visible={paneVisible("board")} />
+          <ProjectBoard model={props.models.projectBoardModel} visible={paneVisible("board")} />
         </div>
 
         {/* Document / Ticket / Wiki / Settings / Trash Pane */}
@@ -512,44 +543,50 @@ export function DesktopStage(props: {
             onContextMenu={(event) => openHeaderContextMenu(event, "document")}
           />
 
-          <div class="workspace-view-body" id={workspacePanelID} tabindex="-1">
+          <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
             <DocumentWindowPanels model={doc} />
             <For
               each={doc.workspaceTabs().filter((tab) => tab.view === "settings")}
               keyed={(tab) => tab.id}
             >
-              {(tab) => (
-                <div
-                  class="settings-tab-panel col-span-full h-full min-h-0 overflow-auto [&[hidden]]:hidden"
-                  hidden={!isSettingsTabActive(doc, tab().id)}
-                >
-                  <SettingsWorkspace
-                    active={isSettingsTabActive(doc, tab().id) && paneVisible("document")}
-                    userID={doc.bootstrap.session.user.id}
-                    userProfile={doc.userProfile?.()}
-                    onProfileSaved={doc.onProfileSaved}
-                    initialSelection={tab().settingsSelection}
-                    project={tab().settingsProject}
-                    systemManager={doc.bootstrap.session.systemManager}
-                    projectManager={doc.canManageSettingsProject(tab().settingsProject?.id)}
-                    onModelsChanged={doc.refreshModelAvailability}
-                    onOpenTicket={(ticketID, projectID) => {
-                      if (doc.selectedProjectID() !== projectID) doc.selectProject(projectID);
-                      doc.selectTicket(ticketID);
-                    }}
-                    developer={
-                      doc.bootstrap.session.systemManager ||
-                      doc.memberships
-                        .data()
-                        ?.some(
-                          (member) =>
-                            member.projectId === tab().settingsProject?.id &&
-                            member.role === "developer",
-                        ) === true
-                    }
-                  />
-                </div>
-              )}
+              {(tab) => {
+                const isActive = () =>
+                  doc.workspaceView() === "settings" && doc.activeWorkspaceTab()?.id === tab().id;
+                return (
+                  <div
+                    class="settings-tab-panel col-span-full h-full min-h-0 overflow-auto [&[hidden]]:hidden"
+                    hidden={!isActive()}
+                  >
+                    <PaneBoundary>
+                      <SettingsWorkspace
+                        active={isActive() && paneVisible("document")}
+                        userID={doc.bootstrap.session.user.id}
+                        userProfile={doc.userProfile?.()}
+                        onProfileSaved={doc.onProfileSaved}
+                        initialSelection={tab().settingsSelection}
+                        project={tab().settingsProject}
+                        systemManager={doc.bootstrap.session.systemManager}
+                        projectManager={doc.canManageSettingsProject(tab().settingsProject?.id)}
+                        onModelsChanged={doc.refreshModelAvailability}
+                        onOpenTicket={(ticketID, projectID) => {
+                          if (doc.selectedProjectID() !== projectID) doc.selectProject(projectID);
+                          doc.selectTicket(ticketID);
+                        }}
+                        developer={
+                          doc.bootstrap.session.systemManager ||
+                          doc.memberships
+                            .data()
+                            ?.some(
+                              (member) =>
+                                member.projectId === tab().settingsProject?.id &&
+                                member.role === "developer",
+                            ) === true
+                        }
+                      />
+                    </PaneBoundary>
+                  </div>
+                );
+              }}
             </For>
           </div>
         </section>

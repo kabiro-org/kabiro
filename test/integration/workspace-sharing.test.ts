@@ -13,7 +13,7 @@ async function fixture() {
   const viewer = crypto.randomUUID();
   const contributor = crypto.randomUUID();
   for (const id of [editor, viewer, contributor])
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Sharing fixture',${`${id}@factory.invalid`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Sharing fixture',${`${id}@kabiro.invalid`})`;
   for (const id of [editor, viewer, contributor])
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${project},${id},${id === contributor ? "product-contributor" : "developer"},${owner})`;

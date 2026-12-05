@@ -16,7 +16,7 @@ import { z } from "zod";
 
 const sessionPolicyFields = z.object({ loginMethod: z.string(), authenticatedAt: z.coerce.date() });
 
-export * from "#identity-domain/password-policy";
+export * from "#domain/identity/password-policy";
 export const emergencyAdministratorID = "01994a7d-0000-7000-8000-000000000001";
 
 export type IdentityPolicy = {
@@ -57,7 +57,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
   if (!Number.isInteger(policy.sessionDays) || policy.sessionDays < 1 || policy.sessionDays > 30)
     throw new Error("Session duration must be between one and thirty days");
   return {
-    id: "factory-identity-policy",
+    id: "kabiro-identity-policy",
     schema: {
       accountAccess: {
         fields: {
@@ -93,7 +93,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
         {
           matcher: () => true,
           handler: createAuthMiddleware(async (ctx) => {
-            // Factory controls provider configuration and identity changes. No native self-service linking.
+            // Kabiro controls provider configuration and identity changes. No native self-service linking.
             if (ctx.path.startsWith("/sso/") && !ctx.path.startsWith("/sso/callback/"))
               throw new APIError("NOT_FOUND");
             if (
@@ -112,7 +112,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
             if (ctx.path === "/sign-in/sso") {
               if (!policy.provider) throw new APIError("NOT_FOUND");
               const nonce = crypto.randomUUID();
-              await addOAuthServerContext({ factoryNonce: nonce });
+              await addOAuthServerContext({ kabiroNonce: nonce });
               return {
                 context: {
                   body: {
@@ -161,14 +161,14 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
               const state = await getOAuthState();
               const returned: unknown = ctx.context.returned;
               if (
-                state?.serverContext?.["factoryNonce"] &&
+                state?.serverContext?.["kabiroNonce"] &&
                 returned &&
                 typeof returned === "object" &&
                 "url" in returned &&
                 typeof returned.url === "string"
               ) {
                 const url = new URL(returned.url);
-                url.searchParams.set("nonce", String(state.serverContext["factoryNonce"]));
+                url.searchParams.set("nonce", String(state.serverContext["kabiroNonce"]));
                 return ctx.json({ url: url.toString(), redirect: true });
               }
             } else {
@@ -205,7 +205,7 @@ export async function resolveIdentity(
   policy: IdentityPolicy,
 ) {
   const state = await getOAuthState();
-  const nonce = state?.serverContext?.["factoryNonce"];
+  const nonce = state?.serverContext?.["kabiroNonce"];
   if (
     input.protocol !== "oidc" ||
     !policy.provider ||

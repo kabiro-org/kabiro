@@ -22,8 +22,20 @@ import (
 	"testing/iotest"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+func ownedInputStop() nativeInputStop {
+	return nativeInputStop{
+		StopID:    "3e19c23e-b909-4564-8eb9-6804617f3b3e",
+		AttemptID: "695b38cf-a84c-51f7-8107-15c7f5a78503",
+		SessionID: "ses_owned_native_stop",
+		PromptID:  "msg_owned_native_input",
+		ModelID:   "owned-kabiro-model",
+		Version:   "2.0.27",
+		Mode:      "interrupt",
+	}
+}
 
 func TestSubstrateSourceRestoreV2LeaseRequirements(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
@@ -175,7 +187,7 @@ func TestSubstrateSourceRestoreRetriesOnlyExactCheckpointReads(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.RawQuery != "chunk=7&checkpoint=owned" || r.Header.Get("Authorization") != "Bearer owned-parent" || r.Header.Get("X-Factory-Source-Writer-Epoch") != "5" || r.Header.Get("X-Factory-Source-Protocol") != "2" {
+				if r.Method != http.MethodGet || r.URL.RawQuery != "chunk=7&checkpoint=owned" || r.Header.Get("Authorization") != "Bearer owned-parent" || r.Header.Get("X-Kabiro-Source-Writer-Epoch") != "5" || r.Header.Get("X-Kabiro-Source-Protocol") != "2" {
 					t.Error("Source read identity changed during transport recovery")
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -197,8 +209,8 @@ func TestSubstrateSourceRestoreRetriesOnlyExactCheckpointReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer owned-parent")
-			request.Header.Set("X-Factory-Source-Writer-Epoch", "5")
-			request.Header.Set("X-Factory-Source-Protocol", "2")
+			request.Header.Set("X-Kabiro-Source-Writer-Epoch", "5")
+			request.Header.Set("X-Kabiro-Source-Protocol", "2")
 			body, err := readSubstrateSourceRestore(t.Context(), server.Client(), request)
 			if err != nil || string(body) != "exact checkpoint chunk" || calls.Load() != 2 {
 				t.Fatalf("read recovery: body=%q calls=%d err=%v", body, calls.Load(), err)
@@ -281,9 +293,9 @@ func sourceRestoreCommitTestRequest(t *testing.T, endpoint string, reply sourceR
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer owned-parent")
-	request.Header.Set("X-Factory-Runtime-Actor-UID", reply.ActorUID)
-	request.Header.Set("X-Factory-Runtime-Generation", "2")
-	request.Header.Set("X-Factory-Source-Protocol", "2")
+	request.Header.Set("X-Kabiro-Runtime-Actor-UID", reply.ActorUID)
+	request.Header.Set("X-Kabiro-Runtime-Generation", "2")
+	request.Header.Set("X-Kabiro-Source-Protocol", "2")
 	return request
 }
 
@@ -309,7 +321,7 @@ func TestSubstrateSourceRestoreCommitDoesNotRetryTLSBodyOrTransportRefusal(t *te
 			}
 			return nil, errors.New("transport refused this request")
 		})}
-		request := sourceRestoreCommitTestRequest(t, "https://factory.invalid/internal/substrate-source/owned", reply)
+		request := sourceRestoreCommitTestRequest(t, "https://kabiro.invalid/internal/substrate-source/owned", reply)
 		if err := commitSubstrateSourceRestore(t.Context(), client, request, &reply); err == nil || calls.Load() != 1 {
 			t.Fatalf("TLS/transport refusal retried: body=%v calls=%d err=%v", bodyFailure, calls.Load(), err)
 		}
@@ -318,7 +330,7 @@ func TestSubstrateSourceRestoreCommitDoesNotRetryTLSBodyOrTransportRefusal(t *te
 		t.Error("insecure commit reached the transport")
 		return nil, errors.New("HTTP refused")
 	})}
-	if err := commitSubstrateSourceRestore(t.Context(), client, sourceRestoreCommitTestRequest(t, "http://factory.invalid", reply), &reply); err == nil {
+	if err := commitSubstrateSourceRestore(t.Context(), client, sourceRestoreCommitTestRequest(t, "http://kabiro.invalid", reply), &reply); err == nil {
 		t.Fatal("insecure commit accepted")
 	}
 }
@@ -409,7 +421,7 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 		t.Skip("Source materialization requires development UID 1000 or owned root Linux fixture")
 	}
 	project := filepath.Join(t.TempDir(), "producer")
-	for _, args := range [][]string{{"init", project}, {"-C", project, "config", "factory.repositoryIdentity", "owned-project"}} {
+	for _, args := range [][]string{{"init", project}, {"-C", project, "config", "kabiro.repositoryIdentity", "owned-project"}} {
 		if output, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("owned Git fixture: %v %s", err, output)
 		}
@@ -541,8 +553,8 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 			var leases, chunks, commits atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/internal/substrate-source/"+b.Assignment.RuntimeAttemptID ||
-					r.Header.Get("Authorization") != "Bearer owned-parent" || r.Header.Get("X-Factory-Source-Protocol") != "2" ||
-					r.Header.Get("X-Factory-Runtime-Actor-UID") != reply.ActorUID || r.Header.Get("X-Factory-Runtime-Generation") != "2" {
+					r.Header.Get("Authorization") != "Bearer owned-parent" || r.Header.Get("X-Kabiro-Source-Protocol") != "2" ||
+					r.Header.Get("X-Kabiro-Runtime-Actor-UID") != reply.ActorUID || r.Header.Get("X-Kabiro-Runtime-Generation") != "2" {
 					t.Error("restore request lost its v2 recipient authority")
 					w.WriteHeader(http.StatusForbidden)
 					return
@@ -579,7 +591,7 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 				}
 				if r.Method == http.MethodGet {
 					if chunks.Add(1) > 1 || r.URL.Query().Get("checkpoint") != reply.Checkpoint.ID ||
-						r.URL.Query().Get("chunk") != "0" || r.Header.Get("X-Factory-Source-Writer-Epoch") != "2" {
+						r.URL.Query().Get("chunk") != "0" || r.Header.Get("X-Kabiro-Source-Writer-Epoch") != "2" {
 						t.Error("download identity changed or was replayed")
 					}
 					if outcome == "bad-chunk" {
@@ -694,7 +706,7 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 			if leases.Load() != check.leases || chunks.Load() != 1 || commits.Load() != check.commits {
 				t.Fatalf("restore replay/order: leases=%d chunks=%d commits=%d", leases.Load(), chunks.Load(), commits.Load())
 			}
-			if stages, err := filepath.Glob(filepath.Join(root, ".factory-source-restore-*")); err != nil || len(stages) != 1 {
+			if stages, err := filepath.Glob(filepath.Join(root, ".kabiro-source-restore-*")); err != nil || len(stages) != 1 {
 				t.Fatal("commit recovery replayed Source staging/import")
 			}
 			if check.success {

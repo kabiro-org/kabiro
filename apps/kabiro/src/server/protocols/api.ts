@@ -1,21 +1,21 @@
-import { json, sameFactoryOrigin } from "../../http";
+import { json, sameKabiroOrigin } from "../../http";
 import { installationInMaintenance } from "../../installation/maintenance";
-import { factoryRequestURL } from "../../request-origin";
+import { kabiroRequestURL } from "../../request-origin";
 import { appRuntimeOrigin } from "../../runtime-origins";
 import { handleZeroMutate, handleZeroQuery } from "../../zero/http";
-import type { FactoryApplication } from "../application";
+import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";
 
 type ApiServices = Pick<
-  FactoryApplication,
+  KabiroApplication,
   | "accessController"
   | "attachmentRoutes"
   | "database"
   | "demandRuntime"
   | "developerIDEEdge"
-  | "factoryAuth"
-  | "factoryOrigin"
+  | "kabiroAuth"
+  | "kabiroOrigin"
   | "externalMCP"
   | "workspaceTransferRoutes"
   | "forgeIdentityRoutes"
@@ -24,11 +24,11 @@ type ApiServices = Pick<
   | "reviewMediaRoutes"
   | "runtimeAccess"
   | "runtimeHub"
-  | "runtimeReady"
   | "sourceProtocol"
   | "wikiSourceUpdates"
 > & {
-  voiceRoutes?: FactoryApplication["voiceRoutes"];
+  voiceRoutes?: KabiroApplication["voiceRoutes"];
+  projectAgentRoutes?: KabiroApplication["projectAgentRoutes"];
 };
 export function createApiProtocol(services: ApiServices) {
   const {
@@ -37,8 +37,8 @@ export function createApiProtocol(services: ApiServices) {
     database,
     demandRuntime,
     developerIDEEdge,
-    factoryAuth,
-    factoryOrigin,
+    kabiroAuth,
+    kabiroOrigin,
     externalMCP,
     workspaceTransferRoutes,
     forgeIdentityRoutes,
@@ -47,14 +47,14 @@ export function createApiProtocol(services: ApiServices) {
     reviewMediaRoutes,
     runtimeAccess,
     runtimeHub,
-    runtimeReady,
     sourceProtocol,
+    projectAgentRoutes,
     voiceRoutes,
     wikiSourceUpdates,
   } = services;
   return async (request: Request): Promise<Response> => {
     try {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       if (
         process.env["KABIRO_HELM_RELEASE"] &&
         !["GET", "HEAD", "OPTIONS"].includes(request.method) &&
@@ -74,8 +74,8 @@ export function createApiProtocol(services: ApiServices) {
       const sourceEvent = url.pathname.match(/^\/api\/wiki\/source-events\/([0-9a-f-]{36})$/);
       if (sourceEvent?.[1]) return await wikiSourceUpdates.receive(request, sourceEvent[1]);
       if (url.pathname === "/api/auth/.well-known/openid-configuration" && request.method === "GET")
-        return json(await factoryAuth.discovery());
-      if (url.pathname.startsWith("/api/auth/")) return factoryAuth.handler(request);
+        return json(await kabiroAuth.discovery());
+      if (url.pathname.startsWith("/api/auth/")) return kabiroAuth.handler(request);
       if (url.pathname === "/api/mcp") return externalMCP(request);
       if (url.pathname.startsWith("/api/workspace-transfers/"))
         return workspaceTransferRoutes(request);
@@ -83,16 +83,16 @@ export function createApiProtocol(services: ApiServices) {
         return handleZeroQuery(request, database, await requireSession(request));
       }
       if (url.pathname === "/api/zero/mutate" && request.method === "POST") {
-        if (!sameFactoryOrigin(request))
-          return json({ error: "Factory command origin is invalid" }, 403);
+        if (!sameKabiroOrigin(request))
+          return json({ error: "Kabiro command origin is invalid" }, 403);
         return handleZeroMutate(request, database, await requireSession(request));
       }
       if (
         url.pathname.startsWith("/api/") &&
         request.method !== "GET" &&
-        !sameFactoryOrigin(request)
+        !sameKabiroOrigin(request)
       ) {
-        return json({ error: "Factory command origin is invalid" }, 403);
+        return json({ error: "Kabiro command origin is invalid" }, 403);
       }
       if (url.pathname.startsWith("/api/attachments/")) {
         const session = await requireSession(request);
@@ -115,73 +115,65 @@ export function createApiProtocol(services: ApiServices) {
         if (sourceResponse) return sourceResponse;
         const voiceResponse = await voiceRoutes?.(request, session.user.id);
         if (voiceResponse) return voiceResponse;
-      }
-      if (url.pathname === "/api/developer-ide/access" && request.method === "GET") {
-        const session = await requireSession(request);
-        if (!session) return json({ error: "Authentication required" }, 401);
-        const workspaceID = url.searchParams.get("workspace") ?? undefined;
-        if (workspaceID && !/^[a-f0-9-]{36}$/.test(workspaceID))
-          return json({ error: "Workspace identity is invalid" }, 400);
-        const themeParam = url.searchParams.get("theme");
-        const theme = themeParam === "dark" || themeParam === "light" ? themeParam : undefined;
-        return Response.redirect(
-          await developerIDEEdge.issue(
-            session.user.id,
-            session.session.id,
-            url.searchParams.get("embed") === "1",
-            workspaceID,
-            theme,
-          ),
-          302,
-        );
-      }
-      if (url.pathname === "/api/runtime-access" && request.method === "GET") {
-        const session = await requireSession(request);
-        if (!session) return json({ error: "Authentication required" }, 401);
-        const path = url.searchParams.get("path");
-        const parsed = path?.match(
-          /^\/runtime\/([0-9a-f-]+)\/(app|ide|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))\//,
-        );
-        const attemptID = parsed?.[1];
-        const route = parsed?.[2];
-        const previewChannel = parsed?.[3];
-        const channel = route === "ide" ? "ide" : "app";
-        if (!path || !attemptID || !route) {
-          return json({ error: "Runtime path is invalid" }, 400);
+        const projectAgentResponse = await projectAgentRoutes?.(request, session.user.id);
+        if (projectAgentResponse) return projectAgentResponse;
+        if (url.pathname === "/api/developer-ide/access" && request.method === "GET") {
+          const workspaceID = url.searchParams.get("workspace") ?? undefined;
+          if (workspaceID && !/^[a-f0-9-]{36}$/.test(workspaceID))
+            return json({ error: "Workspace identity is invalid" }, 400);
+          const themeParam = url.searchParams.get("theme");
+          const theme = themeParam === "dark" || themeParam === "light" ? themeParam : undefined;
+          return Response.redirect(
+            await developerIDEEdge.issue(
+              session.user.id,
+              session.session.id,
+              url.searchParams.get("embed") === "1",
+              workspaceID,
+              theme,
+            ),
+            302,
+          );
         }
-        await accessController.requireRuntime(session.user.id, attemptID, channel);
-        if (
-          !(channel === "app"
-            ? await demandRuntime(attemptID, session.user.id)
-            : await runtimeReady(attemptID))
-        )
-          return json({ error: "Runtime is not ready" }, 409);
-        if (previewChannel && !runtimeHub.hasAppChannel(attemptID, previewChannel)) {
-          return json({ error: "Declared App is not available" }, 404);
-        }
-        const token = await runtimeAccess.issue({
-          attemptID,
-          channel,
-          ...(channel === "app" ? { appChannel: previewChannel ?? "app" } : {}),
-          userID: session.user.id,
-          sessionID: session.session.id,
-          expires: Date.now() + 8 * 60 * 60 * 1_000,
-          mode: url.searchParams.get("embed") === "1" ? "embedded" : "top-level",
-        });
-        const destination = new URL(
-          path,
-          process.env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000",
-        );
-        destination.host = new URL(
-          appRuntimeOrigin(factoryOrigin, attemptID, previewChannel ?? channel),
-        ).host;
-        // The isolated hostname already identifies the App. Its router must see
-        // the same customer path in the browser as the upstream server sees.
-        if (channel === "app")
+        if (url.pathname === "/api/runtime-access" && request.method === "GET") {
+          const path = url.searchParams.get("path");
+          const parsed = path?.match(
+            /^\/runtime\/([0-9a-f-]+)\/(app|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))\//,
+          );
+          const attemptID = parsed?.[1];
+          const route = parsed?.[2];
+          const previewChannel = parsed?.[3];
+          if (!path || !attemptID || !route) {
+            return json({ error: "Runtime path is invalid" }, 400);
+          }
+          await accessController.requireRuntime(session.user.id, attemptID, "app");
+          if (!(await demandRuntime(attemptID, session.user.id)))
+            return json({ error: "Runtime is not ready" }, 409);
+          if (previewChannel && !runtimeHub.hasAppChannel(attemptID, previewChannel)) {
+            return json({ error: "Declared App is not available" }, 404);
+          }
+          const token = await runtimeAccess.issue({
+            attemptID,
+            channel: "app",
+            appChannel: previewChannel ?? "app",
+            userID: session.user.id,
+            sessionID: session.session.id,
+            expires: Date.now() + 8 * 60 * 60 * 1_000,
+            mode: url.searchParams.get("embed") === "1" ? "embedded" : "top-level",
+          });
+          const destination = new URL(
+            path,
+            process.env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000",
+          );
+          destination.host = new URL(
+            appRuntimeOrigin(kabiroOrigin, attemptID, previewChannel ?? "app"),
+          ).host;
+          // The isolated hostname already identifies the App. Its router must see
+          // the same customer path in the browser as the upstream server sees.
           destination.pathname =
             destination.pathname.slice(`/runtime/${attemptID}/${route}`.length) || "/";
-        destination.searchParams.set("kabiro-grant", token);
-        return Response.redirect(destination, 302);
+          destination.searchParams.set("kabiro-grant", token);
+          return Response.redirect(destination, 302);
+        }
       }
       return json({ error: "Not found" }, 404);
     } catch (cause) {

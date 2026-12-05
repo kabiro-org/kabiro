@@ -3,7 +3,7 @@ import { createDatabase } from "#db/client";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
 import { browserBootstrap } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
 test.setTimeout(120_000);
@@ -27,7 +27,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async () => {
-  for (const id of projects.splice(0)) await deleteFactoryProject(id, database);
+  for (const id of projects.splice(0)) await deleteKabiroProject(id, database);
   await database?.client.end();
 });
 
@@ -97,7 +97,7 @@ test("an empty Project offers Ideas + for the first Ticket and surfaces Needs yo
   await expect(page.locator(".dock-orchestrator-badge")).toHaveText("1");
   await page.locator(".dock-orchestrator-button").click();
   await expect(
-    page.locator(".orchestrator-action-card").filter({ hasText: "Question ticket" }),
+    page.locator(".orchestrator-broadcast-bubble").filter({ hasText: "Question ticket" }),
   ).toBeVisible();
 });
 
@@ -174,7 +174,7 @@ test("Create project opens a native SettingsDialog modal without hijacking Chat"
   await openProjectMenu(page);
   await expect(page.getByRole("button", { name: "Add project" })).toHaveCount(0);
   await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
-  await expect(page.getByRole("dialog", { name: "Project setup" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: /^(New project|Project setup)$/ })).toBeVisible();
   await expect(page.getByRole("region", { name: /Project (setup|configuration)/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Project chat" })).toHaveCount(0);
 });
@@ -186,7 +186,7 @@ test.describe("touch dock", () => {
   }) => {
     const id = await addProject("Dock project", "shell-dock");
     await page.goto(`/projects/${id}`);
-    const assistant = page.getByRole("button", { name: /^Factory Assistant/ });
+    const assistant = page.getByRole("button", { name: /^Kabiro Assistant/ });
     await expect(assistant).toBeVisible();
     const box = await assistant.boundingBox();
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(36);

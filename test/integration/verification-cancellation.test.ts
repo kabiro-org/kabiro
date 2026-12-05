@@ -5,7 +5,7 @@ import { createTicketTrashController } from "../../apps/kabiro/src/change/trash"
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
 import { substrateVerificationAuthorityIn } from "../../apps/kabiro/src/runtime/substrate-verification-grant";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 
 test.each([
@@ -88,7 +88,7 @@ test.each([
           state: "open",
           baseBranch: "main",
           baseSha: owned.revision,
-          headBranch: "factory/owned",
+          headBranch: "kabiro/owned",
         }),
         getFile: async () => {
           await hold("workflow");

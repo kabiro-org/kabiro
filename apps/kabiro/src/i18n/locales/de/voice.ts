@@ -13,7 +13,6 @@ export const voiceDe: MatchingTranslations<typeof voiceEn> = {
   cancelTitle: "Abbrechen (Esc)",
   doneTitle: "Fertig",
   connecting: "Verbindet…",
-  listening: "Hört zu…",
   transcribing: "Transkribiert…",
   slashLabel: "Per Sprache diktieren",
   contextHintDefault: "Softwareentwicklung, Tickets, Code, UI, API, QA",
@@ -32,7 +31,7 @@ export const voiceDe: MatchingTranslations<typeof voiceEn> = {
   errCouldNotTranscribe: "Audio konnte nicht transkribiert werden.",
   errServiceUnreachable: "Der Spracherkennungsdienst ist nicht erreichbar.",
   errNotConfigured:
-    "Die Server-Spracherkennung ist auf dieser Installation nicht aktiviert. Konfiguriere Voice in Helm oder nutze die Browser-Spracheingabe.",
+    "Die Server-Spracherkennung ist auf dieser Installation nicht aktiviert. Bitte deinen Administrator, sie zu aktivieren, oder nutze die Browser-Spracheingabe.",
   errQueueFull:
     "Die Spracherkennungs-Warteschlange ist voll. Bitte warte kurz und versuche es erneut.",
   errQueueTimeout: "Zeitüberschreitung beim Warten in der Spracherkennungs-Warteschlange.",

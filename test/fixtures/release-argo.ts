@@ -3,7 +3,7 @@ import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fixtureValue } from "./value";
 
-// Compatibility proof only. Neither image becomes a Factory runtime dependency.
+// Compatibility proof only. Neither image becomes a Kabiro runtime dependency.
 const argoImage =
   "quay.io/argoproj/argocd:v3.1.9@sha256:9c33285c0b86a66e9cf9fcafc448e48e0ab7c4678b20b3723556bb6cce8ea0b9";
 const grpcImage =
@@ -124,7 +124,7 @@ export async function releaseArgoProof(input: {
       "--name",
       container,
       "--label",
-      `factory.release-argo=${id}`,
+      `kabiro.release-argo=${id}`,
       "--cap-drop",
       "ALL",
       "--security-opt",
@@ -227,7 +227,7 @@ export async function releaseArgoProof(input: {
         "docker",
         "inspect",
         "--format",
-        '{{index .Config.Labels "factory.release-argo"}}',
+        '{{index .Config.Labels "kabiro.release-argo"}}',
         container,
       ]);
       expect(identity.out.trim()).toBe(id);

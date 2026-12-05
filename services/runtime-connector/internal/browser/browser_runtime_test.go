@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type browserDiscardInput struct{ io.Writer }
@@ -66,11 +66,11 @@ func TestBrowserRecoveryRequiresExactlyOneSelectedDeclaredPage(t *testing.T) {
 	for _, pages := range []string{
 		`[]`,
 		`[{"id":2,"url":"about:blank","selected":true}]`,
-		`[{"id":2,"url":"http://foreign.factory.invalid/","selected":true}]`,
-		`[{"id":2,"url":"http://web.factory.invalid.evil/","selected":true}]`,
-		`[{"id":2,"url":"http://web.factory.invalid/","selected":false}]`,
-		`[{"id":0,"url":"http://web.factory.invalid/","selected":true}]`,
-		`[{"id":2,"url":"http://web.factory.invalid/","selected":true},{"id":3,"url":"http://web.factory.invalid/other","selected":true}]`,
+		`[{"id":2,"url":"http://foreign.kabiro.invalid/","selected":true}]`,
+		`[{"id":2,"url":"http://web.kabiro.invalid.evil/","selected":true}]`,
+		`[{"id":2,"url":"http://web.kabiro.invalid/","selected":false}]`,
+		`[{"id":0,"url":"http://web.kabiro.invalid/","selected":true}]`,
+		`[{"id":2,"url":"http://web.kabiro.invalid/","selected":true},{"id":3,"url":"http://web.kabiro.invalid/other","selected":true}]`,
 	} {
 		runtime := &browserRuntime{pageID: 1, app: "previous", pendingApp: "web"}
 		if err := runtime.selectDeclaredPage(json.RawMessage(`{"structuredContent":{"pages":`+pages+`}}`), "web"); err == nil {
@@ -81,10 +81,10 @@ func TestBrowserRecoveryRequiresExactlyOneSelectedDeclaredPage(t *testing.T) {
 		}
 	}
 	runtime := &browserRuntime{pendingApp: "web"}
-	if err := runtime.selectDeclaredPage(json.RawMessage(`{"isError":true,"structuredContent":{"pages":[{"id":2,"url":"http://web.factory.invalid/slow","selected":true}]}}`), "web"); err == nil {
+	if err := runtime.selectDeclaredPage(json.RawMessage(`{"isError":true,"structuredContent":{"pages":[{"id":2,"url":"http://web.kabiro.invalid/slow","selected":true}]}}`), "web"); err == nil {
 		t.Fatal("failed metadata read claimed a selected App")
 	}
-	if err := runtime.selectDeclaredPage(json.RawMessage(`{"structuredContent":{"pages":[{"id":1,"url":"about:blank","selected":false},{"id":2,"url":"http://web.factory.invalid/slow","selected":true}]}}`), "web"); err != nil {
+	if err := runtime.selectDeclaredPage(json.RawMessage(`{"structuredContent":{"pages":[{"id":1,"url":"about:blank","selected":false},{"id":2,"url":"http://web.kabiro.invalid/slow","selected":true}]}}`), "web"); err != nil {
 		t.Fatal(err)
 	}
 	if runtime.pageID != 2 || runtime.app != "web" || runtime.pendingApp != "" {

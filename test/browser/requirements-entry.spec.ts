@@ -8,10 +8,10 @@ import { openProjectMenu } from "../fixtures/project-menu";
 import {
   browserBootstrap,
   browserFunction,
-  mockFactoryFunctions,
+  mockKabiroFunctions,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const observer = process.env["KABIRO_REQUIREMENTS_MODEL_OBSERVER"];
 const captures = ".kabiro/test-results/explicit-requirements";
@@ -26,9 +26,9 @@ let slug: string;
 test.use({ viewport: { width: 1440, height: 960 }, contextOptions: { reducedMotion: "reduce" } });
 test.setTimeout(60_000);
 test.beforeEach(async ({ page, requirementsRole }) => {
-  test.skip(!observer, "Requires an isolated Factory and its controlled planning-model observer");
+  test.skip(!observer, "Requires an isolated Kabiro and its controlled planning-model observer");
   await signIn(page);
-  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+  await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
   const { session } = await browserBootstrap(page);
   database = createDatabase(2);
   projectID = crypto.randomUUID();
@@ -56,12 +56,12 @@ test.beforeEach(async ({ page, requirementsRole }) => {
     await page.getByLabel("Email", { exact: true }).fill(email);
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     expect((await browserBootstrap(page)).session.systemManager).toBe(false);
   }
   await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
     VALUES(${projectID},${memberID},${requirementsRole},false,${session.user.id})`;
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "This planning fixture starts no runtime");
@@ -76,7 +76,7 @@ test.beforeEach(async ({ page, requirementsRole }) => {
   await page.getByRole("button").filter({ hasText: slug }).click();
 });
 test.afterEach(async () => {
-  if (projectID) await deleteFactoryProject(projectID);
+  if (projectID) await deleteKabiroProject(projectID);
   if (database) await database.client.end({ timeout: 0 });
   projectID = "";
 });
@@ -87,13 +87,13 @@ async function calls(page: Page) {
   ).calls;
 }
 async function create(page: Page, title: string, idea = false) {
-  await page.getByRole("button", { name: "New Ticket", exact: true }).click();
+  await page.getByRole("button", { name: "New ticket", exact: true }).click();
   await page.getByRole("textbox", { name: "Ticket title", exact: true }).fill(title);
   await page
     .getByRole("textbox", { name: "Ticket description", exact: true })
     .fill("The intended result is already settled.");
   await page
-    .getByRole("button", { name: idea ? "Create as idea" : "Write requirements", exact: true })
+    .getByRole("button", { name: idea ? "Save as idea" : "Write spec", exact: true })
     .click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
   const [ticket] = await database.client<
@@ -112,9 +112,7 @@ for (const idea of [false, true])
     const capture = `${captures}/manual-${idea ? "idea" : "new"}`;
     if (idea) {
       await page.screenshot({ path: `${capture}-captured-desktop.png` });
-      await expect(
-        page.getByRole("button", { name: "Write requirements", exact: true }),
-      ).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Write spec", exact: true })).toHaveCount(0);
       await expect(
         page.getByRole("textbox", { name: "Acceptance criterion 1", exact: true }),
       ).toBeEditable();
@@ -163,7 +161,7 @@ for (const idea of [false, true])
     ).toHaveLength(0);
     expect(await calls(page)).toBe(baseline);
     let input: { commandId: string; revisionId: string } | undefined;
-    await mockFactoryFunctions(page, {
+    await mockKabiroFunctions(page, {
       tickets: {
         async implement(_actor, _id, value) {
           input = value;

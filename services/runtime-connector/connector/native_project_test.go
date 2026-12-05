@@ -68,9 +68,9 @@ func TestNativeProjectWaitsForItsExactSourceAdmissionWithoutCredentials(t *testi
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/internal/runtime-environment/owned-attempt" ||
 			r.Header.Get("Authorization") != "Bearer owned-entry" ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "2" ||
-			r.Header.Get("X-Factory-Runtime-Actor-UID") != actorUID ||
-			r.Header.Get("X-Factory-Runtime-Container") != "database" {
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "2" ||
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID ||
+			r.Header.Get("X-Kabiro-Runtime-Container") != "database" {
 			t.Error("native entry lost its exact Actor/container binding")
 			w.WriteHeader(http.StatusForbidden)
 			return

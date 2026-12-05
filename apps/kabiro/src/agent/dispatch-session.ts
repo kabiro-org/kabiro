@@ -1,6 +1,5 @@
 import { and, eq, sql as expression, gt, inArray, isNull, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { candidateReviewPermissions } from "#conversation-domain/candidate-review";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -9,6 +8,7 @@ import {
   changeAgentTurnIntent,
   change as changeTable,
 } from "#db/schema";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { CommandError } from "../command-error";
 import type { AgentActivity, AgentTurnStore, Database } from "./controller-types";
 import { bounded, readableError } from "./native-errors";
@@ -17,7 +17,6 @@ import {
   assertOpenCodeSessionMatches,
   type OpenCodeClient,
   type OpenCodeLocation,
-  recordLegacySkillOperationsIn,
 } from "./turn-lifecycle";
 import type { AgentTurnRecord } from "./turn-record";
 
@@ -105,21 +104,17 @@ export async function openOrCreateTurnSession(params: {
         id: intent.sessionID,
         title: intent.title,
         location,
-        model: { providerID: "factory", id: modelID },
+        model: { providerID: "kabiro", id: modelID },
         permissions: isReview
           ? candidateReviewPermissions
           : [
               { action: "*", resource: "*", effect: "allow" },
-              ...(intent.skillManifest !== null
-                ? [
-                    { action: "skill", resource: "*", effect: "deny" as const },
-                    ...skillRevisionIDs.map((id) => ({
-                      action: "skill",
-                      resource: `factory-${id}`,
-                      effect: "allow" as const,
-                    })),
-                  ]
-                : []),
+              { action: "skill", resource: "*", effect: "deny" as const },
+              ...skillRevisionIDs.map((id) => ({
+                action: "skill",
+                resource: `kabiro-${id}`,
+                effect: "allow" as const,
+              })),
             ],
       })
     : await client.session.get({ sessionID: intent.sessionID });
@@ -137,13 +132,11 @@ export async function markTurnSessionRunning(
     ownerToken: string;
     changeID: string;
     intent: AgentIntent;
-    skillRevisionIDs: readonly string[];
     reviewID: string | undefined;
   },
 ): Promise<boolean> {
-  const { turnID, ownerToken, changeID, intent, skillRevisionIDs, reviewID } = params;
+  const { turnID, ownerToken, changeID, intent, reviewID } = params;
   return turns.markRunning(turnID, ownerToken, async (sql) => {
-    await recordLegacySkillOperationsIn(sql, turnID, intent, skillRevisionIDs);
     const db = drizzleTransaction(sql);
     const rows = await db
       .update(changeAgentSession)

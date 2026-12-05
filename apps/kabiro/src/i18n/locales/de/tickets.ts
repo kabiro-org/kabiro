@@ -157,7 +157,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   ticketDocumentAria: "Ticket-Dokument",
   elaboratedRequirementsAria: "Konzept & Anforderungen",
   ticketActions: "Ticket-Aktionen",
-  ticketActionsMenuAria: "Ticket-Aktionsmenü",
   waitFilePreparation: "Warte kurz, bis die Dateien bereit sind.",
   workflowAria: "Ticket-Ablauf",
   workflowPlan: "Planen",
@@ -201,7 +200,7 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   acceptanceCriteria: "Akzeptanzkriterien",
   outOfScope: "Nicht im Umfang",
   nonGoals: "Nicht im Umfang",
-  clarifyWithFactory: "Mit KI ausarbeiten",
+  clarifyWithKabiro: "Mit KI ausarbeiten",
   techPlanningIncomplete:
     "Das technische Design ist noch nicht fertig. Führe es im Assistenten fort oder plane neu.",
   technicalNotes: "Technisches Design",
@@ -225,12 +224,13 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   actionClarifyFurtherWithAi: "Weiter ausarbeiten",
   actionContinueClarification: "Weiter ausarbeiten",
   actionClarificationInProgress: "Wird ausgearbeitet…",
-  actionClarificationPaused: "Ausarbeitung pausiert",
   actionContinueTechnicalPlanning: "Technisches Design fortsetzen",
   actionStopImplementation: "Build stoppen",
   actionRestore: "Wiederherstellen",
   actionConfirmProductSpec: "Konzept übernehmen",
-  actionConfirmAnswers: "Antworten übernehmen",
+  actionConfirmAnswers: "Vorschlag übernehmen",
+  progressInterviewWaiting:
+    "Das Interview wartet auf deine Antwort im Assistenten, bevor das Konzept fertiggestellt wird.",
   actionCancelQueuedImplementation: "Vormerkung abbrechen",
   actionResumeImplementation: "Build fortsetzen",
   actionResumeChecks: "Prüfungen fortsetzen",
@@ -381,8 +381,18 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   checksFindingDefect: "Problem",
   checksFindingSuggestion: "Vorschlag",
   checksMainPreviewState: "Live-App · {{ state }}",
+  checksMainPreviewNeedsAttention: "Live-App-Aktualisierung braucht Aufmerksamkeit",
+  checksCleanupAttention: "Bereinigung braucht Aufmerksamkeit",
   checksMainPreviewNotReady:
     "Das Update der Live-App konnte nicht gestartet werden. Die vorherige Version bleibt live.",
+  promotionStatePending: "in Warteschlange",
+  promotionStateStarting: "wird gestartet",
+  promotionStateSwitching: "Datenverkehr wird umgestellt",
+  promotionStateSucceeded: "live",
+  promotionStateFailed: "fehlgeschlagen",
+  promotionStateCancelled: "abgebrochen",
+  promotionStateSuperseded: "abgelöst",
+  promotionStateUnknown: "in Bearbeitung",
 
   // Ticket action reasons & tooltips
   incompleteRequirementsReason:

@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js";
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
@@ -101,7 +101,7 @@ export function LearningSettings(props: {
   let retry: { key: string; commandId: string } | undefined;
   let focusAfterRead: string | undefined;
   let waitingRead: { version: number; resolve: () => void } | undefined;
-  const target = () => `${activeProjectID() ?? "factory"}:${personal()}`;
+  const target = () => `${activeProjectID() ?? "kabiro"}:${personal()}`;
   const read = createMemo(() => {
     const version = revision();
     const scope = target();

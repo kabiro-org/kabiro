@@ -1,0 +1,1359 @@
+.theia-app-sidebar-container .lm-Widget.theia-sidebar-menu {
+  display: none;
+}
+
+/* Status entries never overlap. The left and right areas clip rather than
+   spill into each other, passive entries keep their width, and the long
+   Kabiro entries give way first, truncating from the right. Their full text
+   stays in the entry tooltip. */
+#theia-statusBar .area {
+  min-width: 0;
+  overflow: hidden;
+}
+
+#theia-statusBar .area .element {
+  flex: 0 0 auto;
+}
+
+#status-bar-kabiro-writing {
+  max-width: min(360px, 38vw);
+}
+
+#status-bar-kabiro-buffer-workspace {
+  max-width: min(220px, 35vw);
+}
+
+#theia-statusBar #status-bar-kabiro-buffer-workspace,
+#theia-statusBar #status-bar-kabiro-writing {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+#status-bar-kabiro-buffer-workspace > span:not(.codicon),
+#status-bar-kabiro-writing > span:not(.codicon) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The session override is Kabiro's own launch setting, not a problem to fix. Its
+   explanation stays in the tooltip and popup, but the entry keeps only a quiet icon so
+   it cannot push the writer status or the language tools out of the bar. Theia sets the
+   prominent colors inline. */
+#theia-statusBar #status-bar-session-preference-status {
+  /* biome-ignore lint/complexity/noImportantStyles: Theia sets this entry's colors inline. */
+  background-color: transparent !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Theia sets this entry's colors inline. */
+  color: inherit !important;
+}
+
+#theia-statusBar #status-bar-session-preference-status > span:not(.codicon) {
+  display: none;
+}
+
+/* Status entries with a command take keyboard focus (see kabiro-accessibility.ts). */
+#theia-statusBar .element[role="button"]:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: -1px;
+}
+
+/* Theia fades secondary tree text with opacity, which drops it below readable contrast. */
+.theia-Tree .theia-TreeNodeInfo {
+  color: var(--theia-descriptionForeground);
+  opacity: 1;
+}
+
+/* Links inside setting descriptions differ from the text only by color, which is not enough. */
+.theia-settings-container .pref-description a {
+  text-decoration-line: underline;
+}
+
+/* Hidden embedded startup must not persist the upstream 100px minimum as a
+   barely usable Explorer. Wider saved layouts and normal sash resizing remain. */
+#theia-left-side-panel {
+  min-width: 200px;
+}
+
+@media (max-width: 600px) {
+  #theia-left-side-panel {
+    min-width: 140px;
+  }
+}
+
+/* Keep the active file's Workspace and the language-tools action visible.
+   Passive editor details remain available through editor settings. */
+@media (max-width: 1300px) {
+  #theia-statusBar #status-bar-editor-status-encoding,
+  #theia-statusBar #status-bar-editor-status-eol,
+  #theia-statusBar #status-bar-editor-status-tabbing-config {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  #theia-statusBar #status-bar-session-preference-status {
+    display: none;
+  }
+
+  #status-bar-kabiro-buffer-workspace {
+    max-width: 22vw;
+  }
+}
+
+@media (max-width: 800px) {
+  #theia-statusBar #status-bar-editor-status-cursor-position {
+    display: none;
+  }
+}
+
+/* On a phone the writer status and the language tools action are the entries that matter.
+   Everything hidden here stays reachable through the panel tabs and editor settings. */
+@media (max-width: 600px) {
+  #theia-statusBar #status-bar-kabiro-editor-settings,
+  #theia-statusBar #status-bar-kabiro-editor-save-mode,
+  #theia-statusBar #status-bar-kabiro-buffer-workspace,
+  #theia-statusBar #status-bar-problem-marker-status,
+  #theia-statusBar #status-bar-editor-language-status-items,
+  #theia-statusBar #status-bar-editor-status-language {
+    display: none;
+  }
+
+  #status-bar-kabiro-writing {
+    max-width: none;
+  }
+}
+
+.lm-TabBar.theia-app-centers .lm-TabBar-tab,
+.lm-TabBar.theia-app-bottom .lm-TabBar-tab {
+  border-radius: 0;
+}
+
+.kabiro-runtime-widget {
+  background: var(--theia-panel-background);
+  color: var(--theia-editor-foreground);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 132px;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+.kabiro-console-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--theia-panel-border);
+  background: color-mix(in srgb, var(--theia-panel-background) 85%, transparent);
+  min-width: 0;
+}
+
+.kabiro-console-header:empty {
+  display: none;
+}
+
+.kabiro-console-header-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kabiro-console-active-title {
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kabiro-console-active-meta {
+  font-size: 11px;
+  color: var(--theia-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kabiro-console-compact-select {
+  display: none;
+  max-width: 210px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--theia-panel-border);
+  border-radius: 5px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.kabiro-console-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.kabiro-console-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--theia-descriptionForeground);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.kabiro-console-icon-btn:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
+}
+
+.kabiro-console-icon-btn:focus-visible {
+  outline: 1.5px solid var(--kabiro-accent, var(--theia-focusBorder));
+  outline-offset: -1px;
+}
+
+.kabiro-console-icon-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.kabiro-console-icon-btn .codicon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.kabiro-console-svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+
+.kabiro-console-row-actions .kabiro-console-svg {
+  width: 13px;
+  height: 13px;
+}
+
+.kabiro-console-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.kabiro-console-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kabiro-console-sidebar {
+  border-left: 1px solid var(--theia-panel-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px;
+  overflow-y: auto;
+  min-height: 0;
+  background: color-mix(in srgb, var(--theia-sideBar-background) 65%, transparent);
+}
+
+.kabiro-console-sidebar[hidden] {
+  display: none;
+}
+
+.kabiro-console-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--theia-descriptionForeground);
+}
+
+.kabiro-console-section-add {
+  width: 20px;
+  height: 20px;
+}
+
+.kabiro-console-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 6px;
+  min-width: 0;
+}
+
+.kabiro-console-row:hover {
+  background: var(--theia-list-hoverBackground);
+}
+
+.kabiro-console-row.active {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+
+.kabiro-console-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding-right: 3px;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.kabiro-console-row:hover .kabiro-console-row-actions,
+.kabiro-console-row:focus-within .kabiro-console-row-actions,
+.kabiro-console-row.active .kabiro-console-row-actions {
+  opacity: 1;
+}
+
+.kabiro-console-row-actions .kabiro-console-icon-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.kabiro-console-row-actions .kabiro-console-icon-btn .codicon {
+  font-size: 13px;
+}
+
+.kabiro-console-kind-icon {
+  font-size: 13px;
+  opacity: 0.8;
+  flex: none;
+}
+
+.kabiro-console-terminals {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--theia-panel-border);
+}
+
+.kabiro-console-spawn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--theia-descriptionForeground);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kabiro-console-spawn:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
+}
+
+.kabiro-console-spawn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kabiro-console-terminal-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kabiro-console-terminal-btn strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kabiro-console-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 2px 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--kabiro-accent, var(--theia-focusBorder));
+  border-radius: 4px;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  font: inherit;
+  font-size: 12px;
+  outline: 0;
+}
+
+.kabiro-console-menu {
+  position: fixed;
+  z-index: 10000;
+  min-width: 210px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--theia-menu-border, var(--theia-panel-border));
+  border-radius: 9px;
+  background: var(--theia-menu-background, var(--theia-panel-background));
+  color: var(--theia-menu-foreground, var(--theia-editor-foreground));
+  box-shadow:
+    0 12px 34px rgb(0 0 0 / 28%),
+    0 2px 6px rgb(0 0 0 / 16%);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.kabiro-console-menu-heading {
+  padding: 5px 8px 3px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--theia-descriptionForeground);
+}
+
+.kabiro-console-menu button[role="menuitem"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kabiro-console-menu button[role="menuitem"]:hover:not(:disabled),
+.kabiro-console-menu button[role="menuitem"]:focus-visible {
+  background: var(--theia-menu-selectionBackground, var(--theia-list-activeSelectionBackground));
+  outline: 0;
+}
+
+.kabiro-console-menu button[role="menuitem"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.kabiro-console-menu-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.kabiro-console-menu-copy small {
+  font-size: 10.5px;
+  color: var(--theia-descriptionForeground);
+}
+
+.kabiro-runtime-error {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--theia-errorForeground, #f28b7e);
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+
+.kabiro-compute-status {
+  padding: 10px 14px;
+  color: var(--theia-descriptionForeground);
+}
+
+.kabiro-compute-status[hidden] {
+  display: none;
+}
+.kabiro-compute-status p {
+  margin: 0 0 8px;
+}
+.kabiro-compute-status button {
+  font: inherit;
+  background: var(--theia-button-background);
+  color: var(--theia-button-foreground);
+  border: 0;
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.kabiro-runtime-main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+}
+
+.kabiro-runtime-toolbar {
+  align-items: center;
+  border-bottom: 1px solid var(--theia-panel-border);
+  display: flex;
+  justify-content: space-between;
+  min-height: 36px;
+  padding: 4px 10px;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+
+.kabiro-runtime-toolbar > div {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kabiro-runtime-toolbar button {
+  align-items: center;
+  background: var(--theia-button-secondaryBackground);
+  border: 1px solid var(--theia-panel-border);
+  border-radius: var(--kabiro-ide-control-radius);
+  box-sizing: border-box;
+  color: var(--theia-button-secondaryForeground, inherit);
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  font-size: var(--theia-ui-font-size1);
+  font-weight: 500;
+  justify-content: center;
+  line-height: 1;
+  min-height: 28px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.kabiro-runtime-toolbar button:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+  border-color: color-mix(in srgb, var(--theia-focusBorder) 45%, var(--theia-panel-border));
+}
+
+.kabiro-runtime-toolbar .kabiro-runtime-primary {
+  background: var(--theia-button-background);
+  border-color: var(--theia-button-background);
+  color: var(--theia-button-foreground);
+}
+
+.kabiro-runtime-toolbar .kabiro-runtime-primary:hover:not(:disabled) {
+  background: var(--theia-button-hoverBackground);
+  border-color: var(--theia-button-hoverBackground);
+}
+
+.kabiro-terminal-toolbar button {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  font-size: var(--theia-ui-font-size1);
+  min-height: 28px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.kabiro-runtime-toolbar button:focus-visible,
+.kabiro-terminal-toolbar button:focus-visible,
+.kabiro-terminal-tabs input:focus-visible,
+.kabiro-runtime-process:focus-visible,
+.kabiro-compute-status button:focus-visible {
+  outline: 2px solid var(--theia-focusBorder);
+  outline-offset: -2px;
+}
+
+.kabiro-terminal-toolbar button:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+}
+
+.kabiro-runtime-toolbar button:disabled,
+.kabiro-terminal-toolbar button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.kabiro-runtime-processes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kabiro-runtime-process {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 7px;
+  padding: 5px 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kabiro-runtime-process:hover {
+  background: transparent;
+}
+
+.kabiro-runtime-process.active {
+  background: transparent;
+  color: inherit;
+}
+
+.kabiro-runtime-process > span:nth-child(2) {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kabiro-runtime-process strong {
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kabiro-runtime-process small {
+  font-size: 10.5px;
+  color: var(--theia-descriptionForeground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kabiro-runtime-state {
+  flex: none;
+  background: #d8a657;
+  border-radius: 999px;
+  height: 7px;
+  width: 7px;
+}
+
+.kabiro-runtime-state.running,
+.kabiro-runtime-state.ready {
+  background: #5ca87f;
+}
+
+.kabiro-runtime-state.failed,
+.kabiro-runtime-state.stopped {
+  background: #d96b60;
+}
+
+.kabiro-runtime-state.stopping {
+  background: #d8a657;
+}
+
+.kabiro-runtime-output {
+  font-family: var(--theia-code-font-family);
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 0;
+  overflow: auto;
+  padding: 10px 14px;
+  white-space: pre;
+  outline: 0;
+}
+
+.kabiro-runtime-output.wrap {
+  white-space: pre-wrap;
+}
+
+@media (max-width: 640px) {
+  .kabiro-console-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .kabiro-console-sidebar {
+    grid-row: 1;
+    border-left: 0;
+    border-bottom: 1px solid var(--theia-panel-border);
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 4px 8px;
+  }
+
+  .kabiro-console-section-title {
+    display: none;
+  }
+
+  .kabiro-runtime-processes,
+  .kabiro-console-terminals {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .kabiro-console-row,
+  .kabiro-console-spawn {
+    flex: 0 0 auto;
+    width: auto;
+  }
+
+  .kabiro-console-row-actions {
+    display: none;
+  }
+
+  .kabiro-console-compact-select {
+    display: none;
+  }
+}
+
+.kabiro-git-widget {
+  background: var(--theia-editor-background);
+  color: var(--theia-editor-foreground);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.kabiro-git-widget .kabiro-runtime-toolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.kabiro-git-identity {
+  align-self: center;
+  overflow-wrap: anywhere;
+}
+.kabiro-git-commit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--theia-panel-border);
+}
+.kabiro-git-commit input {
+  min-width: 120px;
+  flex: 1;
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  border: 1px solid var(--theia-input-border, var(--theia-panel-border));
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+}
+.kabiro-git-widget button {
+  background: var(--theia-button-secondaryBackground);
+  color: var(--theia-button-secondaryForeground);
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+.kabiro-git-widget button:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+}
+.kabiro-git-widget button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.kabiro-git-widget :is(button, input):focus-visible {
+  outline: 2px solid var(--theia-focusBorder);
+  outline-offset: 1px;
+}
+.kabiro-git-body {
+  display: grid;
+  grid-template-columns: minmax(140px, 28%) minmax(0, 1fr);
+  min-height: 0;
+  flex: 1;
+}
+.kabiro-git-files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px;
+  overflow: auto;
+  border-right: 1px solid var(--theia-panel-border);
+}
+.kabiro-git-files button {
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.kabiro-git-files button[aria-pressed="true"] {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+.kabiro-git-notice {
+  margin: 0;
+  padding: 10px 12px;
+  line-height: 1.5;
+}
+.kabiro-git-diff .kabiro-diff-line {
+  display: inline-block;
+  min-width: 100%;
+  padding-inline: 4px;
+  border-radius: 2px;
+}
+.kabiro-git-diff .kabiro-diff-line.is-add {
+  background: var(--theia-diffEditor-insertedTextBackground, rgba(71, 115, 93, 0.14));
+  color: var(--theia-gitDecoration-addedResourceForeground, #2f5c45);
+}
+.kabiro-git-diff .kabiro-diff-line.is-del {
+  background: var(--theia-diffEditor-removedTextBackground, rgba(154, 79, 69, 0.14));
+  color: var(--theia-gitDecoration-deletedResourceForeground, #843d34);
+}
+.kabiro-git-diff .kabiro-diff-line.is-hunk {
+  color: var(--theia-textLink-foreground, #315d64);
+  font-weight: 500;
+}
+.kabiro-git-diff .kabiro-diff-line.is-meta {
+  color: var(--theia-descriptionForeground);
+  font-weight: 500;
+}
+@media (max-width: 600px) {
+  .kabiro-git-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(70px, 35%) minmax(0, 1fr);
+  }
+  .kabiro-git-files {
+    border-right: 0;
+    border-bottom: 1px solid var(--theia-panel-border);
+  }
+}
+
+.kabiro-terminal-widget {
+  background: var(--theia-editor-background);
+  color: var(--theia-editor-foreground);
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+}
+
+.kabiro-terminal-toolbar {
+  grid-row: 1;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 36px;
+  border-bottom: 1px solid var(--theia-panel-border);
+  background: var(--theia-panel-background);
+}
+.kabiro-terminal-toolbar[hidden] {
+  display: none;
+}
+.kabiro-terminal-tabs {
+  flex: 1;
+  min-width: 0;
+  align-items: stretch;
+  display: flex;
+  gap: 1px;
+  overflow-x: auto;
+  padding: 0 6px;
+  scrollbar-width: thin;
+}
+
+.kabiro-terminal-tab {
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.kabiro-terminal-tab.active {
+  border-bottom-color: var(--theia-focusBorder);
+}
+
+.kabiro-terminal-tab > button:first-child {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 0;
+  padding-left: 6px;
+  padding-right: 4px;
+}
+
+.kabiro-terminal-tab input {
+  background: var(--theia-input-background);
+  border: 1px solid var(--theia-focusBorder);
+  color: var(--theia-input-foreground);
+  font: inherit;
+  font-size: 11px;
+  margin: 3px;
+  max-width: 100px;
+  outline: 0;
+  padding: 3px 5px;
+}
+
+.kabiro-terminal-close {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  padding: 4px;
+}
+.kabiro-terminal-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+.kabiro-terminal-close[aria-busy="true"] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.kabiro-terminal-toolbar .kabiro-terminal-add {
+  flex: none;
+  margin: 3px 6px 3px 0;
+  color: var(--theia-descriptionForeground);
+  white-space: nowrap;
+}
+
+.kabiro-terminal-panels,
+.kabiro-terminal-host {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+
+.kabiro-terminal-widget > .kabiro-compute-status {
+  grid-row: 2;
+}
+.kabiro-terminal-panels {
+  grid-row: 3;
+}
+
+.kabiro-console-stage > .kabiro-runtime-output,
+.kabiro-console-stage > .kabiro-terminal-panels {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.kabiro-terminal-host[hidden] {
+  display: none;
+}
+
+.kabiro-terminal-host .xterm {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px 10px;
+}
+.kabiro-terminal-host .xterm,
+.kabiro-terminal-host .xterm-viewport {
+  background-color: var(--theia-terminal-background, var(--theia-editor-background));
+}
+@media (pointer: coarse) {
+  /* Theia sizes every horizontal tab bar from this one variable. */
+  html:root {
+    --theia-private-horizontal-tab-height: 44px;
+  }
+  .kabiro-runtime-toolbar button,
+  .kabiro-runtime-process,
+  .kabiro-git-widget button,
+  .kabiro-compute-status button,
+  .kabiro-writer-actions .theia-button {
+    min-height: 44px;
+  }
+  .kabiro-git-commit input {
+    min-height: 44px;
+  }
+  .kabiro-terminal-toolbar {
+    min-height: 44px;
+  }
+  .kabiro-terminal-toolbar button {
+    min-height: 44px;
+  }
+  .kabiro-terminal-close {
+    min-width: 44px;
+  }
+  .kabiro-terminal-add {
+    margin-block: 0;
+  }
+}
+:root {
+  --kabiro-ide-space: 4px;
+  --kabiro-ide-control-radius: 4px;
+}
+.kabiro-writer-status {
+  padding: calc(4 * var(--kabiro-ide-space));
+  width: min(440px, calc(100% - 8 * var(--kabiro-ide-space)));
+  box-sizing: border-box;
+  border: 1px solid var(--theia-panel-border);
+  border-radius: var(--kabiro-ide-control-radius);
+  background: var(--theia-panel-background);
+  color: var(--theia-editor-foreground);
+  font-size: var(--theia-ui-font-size1);
+}
+.kabiro-writer-status:not([open]),
+.kabiro-writer-status button[hidden] {
+  display: none;
+}
+.kabiro-writer-status p {
+  margin: 0 0 calc(4 * var(--kabiro-ide-space));
+  overflow-wrap: anywhere;
+}
+.kabiro-writer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: calc(2 * var(--kabiro-ide-space));
+}
+.kabiro-writer-actions .theia-button {
+  margin: 0;
+  white-space: normal;
+}
+.kabiro-writer-status button:focus-visible {
+  outline: 1px solid var(--theia-focusBorder);
+  outline-offset: var(--kabiro-ide-space);
+}
+.kabiro-writer-status button:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.kabiro-agent-line {
+  background: color-mix(
+    in srgb,
+    var(--kabiro-accent, var(--theia-focusBorder, #4d8dff)) 18%,
+    transparent
+  );
+  animation: kabiro-agent-line-fade 4s ease-out forwards;
+}
+
+/* ==========================================================================
+   Kabiro Harmonized Chrome, Artwork Accent Sync & Layered Liquid Glass
+   ========================================================================== */
+:root {
+  --theia-ui-font-family:
+    "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --theia-code-font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Sync dynamic Artwork accent into focus rings, active tab lines, selections & buttons. */
+:root[data-kabiro-theme] {
+  --theia-focusBorder: var(--kabiro-accent, #3f5e63);
+  --theia-panelTitle-activeBorder: var(--kabiro-accent, #3f5e63);
+  --theia-tab-activeBorderTop: var(--kabiro-accent, #3f5e63);
+}
+
+/* VS Code / Codespaces-style bottom-left Workspace Compute corner pill. */
+#theia-statusBar #status-bar-kabiro-compute-corner {
+  background: color-mix(in srgb, var(--kabiro-accent, var(--theia-focusBorder)) 22%, transparent);
+  color: var(--theia-editor-foreground);
+  font-weight: 550;
+  padding-inline: 10px;
+  border-right: 1px solid var(--theia-statusBar-border, var(--theia-panel-border));
+}
+
+#theia-statusBar #status-bar-kabiro-compute-corner:hover {
+  background: color-mix(in srgb, var(--kabiro-accent, var(--theia-focusBorder)) 32%, transparent);
+}
+
+/* Refined explorer rows & tabs. */
+.theia-TreeNode {
+  border-radius: 5px;
+  margin-inline: 4px;
+}
+
+.lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-current {
+  box-shadow: inset 0 2px 0 var(--kabiro-accent, var(--theia-focusBorder));
+}
+
+.lm-TabBar.theia-app-bottom .lm-TabBar-tab.lm-mod-current {
+  box-shadow: inset 0 -2px 0 var(--kabiro-accent, var(--theia-focusBorder));
+}
+
+/* Layered Liquid Glass when embedded inside Kabiro's glass window.
+   Standalone browser tabs (data-kabiro-embedded="false") and prefers-reduced-transparency
+   stay 100% solid automatically. */
+@media (prefers-reduced-transparency: no-preference) {
+  :root[data-kabiro-embedded="true"],
+  :root[data-kabiro-embedded="true"] body,
+  :root[data-kabiro-embedded="true"] #theia-app-shell {
+    background: transparent;
+  }
+
+  :root[data-kabiro-embedded="true"] #theia-left-side-panel,
+  :root[data-kabiro-embedded="true"] .theia-side-panel,
+  :root[data-kabiro-embedded="true"] .theia-app-sidebar-container,
+  :root[data-kabiro-embedded="true"] .theia-app-sides,
+  :root[data-kabiro-embedded="true"] .lm-TabBar.theia-app-centers,
+  :root[data-kabiro-embedded="true"] .lm-TabBar.theia-app-bottom,
+  :root[data-kabiro-embedded="true"] #theia-statusBar,
+  :root[data-kabiro-embedded="true"] .kabiro-console-sidebar,
+  :root[data-kabiro-embedded="true"] .kabiro-console-header {
+    background-color: rgb(var(--kabiro-surface-rgb, 250 250 247) / 82%);
+  }
+
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-left-side-panel,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-side-panel,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-app-sidebar-container,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .theia-app-sides,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-statusBar,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-sidebar,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-header {
+    background-color: rgb(var(--kabiro-surface-rgb, 20 27 25) / 84%);
+  }
+
+  :root[data-kabiro-embedded="true"] .theia-ViewContainer,
+  :root[data-kabiro-embedded="true"] .theia-ViewContainer .part,
+  :root[data-kabiro-embedded="true"] .theia-ViewContainer .body,
+  :root[data-kabiro-embedded="true"] .theia-Tree {
+    background-color: transparent;
+  }
+
+  :root[data-kabiro-embedded="true"] .theia-ViewContainer .part > .theia-header {
+    background-color: rgb(29 33 29 / 4%);
+  }
+
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"]
+    .theia-ViewContainer
+    .part
+    > .theia-header {
+    background-color: rgb(255 255 255 / 4%);
+  }
+
+  :root[data-kabiro-embedded="true"] #theia-main-content-panel,
+  :root[data-kabiro-embedded="true"] .monaco-editor,
+  :root[data-kabiro-embedded="true"] .monaco-editor-background,
+  :root[data-kabiro-embedded="true"] .monaco-editor .margin,
+  :root[data-kabiro-embedded="true"] .kabiro-runtime-widget,
+  :root[data-kabiro-embedded="true"] .kabiro-console-stage,
+  :root[data-kabiro-embedded="true"] .kabiro-terminal-host .xterm,
+  :root[data-kabiro-embedded="true"] .kabiro-terminal-host .xterm-viewport {
+    background-color: rgb(var(--kabiro-editor-rgb, 247 245 239) / 92%);
+  }
+
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] #theia-main-content-panel,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor-background,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .monaco-editor .margin,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-runtime-widget,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-console-stage,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"] .kabiro-terminal-host .xterm,
+  :root[data-kabiro-embedded="true"][data-kabiro-theme="dark"]
+    .kabiro-terminal-host
+    .xterm-viewport {
+    background-color: rgb(var(--kabiro-editor-rgb, 21 26 23) / 92%);
+  }
+}
+
+@keyframes kabiro-agent-line-fade {
+  from {
+    background-color: color-mix(in srgb, var(--theia-focusBorder, #4d8dff) 32%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kabiro-agent-line {
+    animation: none;
+  }
+}
+.kabiro-shared-conflict {
+  width: min(64rem, calc(100vw - 3rem));
+  max-height: calc(100vh - 3rem);
+  overflow: auto;
+}
+.kabiro-shared-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.kabiro-shared-compare label {
+  display: grid;
+  gap: 8px;
+}
+.kabiro-shared-compare textarea {
+  height: 20rem;
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--theia-editor-foreground);
+  background: var(--theia-editor-background);
+}
+@media (max-width: 600px) {
+  .kabiro-shared-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .kabiro-shared-compare textarea {
+    height: 10rem;
+  }
+}
+
+/* Guarantee homogeneous Liquid Glass dark-mode styling across Theia SCM, explorer,
+   inputs, tabs, notifications, terminal chrome and status bar so Theia feels like
+   one native Kabiro surface (never flashing light-theme strips). */
+html:root[data-kabiro-theme="dark"] {
+  --theia-foreground: #e7ece7;
+  --theia-descriptionForeground: #929d93;
+  --theia-editor-background: #131917;
+  --theia-editor-foreground: #e7ece7;
+  --theia-sideBar-background: rgb(16 22 20 / 76%);
+  --theia-sideBar-foreground: #d5ddd6;
+  --theia-sideBar-border: rgb(255 255 255 / 7%);
+  --theia-sideBarTitle-foreground: #a9b5ab;
+  --theia-sideBarSectionHeader-background: rgb(255 255 255 / 4%);
+  --theia-sideBarSectionHeader-foreground: #dce4dd;
+  --theia-sideBarSectionHeader-border: rgb(255 255 255 / 6%);
+  --theia-activityBar-background: rgb(13 18 16 / 84%);
+  --theia-activityBar-foreground: #7ec4cc;
+  --theia-activityBar-inactiveForeground: #7c887e;
+  --theia-activityBar-border: rgb(255 255 255 / 7%);
+  --theia-input-background: rgb(255 255 255 / 5%);
+  --theia-input-foreground: #f3f5f1;
+  --theia-input-border: rgb(255 255 255 / 11%);
+  --theia-input-placeholderForeground: #7d8a80;
+  --theia-button-background: #3b6b70;
+  --theia-button-foreground: #f3f5f1;
+  --theia-button-hoverBackground: #4a8288;
+  --theia-button-secondaryBackground: rgb(255 255 255 / 7%);
+  --theia-button-secondaryForeground: #e2e7e1;
+  --theia-list-activeSelectionBackground: rgb(126 196 204 / 16%);
+  --theia-list-activeSelectionForeground: #f3f5f1;
+  --theia-list-inactiveSelectionBackground: rgb(255 255 255 / 7%);
+  --theia-list-hoverBackground: rgb(255 255 255 / 5%);
+  --theia-panel-background: rgb(16 22 20 / 82%);
+  --theia-panel-border: rgb(255 255 255 / 7%);
+  --theia-panelTitle-activeForeground: #f3f5f1;
+  --theia-panelTitle-inactiveForeground: #889489;
+  --theia-statusBar-background: rgb(13 18 16 / 88%);
+  --theia-statusBar-foreground: #a9b5ab;
+  --theia-statusBar-border: rgb(255 255 255 / 7%);
+  --theia-notifications-background: #171f1c;
+  --theia-notifications-foreground: #e7ece7;
+  --theia-notifications-border: rgb(255 255 255 / 10%);
+  --theia-badge-background: #3b6b70;
+  --theia-badge-foreground: #f3f5f1;
+  --theia-gitDecoration-modifiedResourceForeground: #d8ba7c;
+  --theia-gitDecoration-addedResourceForeground: #79c99e;
+  --theia-gitDecoration-deletedResourceForeground: #f28b7e;
+  --theia-gitDecoration-untrackedResourceForeground: #79c99e;
+  --theia-gitDecoration-renamedResourceForeground: #7ec4cc;
+}
+
+/* Homogeneous Kabiro chrome for SCM, sidebar headers, bottom tabs and notifications */
+.theia-sidepanel-title,
+.theia-ViewContainer .theia-header {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: 0.04em;
+  border-color: var(--theia-sideBar-border);
+}
+
+.theia-scm-view-container .theia-scm-input-message-container {
+  padding: 8px 10px 6px;
+}
+
+.theia-scm-view-container .theia-scm-input-message,
+.theia-scm-input-message-container textarea {
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.theia-scm-action-button-container button,
+.theia-scm-view-container .theia-button {
+  border-radius: 7px;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-weight: 500;
+}
+
+html:root[data-kabiro-theme="dark"] .theia-sidepanel-title,
+html:root[data-kabiro-theme="dark"] .theia-ViewContainer .theia-header,
+html:root[data-kabiro-theme="dark"] .theia-ViewContainer .part > .theia-header {
+  background: rgb(255 255 255 / 3.5%);
+  color: var(--theia-sideBarSectionHeader-foreground);
+  border-bottom: 1px solid rgb(255 255 255 / 6%);
+}
+
+html:root[data-kabiro-theme="dark"] .theia-scm-view-container,
+html:root[data-kabiro-theme="dark"] .theia-scm-view-container .theia-scm-input-message-container,
+html:root[data-kabiro-theme="dark"] .theia-scm-view-container .part {
+  background: transparent;
+}
+
+html:root[data-kabiro-theme="dark"] .theia-scm-view-container .theia-scm-input-message,
+html:root[data-kabiro-theme="dark"] .theia-scm-input-message-container textarea {
+  background: var(--theia-input-background);
+  color: var(--theia-input-foreground);
+  border: 1px solid var(--theia-input-border);
+}
+
+html:root[data-kabiro-theme="dark"] .theia-TreeNode {
+  color: var(--theia-sideBar-foreground);
+}
+
+html:root[data-kabiro-theme="dark"] .theia-TreeNode.theia-mod-selected {
+  background: var(--theia-list-activeSelectionBackground);
+  color: var(--theia-list-activeSelectionForeground);
+}
+
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom,
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers {
+  background: rgb(14 20 18 / 88%);
+  border-bottom: 1px solid rgb(255 255 255 / 7%);
+}
+
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab,
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab {
+  background: transparent;
+  color: var(--theia-panelTitle-inactiveForeground);
+}
+
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-bottom .lm-TabBar-tab.lm-mod-current,
+html:root[data-kabiro-theme="dark"] .lm-TabBar.theia-app-centers .lm-TabBar-tab.lm-mod-current {
+  color: var(--theia-panelTitle-activeForeground);
+}
+
+html:root[data-kabiro-theme="dark"] .theia-notification-list-item,
+html:root[data-kabiro-theme="dark"] .theia-notification-toasts .theia-notification-list-item {
+  background: var(--theia-notifications-background);
+  color: var(--theia-notifications-foreground);
+  border: 1px solid var(--theia-notifications-border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 42%);
+}
+
+html:root[data-kabiro-theme="dark"] .kabiro-console-service-card,
+html:root[data-kabiro-theme="dark"] .kabiro-console-sidebar button {
+  background: rgb(255 255 255 / 5%);
+  color: #e7ece7;
+  border-color: rgb(255 255 255 / 9%);
+}
+
+html:root[data-kabiro-theme="dark"] #theia-statusBar {
+  background: var(--theia-statusBar-background);
+  color: var(--theia-statusBar-foreground);
+  border-top: 1px solid rgb(255 255 255 / 7%);
+}

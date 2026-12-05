@@ -92,7 +92,7 @@ export function createBranchReconciler(options: {
               'attemptCount', COALESCE((${operationTable.payload}->>'attemptCount')::integer, 0) + 1,
               'leaseGeneration', COALESCE((${operationTable.payload}->>'leaseGeneration')::bigint, 0) + 1
             )`,
-            leaseOwner: "factory-server",
+            leaseOwner: "kabiro-server",
             leaseExpiresAt: query`now() + interval '30 seconds'`,
             updatedAt: query`now()`,
           })

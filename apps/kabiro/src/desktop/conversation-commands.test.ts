@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 
 for (const [scenario, behavior] of [
   ["first", "shows the first Planning result without a reload and keeps its admission pending"],
-  ["before-mode", "does not commission after another context is selected during preparation"],
   ["before-completion", "does not replace a context selected before the response completes"],
   [
     "recovered",

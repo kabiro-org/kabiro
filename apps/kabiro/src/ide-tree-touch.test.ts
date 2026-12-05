@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   isTreeTouchClick,
   treeTouchGesture,
-} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-tree-touch";
+} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
 
 const pointer = {
   pointerId: 1,
@@ -14,8 +14,8 @@ const pointer = {
 };
 test("a primary touch tap preserves the original tree node and activates once", () => {
   const gesture = treeTouchGesture();
-  gesture.down(pointer, "factory-workspace://owned/package.json");
-  expect(gesture.up({ ...pointer, clientX: 14 })).toBe("factory-workspace://owned/package.json");
+  gesture.down(pointer, "kabiro-workspace://owned/package.json");
+  expect(gesture.up({ ...pointer, clientX: 14 })).toBe("kabiro-workspace://owned/package.json");
   expect(gesture.up(pointer)).toBeUndefined();
 });
 test("tree scrolling, cancellation, another pointer and non-primary input do not open a file", () => {

@@ -5,12 +5,12 @@ import * as Y from "yjs";
 import { auditEvent, developmentWorkspace, workspaceSharedDocument } from "#db/schema";
 import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const encoded = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const version = (text: string) => createHash("sha256").update(text).digest("hex");
 async function fixture() {
-  const process = await factoryProcess(),
+  const process = await kabiroProcess(),
     database = process.connect();
   const owner = crypto.randomUUID(),
     guest = crypto.randomUUID(),
@@ -21,7 +21,7 @@ async function fixture() {
     [owner, "Owner"],
     [guest, "Guest"],
   ] as const) {
-    await database.client`INSERT INTO auth."user"(id,name,email)VALUES(${id},${name},${`${id}@factory.invalid`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email)VALUES(${id},${name},${`${id}@kabiro.invalid`})`;
     const sessionID = crypto.randomUUID();
     sessions.set(id, sessionID);
     await database.client`INSERT INTO auth.session(id,token,user_id,expires_at,created_at,updated_at,login_method,authenticated_at)
@@ -143,7 +143,7 @@ async function fixture() {
   };
 }
 
-test("concurrent Yjs editor buffers converge and survive the owner's disconnect and Factory restart", async () => {
+test("concurrent Yjs editor buffers converge and survive the owner's disconnect and Kabiro restart", async () => {
   const f = await fixture();
   const owner = new Y.Doc(),
     guest = new Y.Doc();
@@ -170,7 +170,7 @@ test("concurrent Yjs editor buffers converge and survive the owner's disconnect 
       );
     const [native] = await f.database.client<{ hex: string; type: string }[]>`
       SELECT encode(y_state,'hex') AS hex,pg_typeof(y_state)::text AS type
-      FROM factory.workspace_shared_document WHERE workspace_id=${f.workspaceID} AND path='file.txt'`;
+      FROM kabiro.workspace_shared_document WHERE workspace_id=${f.workspaceID} AND path='file.txt'`;
     expect(native?.type).toBe("bytea");
     expect(Buffer.isBuffer(stored?.state)).toBe(true);
     expect(stored?.state.toString("hex")).toBe(native?.hex);

@@ -11,19 +11,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func personalRepository(t *testing.T) (protocol.Assignment, string) {
 	t.Helper()
-	root, err := os.MkdirTemp("", "factory-personal-git-")
+	root, err := os.MkdirTemp("", "kabiro-personal-git-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	for _, args := range [][]string{
 		{"init", "--initial-branch=main"}, {"config", "user.name", "Personal fixture"},
-		{"config", "user.email", "personal@factory.invalid"},
+		{"config", "user.email", "personal@kabiro.invalid"},
 	} {
 		commitGit(t, root, args...)
 	}
@@ -81,7 +81,7 @@ func TestPersonalGitStatusDiffAndCommitPreserveSource(t *testing.T) {
 	}
 	result, err = callPersonalGit(t, assignment, personalGitRequest{
 		Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Saved personal work",
-		AuthorName: "Personal Developer", AuthorEmail: "developer@factory.invalid",
+		AuthorName: "Personal Developer", AuthorEmail: "developer@kabiro.invalid",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestPersonalGitStatusDiffAndCommitPreserveSource(t *testing.T) {
 	if json.Unmarshal([]byte(result), &status) != nil || status.Head == initial || len(status.Files) != 0 {
 		t.Fatalf("commit did not preserve its resulting identity: %s", result)
 	}
-	if body := commitGit(t, assignment.WorkspaceFolder, "show", "-s", "--format=%B", "HEAD"); !strings.Contains(body, "Factory-Operation: 11111111-1111-4111-8111-111111111111") {
+	if body := commitGit(t, assignment.WorkspaceFolder, "show", "-s", "--format=%B", "HEAD"); !strings.Contains(body, "Kabiro-Operation: 11111111-1111-4111-8111-111111111111") {
 		t.Fatal("commit lost operation identity")
 	}
 	if count := commitGit(t, assignment.WorkspaceFolder, "rev-list", "--count", "HEAD"); count != "2" {
@@ -136,7 +136,7 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 	commitGit(t, assignment.WorkspaceFolder, "push", bare, "HEAD:refs/heads/main")
 	remote := filepath.Join(serverRoot, "writer")
 	commitGit(t, assignment.WorkspaceFolder, "clone", "--", bare, remote)
-	for _, args := range [][]string{{"config", "user.name", "Remote fixture"}, {"config", "user.email", "remote@factory.invalid"}} {
+	for _, args := range [][]string{{"config", "user.name", "Remote fixture"}, {"config", "user.email", "remote@kabiro.invalid"}} {
 		commitGit(t, remote, args...)
 	}
 	commitFile(t, remote, "remote.txt", "remote work\n")
@@ -185,7 +185,7 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 	commitFile(t, assignment.WorkspaceFolder, "app.txt", "personal commit\n")
 	if _, err := callPersonalGit(t, assignment, personalGitRequest{
 		Action: "commit", Branch: "main", ExpectedHead: remoteHead, Message: "Personal commit",
-		AuthorName: "Developer", AuthorEmail: "developer@factory.invalid",
+		AuthorName: "Developer", AuthorEmail: "developer@kabiro.invalid",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestPersonalGitStageUnstageDiscardShowBranchesAndStash(t *testing.T) {
 	}
 	rawCommit, err := callPersonalGit(t, assignment, personalGitRequest{
 		Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Staged only",
-		AuthorName: "Developer", AuthorEmail: "dev@factory.invalid",
+		AuthorName: "Developer", AuthorEmail: "dev@kabiro.invalid",
 	})
 	if err != nil {
 		t.Fatal(err)

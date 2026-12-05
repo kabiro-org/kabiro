@@ -1,12 +1,14 @@
 import { createSignal, For, Show } from "solid-js";
-import type { LibraryCoverKey } from "#conversation-domain/library-covers";
+import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import {
   type MCPChoice,
   type MCPDefinition,
   type MCPRole,
   resolveMCPChoice,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import { LibraryCoverPicker } from "../library-covers/picker";
 import { monitoringSourceAvailable } from "../monitoring/client";
 import { SettingsDialog } from "../ui/settings-dialog";
@@ -22,7 +24,7 @@ function localizedMCPScope(scope: MCPScope) {
     ? t("settingsOps.scopePersonal")
     : scope === "project"
       ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeFactory");
+      : t("settingsOps.scopeKabiro");
 }
 
 function localizedMCPState(state: string | undefined) {
@@ -246,10 +248,9 @@ export function MCPLibraryDetail(props: {
             {(tool) => (
               <div class="mcp-tool grid gap-1.5 border-b border-line-subtle py-3 font-normal [&>:is(span,small)]:[overflow-wrap:anywhere]">
                 <label class="mcp-checkbox flex! min-h-11 items-center gap-2">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={props.allowed.includes(tool.name)}
-                    onChange={(event) => props.onToggleTool(tool.name, event.currentTarget.checked)}
+                    onCheckedChange={(checked) => props.onToggleTool(tool.name, checked === true)}
                   />
                   {tool.name}
                 </label>
@@ -285,10 +286,9 @@ export function MCPLibraryDetail(props: {
             </Show>
           </SettingsDialog>
           <label class="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={props.confirmed}
-              onChange={(event) => props.onConfirmedChange(event.currentTarget.checked)}
+              onCheckedChange={(checked) => props.onConfirmedChange(checked === true)}
             />
             {t("settingsOps.mcpConfirmReadOnly")}
           </label>
@@ -391,7 +391,7 @@ export function MCPLibraryDetail(props: {
               ? t("settingsOps.availabilityProjectDefaults", {
                   project: props.projectName ?? t("settingsOps.scopeThisProjectLower"),
                 })
-              : t("settingsOps.availabilityFactoryDefaults")}
+              : t("settingsOps.availabilityKabiroDefaults")}
         </h4>
         <Show when={!props.projectId && props.scope !== "system"}>
           <p>{t("settingsOps.mcpSelectProjectHint")}</p>
@@ -435,9 +435,12 @@ export function MCPLibraryDetail(props: {
             };
             return (
               <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @max-[440px]/skill-library:grid-cols-1 @max-[440px]/skill-library:justify-items-start [&>label]:col-span-full @max-[440px]/skill-library:[&>label]:w-full [&_select]:w-full [&>small]:text-xs [&>small]:text-ink-muted">
-                <label>
-                  {t("settingsOps.mcpRoleChoiceLabel", { role: localizedMCPRole(role) })}
-                  <select
+                <div class="col-span-full grid gap-1">
+                  <span class="text-sm font-medium">
+                    {t("settingsOps.mcpRoleChoiceLabel", { role: localizedMCPRole(role) })}
+                  </span>
+                  <ChoiceSelect
+                    class="w-full"
                     aria-label={t("settingsOps.skillsChoiceAria", {
                       name: latest()?.content.name ?? "",
                       role: localizedMCPRole(role),
@@ -446,30 +449,33 @@ export function MCPLibraryDetail(props: {
                       props.busy || locked() || (!props.projectId && props.scope !== "system")
                     }
                     value={own()?.state ?? "inherit"}
-                    onChange={(event) =>
-                      props.onChoose(
-                        props.item,
-                        role,
-                        event.currentTarget.value as MCPChoice["state"],
-                      )
+                    options={[
+                      { value: "inherit", label: t("settingsOps.mcpOptionInherit") },
+                      {
+                        value: "enable",
+                        label: t("settingsOps.optionEnable"),
+                        disabled: Boolean(activationBlock()),
+                      },
+                      { value: "disable", label: t("settingsOps.optionDisable") },
+                      ...(props.scope !== "personal"
+                        ? [
+                            {
+                              value: "required",
+                              label: t("settingsOps.optionRequired"),
+                              disabled: Boolean(activationBlock()),
+                            },
+                          ]
+                        : []),
+                    ]}
+                    onChange={(value) =>
+                      props.onChoose(props.item, role, value as MCPChoice["state"])
                     }
-                  >
-                    <option value="inherit">{t("settingsOps.mcpOptionInherit")}</option>
-                    <option value="enable" disabled={Boolean(activationBlock())}>
-                      {t("settingsOps.optionEnable")}
-                    </option>
-                    <option value="disable">{t("settingsOps.optionDisable")}</option>
-                    <Show when={props.scope !== "personal"}>
-                      <option value="required" disabled={Boolean(activationBlock())}>
-                        {t("settingsOps.optionRequired")}
-                      </option>
-                    </Show>
-                  </select>
+                  />
                   <small>{choiceLabel()}</small>
                   <Show when={activationBlock()}>
                     <small>{activationBlock()}</small>
                   </Show>
-                </label>
+                </div>
                 <Show
                   when={
                     !locked() &&
@@ -583,22 +589,25 @@ export function MCPLibraryDetail(props: {
             onClose={() => setShareOpen(false)}
           >
             <p>{t("settingsOps.mcpShareDialogBody")}</p>
-            <label class="control-field">
-              {t("settingsOps.shareWith")}
-              <select
+            <div class="control-field">
+              <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
+              <ChoiceSelect
+                aria-label={t("settingsOps.shareWith")}
                 value={props.projectId ? props.shareTarget : "system"}
-                onChange={(event) =>
-                  props.onShareTargetChange(event.currentTarget.value as "project" | "system")
-                }
-              >
-                <Show when={props.projectId}>
-                  <option value="project">
-                    {props.projectName ?? t("settingsOps.scopeThisProject")}
-                  </option>
-                </Show>
-                <option value="system">{t("settingsOps.scopeFactory")}</option>
-              </select>
-            </label>
+                options={[
+                  ...(props.projectId
+                    ? [
+                        {
+                          value: "project",
+                          label: props.projectName ?? t("settingsOps.scopeThisProject"),
+                        },
+                      ]
+                    : []),
+                  { value: "system", label: t("settingsOps.scopeKabiro") },
+                ]}
+                onChange={(value) => props.onShareTargetChange(value as "project" | "system")}
+              />
+            </div>
             <div class="control-actions">
               <button type="button" class="quiet-button" onClick={() => setShareOpen(false)}>
                 {t("common.cancel")}

@@ -15,8 +15,8 @@ import (
 	"github.com/creack/pty"
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const (
@@ -139,14 +139,18 @@ func (manager *Manager) Attach(message protocol.Message) {
 		createdSession = true
 		go manager.read(session)
 	}
+	replacedStream := ""
 	if session.attachment != "" && session.attachment != message.StreamID {
-		delete(manager.streams, session.attachment)
-		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: session.attachment})
+		replacedStream = session.attachment
+		delete(manager.streams, replacedStream)
 	}
 	session.attachment = message.StreamID
 	manager.streams[message.StreamID] = id
 	replay := append([]byte(nil), session.output...)
 	manager.mutex.Unlock()
+	if replacedStream != "" {
+		_ = manager.send(protocol.Message{Type: "stream-close", StreamID: replacedStream})
+	}
 	if createdSession {
 		manager.Publish()
 	}

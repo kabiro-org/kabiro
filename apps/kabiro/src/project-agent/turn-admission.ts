@@ -1,12 +1,12 @@
-import { and, desc, eq, exists, gt, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, gt, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { type AgentTurnCommand, agentTurnCommandInput } from "#conversation-domain/agent-turn";
+import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/conversation/agent-turn";
 import {
   interviewQuestionInput,
   normalizeInterviewAnswer,
-} from "#conversation-domain/conversation";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
+} from "#domain/conversation/conversation";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   conversationEntry,
@@ -15,7 +15,7 @@ import {
   technicalDesignRevision,
   ticketConversation,
 } from "#db/schema";
-import { technicalPlanningBaseInput } from "#requirement-domain/technical-design";
+import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
@@ -130,7 +130,6 @@ async function isTechnicalPlanningAnswer(
         sql<boolean>`${conversationEntry.ordinal} < ${question.ordinal}`,
         eq(conversationEntry.kind, "user-message"),
         sql<boolean>`${conversationEntry.payload}->>'contextId' IS NOT DISTINCT FROM ${command.contextId ?? null}`,
-        sql<boolean>`coalesce(${conversationEntry.payload}->>'intent','') != 'project-research'`,
       ),
     )
     .orderBy(desc(conversationEntry.ordinal))
@@ -264,13 +263,7 @@ async function admitAnswerEntry(
               eq(newer.conversationId, question.conversationId),
               gt(newer.ordinal, question.ordinal),
               sql<boolean>`${newer.payload}->>'contextId' IS NOT DISTINCT FROM ${question.payload}->>'contextId'`,
-              or(
-                inArray(newer.kind, ["question", "requirement"]),
-                and(
-                  eq(newer.kind, "user-message"),
-                  sql<boolean>`coalesce(${newer.payload}->>'intent','')!='project-research'`,
-                ),
-              ),
+              inArray(newer.kind, ["question", "requirement", "user-message"]),
             ),
           ),
       ),

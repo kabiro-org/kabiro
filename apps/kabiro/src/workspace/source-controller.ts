@@ -9,8 +9,8 @@ import {
   ticket,
   workspaceSharedDocument,
 } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
-import type { WorkspaceSourceState } from "#workspace-domain/source";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import type { WorkspaceSourceState } from "#domain/workspace/source";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { createAgentTurnStore } from "../agent/turns-api";
@@ -152,7 +152,7 @@ export function createWorkspaceSourceController(
   }
   sources.onTransfer(revokeWorkspace);
   async function ensure(workspaceID: string, userID: string) {
-    if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+    if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
     await database.client.begin((sql) => authority(workspaceID, userID, sql));
     const current = await nativeRow(workspaceID);
     if (!current) throw new CommandError("not-found", "Native Workspace not found");
@@ -183,7 +183,7 @@ export function createWorkspaceSourceController(
         const turns = createAgentTurnStore(database);
         const deadline = Date.now() + nativeLifecycleWindowMS;
         for (;;) {
-          if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+          if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
           const valid = await turns.validateExecution(
             commission.turnID,
             commission.ownerToken,
@@ -288,7 +288,7 @@ export function createWorkspaceSourceController(
       sharedSave = false,
       wakeCompute = true,
     ) {
-      if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+      if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
       if (operation === "events" ? request.method !== "GET" : request.method !== "POST")
         return new Response(null, { status: 405 });
       if (!/^(stat|list|read|write|mkdir|rename|delete|search|events)$/.test(operation))
@@ -341,7 +341,7 @@ export function createWorkspaceSourceController(
             // The same native Actor retains Source. Hold neither Source nor
             // membership/writer locks while its authenticated wake connects.
             controller.signal.throwIfAborted();
-            if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+            if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
             pendingWakes.add(controller);
             try {
               await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
@@ -353,7 +353,7 @@ export function createWorkspaceSourceController(
           // Retired independent Source keeps its existing editing policy;
           // saving never replaces explicit Stop or starts a new Attempt.
           controller.signal.throwIfAborted();
-          if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+          if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
         }
         const result = await database.client.begin(async (sql) => {
           const [policy] = await sql<{ timeout: string }[]>`
@@ -452,11 +452,11 @@ export function createWorkspaceSourceController(
                 "Current files are still connecting. Your editor buffer and writing authority are retained.",
               );
             admittedRequest.headers.set(
-              "X-Factory-Writer-Epoch",
+              "X-Kabiro-Writer-Epoch",
               writer.writerEpoch ?? current.sourceEpoch ?? "1",
             );
             controller.signal.throwIfAborted();
-            if (closed) throw new CommandError("unavailable", "Factory Source is stopping");
+            if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
           }
           streams.set(controller, { userID, workspaceID, projectID: workspace.projectID });
           return sources.forward(workspaceID, current.attemptID, operation, admittedRequest, sql);

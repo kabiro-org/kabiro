@@ -40,7 +40,7 @@ type nativeWriterPeer struct {
 	state    byte
 }
 
-// Only Work PID1 may call these, after Factory's Source admission/authority
+// Only Work PID1 may call these, after Kabiro's Source admission/authority
 // checks. Services must not mount canonical Source. The caller serializes
 // Project spawning and barrier operations, and remains alive without writing
 // Source itself until it refreshes permissions and explicitly resumes peers.

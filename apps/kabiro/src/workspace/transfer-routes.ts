@@ -20,13 +20,13 @@ export function createWorkspaceTransferRoutes(options: {
     try {
       actor = await options.identity.mcpSession(request);
     } catch {
-      return json({ error: "Factory MCP authentication required" }, 401, {
+      return json({ error: "Kabiro MCP authentication required" }, 401, {
         ...headers,
         "www-authenticate": `Bearer resource_metadata="${options.origin}/.well-known/oauth-protected-resource/api/mcp"`,
       });
     }
     if (!actor.scopes.includes("kabiro:work"))
-      return json({ error: "Factory development scope required" }, 403, headers);
+      return json({ error: "Kabiro development scope required" }, 403, headers);
     try {
       const offset = z.coerce
         .number()
@@ -73,11 +73,11 @@ export function createWorkspaceTransferRoutes(options: {
             "content-type": "application/octet-stream",
             "content-length": String(result.content.length),
             "content-disposition": "attachment",
-            "x-factory-offset": String(result.offset),
-            "x-factory-next-offset": String(result.nextOffset),
-            "x-factory-complete": String(result.complete),
-            "x-factory-file-bytes": String(result.bytes),
-            "x-factory-sha256": result.sha256 ?? "",
+            "x-kabiro-offset": String(result.offset),
+            "x-kabiro-next-offset": String(result.nextOffset),
+            "x-kabiro-complete": String(result.complete),
+            "x-kabiro-file-bytes": String(result.bytes),
+            "x-kabiro-sha256": result.sha256 ?? "",
           },
         });
       }

@@ -1,23 +1,19 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, For, Show } from "solid-js";
-import type { EnvironmentSettingsView, ProjectEnvironment } from "#project-domain/environment";
+import { createSignal, Show } from "solid-js";
+import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
-import { bindPopoverKeyboard } from "../popover-keyboard";
+import { Menu, MenuContent, MenuItem } from "../ui/menu";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsAuthorityBadge, SettingsScopeTabs } from "../ui/settings-controls";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import {
   activeFilterCount,
   type EnvironmentGrant,
+  grantLabel,
   grants,
   type VariableFilters,
 } from "./settings-state";
-
-function grantLabel(grant: EnvironmentGrant): string {
-  return grant === "runtime"
-    ? t("settingsCore.envGrantRuntime")
-    : t("settingsCore.envGrantVerification");
-}
 
 export function EnvironmentHeader(props: {
   navigation?: JSX.Element;
@@ -173,45 +169,48 @@ export function EnvironmentFilterToolbar(props: {
         aria-label={t("settingsCore.envFiltersFieldsetAria")}
         hidden={!props.filters.open}
       >
-        <select
+        <ChoiceSelect
           class="w-full min-w-0 text-sm max-[600px]:min-h-11"
           aria-label={t("settingsCore.envFilterUsageAria")}
           value={props.filters.usage}
-          onChange={(event) =>
+          options={[
+            { value: "all", label: t("settingsCore.envFilterAllUses") },
+            ...grants.map((grant) => ({ value: grant, label: grantLabel(grant) })),
+          ]}
+          onChange={(value) =>
             props.onFiltersChange((f) => ({
               ...f,
-              usage: event.currentTarget.value as "all" | EnvironmentGrant,
+              usage: value as "all" | EnvironmentGrant,
             }))
           }
-        >
-          <option value="all">{t("settingsCore.envFilterAllUses")}</option>
-          <For each={grants}>{(grant) => <option value={grant}>{grantLabel(grant)}</option>}</For>
-        </select>
-        <select
+        />
+        <ChoiceSelect
           class="w-full min-w-0 text-sm max-[600px]:min-h-11"
           aria-label={t("settingsCore.envFilterStateAria")}
           value={props.filters.state}
-          onChange={(event) =>
+          options={[
+            { value: "all", label: t("settingsCore.envFilterAllVariables") },
+            { value: "saved", label: t("settingsCore.envFilterSavedVariables") },
+            { value: "draft", label: t("settingsCore.unsavedChanges") },
+          ]}
+          onChange={(value) =>
             props.onFiltersChange((f) => ({
               ...f,
-              state: event.currentTarget.value as "all" | "saved" | "draft",
+              state: value as "all" | "saved" | "draft",
             }))
           }
-        >
-          <option value="all">{t("settingsCore.envFilterAllVariables")}</option>
-          <option value="saved">{t("settingsCore.envFilterSavedVariables")}</option>
-          <option value="draft">{t("settingsCore.unsavedChanges")}</option>
-        </select>
-        <select
+        />
+        <ChoiceSelect
           class="w-full min-w-0 text-sm max-[600px]:min-h-11 max-[600px]:col-span-full"
           aria-label={t("settingsCore.envSortAria")}
           value={props.sort}
-          onChange={(event) => props.onSortChange(event.currentTarget.value)}
-        >
-          <option value="name-asc">{t("settingsCore.envSortNameAsc")}</option>
-          <option value="name-desc">{t("settingsCore.envSortNameDesc")}</option>
-          <option value="draft-first">{t("settingsCore.envSortDraftFirst")}</option>
-        </select>
+          options={[
+            { value: "name-asc", label: t("settingsCore.envSortNameAsc") },
+            { value: "name-desc", label: t("settingsCore.envSortNameDesc") },
+            { value: "draft-first", label: t("settingsCore.envSortDraftFirst") },
+          ]}
+          onChange={(value) => props.onSortChange(value)}
+        />
       </fieldset>
     </search>
   );
@@ -261,78 +260,46 @@ export function EnvironmentActionsMenu(props: {
   onEdit(): void;
   onRemove(): void;
 }) {
-  let menu!: HTMLDivElement;
-  let opener: HTMLButtonElement | undefined;
-
-  function positionMenu() {
-    if (!opener || !menu) return;
-    const anchor = opener.getBoundingClientRect();
-    const gap = 8;
-    const width = menu.offsetWidth;
-    const height = menu.offsetHeight;
-    Object.assign(menu.style, {
-      left: `${Math.max(gap, Math.min(anchor.right - width, innerWidth - width - gap))}px`,
-      top: `${Math.max(gap, anchor.bottom + height + gap > innerHeight ? anchor.top - height - gap : anchor.bottom + gap)}px`,
-    });
-  }
+  const [opener, setOpener] = createSignal<HTMLButtonElement | undefined>();
 
   props.ref({
     open(button) {
-      opener = button;
-      menu?.showPopover();
-      positionMenu();
+      setOpener(button);
+      props.onToggle(true);
     },
     close() {
-      menu?.hidePopover();
+      props.onToggle(false);
     },
   });
 
-  createEffect(
-    () => props.open,
-    (open) => {
-      if (!open || !menu) return;
-      positionMenu();
-      const dispose = bindPopoverKeyboard(menu, opener, () => menu.hidePopover());
-      window.addEventListener("resize", positionMenu);
-      window.addEventListener("scroll", positionMenu, true);
-      return () => {
-        dispose();
-        window.removeEventListener("resize", positionMenu);
-        window.removeEventListener("scroll", positionMenu, true);
-      };
-    },
-  );
-
   return (
-    <div
-      ref={menu}
-      class="environment-actions-menu glass-menu fixed inset-auto m-0 min-w-[11rem] max-w-[calc(100vw-var(--space-4))]"
-      popover="auto"
-      role="menu"
-      aria-label={t("settingsCore.envVariableActionsAria")}
-      onToggle={(event) => props.onToggle(event.newState === "open")}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        class="block w-full min-h-[var(--control-height)] border-0 py-1.5 px-3 rounded-menu-item bg-transparent shadow-none text-left text-sm justify-self-start hover:not-disabled:bg-chrome-hover pointer-coarse:min-h-11"
-        disabled={!props.canEditDraft}
-        onClick={() => {
-          menu.hidePopover();
-          props.onEdit();
-        }}
+    <Menu open={props.open} onOpenChange={(next) => props.onToggle(next)}>
+      <MenuContent
+        class="environment-actions-menu min-w-[11rem] max-w-[calc(100vw-var(--space-4))]"
+        anchor={opener() ?? null}
+        align="end"
+        sideOffset={8}
+        aria-label={t("settingsCore.envVariableActionsAria")}
       >
-        {t("settingsCore.envEditVariable")}
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="danger-link block w-full min-h-[var(--control-height)] border-0 py-1.5 px-3 rounded-menu-item bg-transparent shadow-none text-left text-sm justify-self-start hover:not-disabled:bg-chrome-hover pointer-coarse:min-h-11"
-        disabled={!props.canEditDraft}
-        onClick={props.onRemove}
-      >
-        {t("settingsCore.envRemoveVariable")}
-      </button>
-    </div>
+        <MenuItem
+          value="edit"
+          class="min-h-[var(--control-height)] px-3 py-1.5 font-normal"
+          disabled={!props.canEditDraft}
+          onSelect={props.onEdit}
+        >
+          {t("settingsCore.envEditVariable")}
+        </MenuItem>
+        <MenuItem
+          value="remove"
+          class="danger-link min-h-[var(--control-height)] px-3 py-1.5 font-normal"
+          destructive={true}
+          data-danger="true"
+          disabled={!props.canEditDraft}
+          onSelect={props.onRemove}
+        >
+          {t("settingsCore.envRemoveVariable")}
+        </MenuItem>
+      </MenuContent>
+    </Menu>
   );
 }

@@ -1,10 +1,10 @@
 import { eq, sql as query } from "drizzle-orm";
-import { verificationDiagnosisInput } from "#conversation-domain/verification";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, verification } from "#db/schema";
+import { verificationDiagnosisInput } from "#domain/conversation/verification";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
-import { submittedCandidate } from "../agent/candidate-api";
+import { submittedCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
 
 // Retry only a queued workflow whose environment failed before accepting work.

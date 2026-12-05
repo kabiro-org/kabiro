@@ -13,7 +13,7 @@ export function requireNativeLiveHost(
   host = { platform: process.platform as string, uid: process.getuid?.() },
 ) {
   if (host.platform !== "linux" || host.uid !== 1000)
-    throw Error("Live Factory runtime proof requires a Linux control plane running as UID 1000");
+    throw Error("Live Kabiro runtime proof requires a Linux control plane running as UID 1000");
 }
 
 export function nativeLiveConfiguration(
@@ -24,13 +24,13 @@ export function nativeLiveConfiguration(
 ) {
   requireNativeLiveHost(host);
   if (!/^owned_[a-f0-9]{32}$/.test(database))
-    throw Error("Live Factory runtime proof requires its exactly owned database");
+    throw Error("Live Kabiro runtime proof requires its exactly owned database");
   const configuration = substrateInstallationConfiguration(value);
   if (configuration.deployment !== "fresh-workspaces")
-    throw Error("Live Factory proof must use the normal fresh-workspaces Substrate path");
+    throw Error("Live Kabiro proof must use the normal fresh-workspaces Substrate path");
   nativeRuntimeArchitecture(configuration.runtime);
   if (configuration.connection.tokenFile === configuration.provisioner.tokenFile)
-    throw Error("Live Factory proof requires separate native Owner and Editor credentials");
+    throw Error("Live Kabiro proof requires separate native Owner and Editor credentials");
   requireNativeForgeOrigin(forge, configuration);
   return { ...configuration, database };
 }
@@ -43,7 +43,7 @@ export async function nativeLiveArtifacts(
   const artifacts = await requirePublishedRuntimeArtifacts(directory);
   requireNativeRuntimeArtifact(configuration, artifacts);
   if (runtimeHostImage !== artifacts["runtime-host"])
-    throw Error("Live Factory tools differ from the selected artifact generation");
+    throw Error("Live Kabiro tools differ from the selected artifact generation");
   return artifacts;
 }
 

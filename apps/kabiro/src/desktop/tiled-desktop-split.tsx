@@ -30,10 +30,16 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
     setRatios((previous) => ({ ...previous, [key()]: clamped }));
   }
 
+  const RESIZE_DRAG_THRESHOLD_PX = 4;
+  let pendingResize: { pointerId: number; downX: number } | undefined;
+
   createEffect(
     () => [props.split, props.narrow] as const,
     ([split, narrow]) => {
-      if (!split || narrow) setDragging(false);
+      if (!split || narrow) {
+        pendingResize = undefined;
+        setDragging(false);
+      }
     },
   );
 
@@ -49,18 +55,26 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
     if (event.button !== 0 || !props.split || props.narrow) return;
     event.preventDefault();
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    setDragging(true);
-    updateFromClientX(event.clientX);
+    pendingResize = { pointerId: event.pointerId, downX: event.clientX };
   }
 
   function onPointerMove(event: PointerEvent) {
-    if (!dragging()) return;
+    if (!dragging()) {
+      if (
+        !pendingResize ||
+        pendingResize.pointerId !== event.pointerId ||
+        Math.abs(event.clientX - pendingResize.downX) < RESIZE_DRAG_THRESHOLD_PX
+      ) {
+        return;
+      }
+      setDragging(true);
+    }
     updateFromClientX(event.clientX);
   }
 
   function onPointerUp(event: PointerEvent) {
-    if (!dragging()) return;
-    setDragging(false);
+    if (pendingResize?.pointerId === event.pointerId) pendingResize = undefined;
+    if (dragging()) setDragging(false);
     const element = event.currentTarget as HTMLElement;
     if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
   }

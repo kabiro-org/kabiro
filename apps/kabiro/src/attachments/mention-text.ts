@@ -1,10 +1,10 @@
-import { mentionText } from "#ticket-domain/attention";
+import { mentionText } from "#domain/ticket/attention";
 
 // Composers show "@Name" while the stored Markdown keeps the exact person link.
 // Mentions the person chose (or restored from saved content) are remembered by
 // label so the visible text can be turned back into the link form on send.
 const codeOrLink =
-  /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|\[@(?<label>[^\]\n]+)\]\(factory-person:(?<id>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\)/gi;
+  /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|\[@(?<label>[^\]\n]+)\]\(kabiro-person:(?<id>[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})\)/gi;
 const known = new Map<string, Set<string>>();
 const chosen = new WeakMap<object, Array<{ label: string; id: string }>>();
 const word = "\\p{L}\\p{N}_";
@@ -69,7 +69,7 @@ export function serializeMentions(text: string, owner?: object) {
       const count = used.get(label) ?? 0;
       used.set(label, count + 1);
       const id = ids.length === 1 ? ids[0] : (picks.get(label)?.[count] ?? "");
-      return id ? `[@${label}](factory-person:${id})` : match;
+      return id ? `[@${label}](kabiro-person:${id})` : match;
     });
   for (const code of text.matchAll(plain)) {
     result += convert(text.slice(index, code.index)) + code[0];

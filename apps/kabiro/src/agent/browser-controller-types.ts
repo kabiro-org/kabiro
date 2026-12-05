@@ -1,8 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { BuildBrowserCall } from "#conversation-domain/browser-tools";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { BuildBrowserCall } from "#domain/conversation/browser-tools";
 import type { createReviewMedia } from "../review/api";
-import type { createSubstrateBrowsers } from "../runtime/browser-api";
+import type { createSubstrateBrowsers } from "../runtime/api";
 import { RuntimeParentOperationError } from "../runtime/transport-api";
 import type { createAgentTurnStore } from "./turn-store";
 
@@ -104,13 +104,13 @@ export function ownerIdentity(token: string) {
 }
 
 export function browserIdentity(turnID: string, ownerID: string, ordinal = 1) {
-  const key = `factory-browser-v1:${turnID}:${ownerID}${ordinal > 1 ? `:${ordinal}` : ""}`;
+  const key = `kabiro-browser-v1:${turnID}:${ownerID}${ordinal > 1 ? `:${ordinal}` : ""}`;
   const hex = createHash("sha256").update(key).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
 export function sessionCapability(secret: string, id: string) {
-  return createHmac("sha256", secret).update(`factory-build-browser-v1:${id}`).digest("hex");
+  return createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
 }
 
 export function matchesBearer(authorization: string | null, token: string): boolean {

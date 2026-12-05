@@ -19,7 +19,7 @@ import {
   substrateProvision,
   verification,
 } from "#db/schema";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import type { NativeActor } from "#runtime-kubernetes/substrate-control";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";

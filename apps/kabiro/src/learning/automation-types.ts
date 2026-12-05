@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { LearningEdit } from "#conversation-domain/learning";
-import type { learningComparisonPlan } from "#conversation-domain/learning-comparison";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
+import type { LearningEdit } from "#domain/conversation/learning";
+import type { learningComparisonPlan } from "#domain/conversation/learning-comparison";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import type { reviewWork } from "./judge";

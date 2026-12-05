@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
 const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "factory";
+const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 const baseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
 const kenv = { ...process.env, KUBECONFIG: kubeconfig };
 
@@ -61,9 +61,9 @@ try {
         "--",
         "psql",
         "-U",
-        "factory",
+        "kabiro",
         "-d",
-        "factory",
+        "kabiro",
         "-tAc",
         "SELECT atespace || '|' || actor_name FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND actor_name IS NOT NULL AND deleted_at IS NULL;",
       ],
@@ -79,9 +79,9 @@ try {
         "--",
         "psql",
         "-U",
-        "factory",
+        "kabiro",
         "-d",
-        "factory",
+        "kabiro",
         "-tAc",
         "SELECT (payload->>'atespace') || '|' || (payload->>'actorName') FROM kabiro.operation WHERE kind = 'runtime.browser' AND state NOT IN ('closed', 'failed') AND payload->>'atespace' IS NOT NULL AND payload->>'actorName' IS NOT NULL;",
       ],
@@ -97,9 +97,9 @@ try {
         "--",
         "psql",
         "-U",
-        "factory",
+        "kabiro",
         "-d",
-        "factory",
+        "kabiro",
         "-tAc",
         "SELECT DISTINCT payload->>'namespace' FROM kabiro.operation WHERE kind = 'workspace.developer_ide' AND payload->>'namespace' IS NOT NULL;",
       ],
@@ -135,7 +135,7 @@ try {
           "-i",
           `deployment/${release}`,
           "-c",
-          "factory",
+          "kabiro",
           "--",
           "/usr/local/bin/kabiro-substrate-control",
         ],
@@ -166,7 +166,7 @@ try {
             "-i",
             `deployment/${release}`,
             "-c",
-            "factory",
+            "kabiro",
             "--",
             "/usr/local/bin/kabiro-substrate-control",
           ],

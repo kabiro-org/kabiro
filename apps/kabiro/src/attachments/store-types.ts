@@ -1,6 +1,6 @@
 import { and, eq, sql as expression, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { attachmentLimits, attachmentSummary } from "#conversation-domain/attachments";
+import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, operation } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";

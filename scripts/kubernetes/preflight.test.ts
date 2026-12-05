@@ -67,7 +67,7 @@ function clusterFixture() {
   };
   const namespace = {
     metadata: {
-      ...metadata("factory"),
+      ...metadata("kabiro"),
       labels: {
         "pod-security.kubernetes.io/enforce": "baseline",
         "ate.dev/api-access": "true",
@@ -116,7 +116,7 @@ function clusterFixture() {
 test("native preflight reads the exact profile, Ready amd64 pool and StorageClass without creating any resources", async () => {
   const f = clusterFixture();
   const checks = await runPreflight(
-    { configuration: f.configuration, releaseNamespace: "factory" },
+    { configuration: f.configuration, releaseNamespace: "kabiro" },
     f.run,
   );
   expect(preflightExitCode(checks)).toBe(0);
@@ -134,7 +134,7 @@ test("ARM preflight requires its selected ARM pool, node and Ready worker withou
   f.pool.spec.template.nodeSelector["kubernetes.io/arch"] = "arm64";
   f.node.metadata.labels["kubernetes.io/arch"] = "arm64";
   f.node.status.nodeInfo.architecture = "arm64";
-  const options = { configuration: f.configuration, releaseNamespace: "factory" };
+  const options = { configuration: f.configuration, releaseNamespace: "kabiro" };
   expect(preflightExitCode(await runPreflight(options, f.run))).toBe(0);
   f.node.status.nodeInfo.architecture = "amd64";
   expect(preflightExitCode(await runPreflight(options, f.run))).toBe(1);
@@ -148,7 +148,7 @@ test("a Ready worker from another native pool cannot satisfy the original pool p
   const f = clusterFixture();
   f.worker.metadata.labels["ate.dev/worker-pool"] = "another-pool";
   const checks = await runPreflight(
-    { configuration: f.configuration, releaseNamespace: "factory" },
+    { configuration: f.configuration, releaseNamespace: "kabiro" },
     f.run,
   );
   expect(checks.find((check) => check.id === "native.capacity")?.status).toBe("FAIL");
@@ -176,7 +176,7 @@ test.each([
   else if (boundary === "storage") f.storage.items = [];
   else f.namespace.metadata.labels["pod-security.kubernetes.io/enforce"] = "restricted";
   const checks = await runPreflight(
-    { configuration: f.configuration, releaseNamespace: "factory" },
+    { configuration: f.configuration, releaseNamespace: "kabiro" },
     f.run,
   );
   expect(preflightExitCode(checks)).toBe(1);
@@ -186,7 +186,7 @@ test.each([
 
 test("unavailable native API observations are failures, not another runtime or a passing skipped probe", async () => {
   const configuration = nativeInstallationFixture();
-  const checks = await runPreflight({ configuration, releaseNamespace: "factory" }, async () => ({
+  const checks = await runPreflight({ configuration, releaseNamespace: "kabiro" }, async () => ({
     exitCode: 1,
     stdout: "",
     stderr: "forbidden",
@@ -202,7 +202,7 @@ test.each([undefined, "false"])(
     if (admission === undefined) delete f.namespace.metadata.labels["ate.dev/api-access"];
     else f.namespace.metadata.labels["ate.dev/api-access"] = admission;
     const checks = await runPreflight(
-      { configuration: f.configuration, releaseNamespace: "factory" },
+      { configuration: f.configuration, releaseNamespace: "kabiro" },
       f.run,
     );
     expect(preflightExitCode(checks)).toBe(1);
@@ -217,9 +217,9 @@ test("preflight CLI requires the normal native configuration and does not accept
   const file = join(directory, "configuration.json");
   const env = {
     KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: file,
-    KABIRO_PREFLIGHT_NAMESPACE: "factory",
+    KABIRO_PREFLIGHT_NAMESPACE: "kabiro",
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
-    KABIRO_FORGEJO_API_URL: "http://forgejo.factory.svc:3000/api/v1/",
+    KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
   };
   try {
     await writeFile(file, JSON.stringify(nativeInstallationFixture()));
@@ -281,16 +281,16 @@ assert.notEqual(file, ${JSON.stringify(operatorFile)});
 assert.equal(statSync(file).mode & 0o777, 0o600);
 assert.equal(statSync(dirname(file)).mode & 0o777, 0o700);
 const config = JSON.parse(readFileSync(file, "utf8"));
-assert.deepEqual(config.clusters, [{ name: "factory", cluster: {
+assert.deepEqual(config.clusters, [{ name: "kabiro", cluster: {
   server: "https://10.43.0.1:443",
   "certificate-authority": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 } }]);
-assert.deepEqual(config.users, [{ name: "factory", user: {
+assert.deepEqual(config.users, [{ name: "kabiro", user: {
   tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token"
 } }]);
-assert.deepEqual(config.contexts, [{ name: "factory", context: { cluster: "factory", user: "factory" } }]);
-assert.equal(config["current-context"], "factory");
-assert.deepEqual(args.slice(0, 4), ["--context", "factory", "--request-timeout=10s", "get"]);
+assert.deepEqual(config.contexts, [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }]);
+assert.equal(config["current-context"], "kabiro");
+assert.deepEqual(args.slice(0, 4), ["--context", "kabiro", "--request-timeout=10s", "get"]);
 for (const name of ["KABIRO_AUTH_SECRET", "KABIRO_MODEL_API_KEY", "KABIRO_DATABASE_URL"])
   assert.equal(process.env[name], undefined);
 } else {
@@ -322,9 +322,9 @@ console.log(JSON.stringify(resources[args[4]]));
             KUBERNETES_SERVICE_HOST: "10.43.0.1",
             KUBERNETES_SERVICE_PORT: "443",
             KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: configurationFile,
-            KABIRO_PREFLIGHT_NAMESPACE: "factory",
+            KABIRO_PREFLIGHT_NAMESPACE: "kabiro",
             KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
-            KABIRO_FORGEJO_API_URL: "http://forgejo.factory.svc:3000/api/v1/",
+            KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
             KABIRO_AUTH_SECRET: "must-not-reach-kubectl",
             KABIRO_MODEL_API_KEY: "must-not-reach-kubectl",
             KABIRO_DATABASE_URL: "must-not-reach-kubectl",

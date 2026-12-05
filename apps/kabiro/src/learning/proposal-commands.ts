@@ -7,11 +7,11 @@ import {
   learningRollbackCommand,
   learningTarget,
   validateLearningResult,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { learningProposal as proposalRecord, ticketConversation } from "#db/schema";
-import { canonicalRequirementContent, requirementDigest } from "#requirement-domain/requirement";
-import { insertInitialTicketIn } from "#ticket-authoring/authoring";
+import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
+import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { learningAuthorityIn } from "./authority";
@@ -190,7 +190,7 @@ export async function decideLearningProposal(
     if (!proposal) throw new CommandError("not-found", "Improvement not found");
     const content = learningProposal.parse(proposal.content);
     if (input.decision === "apply" && content.edit?.target.kind === "skill")
-      await advisoryLock(db, "factory-skills");
+      await advisoryLock(db, "kabiro-skills");
     await learningAuthorityIn(sql, userId, proposal);
     if (!proposal.ownerId && input.decision !== "apply")
       await projectAuthorityIn(sql, userId, proposal.projectId, true);
@@ -256,7 +256,7 @@ export async function rollbackLearningApplication(
     if (!source?.application) throw new CommandError("not-found", "Applied improvement not found");
     const application = source.application;
     const target = learningTarget.parse(application.target);
-    if (target.kind === "skill") await advisoryLock(db, "factory-skills");
+    if (target.kind === "skill") await advisoryLock(db, "kabiro-skills");
     await learningAuthorityIn(sql, userId, source);
     await targets.authorize(sql, target, userId, source.projectId);
     const old = await replayLearningCommand(sql, input.commandId, userId, input);

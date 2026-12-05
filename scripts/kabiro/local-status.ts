@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
 const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "factory";
+const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 const baseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
 const kenv = { ...process.env, KUBECONFIG: kubeconfig };
 
@@ -39,9 +39,9 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
     "--",
     "psql",
     "-U",
-    "factory",
+    "kabiro",
     "-d",
-    "factory",
+    "kabiro",
     "-tAc",
     "SELECT 'migrations=' || count(*) FROM kabiro.schema_migration; SELECT 'zero_tables=' || count(*) FROM pg_publication_tables WHERE pubname='kabiro_zero_publication'; SELECT 'max_connections=' || current_setting('max_connections');",
   ]),
@@ -58,7 +58,7 @@ const [helmList, pods, readyResp, dbStatus, metricsResp] = await Promise.all([
   ]),
 ]);
 
-console.log(`Factory Cluster Status (${namespace}/${release} -> ${baseURL})`);
+console.log(`Kabiro Cluster Status (${namespace}/${release} -> ${baseURL})`);
 console.log("\n[Helm]");
 console.log(helmList.ok ? helmList.stdout : helmList.stderr);
 console.log("\n[Pods]");

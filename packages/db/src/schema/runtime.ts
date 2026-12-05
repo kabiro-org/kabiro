@@ -17,11 +17,11 @@ import {
 import { authUser } from "./auth";
 import { change, verification } from "./delivery";
 import { isolatedRuntimeKind, runtimeAttemptState } from "./enums";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
-export const runtimeAttempt = factorySchema.table(
+export const runtimeAttempt = kabiroSchema.table(
   "runtime_attempt",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -155,7 +155,7 @@ export const runtimeAttempt = factorySchema.table(
   ],
 );
 
-export const substrateSource = factorySchema.table(
+export const substrateSource = kabiroSchema.table(
   "substrate_source",
   {
     workspaceId: uuid("workspace_id").primaryKey().notNull(),
@@ -229,7 +229,7 @@ export type SubstrateProvisionResources = {
   template?: SubstrateProvisionResourceState;
 };
 
-export const substrateProvision = factorySchema.table(
+export const substrateProvision = kabiroSchema.table(
   "substrate_provision",
   {
     ownerId: uuid("owner_id").notNull(),

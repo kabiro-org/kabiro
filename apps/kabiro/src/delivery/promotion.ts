@@ -11,6 +11,7 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { broadcastWorkerGateIn } from "../conversations/api";
+import { reportFailure } from "../failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 
 type PromotionChange = {
@@ -90,7 +91,7 @@ export function createDeliveryPromotion(
             summary: "Replacement Staging failed before readiness.",
           }),
         )
-        .catch(() => {});
+        .catch(reportFailure("Delivery promotion blocked gate notification failed"));
       return;
     }
     if (promotion.replacementState !== "ready") return;
@@ -165,7 +166,35 @@ export function createDeliveryPromotion(
     repository: ForgeRepository,
     promotion: { id: string; previousAttemptID: string | null },
   ) {
+    type CleanupFlag = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
+    const completedNow: Partial<Record<CleanupFlag, true>> = {};
+    let persistedNow = false;
+    const hasCompletedNow = () => !persistedNow && Object.keys(completedNow).length > 0;
+    const persistFlags = async () => {
+      if (!hasCompletedNow()) return;
+      await database.db
+        .update(operationTable)
+        .set({
+          result: query`COALESCE(${operationTable.result}, '{}'::jsonb) || ${JSON.stringify(completedNow)}::jsonb`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
+        );
+      persistedNow = true;
+    };
     try {
+      const [existing] = await database.db
+        .select({ result: operationTable.result })
+        .from(operationTable)
+        .where(
+          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
+        );
+      const prior = existing?.result ?? {};
+      const done = (flag: CleanupFlag) => prior[flag] === true;
+      const mark = (flag: CleanupFlag) => {
+        completedNow[flag] = true;
+      };
       const failures: unknown[] = [];
       const record = (settled: PromiseSettledResult<unknown>) => {
         if (settled.status === "rejected") failures.push(settled.reason);
@@ -179,8 +208,12 @@ export function createDeliveryPromotion(
         .from(verification)
         .where(eq(verification.changeId, change.id));
       const steps: Promise<unknown>[] = [];
-      if (promotion.previousAttemptID) steps.push(runtime.stop(promotion.previousAttemptID));
-      if (change.runtimeAttemptID) steps.push(runtime.pause(change.runtimeAttemptID));
+      if (promotion.previousAttemptID && !done("stoppedPreviousStaging"))
+        steps.push(
+          runtime.stop(promotion.previousAttemptID).then(() => mark("stoppedPreviousStaging")),
+        );
+      if (change.runtimeAttemptID && !done("pausedWorkspace"))
+        steps.push(runtime.pause(change.runtimeAttemptID).then(() => mark("pausedWorkspace")));
       for (const recorded of verifications) {
         if (recorded.runtimeAttemptID) steps.push(runtime.stop(recorded.runtimeAttemptID));
         if (recorded.runnerID) {
@@ -197,11 +230,27 @@ export function createDeliveryPromotion(
         }
       }
       for (const settled of await Promise.allSettled(steps)) record(settled);
-      for (const settled of await Promise.allSettled([retireBranch(change.id)])) record(settled);
-      if (failures.length) throw failures[0];
+      if (!done("retiredBranch")) {
+        for (const settled of await Promise.allSettled([
+          retireBranch(change.id).then(() => mark("retiredBranch")),
+        ]))
+          record(settled);
+      }
+      if (failures.length) {
+        await persistFlags();
+        throw failures[0];
+      }
       await database.db
         .update(operationTable)
-        .set({ error: null, updatedAt: query`now()` })
+        .set({
+          ...(hasCompletedNow()
+            ? {
+                result: query`COALESCE(${operationTable.result}, '{}'::jsonb) || ${JSON.stringify(completedNow)}::jsonb`,
+              }
+            : {}),
+          error: null,
+          updatedAt: query`now()`,
+        })
         .where(
           and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
         );
@@ -209,6 +258,11 @@ export function createDeliveryPromotion(
       await database.db
         .update(operationTable)
         .set({
+          ...(hasCompletedNow()
+            ? {
+                result: query`COALESCE(${operationTable.result}, '{}'::jsonb) || ${JSON.stringify(completedNow)}::jsonb`,
+              }
+            : {}),
           error: bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed"),
           updatedAt: query`now()`,
         })

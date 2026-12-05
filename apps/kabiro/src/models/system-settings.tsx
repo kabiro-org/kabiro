@@ -1,8 +1,9 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import { type ModelRole, modelRoles } from "#conversation-domain/model-inheritance";
-import type { ModelSettingsView } from "#conversation-domain/model-settings";
+import { type ModelRole, modelRoles } from "#domain/conversation/model-inheritance";
+import type { ModelSettingsView } from "#domain/conversation/model-settings";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { getModelSettings, saveModelSettings } from "../server-functions/models";
 import { serverCall } from "../server-functions/result";
 import { SettingsCard, SettingsCardSkeleton } from "../ui/settings-controls";
@@ -282,12 +283,11 @@ function SystemRoleRules(props: {
         {t("settingsCore.modelsRolePermissionsTitle", { role: label() })}
       </legend>
       <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={props.rule.allowOverride}
           disabled={props.busy}
-          onChange={(event) =>
-            props.onChange({ ...props.rule, allowOverride: event.currentTarget.checked })
+          onCheckedChange={(checked) =>
+            props.onChange({ ...props.rule, allowOverride: checked === true })
           }
         />
         {t("settingsCore.modelsAllowProjectPersonalOverrides")}
@@ -295,16 +295,16 @@ function SystemRoleRules(props: {
       <For each={props.models}>
         {(id) => (
           <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={props.rule.models.includes(id)}
               disabled={props.busy}
-              onChange={(event) =>
+              onCheckedChange={(checked) =>
                 props.onChange({
                   ...props.rule,
-                  models: event.currentTarget.checked
-                    ? [...props.rule.models, id]
-                    : props.rule.models.filter((model) => model !== id),
+                  models:
+                    checked === true
+                      ? [...props.rule.models, id]
+                      : props.rule.models.filter((model) => model !== id),
                 })
               }
             />

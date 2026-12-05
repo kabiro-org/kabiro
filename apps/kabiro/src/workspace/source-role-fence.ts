@@ -136,7 +136,7 @@ export function templateInitialSourceRole(
   const parsed = retainedBootstrapTemplate.safeParse(value);
   if (!parsed.success) return false;
   const workload = parsed.data.containers.filter(
-    (container) => container.name === "factory-control",
+    (container) => container.name === "kabiro-control",
   );
   const container = workload[0];
   if (workload.length !== 1 || !container || container.image !== identity.workloadImage)

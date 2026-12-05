@@ -19,10 +19,10 @@ import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
 import { ticketState } from "./enums";
 import { monitoringIncident, monitoringPolicy } from "./monitoring";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const epic = factorySchema.table(
+export const epic = kabiroSchema.table(
   "epic",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -69,7 +69,7 @@ export const epic = factorySchema.table(
   ],
 );
 
-export const requirementApproval = factorySchema.table(
+export const requirementApproval = kabiroSchema.table(
   "requirement_approval",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -126,7 +126,7 @@ export const requirementApproval = factorySchema.table(
   ],
 );
 
-export const requirementRevision = factorySchema.table(
+export const requirementRevision = kabiroSchema.table(
   "requirement_revision",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -170,7 +170,7 @@ export const requirementRevision = factorySchema.table(
   ],
 );
 
-export const technicalDesignRevision = factorySchema.table(
+export const technicalDesignRevision = kabiroSchema.table(
   "technical_design_revision",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -256,7 +256,7 @@ export const technicalDesignRevision = factorySchema.table(
   ],
 );
 
-export const ticket = factorySchema.table(
+export const ticket = kabiroSchema.table(
   "ticket",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -327,7 +327,7 @@ export const ticket = factorySchema.table(
   ],
 );
 
-export const ticketDocumentRevision = factorySchema.table(
+export const ticketDocumentRevision = kabiroSchema.table(
   "ticket_document_revision",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -392,7 +392,7 @@ export const ticketDocumentRevision = factorySchema.table(
   ],
 );
 
-export const ticketDependency = factorySchema.table(
+export const ticketDependency = kabiroSchema.table(
   "ticket_dependency",
   {
     projectId: uuid("project_id").notNull(),

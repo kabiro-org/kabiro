@@ -1,0 +1,214 @@
+import { expect, test } from "bun:test";
+import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
+import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
+import { createProjectAgentsController } from "../../apps/kabiro/src/project-agents/controller";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+
+test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
+  const host = await kabiroProcess();
+  const database = host.connect();
+  try {
+    const manager = crypto.randomUUID();
+    const contributor = crypto.randomUUID();
+    const outsider = crypto.randomUUID();
+    const projectID = crypto.randomUUID();
+
+    for (const [id, name] of [
+      [manager, "Project Manager"],
+      [contributor, "Product Contributor"],
+      [outsider, "Outsider"],
+    ] as const) {
+      await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
+        VALUES(${id},${name},${`${id}@agents.test`},true)`;
+    }
+    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
+      VALUES(${projectID},${`agents-${projectID.slice(0, 8)}`},'Agents Studio Test','https://example.invalid/agents.git','main','.kabiro/actor-template.json',${manager},'the-harvesters')`;
+    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
+      VALUES
+        (${projectID},${manager},'developer',true,${manager}),
+        (${projectID},${contributor},'product-contributor',false,${manager})`;
+
+    const controller = createProjectAgentsController({ database });
+
+    // 1. Outsider is rejected (anti-enumeration 404)
+    await expect(controller.snapshot(outsider, projectID)).rejects.toThrow(/Project not found/i);
+
+    // 2. Contributor can create, edit, attach knowledge, and add evals
+    const created = await controller.createAgent(contributor, projectID, {
+      name: "Kunden-Support Agent",
+      description: "Answers policy questions",
+      instructions: "Always cite our return policy.",
+      skills: [{ id: "sk-1", name: "Tone Guide", content: "Be concise and polite." }],
+    });
+    expect(created.slug).toBe("kunden-support-agent");
+    expect(created.skills).toHaveLength(1);
+    expect(created.revisions).toHaveLength(1);
+
+    // Updating instructions records a new prompt revision
+    const revised = await controller.updateAgent(contributor, projectID, created.id, {
+      instructions: "Always cite our return policy and escalate above 500 EUR.",
+    });
+    expect(revised.revisions).toHaveLength(2);
+    expect(revised.revisions[1]?.version).toBe(2);
+
+    // Unique slug disambiguation on duplicate name
+    const duplicate = await controller.createAgent(manager, projectID, {
+      name: "Kunden-Support Agent",
+    });
+    expect(duplicate.slug).toBe("kunden-support-agent-2");
+
+    // 3. Upload Markdown knowledge document via Kabiro converter
+    const withKnowledge = await controller.uploadKnowledge(contributor, projectID, created.id, {
+      fileName: "refund-policy.md",
+      mediaType: "text/markdown",
+      base64: Buffer.from("# Refunds\n\nCustomers may return items within 30 days.\n").toString(
+        "base64",
+      ),
+    });
+    expect(withKnowledge.knowledgeDocs).toHaveLength(1);
+    expect(withKnowledge.knowledgeDocs[0]?.content).toContain("30 days");
+
+    // 4. Create eval case & verify snapshot reflects everything
+    const evalCase = await controller.createEval(contributor, projectID, created.id, {
+      name: "Refund window check",
+      prompt: "How many days do I have for a refund?",
+      expected: "Mentions 30 days",
+    });
+    expect(evalCase.lastStatus).toBe("pending");
+
+    const snap = await controller.snapshot(contributor, projectID);
+    expect(snap.agents).toHaveLength(2);
+    expect(snap.evals).toHaveLength(1);
+    expect(snap.canPublishToRepo).toBe(false);
+
+    // 5. Contributor cannot publish directly to Git repo
+    await expect(controller.publishToRepo(contributor, projectID, created.id)).rejects.toThrow(
+      /Developer or Project Manager/i,
+    );
+
+    // 6. Delete knowledge doc, eval, and agent cleanly
+    const docId = withKnowledge.knowledgeDocs[0]?.id;
+    expect(docId).toBeDefined();
+    if (!docId) throw new Error("Expected knowledge document");
+    const afterRemoveDoc = await controller.deleteKnowledge(
+      contributor,
+      projectID,
+      created.id,
+      docId,
+    );
+    expect(afterRemoveDoc.knowledgeDocs).toHaveLength(0);
+
+    await controller.deleteEval(contributor, projectID, evalCase.id);
+    await controller.deleteAgent(manager, projectID, created.id);
+    await controller.deleteAgent(manager, projectID, duplicate.id);
+
+    const finalSnap = await controller.snapshot(manager, projectID);
+    expect(finalSnap.agents).toHaveLength(0);
+    expect(finalSnap.evals).toHaveLength(0);
+
+    // 7. End-to-end OpenTelemetry OTLP/HTTP JSON intake via monitoring hook -> project_agent_run + monitoring_incident
+    const otelAgent = await controller.createAgent(manager, projectID, {
+      name: "Support Assistant",
+      instructions: "Help customers.",
+    });
+    const woke: string[] = [];
+    const monitoring = createMonitoringController(
+      database,
+      "test-signing-key",
+      "https://kabiro.test",
+      (pid) => woke.push(pid),
+    );
+    const routes = createMonitoringRoutes(monitoring);
+    const hookId = crypto.randomUUID();
+    const savedHook = await monitoring.save(projectID, manager, {
+      commandId: crypto.randomUUID(),
+      id: hookId,
+      expectedVersion: 0,
+      name: "Prod OTel",
+      instructions: "Investigate prod errors.",
+      connectionIds: [],
+      enabled: true,
+      captureOtelPayloads: true,
+      delegation: "prepare-ticket",
+    });
+    expect(savedHook.url).toBeTruthy();
+
+    const otlpResponse = await routes.intake(
+      new Request(`${savedHook.url}/v1/traces`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          resourceSpans: [
+            {
+              resource: {
+                attributes: [
+                  { key: "service.name", value: { stringValue: "adac-app" } },
+                  { key: "deployment.environment.name", value: { stringValue: "production" } },
+                ],
+              },
+              scopeSpans: [
+                {
+                  spans: [
+                    {
+                      traceId: "trace-prod-001",
+                      spanId: "span-1",
+                      name: "agent.support",
+                      startTimeUnixNano: "1700000000000000000",
+                      endTimeUnixNano: "1700000000850000000",
+                      attributes: [
+                        { key: "gen_ai.agent.name", value: { stringValue: "support-assistant" } },
+                        { key: "gen_ai.request.model", value: { stringValue: "gpt-6.1-sol" } },
+                        { key: "gen_ai.prompt.version", value: { stringValue: "v3" } },
+                        { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
+                        { key: "gen_ai.usage.output_tokens", value: { intValue: "45" } },
+                        { key: "feedback.score", value: { doubleValue: 0.95 } },
+                        {
+                          key: "gen_ai.prompt",
+                          value: { stringValue: "Refund for max@example.de?" },
+                        },
+                        { key: "gen_ai.completion", value: { stringValue: "Within 30 days." } },
+                      ],
+                    },
+                    {
+                      traceId: "trace-err-002",
+                      spanId: "span-2",
+                      name: "POST /api/pay",
+                      startTimeUnixNano: "1700000000000000000",
+                      endTimeUnixNano: "1700000000400000000",
+                      status: { code: 2, message: "Stripe timeout" },
+                      attributes: [{ key: "http.route", value: { stringValue: "/api/pay" } }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+    );
+    expect(otlpResponse?.status).toBe(200);
+    const otlpBody = (await otlpResponse?.json()) as {
+      tracesAccepted: number;
+      incidentsAccepted: number;
+    };
+    expect(otlpBody.tracesAccepted).toBe(1);
+    expect(otlpBody.incidentsAccepted).toBe(1);
+    expect(woke).toContain(projectID);
+
+    const afterOtelSnap = await controller.snapshot(manager, projectID);
+    expect(afterOtelSnap.hasMonitoringHook).toBe(true);
+    const prodRun = afterOtelSnap.runs.find((r) => r.traceId === "trace-prod-001");
+    expect(prodRun).toMatchObject({
+      agentId: otelAgent.id,
+      source: "production",
+      environment: "production",
+      promptVersion: "v3",
+      feedbackScore: 0.95,
+      inputTokens: 120,
+      outputTokens: 45,
+      inputText: "Refund for [redacted-email]?",
+    });
+  } finally {
+    await database.client.end();
+  }
+});

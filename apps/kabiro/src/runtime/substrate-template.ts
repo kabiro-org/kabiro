@@ -25,29 +25,29 @@ type SubstrateBootstrap = {
   projectTemplate?: { path: string; sha256: string };
   parentToken: string;
   childToken: string;
-  factoryCA: string;
+  kabiroCA: string;
   entryTokens: Record<string, string>;
 };
 
-export function substrateBootstrapCA(factoryCAFile: string) {
+export function substrateBootstrapCA(kabiroCAFile: string) {
   const publicCA = (file: string) => {
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
       throw new Error("Native bootstrap trust must contain public certificates only");
     return pem;
   };
-  const factoryCA = publicCA(factoryCAFile);
+  const kabiroCA = publicCA(kabiroCAFile);
   const registryCAFile = process.env["KABIRO_REGISTRY_CA_FILE"];
   // The chart's default is not extra trust: Substrate already supplies system roots.
   // Keep the original bytes (and template hash) when no additional CA is admitted.
   if (
     !registryCAFile ||
     registryCAFile === "/etc/ssl/certs/ca-certificates.crt" ||
-    registryCAFile === factoryCAFile
+    registryCAFile === kabiroCAFile
   )
-    return factoryCA;
+    return kabiroCA;
   const registryCA = publicCA(registryCAFile).trim();
-  return factoryCA.includes(registryCA) ? factoryCA : `${factoryCA.trimEnd()}\n${registryCA}\n`;
+  return kabiroCA.includes(registryCA) ? kabiroCA : `${kabiroCA.trimEnd()}\n${registryCA}\n`;
 }
 
 // The trusted control and direct Project containers share Source, not control
@@ -68,12 +68,12 @@ export function renderSubstrateTemplate(
   if (
     project.volumes.some(
       (volume) =>
-        volume.name === "factory-state" ||
-        volume.name === "factory-public" ||
-        volume.name === "factory-skills",
+        volume.name === "kabiro-state" ||
+        volume.name === "kabiro-public" ||
+        volume.name === "kabiro-skills",
     )
   )
-    throw new Error("Factory state and public trust volumes belong to Factory control");
+    throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
   const toolsPath = "/opt/kabiro-tools";
   const publicTrustPath = "/run/kabiro-public";
   const skillsPath = "/run/kabiro-skills";
@@ -85,9 +85,9 @@ export function renderSubstrateTemplate(
     ...projectTransportEnv.map(({ name }) => name),
   ]);
   const nativeMounts = [
-    { name: "factory-public", mountPath: publicTrustPath },
-    { name: "factory-trust", mountPath: "/run/ate/egress-trust-bundle" },
-    { name: "factory-identity", mountPath: "/run/ate/identity" },
+    { name: "kabiro-public", mountPath: publicTrustPath },
+    { name: "kabiro-trust", mountPath: "/run/ate/egress-trust-bundle" },
+    { name: "kabiro-identity", mountPath: "/run/ate/identity" },
   ];
   const controlCheckout = "/var/lib/kabiro/source/project";
   const projectCheckout = `${substrateProjectSource(project)}/project`;
@@ -114,13 +114,13 @@ export function renderSubstrateTemplate(
           ),
         )
       )
-        throw new Error("Project volumes must not overlap Factory tools, public trust or Skills");
+        throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
       const work = container.name === "work";
       const argv = [...(command ?? []), ...(args ?? [])];
       const nativeProject = {
         container: container.name,
         entryToken,
-        factoryCA: bootstrap.factoryCA,
+        kabiroCA: bootstrap.kabiroCA,
         assignment: work
           ? assignmentAt(projectCheckout, "/tmp/kabiro-connector")
           : {
@@ -148,8 +148,8 @@ export function renderSubstrateTemplate(
         securityContext: { capabilities: { drop: ["ALL"] } },
         volumeMounts: [
           ...(volumeMounts ?? []),
-          { name: "factory-tools", mountPath: toolsPath },
-          ...(work ? [{ name: "factory-skills", mountPath: skillsPath }] : []),
+          { name: "kabiro-tools", mountPath: toolsPath },
+          ...(work ? [{ name: "kabiro-skills", mountPath: skillsPath }] : []),
           ...structuredClone(nativeMounts),
         ],
       };
@@ -159,7 +159,7 @@ export function renderSubstrateTemplate(
     metadata: { atespace, name: templateName },
     containers: [
       {
-        name: "factory-control",
+        name: "kabiro-control",
         image: config.workloadImage,
         command: ["/usr/local/bin/kabiro-runtime-connector", "native-parent"],
         env: [{ name: "KABIRO_SUBSTRATE_BOOTSTRAP", value: JSON.stringify(controlBootstrap) }],
@@ -171,8 +171,8 @@ export function renderSubstrateTemplate(
         },
         volumeMounts: [
           { name: "source", mountPath: "/var/lib/kabiro/source" },
-          { name: "factory-state", mountPath: "/var/lib/kabiro/control" },
-          { name: "factory-skills", mountPath: "/var/lib/kabiro/skills" },
+          { name: "kabiro-state", mountPath: "/var/lib/kabiro/control" },
+          { name: "kabiro-skills", mountPath: "/var/lib/kabiro/skills" },
           ...structuredClone(nativeMounts),
         ],
         wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 },
@@ -193,12 +193,12 @@ export function renderSubstrateTemplate(
     },
     volumes: [
       ...project.volumes,
-      { name: "factory-state", durableDir: {} },
-      { name: "factory-public", durableDir: {} },
-      { name: "factory-skills", durableDir: {} },
-      { name: "factory-tools", image: { reference: config.workloadImage } },
+      { name: "kabiro-state", durableDir: {} },
+      { name: "kabiro-public", durableDir: {} },
+      { name: "kabiro-skills", durableDir: {} },
+      { name: "kabiro-tools", image: { reference: config.workloadImage } },
       {
-        name: "factory-trust",
+        name: "kabiro-trust",
         systemInfo: {
           dataSources: [
             {
@@ -211,7 +211,7 @@ export function renderSubstrateTemplate(
         },
       },
       {
-        name: "factory-identity",
+        name: "kabiro-identity",
         systemInfo: {
           dataSources: [
             { actorMetadata: { items: [{ field: "ACTOR_METADATA_FIELD_UID", path: "uid" }] } },

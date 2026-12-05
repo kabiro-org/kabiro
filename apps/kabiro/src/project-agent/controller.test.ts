@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { installationPlanningConnection } from "../models/resolver";
-import { projectAgentStructuredOutput, projectAgentStructuredOutputFor } from "./controller";
+import { projectAgentStructuredOutput } from "./controller";
 
 test("reports an unconfigured model instead of inventing an interview response", async () => {
   const previousKey = process.env["KABIRO_MODEL_API_KEY"];
@@ -31,53 +31,6 @@ describe("Project Agent structured output", () => {
     expect(schema.properties).toHaveProperty("output");
   });
 
-  test("keeps an investigate turn read-only when the model proposes planning work", () => {
-    const schema = projectAgentStructuredOutputFor("investigate");
-    expect(
-      schema.safeParse({
-        output: {
-          kind: "question",
-          message: "I found the relevant project context.",
-          citations: [],
-          question: {
-            type: "free-text",
-            prompt: "What should change?",
-            placeholder: "Describe the change",
-          },
-        },
-      }).success,
-    ).toBe(false);
-    expect(
-      schema.safeParse({
-        output: {
-          kind: "requirement",
-          message: "I proposed a specification.",
-          citations: [],
-          ticket: { title: "Change the delivery flow", description: "" },
-          requirement: {
-            summary: "Change the delivery flow",
-            acceptanceCriteria: ["Delivery remains explicit"],
-            nonGoals: [],
-          },
-        },
-      }).success,
-    ).toBe(false);
-    const providerSchema = z.toJSONSchema(schema);
-    expect(providerSchema.properties?.["output"]).toMatchObject({
-      type: "object",
-      properties: { kind: { const: "answer" } },
-    });
-    expect(
-      schema.safeParse({
-        output: {
-          kind: "answer",
-          message: "I found the relevant project context.",
-          citations: [],
-        },
-      }).success,
-    ).toBe(true);
-  });
-
   test("preserves planning output in Plan mode", () => {
     const output = {
       kind: "question" as const,
@@ -90,6 +43,6 @@ describe("Project Agent structured output", () => {
       },
     };
 
-    expect(projectAgentStructuredOutputFor("plan").parse({ output }).output).toEqual(output);
+    expect(projectAgentStructuredOutput.parse({ output }).output).toEqual(output);
   });
 });

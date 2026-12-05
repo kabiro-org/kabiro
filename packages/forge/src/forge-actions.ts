@@ -97,7 +97,7 @@ export function createForgeActions(transport: ForgeTransport) {
         runnerRegistrationResponse.parse(
           await transport.jsonBody(`${repositoryPath(repository)}/actions/runners`, "POST", {
             name,
-            description: "Factory Verification Sandbox",
+            description: "Kabiro Verification Sandbox",
             ephemeral: true,
           }),
         );

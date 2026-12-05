@@ -9,30 +9,29 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/artifacts"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/browser"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/commands"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/containerfiles"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/control"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/gitops"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/inputstop"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/language"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/processes"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/skills"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/terminal"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/trust"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/artifacts"
+	"kabiro.dev/services/runtime-connector/internal/browser"
+	"kabiro.dev/services/runtime-connector/internal/commands"
+	"kabiro.dev/services/runtime-connector/internal/containerfiles"
+	"kabiro.dev/services/runtime-connector/internal/control"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/inputstop"
+	"kabiro.dev/services/runtime-connector/internal/language"
+	"kabiro.dev/services/runtime-connector/internal/processes"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/skills"
+	"kabiro.dev/services/runtime-connector/internal/terminal"
+	"kabiro.dev/services/runtime-connector/internal/trust"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 // Exported API re-exports preserving compatibility for cmd/* and callers.
 
 const (
-	AssignmentVersion                 = protocol.AssignmentVersion
-	ConnectorProtocol                 = protocol.ConnectorProtocol
-	OpenCodeArtifactsRoot             = artifacts.OpenCodeArtifactsRoot
-	OpenCodeArtifactsManifestMaxBytes = artifacts.OpenCodeArtifactsManifestMaxBytes
+	AssignmentVersion     = protocol.AssignmentVersion
+	ConnectorProtocol     = protocol.ConnectorProtocol
+	OpenCodeArtifactsRoot = artifacts.OpenCodeArtifactsRoot
 )
 
 type (
@@ -44,18 +43,15 @@ type (
 	CommandRead          = protocol.CommandRead
 	CommandView          = protocol.CommandView
 	ContainerFileRequest = containerfiles.Request
-	ContainerFileView    = containerfiles.View
-	ContainerFileListing = containerfiles.Listing
 )
 
 func ReadAssignment(path string) (Assignment, error) {
 	return protocol.ReadAssignment(path)
 }
 
-func ProtectProcess() error                      { return procutil.ProtectProcess() }
-func PrepareAssignedProcess(command *exec.Cmd)   { procutil.PrepareAssignedProcess(command) }
-func StopAssignedProcess(command *exec.Cmd)      { procutil.StopAssignedProcess(command) }
-func TerminateAssignedProcess(command *exec.Cmd) { procutil.TerminateAssignedProcess(command) }
+func ProtectProcess() error                    { return procutil.ProtectProcess() }
+func PrepareAssignedProcess(command *exec.Cmd) { procutil.PrepareAssignedProcess(command) }
+func StopAssignedProcess(command *exec.Cmd)    { procutil.StopAssignedProcess(command) }
 
 func ValidateRuntimeValues(values map[string]string) error {
 	return procutil.ValidateRuntimeValues(values)
@@ -63,22 +59,6 @@ func ValidateRuntimeValues(values map[string]string) error {
 
 func OpenCodeArtifactsManifest(root string) ([]byte, error) {
 	return artifacts.OpenCodeArtifactsManifest(root)
-}
-
-func ReadOpenCodeArtifactsManifest(root string) (manifest []byte, digest string, err error) {
-	return artifacts.ReadOpenCodeArtifactsManifest(root)
-}
-
-func OpenCodeArtifactsSize(manifest []byte) (int64, error) {
-	return artifacts.OpenCodeArtifactsSize(manifest)
-}
-
-func VerifyOpenCodeArtifacts(root string, manifest []byte, libc string) error {
-	return artifacts.VerifyOpenCodeArtifacts(root, manifest, libc)
-}
-
-func ResetOpenCodeArtifacts(root string) error {
-	return artifacts.ResetOpenCodeArtifacts(root)
 }
 
 func RunNativeInputStopWorker() error {
@@ -97,24 +77,12 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 
 const (
 	maxMessageBytes          = protocol.MaxMessageBytes
-	maxControlBytes          = protocol.MaxControlBytes
 	maxResponseBytes         = protocol.MaxResponseBytes
-	maxResponseCookies       = protocol.MaxResponseCookies
-	maxResponseCookieBytes   = protocol.MaxResponseCookieBytes
 	maxAppAuthorizationBytes = protocol.MaxAppAuthorizationBytes
 
 	channelReadinessTimeout   = procutil.ChannelReadinessTimeout
 	orderedRequestTimeout     = procutil.OrderedRequestTimeout
-	gitOperationTimeout       = procutil.GitOperationTimeout
-	gitRemoteTimeout          = procutil.GitRemoteTimeout
-	gitCloneTimeout           = procutil.GitCloneTimeout
-	browserOpenTimeout        = procutil.BrowserOpenTimeout
-	browserCallTimeout        = procutil.BrowserCallTimeout
 	controlHandshakeTimeout   = procutil.ControlHandshakeTimeout
-	controlWriteTimeout       = procutil.ControlWriteTimeout
-	controlPingInterval       = procutil.ControlPingInterval
-	controlReadTimeout        = procutil.ControlReadTimeout
-	controlReadQueueLimit     = procutil.ControlReadQueueLimit
 	controlReconnectMin       = procutil.ControlReconnectMin
 	controlReconnectMax       = procutil.ControlReconnectMax
 	parentOperationQueueLimit = procutil.ParentOperationQueueLimit
@@ -128,7 +96,6 @@ const (
 )
 
 type (
-	startupMeasurement  = procutil.StartupMeasurement
 	environmentVariable = procutil.EnvironmentVariable
 	environmentBundle   = procutil.EnvironmentBundle
 	runtimeEnvironment  = procutil.RuntimeEnvironment
@@ -136,21 +103,17 @@ type (
 	nativeProjectWriterGate = writergate.Gate
 	nativeProjectTemplate   = trust.ProjectTemplate
 
-	nativeInputStop             = inputstop.Assignment
-	nativeInputStopWorkerResult = inputstop.WorkerResult
-	nativeInputStopResult       = inputstop.Result
+	nativeInputStop = inputstop.Assignment
 
 	containerFileManager = containerfiles.Manager
 
-	controlConnection   = control.Connection
-	reconnectBackoff    = control.Backoff
-	parentSourceStreams = control.ParentSourceStreams
-	parentSourceFence   = control.ParentSourceFence
+	controlConnection = control.Connection
+	reconnectBackoff  = control.Backoff
+	parentSourceFence = control.ParentSourceFence
 
 	commandManager = commands.Manager
 
 	terminalManager      = terminal.Manager
-	terminalControl      = terminal.TerminalControl
 	terminalCommandInput = terminal.CommandInput
 
 	languageManager = language.Manager
@@ -163,10 +126,7 @@ type (
 )
 
 var (
-	commandIDPattern    = procutil.CommandIDPattern
-	identityPattern     = protocol.IdentityPattern
-	channelPattern      = protocol.ChannelPattern
-	browserImagePattern = protocol.BrowserImagePattern
+	identityPattern = protocol.IdentityPattern
 )
 
 func errorText(err error) string { return protocol.ErrorText(err) }
@@ -203,8 +163,8 @@ func nativeBootstrapCertificates(bundle []byte) bool {
 	return trust.ValidCertificates(bundle)
 }
 
-func nativeBootstrapTrust(directory string, native []byte, factory string, prepare bool) (string, error) {
-	return trust.PrepareBootstrapTrust(directory, native, factory, prepare)
+func nativeBootstrapTrust(directory string, native []byte, kabiro string, prepare bool) (string, error) {
+	return trust.PrepareBootstrapTrust(directory, native, kabiro, prepare)
 }
 
 func verifyNativeProjectTemplate(project, selectedPath string, expected *nativeProjectTemplate) error {
@@ -227,7 +187,7 @@ func parentChannels(assignment Assignment) []Channel {
 	return control.ParentChannels(assignment)
 }
 
-func newParentSourceStreams(handler http.Handler) *parentSourceStreams {
+func newParentSourceStreams(handler http.Handler) *control.ParentSourceStreams {
 	return control.NewParentSourceStreams(handler)
 }
 

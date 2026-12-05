@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func TestChildSourceResumeCannotRefreshOrThawFencedWriter(t *testing.T) {
@@ -33,7 +33,7 @@ func TestChildSourceResumeCannotRefreshOrThawFencedWriter(t *testing.T) {
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer owned-fenced-child" ||
-			r.Header.Get("X-Factory-Connector-Role") != "child" {
+			r.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -209,7 +209,7 @@ func TestDevelopmentChildServesAgentWhilePreviewIsUnhealthy(t *testing.T) {
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if request.Header.Get("Authorization") != "Bearer owned-agent-before-preview" ||
-			request.Header.Get("X-Factory-Connector-Role") != "child" {
+			request.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			http.Error(w, "wrong Child authority", http.StatusUnauthorized)
 			return
 		}
@@ -337,7 +337,7 @@ func TestDevelopmentChildServesAgentWhilePreviewIsUnhealthy(t *testing.T) {
 func TestFailedDevelopmentCommandDoesNotBlockOtherProcesses(t *testing.T) {
 	assignment := validAssignment()
 	assignment.WorkspaceFolder = t.TempDir()
-	assignment.Processes = []Process{{Name: "app", Command: []string{"/factory-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
+	assignment.Processes = []Process{{Name: "app", Command: []string{"/kabiro-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := newProcessManager(ctx, assignment, io.Discard)
@@ -356,7 +356,7 @@ func TestFailedDevelopmentAgentDoesNotEndIDE(t *testing.T) {
 	assignment := validAssignment()
 	assignment.WorkspaceFolder = t.TempDir()
 	assignment.Channels = []Channel{{Name: "ide", Kind: "ide"}}
-	assignment.Processes = []Process{{Name: "agent", Command: []string{"/factory-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
+	assignment.Processes = []Process{{Name: "agent", Command: []string{"/kabiro-missing-command"}}, {Name: "ide", Command: []string{"sh", "-c", "sleep 30"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := newProcessManager(ctx, assignment, io.Discard)
@@ -386,7 +386,7 @@ func TestDevelopmentChildAcceptsTerminalBeforeAgentReady(t *testing.T) {
 	completed := make(chan error, 1)
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer owned-terminal-token" || r.Header.Get("X-Factory-Connector-Role") != "child" {
+		if r.Header.Get("Authorization") != "Bearer owned-terminal-token" || r.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -450,7 +450,7 @@ func TestDevelopmentChildAcceptsTerminalBeforeAgentReady(t *testing.T) {
 	assignment.WorkspaceFolder = t.TempDir()
 	assignment.ControlURL = "ws" + strings.TrimPrefix(control.URL, "http")
 	assignment.Channels = []Channel{{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:1", HealthPath: "/api/info"}, {Name: "ide", Kind: "ide"}}
-	assignment.Processes = []Process{{Name: "agent", Command: []string{"/factory-missing-command"}}}
+	assignment.Processes = []Process{{Name: "agent", Command: []string{"/kabiro-missing-command"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runResult := make(chan error, 1)
@@ -744,7 +744,7 @@ func TestChildWebSocketAppAuthorization(t *testing.T) {
 				assignment.Channels[0].Name = "another-app"
 			}
 			runtime := &childRuntime{
-				assignment: assignment, streams: make(map[string]*websocket.Conn),
+				assignment: assignment, streams: make(map[string]*wsStream),
 				control: newControlConnection(child),
 			}
 			runtime.terminals = newTerminalManager(ctx, assignment, runtime.send)
@@ -766,13 +766,13 @@ func TestChildWebSocketAppAuthorization(t *testing.T) {
 				Type: "websocket-open", StreamID: "owned-auth", Channel: test.channel, Path: "/hmr?q=original",
 				Protocol: "owned-hmr", AppAuthorization: test.authorization,
 				Headers: map[string]string{
-					"Authorization":       "Bearer factory-must-not-forward",
+					"Authorization":       "Bearer kabiro-must-not-forward",
 					"aUtHoRiZaTiOn":       "Bearer alternate-must-not-forward",
 					"Proxy-Authorization": "Bearer parent-must-not-forward",
-					"Proxy-Connection":    "keep-alive", "X-Factory-Parent-Token": "parent-only-capability",
-					"X-Factory-Connector-Role": "parent", "ATE-Target-Actor": "foreign/actor",
+					"Proxy-Connection":    "keep-alive", "X-Kabiro-Parent-Token": "parent-only-capability",
+					"X-Kabiro-Connector-Role": "parent", "ATE-Target-Actor": "foreign/actor",
 					"Host": "foreign.test", "cookie": "app_session=owned", "X-App": "ordinary",
-					"origin": "http://app.factory.invalid",
+					"origin": "http://app.kabiro.invalid",
 				},
 			}); err != nil {
 				t.Fatal("Child WebSocket request failed", err)
@@ -808,7 +808,7 @@ func TestChildWebSocketAppAuthorization(t *testing.T) {
 				request.Header.Get("Cookie") != "app_session=owned" || request.Header.Get("X-App") != "ordinary" {
 				t.Fatal("Child changed App-only authorization, target or ordinary App headers")
 			}
-			for _, name := range []string{"Proxy-Authorization", "Proxy-Connection", "X-Factory-Parent-Token", "X-Factory-Connector-Role", "ATE-Target-Actor"} {
+			for _, name := range []string{"Proxy-Authorization", "Proxy-Connection", "X-Kabiro-Parent-Token", "X-Kabiro-Connector-Role", "ATE-Target-Actor"} {
 				if request.Header.Get(name) != "" {
 					t.Fatal("foreign capability header reached App", name)
 				}
@@ -843,6 +843,72 @@ func TestChildWebSocketAppAuthorization(t *testing.T) {
 				t.Fatal("App handshake was replayed")
 			}
 		})
+	}
+}
+
+func TestChildWebSocketWriteOverflowClosesStalledStreamWithoutBlocking(t *testing.T) {
+	serverClosed := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() {
+			conn.Close()
+			close(serverClosed)
+		}()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	stream := newWSStream(conn)
+	runtime := &childRuntime{
+		streams:   map[string]*wsStream{"stalled": stream},
+		terminals: newTerminalManager(context.Background(), validAssignment(), func(Message) error { return nil }),
+	}
+	defer runtime.terminals.CloseAll()
+
+	payload := base64.StdEncoding.EncodeToString([]byte("frame"))
+	for i := 0; i < childWSWriteQueueSize; i++ {
+		runtime.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload})
+	}
+	// Queue is now full (no writer draining). One more write must not block and
+	// must close and unregister the stalled stream cleanly.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runtime.writeWebSocket(Message{StreamID: "stalled", MessageType: websocket.TextMessage, Data: payload})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("writeWebSocket blocked on a full downstream WebSocket queue")
+	}
+	runtime.streamLock.Lock()
+	_, stillRegistered := runtime.streams["stalled"]
+	runtime.streamLock.Unlock()
+	if stillRegistered {
+		t.Fatal("overflowed WebSocket stream remained registered")
+	}
+	select {
+	case <-stream.done:
+	default:
+		t.Fatal("overflowed WebSocket stream was not closed")
+	}
+	select {
+	case <-serverClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("overflowed WebSocket connection did not close cleanly")
 	}
 }
 
@@ -887,7 +953,7 @@ func TestChildForwardsHTTPAndWebSocket(t *testing.T) {
 	completed := make(chan error, 1)
 	controlUpgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	control := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Authorization") != "Bearer short-lived-token" || request.Header.Get("X-Factory-Connector-Role") != "child" {
+		if request.Header.Get("Authorization") != "Bearer short-lived-token" || request.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			http.Error(response, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -905,7 +971,7 @@ func TestChildForwardsHTTPAndWebSocket(t *testing.T) {
 		case <-canceled:
 			completed <- nil
 		case <-time.After(3 * time.Second):
-			completed <- fmt.Errorf("Factory cancellation did not reach upstream HTTP")
+			completed <- fmt.Errorf("Kabiro cancellation did not reach upstream HTTP")
 		}
 	}))
 	defer control.Close()

@@ -9,9 +9,7 @@ export const workspaceEn = {
     "Your files and unsaved edits are safe. Opening a file wakes the workspace without starting the coding agent.",
   ideFileAccessCheck: "File access check",
   ideStartingWorkspace: "Starting workspace…",
-  ideReconnectingEditor: "Reconnecting editor…",
   ideReconnectingFiles: "Reconnecting workspace files…",
-  ideRestartingEditor: "Restarting your editor…",
   idePreparingEditor: "Preparing your editor…",
   ideEditorStillOpening: "Your editor is still opening. You can wait or retry the connection.",
   ideOpeningEditor: "Opening your editor…",
@@ -43,6 +41,7 @@ export const workspaceEn = {
   sharingCouldNotOpen: "Sharing could not open",
   sharingOutcomeUnconfirmed:
     "Sharing outcome is unconfirmed. Reopen sharing to see its recorded state.",
+  sharingSubmitConfirmTitle: "Submit saved checkout?",
   sharingSubmitConfirm:
     "Submit the saved shared checkout with {{ count }} changed files for Verification and independent review? This does not save anyone's unsent editor buffer or approve Delivery.",
   sharingSubmittedSuccess: "Saved checkout submitted for Verification and independent review.",
@@ -143,7 +142,7 @@ export const workspaceEn = {
   runtimeViewportTabletTitle: "Tablet (768px)",
   runtimeViewportMobileAria: "Mobile viewport",
   runtimeViewportMobileTitle: "Mobile (390px)",
-  runtimeFactoryPreview: "Kabiro Preview",
+  runtimeKabiroPreview: "Kabiro Preview",
   runtimeViewLogs: "View logs",
   runtimePreviewConnectionAria: "Preview connection",
   runtimePreviewUnreachable: "Preview could not be reached. Reconnecting…",

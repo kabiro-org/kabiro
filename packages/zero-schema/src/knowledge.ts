@@ -4,8 +4,8 @@ import {
   knowledgePageIconInput,
   moveKnowledgePageInput,
   movePageOrder,
-} from "#knowledge-domain/page-tree";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+} from "#domain/knowledge/page-tree";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { validator } from "./validation";
 
 export const moveKnowledgePageValidator = validator<
@@ -14,7 +14,7 @@ export const moveKnowledgePageValidator = validator<
 export const knowledgePageIconValidator = validator<
   ReadonlyJSONObject & z.infer<typeof knowledgePageIconInput>
 >((value) => knowledgePageIconInput.parse(value));
-const defineMutator = defineMutatorWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>();
 export const knowledgeMutators = {
   move: defineMutator(moveKnowledgePageValidator, async ({ tx, args }) => {
     const pages = await tx.run(

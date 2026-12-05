@@ -1,5 +1,5 @@
 import type { DatabaseTransaction } from "#db/client";
-import type { PrerequisiteView } from "#ticket-domain/dependency";
+import type { PrerequisiteView } from "#domain/ticket/dependency";
 import { CommandError } from "../command-error";
 
 // Call after acquiring the dependent Ticket lock and checking Project access.

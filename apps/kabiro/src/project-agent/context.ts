@@ -26,7 +26,8 @@ function content(entry: ConversationEntry) {
       "accepted",
       "roundId",
       "roundIndex",
-      "factoryAction",
+      "kabiroAction",
+      "workerBroadcast",
     ]
       .filter((key) => entry.payload[key] !== undefined)
       .map((key) => [key, entry.payload[key]]),
@@ -44,7 +45,7 @@ function content(entry: ConversationEntry) {
   };
 }
 
-export function projectModelContext(input: {
+export function buildProjectModelContext(input: {
   prompt: string;
   history: ConversationEntry[];
   inputEntryId?: string;
@@ -56,7 +57,7 @@ export function projectModelContext(input: {
   const earlier = ordered.filter((entry) => entry.id !== current?.id);
   const decisions = earlier.filter(
     (entry) =>
-      entry.actor === "user" || entry.requirementRevisionId || entry.payload["factoryAction"],
+      entry.actor === "user" || entry.requirementRevisionId || entry.payload["kabiroAction"],
   );
   const questionIDs = new Set(
     [...decisions, ...(current ? [current] : [])].map((entry) => entry.inReplyToEntryId),
@@ -64,12 +65,17 @@ export function projectModelContext(input: {
   const pendingQuestion = earlier.findLast((entry) => entry.kind === "question");
   const requirement = earlier.findLast((entry) => entry.payload["requirement"]);
   const epic = earlier.findLast((entry) => entry.payload["epicProposal"]);
+  const recentBroadcasts = earlier
+    .filter((entry) => entry.payload["workerBroadcast"] !== undefined)
+    .slice(-4);
   const core = new Set([
     ...decisions.map((entry) => entry.id),
     ...earlier.filter((entry) => questionIDs.has(entry.id)).map((entry) => entry.id),
+    ...recentBroadcasts.map((entry) => entry.id),
     ...[pendingQuestion, requirement, epic].flatMap((entry) => (entry ? [entry.id] : [])),
   ]);
   const selected = earlier.filter((entry) => core.has(entry.id));
+  const includedIds = new Set(selected.map((entry) => entry.id));
   const data = {
     frozenProject: current?.payload["projectContext"] ?? null,
     frozenTicket: current?.payload["ticketContext"] ?? null,
@@ -106,8 +112,23 @@ export function projectModelContext(input: {
     if (Buffer.byteLength(serialize()) > projectContextByteLimit) {
       data.conversation.pop();
       data.omittedBackgroundEntries++;
+    } else {
+      includedIds.add(entry.id);
     }
   }
   data.conversation.sort((a, b) => a.ordinal - b.ordinal);
-  return serialize();
+  const omittedBackground = earlier.filter((entry) => !includedIds.has(entry.id));
+  return {
+    envelope: data as Record<string, unknown>,
+    json: serialize(),
+    omittedBackground,
+  };
+}
+
+export function projectModelContext(input: {
+  prompt: string;
+  history: ConversationEntry[];
+  inputEntryId?: string;
+}) {
+  return buildProjectModelContext(input).json;
 }

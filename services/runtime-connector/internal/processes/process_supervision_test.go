@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func supervisedAssignment(t *testing.T, kinds ...string) (protocol.Assignment, string) {
@@ -71,12 +71,12 @@ func TestAppIsNotRestartedBeforeReadinessOrOutsideSharedRuntimes(t *testing.T) {
 func TestMissingCommandIsNamedInTheStartupFailure(t *testing.T) {
 	assignment := validAssignment()
 	assignment.Channels = []protocol.Channel{{Name: "app", Kind: "app"}}
-	assignment.Processes = []protocol.Process{{Name: "app", Command: []string{"factory-missing-command", "run"}}}
+	assignment.Processes = []protocol.Process{{Name: "app", Command: []string{"kabiro-missing-command", "run"}}}
 	manager := NewManager(context.Background(), assignment, io.Discard)
 	_ = manager.Start("app")
 	err := manager.StartupFailure(assignment)
 	if err == nil || !strings.Contains(err.Error(), "could not start") ||
-		!strings.Contains(err.Error(), "factory-missing-command") || strings.Contains(err.Error(), "code -1") {
+		!strings.Contains(err.Error(), "kabiro-missing-command") || strings.Contains(err.Error(), "code -1") {
 		t.Fatalf("a missing command lost its cause: %v", err)
 	}
 }
@@ -186,8 +186,8 @@ func TestProcessRestartBoundAndStableRunReset(t *testing.T) {
 		attempts int
 		message  string
 	}{
-		{name: "exhausted", ranFor: time.Second, attempts: maximumAppRestarts + 1, message: "Factory stopped restarting this App after repeated failures."},
-		{name: "stable run resets bound", ranFor: time.Minute, attempts: 1, message: "Factory restarts it in 2 seconds (attempt 1 of 5)."},
+		{name: "exhausted", ranFor: time.Second, attempts: maximumAppRestarts + 1, message: "Kabiro stopped restarting this App after repeated failures."},
+		{name: "stable run resets bound", ranFor: time.Minute, attempts: 1, message: "Kabiro restarts it in 2 seconds (attempt 1 of 5)."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assignment, marker := supervisedAssignment(t, "app")

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 // Actor callbacks use their immutable native Connector origin. The control
 // plane's private HTTP backchannel is neither reachable nor admitted there.
-export function substrateFactoryURL(path: string, binding: unknown) {
+export function substrateKabiroURL(path: string, binding: unknown) {
   const { connectorURL } = z.object({ connectorURL: z.url() }).parse(binding);
   const url = new URL(connectorURL);
   if (
@@ -23,7 +23,7 @@ export function substrateFactoryURL(path: string, binding: unknown) {
     callback.search ||
     callback.hash
   )
-    throw new Error("Native callback must stay within its bound Factory origin");
+    throw new Error("Native callback must stay within its bound Kabiro origin");
   return callback.href;
 }
 

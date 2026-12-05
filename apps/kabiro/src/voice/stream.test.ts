@@ -153,7 +153,7 @@ describe("createVoiceStreamHandler", () => {
               JSON.stringify({
                 type: "conversation.item.input_audio_transcription.delta",
                 item_id: "item-1",
-                delta: "Factory",
+                delta: "Kabiro",
               }),
             );
           } else if (msg["type"] === "input_audio_buffer.commit") {
@@ -163,7 +163,7 @@ describe("createVoiceStreamHandler", () => {
               JSON.stringify({
                 type: "conversation.item.input_audio_transcription.completed",
                 item_id: "item-1",
-                transcript: "  Hello Factory  ",
+                transcript: "  Hello Kabiro  ",
               }),
             );
           }
@@ -190,7 +190,7 @@ describe("createVoiceStreamHandler", () => {
               kind: "voice-stream",
               userID: "user-1",
               language: "en-US",
-              prompt: "OpenCode Factory",
+              prompt: "OpenCode Kabiro",
             },
           })
         ) {
@@ -214,12 +214,12 @@ describe("createVoiceStreamHandler", () => {
       client.ws.send(pcm);
 
       await client.waitFor((m) => m["type"] === "speech_started");
-      await client.waitFor((m) => m["type"] === "delta" && m["text"] === "Factory");
+      await client.waitFor((m) => m["type"] === "delta" && m["text"] === "Kabiro");
 
       client.ws.send(JSON.stringify({ type: "commit" }));
 
       const finalMsg = await client.waitFor((m) => m["type"] === "final");
-      expect(finalMsg).toEqual({ type: "final", itemId: "item-1", text: "Hello Factory" });
+      expect(finalMsg).toEqual({ type: "final", itemId: "item-1", text: "Hello Kabiro" });
       await client.waitFor((m) => m["type"] === "done");
       const closeInfo = await client.closed;
       expect(closeInfo.code).toBe(1000);
@@ -239,7 +239,7 @@ describe("createVoiceStreamHandler", () => {
           input_audio_transcription: {
             model: "gpt-4o-transcribe",
             language: "en",
-            prompt: "OpenCode Factory",
+            prompt: "OpenCode Kabiro",
           },
           turn_detection: {
             type: "server_vad",

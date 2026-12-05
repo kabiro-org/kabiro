@@ -33,12 +33,28 @@ export function createProjectPlanning(projectID: Accessor<string | undefined>) {
     },
     { ttl: "1m" },
   );
+  const hoveredProjectID = () => {
+    const projectId = projectMenuOpen() ? preloadProjectID() : undefined;
+    return projectId && projectId !== projectID() ? projectId : undefined;
+  };
   useZeroPreload(
     () => {
-      const projectId = projectMenuOpen() ? preloadProjectID() : undefined;
-      return projectId && projectId !== projectID()
-        ? zeroQueries.tickets.active({ projectId, limit: 201 })
-        : null;
+      const projectId = hoveredProjectID();
+      return projectId ? zeroQueries.tickets.active({ projectId, limit: 201 }) : null;
+    },
+    { ttl: "30s" },
+  );
+  useZeroPreload(
+    () => {
+      const projectId = hoveredProjectID();
+      return projectId ? zeroQueries.epics.list({ projectId }) : null;
+    },
+    { ttl: "30s" },
+  );
+  useZeroPreload(
+    () => {
+      const projectId = hoveredProjectID();
+      return projectId ? zeroQueries.dependencies.list({ projectId }) : null;
     },
     { ttl: "30s" },
   );

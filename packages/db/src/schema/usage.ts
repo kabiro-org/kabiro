@@ -11,13 +11,13 @@ import {
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ExecutionPolicy } from "#conversation-domain/execution-policy";
-import type { UsageCounters, UsagePurpose, UsageRate } from "#conversation-domain/usage";
+import type { ExecutionPolicy } from "#domain/conversation/execution-policy";
+import type { UsageCounters, UsagePurpose, UsageRate } from "#domain/conversation/usage";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const usageOperation = factorySchema.table(
+export const usageOperation = kabiroSchema.table(
   "usage_operation",
   {
     id: text("id").primaryKey().notNull(),
@@ -68,7 +68,7 @@ export const usageOperation = factorySchema.table(
   ],
 );
 
-export const executionPolicy = factorySchema.table(
+export const executionPolicy = kabiroSchema.table(
   "execution_policy",
   {
     scope: text("scope").primaryKey().notNull(),
@@ -86,18 +86,18 @@ export const executionPolicy = factorySchema.table(
     }),
     check(
       "execution_policy_check",
-      sql`(${table.scope} = 'factory'::text) OR (${table.timezone} IS NULL)`,
+      sql`(${table.scope} = 'kabiro'::text) OR (${table.timezone} IS NULL)`,
     ),
     check("execution_policy_policy_check", sql`jsonb_typeof(${table.policy}) = 'object'::text`),
     check(
       "execution_policy_scope_check",
-      sql`(${table.scope} = 'factory'::text) OR (${table.scope} ~ '^[0-9a-f-]{36}$'::text)`,
+      sql`(${table.scope} = 'kabiro'::text) OR (${table.scope} ~ '^[0-9a-f-]{36}$'::text)`,
     ),
     check("execution_policy_version_check", sql`${table.version} >= 1`),
   ],
 );
 
-export const usageEntry = factorySchema.table(
+export const usageEntry = kabiroSchema.table(
   "usage_entry",
   {
     operationId: text("operation_id").notNull(),

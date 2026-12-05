@@ -48,7 +48,7 @@ test("media completion uses the caller's savepoint and keeps completed content a
     const [storage] = await f.database.client<{ id: string }[]>`
       SELECT id FROM kabiro.operation
       WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`;
-    expect([...objects.blobs.keys()]).toEqual([`factory-review/${storage?.id}/${id}`]);
+    expect([...objects.blobs.keys()]).toEqual([`kabiro-review/${storage?.id}/${id}`]);
   } finally {
     await f.dispose();
   }
@@ -69,7 +69,7 @@ test("interrupted publication cleanup retries failed deletion of a late object w
   let staged: ReturnType<typeof media.stage> | undefined;
   try {
     const id = crypto.randomUUID();
-    const unownedKey = `factory-review/${crypto.randomUUID()}/${id}`;
+    const unownedKey = `kabiro-review/${crypto.randomUUID()}/${id}`;
     const unownedData = new Uint8Array([4, 5, 6]);
     objects.blobs.set(unownedKey, unownedData);
     await f.database.client`INSERT INTO kabiro.review_media(

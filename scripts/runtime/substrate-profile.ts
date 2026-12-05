@@ -71,7 +71,7 @@ function podSPIFFEIdentity(namespace: string, serviceAccount: string) {
   return `spiffe://cluster.local/ns/${namespace}/sa/${serviceAccount}`;
 }
 
-// Offline operator plan for the pinned Envoy Router, not a Factory API or an
+// Offline operator plan for the pinned Envoy Router, not a Kabiro API or an
 // installer. Upstream cmd/atenet/internal/router/cmd.go uses StringSliceVar:
 // repeating this flag APPENDS; replacing its existing list would revoke clients.
 export function planSubstrateRouterAdmission(
@@ -139,7 +139,7 @@ export function planSubstrateRouterAdmission(
 export function renderSubstrateProfile(value: unknown) {
   const input = substrateProfileInput.parse(value);
   const configName = pins.gvisor.version;
-  const labels = { "factory.runtime/profile": configName };
+  const labels = { "kabiro.runtime/profile": configName };
   const sandboxConfig = {
     apiVersion: "ate.dev/v1",
     kind: "SandboxConfig",

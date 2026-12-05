@@ -6,7 +6,7 @@ export type BridgeDom = ReturnType<typeof createBridgeDom>;
 // Must not reference any outer module bindings.
 export function createBridgeDom(scriptSource: string | undefined) {
   const decoration = document.createElement("div");
-  decoration.dataset["factoryReview"] = "";
+  decoration.dataset["kabiroReview"] = "";
   decoration.tabIndex = -1;
 
   const outline = document.createElement("div");
@@ -98,7 +98,7 @@ export function createBridgeDom(scriptSource: string | undefined) {
     return new Promise<void>((resolve, reject) => {
       if (!scriptSource) return reject(new Error("Context renderer is unavailable"));
       const script = document.createElement("script");
-      script.dataset["factoryReview"] = "";
+      script.dataset["kabiroReview"] = "";
       script.src = new URL("./review-renderer.js", scriptSource).href;
       script.onload = () => resolve();
       script.onerror = () => reject(new Error("App policy did not allow a context image"));
@@ -115,7 +115,7 @@ export function createBridgeDom(scriptSource: string | undefined) {
       node instanceof HTMLButtonElement && pinLayer.contains(node),
     isOwned: (node: Node) =>
       decoration.contains(node) ||
-      (node instanceof Element && Boolean(node.closest("[data-factory-review]"))),
+      (node instanceof Element && Boolean(node.closest("[data-kabiro-review]"))),
     ensureAttached() {
       if (!decoration.isConnected) document.documentElement.append(decoration);
     },

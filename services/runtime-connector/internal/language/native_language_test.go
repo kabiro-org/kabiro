@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 func nativeLanguageFixture(t *testing.T, glibc, musl string) (string, protocol.Assignment, string) {

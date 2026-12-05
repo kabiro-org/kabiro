@@ -1,10 +1,11 @@
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
+import { pruneMastraStorage, shutdownMastraRuntime } from "../mastra/api";
 import { drainNativeOperations } from "../runtime/native-lock";
-import type { FactoryApplication } from "./application";
+import type { KabiroApplication } from "./application";
 import { createBackgroundJobs } from "./background-jobs";
 
 type LifecycleServices = Pick<
-  FactoryApplication,
+  KabiroApplication,
   | "agentController"
   | "attachmentStore"
   | "buildBrowserController"
@@ -33,9 +34,9 @@ type LifecycleServices = Pick<
   | "workspaceCollaboration"
   | "workspaceSubmission"
 > &
-  Partial<Pick<FactoryApplication, "workspaceSources">>;
+  Partial<Pick<KabiroApplication, "workspaceSources" | "developerEditors">>;
 
-export function startFactoryLifecycle(
+export function startKabiroLifecycle(
   application: LifecycleServices,
   dispatchReady: () => Promise<boolean> = async () => true,
 ) {
@@ -98,8 +99,18 @@ export function startFactoryLifecycle(
     60 * 60_000,
   );
   jobs.every("Editor access refresh failed", () => developerIDEEdge.sweep(), 30_000);
+  jobs.every(
+    "Editor recovery observation is unavailable",
+    async () => application.developerEditors?.recover(),
+    30_000,
+  );
   // Observe admitted creates. Never repeat an unconfirmed external repository write.
   jobs.every("Project setup observation is unavailable", () => projectSetup.recover(), 15_000);
+  jobs.every(
+    "Project preparation recovery is unavailable",
+    async () => application.setupReadiness.recover?.(),
+    30_000,
+  );
   jobs.every(
     "Retained Build admission failed",
     async () => agentController?.dispatchReadyPending(),
@@ -123,8 +134,17 @@ export function startFactoryLifecycle(
     true,
   );
   jobs.every("Work review is unavailable", () => learningWorker.sweep(), 60_000, true);
+  jobs.every(
+    "Worker watchdog check failed",
+    async () => {
+      await agentController?.sweepWatchdog();
+    },
+    2 * 60_000,
+    true,
+  );
   jobs.every("Review media retention is unavailable", () => reviewMedia.sweep(), 60_000, true);
   jobs.every("Attachment cleanup is unavailable", () => attachmentStore.sweep(), 60_000, true);
+  jobs.every("Mastra storage retention failed", () => pruneMastraStorage(), 6 * 60 * 60_000, true);
   jobs.every(
     "Wiki hook reconciliation failed",
     () => wikiSourceUpdates.repair(),
@@ -168,7 +188,9 @@ export function startFactoryLifecycle(
         idleCompute.close(),
         application.accessRevocation.close(),
         application.workspaceSources?.close(),
+        application.developerEditors?.close(),
         agentController?.shutdown(),
+        shutdownMastraRuntime(),
       ]);
       closePersistentSubstrateBridges();
     })();

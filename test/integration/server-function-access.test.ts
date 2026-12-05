@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 import { CommandError } from "../../apps/kabiro/src/command-error";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
 import {
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 test("compiled Access commands bind actors, retain Fresh Auth and maintenance, and reject forged account/membership inputs", async () => {
@@ -19,7 +19,7 @@ test("compiled Access commands bind actors, retain Fresh Auth and maintenance, a
   let fresh = false,
     maintenance = false;
   const effects: Array<{ method: string; args: unknown[] }> = [];
-  const entryURL = pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href;
+  const entryURL = pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href;
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(entryURL);
   const observe = (method: string, args: unknown[]) => {
     effects.push({ method, args });
@@ -58,10 +58,10 @@ test("compiled Access commands bind actors, retain Fresh Auth and maintenance, a
         throw new CommandError("conflict", "Sign-in setup is not ready");
       },
     },
-  } satisfies { [K in keyof FactoryServices]?: Partial<FactoryServices[K]> };
+  } satisfies { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
   const endpoint = createServerFunctionEndpoint({
     origin,
-    services: services as unknown as FactoryServices,
+    services: services as unknown as KabiroServices,
     session: async () => ({ user: { id: actorID } }),
     maintenance: async () => maintenance,
     requireFresh: async () => {
@@ -70,7 +70,7 @@ test("compiled Access commands bind actors, retain Fresh Auth and maintenance, a
     handle: async (request, options) => entry.default.fetch(request, options),
   });
   const call = async (name: string, args: unknown[]) =>
-    decodeResponse(await endpoint(await factoryFunctionRequest(origin, name, args)));
+    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, args)));
   expect(await call("getAuthenticationState", [])).toMatchObject({
     ok: true,
     value: { fresh: false },

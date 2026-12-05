@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { createDatabase } from "#db/client";
-import { runtimeModelToken } from "#runtime-domain/identity";
+import { runtimeModelToken } from "#domain/runtime/identity";
 import { runCommand } from "#runtime-kubernetes/command";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { terminalOutcomeInput } from "../../apps/kabiro/src/agent/terminal-outcome";
@@ -72,7 +72,7 @@ function relay(database: Database, attemptID: string) {
   });
   return () =>
     send(
-      new Request("http://factory.invalid/internal/model", {
+      new Request("http://kabiro.invalid/internal/model", {
         method: "POST",
         headers: { authorization: `Bearer ${runtimeModelToken(secret, attemptID, 1)}` },
         body: JSON.stringify({ model: buildModelID, reasoning: { effort: "medium" }, input: [] }),
@@ -188,7 +188,7 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
     expect(before.intent).toEqual(held.intent);
     expect(before.input).toEqual(held.input);
     expect(before.epoch).toBe("1");
-    const container = `factory-test-postgres-${identity.owner}`;
+    const container = `kabiro-test-postgres-${identity.owner}`;
     const dump = await runCommand(
       [
         "docker",
@@ -196,7 +196,7 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
         container,
         "pg_dump",
         "-U",
-        "factory",
+        "kabiro",
         "-d",
         databaseName(source.url),
         "--no-owner",
@@ -212,7 +212,7 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
     restored = connect(target.url);
     expect(
       await restored.client`SELECT nspname FROM pg_namespace
-      WHERE nspname IN ('factory','auth')`,
+      WHERE nspname IN ('kabiro','auth')`,
     ).toHaveLength(0);
     // Same pinned server supplies pg_dump and psql. Restore the dump's schema,
     // rows and post-data triggers; do not migrate/reinitialize over its data.
@@ -225,7 +225,7 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
         "psql",
         "-X",
         "-U",
-        "factory",
+        "kabiro",
         "-d",
         databaseName(target.url),
         "--single-transaction",

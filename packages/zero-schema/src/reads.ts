@@ -1,8 +1,8 @@
 import { defineQueryWithType } from "@rocicorp/zero";
 import { z } from "zod";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 
-const defineQuery = defineQueryWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineQuery = defineQueryWithType<KabiroZeroSchema, KabiroZeroContext>();
 const scope = z.enum([
   "lifecycle",
   "ticket",
@@ -15,7 +15,7 @@ const scope = z.enum([
   "releases",
 ]);
 
-function readableVersions(ctx: FactoryZeroContext) {
+function readableVersions(ctx: KabiroZeroContext) {
   const query = zql.readVersion;
   if (ctx.systemManager) return query.where("audience", "IN", ["shared", "developer", ctx.userId]);
   return query

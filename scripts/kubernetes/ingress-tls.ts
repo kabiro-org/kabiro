@@ -268,7 +268,7 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       throw new Error(failure);
     }
   }
-  const directory = await mkdtemp(join(tmpdir(), "factory-ingress-tls-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-ingress-tls-"));
   const privateFile = async (name: string, value: string | Buffer) => {
     const path = join(directory, name);
     await writeFile(path, value, { mode: 0o600, flag: "wx" });
@@ -284,7 +284,7 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       "--kubeconfig",
       kubeconfig,
       "--context",
-      "factory",
+      "kabiro",
       "--request-timeout=10s",
       "--namespace",
       input.namespace,
@@ -306,8 +306,8 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
     let matchingHosts = false;
     try {
       matchingHosts =
-        typeof annotations["kabiro.org/tls-hosts"] === "string" &&
-        exactHosts(annotations["kabiro.org/tls-hosts"], hosts);
+        typeof annotations["kabiro.dev/tls-hosts"] === "string" &&
+        exactHosts(annotations["kabiro.dev/tls-hosts"], hosts);
     } catch {
       // Invalid annotation JSON is an ownership mismatch, never a new host set.
     }
@@ -318,7 +318,7 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
       !nonempty(metadata["uid"]) ||
       !nonempty(metadata["resourceVersion"]) ||
       metadata["deletionTimestamp"] != null ||
-      labels["app.kubernetes.io/name"] !== "factory" ||
+      labels["app.kubernetes.io/name"] !== "kabiro" ||
       labels["app.kubernetes.io/instance"] !== input.release ||
       labels["app.kubernetes.io/component"] !== "ingress-tls" ||
       !matchingHosts
@@ -372,7 +372,7 @@ export async function renewIngressTLS(input: RenewIngressTLSInput) {
     const certFile = join(directory, "tls.crt");
     const configFile = await privateFile(
       "request.cnf",
-      "[req]\nprompt = no\ndistinguished_name = dn\n[dn]\nCN = Factory ingress\n",
+      "[req]\nprompt = no\ndistinguished_name = dn\n[dn]\nCN = Kabiro ingress\n",
     );
     const extensionsFile = await privateFile(
       "leaf.cnf",

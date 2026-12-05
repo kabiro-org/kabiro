@@ -72,7 +72,7 @@ exec %s "$@"
 		expected := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 			"-c", "core.logAllRefUpdates=false", "-c", "safe.directory=",
 			"clone", "--no-checkout", "--no-hardlinks", "--", intent.RepositoryURL,
-			filepath.Join(parent, ".factory-source-init-"+intent.WorkspaceID, "checkout")}
+			filepath.Join(parent, ".kabiro-source-init-"+intent.WorkspaceID, "checkout")}
 		for i := 0; i < count; i++ {
 			if len(observed) < len(expected) || !reflect.DeepEqual(observed[:len(expected)], expected) {
 				t.Fatal("retry changed the original clone request")
@@ -88,10 +88,10 @@ exec %s "$@"
 
 func TestSourceInitializationRetriesResetTransport(t *testing.T) {
 	for _, fixture := range []struct{ name, message string }{
-		{"openssl-read-reset", "fatal: unable to access 'https://forge.factory.invalid/project.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104"},
+		{"openssl-read-reset", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': OpenSSL SSL_read: SSL_ERROR_SYSCALL, errno 104"},
 		{"curl-recv-reset", "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: expected flush after ref listing"},
-		{"existing-connect-retry", "fatal: unable to access 'https://forge.factory.invalid/project.git/': Failed to connect to forge.factory.invalid port 443: Connection refused"},
-		{"native-proxy-connect", "fatal: unable to access 'https://forge.factory.invalid/project.git/': CONNECT tunnel failed, response 500"},
+		{"existing-connect-retry", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': Failed to connect to forge.kabiro.invalid port 443: Connection refused"},
+		{"native-proxy-connect", "fatal: unable to access 'https://forge.kabiro.invalid/project.git/': CONNECT tunnel failed, response 500"},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			parent, intent, calls := checkoutTransportGit(t, fixture.message, 1)
@@ -132,7 +132,7 @@ func TestSourceInitializationDoesNotRetryPermanentSSLOrDenial(t *testing.T) {
 		{"missing-ca", "error setting certificate verify locations: CAfile: /missing/ca.pem"},
 		{"peer-verification", "SSL peer certificate or SSH remote key was not OK"},
 		{"tls-alert", "OpenSSL SSL_connect: SSL_ERROR_SSL: tlsv1 alert unknown ca"},
-		{"authentication", "fatal: Authentication failed for 'https://forge.factory.invalid/project.git/'"},
+		{"authentication", "fatal: Authentication failed for 'https://forge.kabiro.invalid/project.git/'"},
 		{"http-401", "fatal: unable to access remote: The requested URL returned error: 401"},
 		{"http-403", "fatal: unable to access remote: The requested URL returned error: 403"},
 		{"proxy-auth", "fatal: CONNECT tunnel failed, response 407"},
@@ -190,7 +190,7 @@ func TestSourceInitializationReportsCredentialFreeTransportCategories(t *testing
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			// Synthetic stderr detail must never appear in the returned category.
-			message := "fatal: unable to access 'https://fixture:DO_NOT_LOG@forge.factory.invalid/PRIVATE_DETAIL': " + fixture.message
+			message := "fatal: unable to access 'https://fixture:DO_NOT_LOG@forge.kabiro.invalid/PRIVATE_DETAIL': " + fixture.message
 			parent, intent, calls := checkoutTransportGit(t, message, 100)
 			err := Initialize(context.Background(), parent, intent)
 			if err == nil || err.Error() != "source checkout preparation failed: "+fixture.category {

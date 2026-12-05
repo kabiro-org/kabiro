@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 720" width="960" height="720" role="img" aria-labelledby="t d">
-<title id="t">The Factory cycle</title>
+<title id="t">Kabiro cycle</title>
 <desc id="d">Idea, Interview, Requirements, Design, Build, Review, Deliver and Learn form a loop. People approve requirements and delivery.</desc>
 <rect width="960" height="720" rx="28" fill="#0f1419"/>
 <defs><marker id="a" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9" fill="none" stroke="#6fb1e0" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>

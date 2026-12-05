@@ -49,7 +49,7 @@ export function createOpenCodeEvents(client: (attemptID: string) => Client) {
               // The native stream is live-only and does not reconnect itself.
             }
             if (controller.signal.aborted) break;
-            emit("factory.disconnected");
+            emit("kabiro.disconnected");
             await new Promise<void>((resolve) => {
               const finish = () => {
                 clearTimeout(timer);

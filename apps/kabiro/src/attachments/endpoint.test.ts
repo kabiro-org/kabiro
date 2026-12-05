@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { attachmentToolCatalogue } from "#conversation-domain/attachments";
+import { attachmentToolCatalogue } from "#domain/conversation/attachments";
 import { createBuildBrowserEndpoint } from "../agent/browser-endpoint";
 
 test("native attachment calls strip MCP progress metadata without accepting extra authority arguments", async () => {

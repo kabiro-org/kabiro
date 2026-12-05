@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { LearningCase, LearningEdit } from "#conversation-domain/learning";
+import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import type { createDatabase } from "#db/client";
 
 export async function retainedEditProposal(

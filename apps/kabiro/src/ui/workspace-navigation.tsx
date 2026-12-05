@@ -1,7 +1,7 @@
 import { createEffect, createSignal } from "solid-js";
 import { resolvedLocale, t } from "../i18n/client";
 import { Icon } from "../icon";
-import { bindPopoverKeyboard } from "../popover-keyboard";
+import { bindSurfaceLayer } from "./popover";
 
 /** The same sidebar stays mounted when it becomes a compact navigation popover. */
 export function createWorkspaceNavigation(options: {
@@ -102,26 +102,23 @@ export function createWorkspaceNavigation(options: {
         );
       };
       position();
-      const outside = (event: PointerEvent) => {
-        const target = event.target as Node;
-        if (!panel.contains(target) && !opener?.contains(target)) close();
-      };
       const revealFocus = () => {
         if (panel.contains(document.activeElement))
           document.activeElement?.scrollIntoView({ block: "nearest" });
       };
-      document.addEventListener("pointerdown", outside);
       panel.addEventListener("focusin", revealFocus);
       window.addEventListener("resize", position);
       window.addEventListener("scroll", position, true);
-      const dispose = bindPopoverKeyboard(panel, opener, () => close());
+      const dispose = bindSurfaceLayer(panel, {
+        opener,
+        onDismiss: () => close(),
+      });
       let disposed = false;
       queueMicrotask(() => {
         if (!disposed) revealFocus();
       });
       return () => {
         disposed = true;
-        document.removeEventListener("pointerdown", outside);
         panel.removeEventListener("focusin", revealFocus);
         window.removeEventListener("resize", position);
         window.removeEventListener("scroll", position, true);

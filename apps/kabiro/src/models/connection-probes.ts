@@ -1,16 +1,16 @@
 import { and, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
+import { drizzleTransaction } from "#db/client";
+import { modelSettings, operation as operationTable, usageOperation } from "#db/schema";
 import {
   type ModelProbeResult,
   modelProbeResult,
   modelRoleConnectionInput,
-} from "#conversation-domain/model-connection";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
-import { unknownCounters } from "#conversation-domain/usage";
-import { drizzleTransaction } from "#db/client";
-import { modelSettings, operation as operationTable, usageOperation } from "#db/schema";
+} from "#domain/conversation/model-connection";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
+import { unknownCounters } from "#domain/conversation/usage";
 import { CommandError } from "../command-error";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import {
   CONNECTION_SCOPE_TYPE,
@@ -28,16 +28,6 @@ export const MODEL_ROLE_PROBE_KIND = "models.role_probe";
 const roleProbeIdempotencyKey = (commandID: string) => `${MODEL_ROLE_PROBE_KIND}:${commandID}`;
 
 export type RoleProbePhase = "probing" | "finished" | "uncertain";
-
-export const ROLE_PROBE_TRANSITIONS: Record<RoleProbePhase, readonly RoleProbePhase[]> = {
-  probing: ["finished", "uncertain"],
-  finished: [],
-  uncertain: [],
-};
-
-export function canTransitionRoleProbe(from: RoleProbePhase, to: RoleProbePhase): boolean {
-  return ROLE_PROBE_TRANSITIONS[from].includes(to);
-}
 
 export type RoleProbePayload = {
   role: "planning" | "build";
@@ -58,7 +48,7 @@ async function admitRoleProbe(
   let reasoningEffort: CodingReasoning = "medium";
   const replayed = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await sql`SELECT pg_advisory_xact_lock(hashtext('factory-model-settings'))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
     await requireSystemManager(sql, userID);
     const [previous] = await db
       .select({
@@ -116,7 +106,7 @@ async function admitRoleProbe(
       .for("share");
     if (!maintenance) throw new Error("Installation maintenance state is unavailable");
     if (maintenance.state === "enabled")
-      throw new CommandError("unavailable", "Factory is in maintenance; new work was not admitted");
+      throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
     await db.insert(operationTable).values({
       id: input.commandID,
       kind: MODEL_ROLE_PROBE_KIND,
@@ -153,7 +143,7 @@ async function settleRoleProbe(params: {
   const { database, userID, input, reasoningEffort, result } = params;
   await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await sql`SELECT pg_advisory_xact_lock(hashtext('factory-model-settings'))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
     await lockConnection(sql, input.connectionID);
     await requireSystemManager(sql, userID);
     const [probe] = await db
@@ -167,7 +157,7 @@ async function settleRoleProbe(params: {
         ),
       )
       .for("update");
-    if (!probe || !canTransitionRoleProbe(probe.state as RoleProbePhase, "finished")) return;
+    if (!probe) return;
     const [defaults] = await db
       .select({ version: modelSettings.version, settings: modelSettings.settings })
       .from(modelSettings)

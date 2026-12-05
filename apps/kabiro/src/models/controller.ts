@@ -1,6 +1,6 @@
 import { and, sql as drizzleSQL, eq } from "drizzle-orm";
 import type { z } from "zod";
-import { modelProvider } from "#conversation-domain/model-connection";
+import { modelProvider } from "#domain/conversation/model-connection";
 import {
   type InheritedModelSettingsView,
   type ModelRole,
@@ -10,14 +10,14 @@ import {
   personalModelInput,
   projectModelInput,
   resolveRoleModel,
-} from "#conversation-domain/model-inheritance";
+} from "#domain/conversation/model-inheritance";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
   type ModelSettingsView,
   type modelDefaultsInput,
   modelRulesInput,
-} from "#conversation-domain/model-settings";
+} from "#domain/conversation/model-settings";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { administrator, modelConnectionVersion, modelSettings } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
@@ -34,7 +34,7 @@ type DefaultModelSettingsPayload = {
 };
 
 export async function codingReasoningIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock_shared(hashtext('factory-model-settings'))`;
+  await sql`SELECT pg_advisory_xact_lock_shared(hashtext('kabiro-model-settings'))`;
   const [stored] = await drizzleTransaction(sql)
     .select({
       reasoning: drizzleSQL<
@@ -50,8 +50,8 @@ export async function codingReasoningIn(sql: DatabaseTransaction) {
 
 export function modelEnvironment() {
   const planningModelId =
-    process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim() || "factory-planning-model";
-  const buildModelId = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "factory-coding-model";
+    process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim() || "kabiro-planning-model";
+  const buildModelId = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
   return {
     planningModelId,
     buildModelId,
@@ -76,8 +76,8 @@ export function createModelSettingsController(
     build: { modelId: null, models: null, allowOverride: null },
   };
   async function lock(sql: DatabaseTransaction, write = false) {
-    if (write) await sql`SELECT pg_advisory_xact_lock(hashtext('factory-model-settings'))`;
-    else await sql`SELECT pg_advisory_xact_lock_shared(hashtext('factory-model-settings'))`;
+    if (write) await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
+    else await sql`SELECT pg_advisory_xact_lock_shared(hashtext('kabiro-model-settings'))`;
   }
   async function get(
     client: DatabaseTransaction | typeof database.client = database.client,

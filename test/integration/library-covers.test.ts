@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { defaultLibraryCover, libraryCoverCatalog } from "#conversation-domain/library-covers";
+import { defaultLibraryCover, libraryCoverCatalog } from "#domain/conversation/library-covers";
 import { createMCPLibrary } from "../../apps/kabiro/src/mcp/controller";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("library covers persist separately, enforce owning-scope authority and never reconfigure work", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const owner = crypto.randomUUID(),
     other = crypto.randomUUID(),
@@ -193,15 +193,15 @@ test("library covers persist separately, enforce owning-scope authority and neve
       ).rejects.toThrow(/manager|cannot manage/i);
       await database.client`UPDATE kabiro.project_membership SET manage_project=true
         WHERE project_id=${project} AND user_id=${manager}`;
-      const factoryId = crypto.randomUUID();
+      const kabiroId = crypto.randomUUID();
       await library.save(
-        { ...save, libraryId: factoryId, revisionId: crypto.randomUUID(), scope: "system" },
+        { ...save, libraryId: kabiroId, revisionId: crypto.randomUUID(), scope: "system" },
         admin,
       );
       await expect(
-        library.cover({ libraryId: factoryId, key: first, expectedVersion: 1 }, manager),
+        library.cover({ libraryId: kabiroId, key: first, expectedVersion: 1 }, manager),
       ).rejects.toThrow(/administrator|cannot manage/i);
-      await library.cover({ libraryId: factoryId, key: first, expectedVersion: 1 }, admin);
+      await library.cover({ libraryId: kabiroId, key: first, expectedVersion: 1 }, admin);
     }
 
     const proposal = crypto.randomUUID();

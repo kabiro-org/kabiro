@@ -1,22 +1,22 @@
 import { expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createContractRates } from "../../apps/kabiro/src/usage/contract-rates";
 import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
 import { codingBudgetIn, createUsagePolicy } from "../../apps/kabiro/src/usage/policy";
 import { createUsageService } from "../../apps/kabiro/src/usage/service";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("calendar reset excludes expired unknowns and concurrent threshold requests admit no new Coding", async () => {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const database = isolated.connect();
   try {
     const first = await fixture(undefined, undefined, database);
     const second = await fixture(undefined, undefined, database);
-    await database.client`INSERT INTO factory.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('factory',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 1 })}::jsonb,'Europe/Berlin',${first.userID})`;
+    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
+      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 1 })}::jsonb,'Europe/Berlin',${first.userID})`;
     await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,created_at,settled_at,outcome)
       VALUES('owned:expired',${first.projectID},${first.userID},'coding','opencode','owned','exact',
         date_trunc('month',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'-interval '1 second',now(),'unknown')`;
@@ -84,7 +84,7 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
     });
     await journal.settle("owned:unknown", "unknown");
     expect((await read()).reason).toBe("accounting-incomplete");
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
     expect((await read()).allowed).toBe(true);
     expect((await read()).scopes[0]?.incomplete).toBe(true);
   } finally {
@@ -94,7 +94,7 @@ test("calendar reset excludes expired unknowns and concurrent threshold requests
 }, 60000);
 
 test("policy commands serialize versions, replay exact intent and enforce Project tightening and budgets", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const manager = crypto.randomUUID(),
     member = crypto.randomUUID(),

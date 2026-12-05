@@ -21,22 +21,11 @@ export function createConversationSelection(
   const selected = () => selections()[scope()];
   const key = () => `assistant:${scope()}:${selected() ?? "original"}`;
   const [readyKey, setReadyKey] = createSignal<string>();
-  const [paused, setPaused] = createSignal<Record<string, boolean>>({});
   createEffect(selections, (value) => {
     try {
       sessionStorage.setItem(`chat-contexts:${userID}`, JSON.stringify(value));
     } catch {
       /* Selection remains usable in this browser tab. */
-    }
-  });
-  createEffect(key, (current) => {
-    try {
-      setPaused((all) => ({
-        ...all,
-        [current]: sessionStorage.getItem(`clarification-paused:${current}`) === "true",
-      }));
-    } catch {
-      /* A missing browser store does not pause clarification. */
     }
   });
   return {
@@ -46,15 +35,5 @@ export function createConversationSelection(
     readyKey,
     setReadyKey,
     setSelections,
-    paused: () => paused()[key()] ?? false,
-    pause(value: boolean) {
-      const current = key();
-      setPaused((all) => ({ ...all, [current]: value }));
-      try {
-        sessionStorage.setItem(`clarification-paused:${current}`, String(value));
-      } catch {
-        /* Visible state remains usable. */
-      }
-    },
   };
 }

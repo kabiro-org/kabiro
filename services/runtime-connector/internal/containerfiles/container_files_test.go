@@ -261,7 +261,7 @@ func TestContainerUploadRefusesChangedDestinationAndPreservesForeignTemporary(t 
 	if _, err := manager.CommitUpload(Request{ID: id}); err == nil {
 		t.Fatal("concurrent destination was overwritten")
 	}
-	temporary := filepath.Join(root, ".factory-upload-"+id)
+	temporary := filepath.Join(root, ".kabiro-upload-"+id)
 	if err := os.Rename(temporary, temporary+"-retained"); err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestContainerUploadChecksumFailureNeverPublishesAndExpiredHandlesCleanUp(t 
 	if _, err := manager.Status(Request{ID: id}); err == nil {
 		t.Fatal("expired native handle stayed available")
 	}
-	if _, err := os.Stat(filepath.Join(root, ".factory-upload-"+id)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, ".kabiro-upload-"+id)); !os.IsNotExist(err) {
 		t.Fatal("expired upload left its owned temporary")
 	}
 }

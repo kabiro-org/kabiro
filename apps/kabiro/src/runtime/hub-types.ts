@@ -72,45 +72,8 @@ export class RuntimeParentOperationError extends Error {
   }
 }
 
-export type PendingHTTP = {
-  attemptID: string;
-  connector: ServerWebSocket<RuntimeSocketData>;
-  accessToken?: string;
-  controller: ReadableStreamDefaultController<Uint8Array>;
-  body: ReadableStream<Uint8Array>;
-  responded: boolean;
-  head: boolean;
-  keepsAwake: boolean;
-  appPath?: string;
-  originScopedCookies?: boolean;
-  resolve(response: Response): void;
-  reject(error: Error): void;
-  timer: Timer;
-  detach(): void;
-};
-
-export type BrowserStream = {
-  socket: ServerWebSocket<RuntimeSocketData>;
-  connector: ServerWebSocket<RuntimeSocketData>;
-  ready: boolean;
-  pending: Array<{ messageType: 1 | 2; data: string }>;
-};
-
 export type BrowserAppIdentity = { actorUID: string; generation: number; target: string };
 export type BrowserAppFrame = { messageType: 1 | 2; data: Uint8Array };
-export type BrowserAppStream = {
-  attemptID: string;
-  connector: ServerWebSocket<RuntimeSocketData>;
-  ready: boolean;
-  protocol: string;
-  bytes: number;
-  controller: ReadableStreamDefaultController<BrowserAppFrame>;
-  resolve(protocol: string): void;
-  reject(error: Error): void;
-  timer: Timer;
-  detach(): void;
-  assertCurrent(): void;
-};
 
 export type PendingParentOperation = {
   attemptID: string;

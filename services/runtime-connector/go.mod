@@ -1,4 +1,4 @@
-module github.com/kabiro-org/kabiro/services/runtime-connector
+module kabiro.dev/services/runtime-connector
 
 go 1.27.0
 

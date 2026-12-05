@@ -6,18 +6,18 @@ import {
 } from "../../apps/kabiro/src/knowledge/contracts";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import { createKnowledgeService } from "../../apps/kabiro/src/knowledge/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 test("Wiki saves deduplicate retry, reject stale writes and restore immutably with current authority", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const userId = crypto.randomUUID(),
     outsider = crypto.randomUUID(),
@@ -34,7 +34,7 @@ test("Wiki saves deduplicate retry, reject stale writes and restore immutably wi
   process.env["KABIRO_FORGEJO_OWNER"] = "owned";
   const knowledge = createKnowledgeController(database);
   const origin = "https://owned-wiki-revisions.test";
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     services: {
       knowledge: createKnowledgeService({
@@ -42,7 +42,7 @@ test("Wiki saves deduplicate retry, reject stale writes and restore immutably wi
         access: createAccessController(database),
         observeRetry: async () => {},
       }),
-    } as unknown as FactoryServices,
+    } as unknown as KabiroServices,
     session: async (request) => ({
       user: { id: request.headers.get("x-owned-actor") === outsider ? outsider : userId },
     }),
@@ -51,7 +51,7 @@ test("Wiki saves deduplicate retry, reject stale writes and restore immutably wi
   });
   async function native(name: string, args: unknown[], actor = userId) {
     const result = await decodeResponse<ServerResult<unknown>>(
-      await endpoint(await factoryFunctionRequest(origin, name, args, { "x-owned-actor": actor })),
+      await endpoint(await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": actor })),
     );
     if (!result) throw new Error("Owned Wiki function returned no result");
     return serverCall(Promise.resolve(result));

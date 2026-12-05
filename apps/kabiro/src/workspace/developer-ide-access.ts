@@ -4,7 +4,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { authSession, authUser, authVerification } from "#db/schema";
 import { CommandError } from "../command-error";
 import { logFailure } from "../failure-log";
-import { factoryRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 
@@ -27,7 +27,7 @@ function isCacheableAssetRequest(request: Request, url: URL) {
     (request.method === "GET" || request.method === "HEAD") &&
     !request.headers.has("upgrade") &&
     request.headers.get("sec-fetch-mode") !== "navigate" &&
-    !url.pathname.includes("/__factory/") &&
+    !url.pathname.includes("/__kabiro/") &&
     STATIC_ASSET_PATH.test(url.pathname)
   );
 }
@@ -40,7 +40,7 @@ export interface DeveloperIDEAccessOptions {
 export function createDeveloperIDEAccess(
   database: ReturnType<typeof createDatabase>,
   editors: ReturnType<typeof createDeveloperIDEController>,
-  factoryOrigin: string,
+  kabiroOrigin: string,
   onRevoke: (token: string) => void,
   options?: DeveloperIDEAccessOptions,
 ) {
@@ -48,9 +48,9 @@ export function createDeveloperIDEAccess(
   const validationCacheTTLMS = options?.validationCacheTTLMS ?? DEFAULT_VALIDATION_CACHE_TTL_MS;
   type StoredGrant = DeveloperIDEGrant & { kind: "exchange" | "access" };
   // These are temporary authentication nonces, not product/runtime identities.
-  // Store only their hashes in auth's TTL store. A Factory replacement must
+  // Store only their hashes in auth's TTL store. A Kabiro replacement must
   // neither forget established cookies nor make an exchange redeemable twice.
-  const prefix = (userID: string) => `factory-editor:${userID}:`;
+  const prefix = (userID: string) => `kabiro-editor:${userID}:`;
   const identifier = (token: string, userID: string) =>
     prefix(userID) + createHash("sha256").update(token).digest("hex");
   const grants = new Map<string, DeveloperIDEGrant>();
@@ -122,7 +122,7 @@ export function createDeveloperIDEAccess(
   async function save(token: string, grant: StoredGrant) {
     const evicted = await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      // Serialize the per-person bound across all Factory processes.
+      // Serialize the per-person bound across all Kabiro processes.
       await db
         .select({ id: authUser.id })
         .from(authUser)
@@ -190,7 +190,7 @@ export function createDeveloperIDEAccess(
     }
   }
   function originMatches(url: URL, grant: DeveloperIDEGrant) {
-    return url.origin === developerIDEOrigin(factoryOrigin, grant.userID, grant.epoch);
+    return url.origin === developerIDEOrigin(kabiroOrigin, grant.userID, grant.epoch);
   }
   return {
     async issue(grant: DeveloperIDEGrant) {
@@ -235,7 +235,7 @@ export function createDeveloperIDEAccess(
           location: url.href,
           "referrer-policy": "no-referrer",
           "cache-control": "no-store",
-          "set-cookie": `factory_editor_access=${accessToken}; Path=${developerIDEPath(userID, epoch)}; HttpOnly; ${grant.embedded ? "SameSite=None; Secure; Partitioned" : `SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`}; Max-Age=28800`,
+          "set-cookie": `kabiro_editor_access=${accessToken}; Path=${developerIDEPath(userID, epoch)}; HttpOnly; ${grant.embedded ? "SameSite=None; Secure; Partitioned" : `SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`}; Max-Age=28800`,
         },
       });
     },
@@ -244,8 +244,8 @@ export function createDeveloperIDEAccess(
         .get("cookie")
         ?.split(";")
         .map((value) => value.trim().split("="))
-        .find(([name]) => name === "factory_editor_access")?.[1];
-      const url = factoryRequestURL(request, factoryOrigin);
+        .find(([name]) => name === "kabiro_editor_access")?.[1];
+      const url = kabiroRequestURL(request, kabiroOrigin);
       if (token && isCacheableAssetRequest(request, url)) {
         const cached = grants.get(token);
         const validUntil = validatedUntil.get(token);
@@ -308,7 +308,7 @@ export function createDeveloperIDEAccess(
         .delete(authVerification)
         .where(
           and(
-            like(authVerification.identifier, "factory-editor:%"),
+            like(authVerification.identifier, "kabiro-editor:%"),
             lte(authVerification.expiresAt, expression`now()`),
           ),
         );

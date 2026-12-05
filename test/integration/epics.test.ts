@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
 
 async function fixture() {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();

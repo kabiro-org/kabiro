@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   languageConnection,
   languageRequest,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-language-connection";
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-language-connection";
 
 class Socket extends EventTarget {
   readyState: number = WebSocket.OPEN;
@@ -28,7 +28,7 @@ test("language reconnect rejects old requests and never repeats them or accepts 
   const oldSocket = new Socket();
   const old = languageConnection(oldSocket.socket);
   const pending = old.sendRequest("textDocument/completion", {
-    textDocument: { uri: "factory-workspace://workspace-a/app.ts" },
+    textDocument: { uri: "kabiro-workspace://workspace-a/app.ts" },
   });
   const rejected = pending.then(
     () => ({ rejected: false, error: undefined }),
@@ -45,7 +45,7 @@ test("language reconnect rejects old requests and never repeats them or accepts 
     let settled = false;
     const result = next
       .sendRequest<string>("textDocument/hover", {
-        textDocument: { uri: "factory-workspace://workspace-b/app.ts" },
+        textDocument: { uri: "kabiro-workspace://workspace-b/app.ts" },
       })
       .then((value) => {
         settled = true;

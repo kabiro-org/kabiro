@@ -1,5 +1,5 @@
 import { createMemo } from "solid-js";
-import { ticketBoardStatus } from "#interface-domain/ticket-board";
+import { ticketBoardStatus } from "#domain/interface/ticket-board";
 import type { RequirementProposal, TechnicalDesignRevision } from "../change/contracts";
 import { t } from "../i18n/client";
 import type { ReviewActions } from "../review/panel";

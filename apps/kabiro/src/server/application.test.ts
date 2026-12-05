@@ -22,8 +22,8 @@ test("invalid native installation fails before database bootstrap or optional ne
       "--no-env-file",
       "-e",
       `let network=0;globalThis.fetch=async()=>{network++;throw Error("Unexpected network");};
-const {createFactoryApplication}=await import(${JSON.stringify(resolve(import.meta.dir, "application.ts"))});
-try {await createFactoryApplication();process.exitCode=1;}
+const {createKabiroApplication}=await import(${JSON.stringify(resolve(import.meta.dir, "application.ts"))});
+try {await createKabiroApplication();process.exitCode=1;}
 catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
     ],
     {
@@ -49,7 +49,7 @@ catch(error){console.log(JSON.stringify({message:error.message,network}));}`,
     ]);
     expect(status, stderr).toBe(0);
     expect(JSON.parse(stdout.trim())).toEqual({
-      message: "Factory requires its Substrate installation configuration",
+      message: "Kabiro requires its Substrate installation configuration",
       network: 0,
     });
     expect(connections).toBe(0);

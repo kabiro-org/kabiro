@@ -15,8 +15,8 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
   if (!/^[a-zA-Z0-9.:/-]+@sha256:[a-f0-9]{64}$/.test(image))
     throw new Error("Browser package proof requires an immutable browser-tools image");
   const owner = crypto.randomUUID();
-  const name = `factory-browser-package-${owner}`;
-  const directory = await mkdtemp(join(tmpdir(), "factory-browser-package-"));
+  const name = `kabiro-browser-package-${owner}`;
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-browser-package-"));
   let id = "";
   let child: ReturnType<typeof Bun.spawn> | undefined;
   let stderr: Promise<string> | undefined;
@@ -51,7 +51,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
       "--name",
       name,
       "--label",
-      `factory.browser-package=${owner}`,
+      `kabiro.browser-package=${owner}`,
       "--network",
       "none",
       "--read-only",
@@ -71,7 +71,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
       "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
       "--interactive",
       "--mount",
-      `type=bind,src=${directory},dst=/factory/browser/config,readonly`,
+      `type=bind,src=${directory},dst=/kabiro/browser/config,readonly`,
       "--entrypoint",
       "/usr/local/bin/kabiro-browser-worker",
       image,
@@ -131,7 +131,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
         params: {
           protocolVersion: "2025-06-18",
           capabilities: {},
-          clientInfo: { name: "factory-package-proof", version: "1" },
+          clientInfo: { name: "kabiro-package-proof", version: "1" },
         },
       }) + "\n",
     );
@@ -170,7 +170,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
       if (id) {
         const observed = JSON.parse(await docker(["inspect", "--format", "{{json .}}", id]));
         expect(observed.Id).toBe(id);
-        expect(observed.Config.Labels["factory.browser-package"]).toBe(owner);
+        expect(observed.Config.Labels["kabiro.browser-package"]).toBe(owner);
         await docker(["rm", "--force", id]);
       }
     } finally {

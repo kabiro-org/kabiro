@@ -1,4 +1,4 @@
-import { LearningResultRejected } from "#conversation-domain/learning";
+import { LearningResultRejected } from "#domain/conversation/learning";
 
 const semanticPredicates = new Set([
   "Work review must account for every admitted case exactly once",
@@ -12,7 +12,7 @@ const semanticPredicates = new Set([
 
 export function learningRejectionReason(cause: unknown, genericReason: string) {
   if (!(cause instanceof LearningResultRejected)) return genericReason;
-  // Exact Factory-owned predicates only. Never copy schema output, prose or nested causes.
+  // Exact Kabiro-owned predicates only. Never copy schema output, prose or nested causes.
   const message = cause.message;
   return semanticPredicates.has(message)
     ? `${genericReason} Diagnostic: ${message}.`

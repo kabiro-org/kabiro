@@ -10,8 +10,8 @@ type Environment = Record<string, string | undefined>;
 type Build = (environment: Environment, signal?: AbortSignal) => Promise<void>;
 const root = resolve(import.meta.dirname, "../..");
 
-async function buildFactory(environment: Environment, signal?: AbortSignal) {
-  await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "factory:build"], {
+async function buildKabiro(environment: Environment, signal?: AbortSignal) {
+  await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "kabiro:build"], {
     cwd: root,
     env: {
       KABIRO_SKIP_PRECOMPRESS: "1",
@@ -29,7 +29,7 @@ async function requireBuild(directory: string) {
 
 export async function prepareBrowserBuild(
   environment: Environment,
-  build: Build = buildFactory,
+  build: Build = buildKabiro,
   signal?: AbortSignal,
   ownedDirectory?: string,
 ) {

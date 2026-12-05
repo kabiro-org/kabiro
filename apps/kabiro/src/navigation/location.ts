@@ -1,7 +1,8 @@
-export type FactoryLocation =
+export type KabiroLocation =
   | { view: "home" }
   | { view: "project"; projectID: string }
   | { view: "ticket"; projectID: string; ticketID: string }
+  | { view: "agents"; projectID: string }
   | { view: "knowledge"; projectID: string; pageID?: string }
   | { view: "inbox" }
   | { view: "settings"; projectID?: string }
@@ -9,7 +10,7 @@ export type FactoryLocation =
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-export function factoryLocation(path: string): FactoryLocation {
+export function kabiroLocation(path: string): KabiroLocation {
   if (!path.startsWith("/") || path.includes("//")) return { view: "unavailable" };
   const pathname = path.replace(/\/$/, "") || "/";
   if (pathname === "/") return { view: "home" };
@@ -26,6 +27,7 @@ export function factoryLocation(path: string): FactoryLocation {
     return { view: "unavailable" };
   if (parts.length === 2) return { view: "project", projectID };
   if (parts.length === 3 && resource === "settings") return { view: "settings", projectID };
+  if (parts.length === 3 && resource === "agents") return { view: "agents", projectID };
   if (parts.length === 3 && resource === "wiki") return { view: "knowledge", projectID };
   if (parts.length !== 4 || !id || !uuid.test(id)) return { view: "unavailable" };
   if (resource === "tickets") return { view: "ticket", projectID, ticketID: id };
@@ -33,7 +35,7 @@ export function factoryLocation(path: string): FactoryLocation {
   return { view: "unavailable" };
 }
 
-export function factoryPath(location: Exclude<FactoryLocation, { view: "unavailable" }>): string {
+export function kabiroPath(location: Exclude<KabiroLocation, { view: "unavailable" }>): string {
   switch (location.view) {
     case "home":
       return "/";
@@ -43,6 +45,8 @@ export function factoryPath(location: Exclude<FactoryLocation, { view: "unavaila
       return `/projects/${location.projectID}`;
     case "ticket":
       return `/projects/${location.projectID}/tickets/${location.ticketID}`;
+    case "agents":
+      return `/projects/${location.projectID}/agents`;
     case "knowledge":
       return `/projects/${location.projectID}/wiki${location.pageID ? `/${location.pageID}` : ""}`;
     case "settings":

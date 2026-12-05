@@ -42,16 +42,6 @@ export function runtimeArtifactEnvironment(
   };
 }
 
-export function localRuntimeDefaults(
-  published: RuntimeArtifacts | null,
-  bootstrap: { runtimeImage: string; browserImage: string } | null,
-) {
-  return {
-    runtimeImage: published?.["runtime-host"] ?? bootstrap?.runtimeImage,
-    browserImage: published?.["browser-tools"] ?? bootstrap?.browserImage,
-  };
-}
-
 // Publish one complete generation atomically. These are defaults for future
 // creates; persisted Runtime Attempts keep their own immutable image references.
 export async function installRuntimeArtifacts(directory: string, bundle: unknown) {
@@ -68,7 +58,7 @@ export async function installRuntimeArtifacts(directory: string, bundle: unknown
 }
 
 // A normal restart reuses immutable artifacts. Publication is explicit, not a
-// side effect of opening Factory. Only a missing bundle permits first-install publication.
+// side effect of opening Kabiro. Only a missing bundle permits first-install publication.
 export async function publishedRuntimeArtifacts(directory: string) {
   const bundle = await readFile(resolve(directory, "runtime-artifacts.json"), "utf8").catch(
     (cause: NodeJS.ErrnoException) => {

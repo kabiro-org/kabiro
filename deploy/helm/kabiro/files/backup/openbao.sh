@@ -2,7 +2,7 @@
 . /scripts/common.sh
 load_set
 
-# A raft snapshot needs a token that may read sys/storage/raft/snapshot. By default Factory
+# A raft snapshot needs a token that may read sys/storage/raft/snapshot. By default Kabiro
 # creates a least-privilege AppRole for it and stores its login in the Secret
 # <release>-backup-openbao, mounted at /openbao-login. backup.openbao.tokenSecret replaces that
 # with an operator token at /openbao-token, which is renewed on every run.

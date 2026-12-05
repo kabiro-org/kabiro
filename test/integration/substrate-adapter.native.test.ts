@@ -4,7 +4,7 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import {
   createSubstrateControl,
   nativeRuntime,
@@ -46,9 +46,9 @@ const liveSchema = z.object({
   repositoryDirectory: z.string().refine(isAbsolute, "Owned repository must be an absolute path"),
   sourceRevision: z.string().regex(/^[a-f0-9]{40}$/),
   relaySocket: z.string(),
-  factoryHostname: z.string(),
-  factoryPort: z.number(),
-  factoryListenPort: z.number().optional(),
+  kabiroHostname: z.string(),
+  kabiroPort: z.number(),
+  kabiroListenPort: z.number().optional(),
   certFile: z.string(),
   keyFile: z.string(),
   runtime: nativeRuntime,
@@ -89,8 +89,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
   }
   const secret = "owned-native-secret";
   const previousSecret = process.env["KABIRO_AUTH_SECRET"];
-  const factoryOrigin = `https://${live.factoryHostname}:${live.factoryPort}`;
-  const connectorURL = `${factoryOrigin.replace("https:", "wss:")}/internal/runtime-connect`;
+  const kabiroOrigin = `https://${live.kabiroHostname}:${live.kabiroPort}`;
+  const connectorURL = `${kabiroOrigin.replace("https:", "wss:")}/internal/runtime-connect`;
   let c: ReturnType<typeof f.execution> | undefined;
   let server: ReturnType<typeof Bun.serve<RuntimeSocketData>> | undefined;
   let closeRelay: (() => Promise<void>) | undefined;
@@ -114,15 +114,15 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       revision: live.sourceRevision,
       branch: f.branch,
       connectorURL,
-      repositoryURL: `${factoryOrigin}/internal/runtime-source/${f.attemptID}/${runtimeSourceCapability(f.attemptID)}`,
-      factoryCA: await readFile(live.certFile, "utf8"),
+      repositoryURL: `${kabiroOrigin}/internal/runtime-source/${f.attemptID}/${runtimeSourceCapability(f.attemptID)}`,
+      kabiroCA: await readFile(live.certFile, "utf8"),
       workloadImage: live.workloadImage,
       workerSelector: labels,
       projectTemplateContent,
     });
     const templateSHA256 = substrateTemplateSHA256(template);
     // Frozen native intent precedes external creates. No credential-bearing
-    // control/bootstrap body is copied into Factory's provisioning metadata.
+    // control/bootstrap body is copied into Kabiro's provisioning metadata.
     await f.database.client`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent)
       VALUES(${f.workspaceID},'workspace',${JSON.stringify({
         revision: live.sourceRevision,
@@ -148,15 +148,15 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       },
     );
     // Only the real internal Source and environment routes are exposed. Other
-    // Factory services are neither replaced nor exercised by this adapter proof.
+    // Kabiro services are neither replaced nor exercised by this adapter proof.
     const internal = createInternalProtocol({
       database: f.database,
-      factoryOrigin,
+      kabiroOrigin,
       runtimeEnvironmentEndpoint,
     } as Parameters<typeof createInternalProtocol>[0]);
     server = Bun.serve<RuntimeSocketData>({
       hostname: "0.0.0.0",
-      port: live.factoryListenPort ?? live.factoryPort,
+      port: live.kabiroListenPort ?? live.kabiroPort,
       tls: { cert: Bun.file(live.certFile), key: Bun.file(live.keyFile) },
       async fetch(request, server) {
         const path = new URL(request.url).pathname;
@@ -170,8 +170,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
         if (!data || !c || !(await c.authorizeConnector(request))) {
           phases.push({
             rejected: data ? "current-binding/grant" : "capability/UID/generation",
-            role: request.headers.get("x-factory-connector-role"),
-            actorUID: request.headers.get("x-factory-runtime-actor-uid"),
+            role: request.headers.get("x-kabiro-connector-role"),
+            actorUID: request.headers.get("x-kabiro-runtime-actor-uid"),
           });
           return new Response("Unauthorized", { status: 401 });
         }
@@ -203,7 +203,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     });
     closeRelay = await substrateTestTransport(
       live.relaySocket,
-      live.factoryListenPort ?? live.factoryPort,
+      live.kabiroListenPort ?? live.kabiroPort,
     );
     const actors = z
       .object({ actors: z.array(z.unknown()).optional() })
@@ -288,7 +288,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     const started = await c.get();
     originalUID = started.actorUID;
     expect(originalUID).toBeTruthy();
-    if (!originalUID) throw new Error("Factory did not retain the native Actor UID");
+    if (!originalUID) throw new Error("Kabiro did not retain the native Actor UID");
     // Controlled already-granted Source ownership for this adapter-only proof;
     // the actual Parent still initializes Source and must announce its real epoch
     // before the production endpoint will admit Work or service entry.
@@ -362,7 +362,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
       expect(result.exitCode, Buffer.from(result.stderr ?? "", "base64").toString()).toBe(0);
       return JSON.parse(Buffer.from(result.stdout ?? "", "base64").toString());
     }
-    const markerName = `factory-rootfs-${f.attemptID}.json`;
+    const markerName = `kabiro-rootfs-${f.attemptID}.json`;
     const quote = (value: string) => `'${value.replace(/'/g, "'\"'\"'")}'`;
     const beforeRootFS = await workCommand(
       `node -e ${quote(
@@ -466,7 +466,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           originalUID,
           checkpoint: checkpoint?.["checkpoint"],
           roles: [...roles],
-          fullFactoryE2E: false,
+          fullKabiroE2E: false,
           toolchainQualified: false,
           sourceHandoff: "pending",
         },
@@ -478,7 +478,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
     expect(await rpc("GetAtespace", { atespace: { name: f.atespace } })).toBeTruthy();
     expect([...roles].sort()).toEqual(["child", "parent"]);
   } finally {
-    // Stop only this Factory-bound original. Operator metadata below is not
+    // Stop only this Kabiro-bound original. Operator metadata below is not
     // passed to Actors or to the normal editor-scoped gRPC bridge.
     if (c && originalUID) await c.stop().catch(() => undefined);
     await server?.stop(true);

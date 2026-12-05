@@ -7,7 +7,7 @@ const connection = nativeInstallationFixture().connection;
 const resources: ResetResources = {
   nativeScopes: [{ name: `fa-${"a".repeat(32)}`, connection }],
   editorNamespaces: [`kabiro-editor-${"b".repeat(32)}`],
-  capacityPools: [{ namespace: "ate-system", name: "factory-capacity-owned" }],
+  capacityPools: [{ namespace: "ate-system", name: "kabiro-capacity-owned" }],
 };
 
 test("native reset reads only exact recorded scopes, editor Namespaces and capacity pools", async () => {
@@ -29,7 +29,7 @@ test("native reset reads only exact recorded scopes, editor Namespaces and capac
   expect(calls).toEqual([
     ["GetAtespace", { atespace: { name: resources.nativeScopes[0]?.name } }],
     ["namespace", resources.editorNamespaces[0]],
-    ["workerpool", "factory-capacity-owned", "ate-system"],
+    ["workerpool", "kabiro-capacity-owned", "ate-system"],
   ]);
 });
 
@@ -93,7 +93,7 @@ test("remaining or unobservable Kubernetes resources refuse native reset", async
 test("invalid saved identities refuse before native or Kubernetes I/O", async () => {
   for (const invalid of [
     { ...resources, nativeScopes: [{ ...resources.nativeScopes[0], name: "foreign" }] },
-    { ...resources, editorNamespaces: ["factory-workspace-123456abcdef"] },
+    { ...resources, editorNamespaces: ["kabiro-workspace-123456abcdef"] },
     { ...resources, capacityPools: [{ namespace: "../other", name: "pool" }] },
   ]) {
     let calls = 0;

@@ -42,7 +42,7 @@ test.each(["amd64", "arm64"] as const)(
       provisioner: f.config.connection,
       editorPrincipal: "user:system:serviceaccount:owned:control",
       connectorURL: f.config.connectorURL,
-      factoryCAFile: "/unused/ca",
+      kabiroCAFile: "/unused/ca",
       workloadImage: fixture.image,
       profile: f.config.profile,
       runtime: {
@@ -145,7 +145,7 @@ test.each(["amd64", "arm64"] as const)(
       provisioner: f.config.connection,
       editorPrincipal: "user:system:serviceaccount:owned:control",
       connectorURL: f.config.connectorURL,
-      factoryCAFile: "/unused/ca",
+      kabiroCAFile: "/unused/ca",
       workloadImage: fixture.image,
       profile: f.config.profile,
       runtime: {
@@ -263,7 +263,7 @@ test.each(["amd64", "arm64"] as const)(
       provisioner: f.config.connection,
       editorPrincipal: "user:system:serviceaccount:owned:control",
       connectorURL: f.config.connectorURL,
-      factoryCAFile: "/unused/ca",
+      kabiroCAFile: "/unused/ca",
       workloadImage: fixture.image,
       profile: f.config.profile,
       runtime: {
@@ -419,7 +419,7 @@ test.each(["amd64", "arm64"] as const)(
       expect(calls.every((args) => args[0] === "get" || args[0] === "create")).toBe(true);
       expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
       expect([
-        ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+        ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
       ]).toEqual([{ worker: null }]);
       const pool = pools.values().next().value;
       if (!pool) throw Error("No owned pool");

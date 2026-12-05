@@ -1,6 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { z } from "zod";
-import type { ConversationMode } from "#conversation-domain/conversation";
+import type { ConversationMode } from "#domain/conversation/conversation";
 import type { AgentView } from "../agent/contracts";
 import type { createAgentCommandIds } from "../agent-command-ids";
 import { readAttachmentContent } from "../attachments/composer";
@@ -9,23 +8,24 @@ import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
 import type { ConversationView } from "../project-agent/contracts";
 import {
-  checkCodingStop,
   getAgentView,
-  newCodingConversation,
   requestCodingChanges,
   resumeCoding as requestCodingResume,
   sendCodingPrompt,
   startCoding,
   stopCoding,
 } from "../server-functions/agent";
-import { newProjectConversation } from "../server-functions/conversations";
 import { serverCall } from "../server-functions/result";
 import type { DesktopMutation } from "./contracts";
+import {
+  clearProvisionalUserMessage as clearActiveProvisionalUserMessage,
+  markProvisionalUserMessageFailed as markActiveProvisionalUserMessageFailed,
+  type ProvisionalUserMessage,
+  publishProvisionalUserMessage as publishActiveProvisionalUserMessage,
+} from "./conversation-state";
 
 interface CodingCommandsDependencies {
   assistantContextLoading: () => boolean;
-  selectedProjectID: SourceAccessor<string | undefined>;
-  assistantTicketID: () => string | undefined;
   selectedChange: Accessor<Change | undefined>;
   assistantKey: () => string;
   agentCommandScope: (
@@ -37,10 +37,6 @@ interface CodingCommandsDependencies {
   agentCommandIds: ReturnType<typeof createAgentCommandIds>;
   conversation: Accessor<ConversationView | undefined>;
   acknowledgeCommand: (scope: string, ...commandIds: string[]) => void;
-  setConversationSelections: Setter<Record<string, string>>;
-  conversationScope: () => string;
-  refreshServerState: () => Promise<void>;
-  publishConversation: (value: ConversationView | undefined) => void;
   codingWriterBlocked: () => boolean;
   setError: Setter<string>;
   agent: Accessor<AgentView>;
@@ -62,75 +58,12 @@ interface CodingCommandsDependencies {
   };
   historicalCoding: () => boolean;
   correctionTarget: SourceAccessor<string | undefined>;
+  publishProvisionalUserMessage?: (scope: string, message: ProvisionalUserMessage) => void;
+  markProvisionalUserMessageFailed?: (scope: string, commandId: string) => void;
+  clearProvisionalUserMessage?: (scope: string, commandId: string) => void;
 }
 
 export function createCodingCommands(dependencies: CodingCommandsDependencies) {
-  async function newConversation(coding: boolean) {
-    if (dependencies.assistantContextLoading()) return;
-    const projectID = dependencies.selectedProjectID();
-    const ticketID = dependencies.assistantTicketID();
-    const changeID = dependencies.selectedChange()?.id;
-    const key = dependencies.assistantKey();
-    const scope = dependencies.agentCommandScope(
-      coding ? "new-coding-conversation" : "new-conversation",
-    );
-    if (!projectID || (coding && !changeID)) return;
-    await dependencies.mutate(async () => {
-      const previous = dependencies.agentCommandIds.latest(scope);
-      const retained = previous
-        ? z
-            .object({
-              projectID: z.uuid(),
-              ticketID: z.uuid().optional(),
-              contextId: z.uuid().nullable(),
-            })
-            .parse(JSON.parse(previous.input))
-        : undefined;
-      if (retained && (retained.projectID !== projectID || retained.ticketID !== ticketID))
-        throw new Error(t("desktop.errRecoverConversationFirst"));
-      const contextId = retained
-        ? retained.contextId
-        : (dependencies.conversation()?.activeCodingContextId ?? null);
-      const commandId =
-        previous?.commandId ??
-        dependencies.agentCommandIds.forInput(
-          scope,
-          JSON.stringify({ projectID, ticketID, contextId }),
-        );
-      if (coding && changeID) {
-        const result = await serverCall(
-          newCodingConversation({ data: [changeID, { commandId, contextId }] }),
-        );
-        dependencies.acknowledgeCommand(scope, commandId);
-        if (dependencies.assistantKey() !== key) return;
-        dependencies.setConversationSelections((previous) => ({
-          ...previous,
-          [dependencies.conversationScope()]: result.contextId,
-        }));
-        await dependencies.refreshServerState();
-      } else {
-        const result = await serverCall(
-          newProjectConversation({
-            data: [
-              projectID,
-              {
-                commandId,
-                ...(ticketID ? { ticketId: ticketID } : {}),
-              },
-            ],
-          }),
-        );
-        dependencies.acknowledgeCommand(scope, commandId);
-        if (dependencies.assistantKey() !== key) return;
-        dependencies.setConversationSelections((previous) => ({
-          ...previous,
-          [dependencies.conversationScope()]: result.contextId ?? "original",
-        }));
-        dependencies.publishConversation(result);
-      }
-    });
-  }
-
   function buildTargetCurrent(changeID: string, contextKey: string) {
     return (
       dependencies.selectedChange()?.id === changeID &&
@@ -217,17 +150,6 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     });
   }
 
-  async function recheckStopConfirmation() {
-    const change = dependencies.selectedChange();
-    const stopId = dependencies.agent().stopId;
-    if (!change || !stopId) return;
-    await dependencies.mutate(async () => {
-      const value = await serverCall(checkCodingStop({ data: [change.id, { stopId }] }));
-      if (dependencies.selectedChange()?.id === change.id)
-        dependencies.publishAgentView(change.id, value);
-    });
-  }
-
   async function promptAgent(event: SubmitEvent) {
     event.preventDefault();
     if (dependencies.assistantContextLoading()) return;
@@ -244,6 +166,12 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     const scope = dependencies.agentCommandScope("change-prompt", change.id);
     const contextId = dependencies.conversation()?.contextId ?? undefined;
     const targetKey = dependencies.assistantKey();
+    const publishProvisionalUser =
+      dependencies.publishProvisionalUserMessage ?? publishActiveProvisionalUserMessage;
+    const markProvisionalUserFailed =
+      dependencies.markProvisionalUserMessageFailed ?? markActiveProvisionalUserMessageFailed;
+    const clearProvisionalUser =
+      dependencies.clearProvisionalUserMessage ?? clearActiveProvisionalUserMessage;
     await dependencies.mutate(async () => {
       if (!buildTargetCurrent(change.id, targetKey)) return;
       const commandId = dependencies.agentCommandIds.forInput(
@@ -251,20 +179,40 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
         JSON.stringify({ changeID: change.id, text }),
         text,
       );
+      publishProvisionalUser(targetKey, {
+        commandId,
+        text,
+        createdAt: new Date().toISOString(),
+        state: "sending",
+      });
       const action = dependencies.correctionTarget() === change.id ? "request-changes" : "prompt";
-      const value = await serverCall(
-        (action === "request-changes" ? requestCodingChanges : sendCodingPrompt)({
-          data: [
-            change.id,
-            {
-              commandId,
-              text,
-              ...(contextId ? { contextId } : {}),
-            },
-          ],
-        }),
-      );
+      let value: AgentView;
+      try {
+        value = await serverCall(
+          (action === "request-changes" ? requestCodingChanges : sendCodingPrompt)({
+            data: [
+              change.id,
+              {
+                commandId,
+                text,
+                ...(contextId ? { contextId } : {}),
+              },
+            ],
+          }),
+        );
+      } catch (cause) {
+        if (
+          dependencies.selectedChange()?.id === change.id &&
+          dependencies.assistantKey() === targetKey
+        ) {
+          markProvisionalUserFailed(targetKey, commandId);
+        } else {
+          clearProvisionalUser(targetKey, commandId);
+        }
+        throw cause;
+      }
       dependencies.acknowledgeCommand(scope, commandId);
+      clearProvisionalUser(targetKey, commandId);
       if (
         dependencies.selectedChange()?.id === change.id &&
         dependencies.assistantKey() === targetKey
@@ -278,12 +226,10 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
   }
 
   return {
-    newConversation,
     startAgent,
     resumeCoding,
     stopAgent,
     checkStopStatus,
-    recheckStopConfirmation,
     promptAgent,
   };
 }

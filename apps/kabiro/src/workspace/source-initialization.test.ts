@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type InitialSourceSeed, materializeInitialSource } from "./source-initialization";
 
 test("initial Source recovery preserves edited canonical files without running Git again", async () => {
-  const root = await mkdtemp(join(tmpdir(), "factory-initial-source-"));
+  const root = await mkdtemp(join(tmpdir(), "kabiro-initial-source-"));
   const seed: InitialSourceSeed = {
     version: 1,
     id: crypto.randomUUID(),
@@ -35,7 +35,7 @@ test("initial Source recovery preserves edited canonical files without running G
 test.each(["missing-tree", "missing-marker", "foreign-marker", "symlink-project"] as const)(
   "initial Source never replaces retained or foreign data: %s",
   async (failure) => {
-    const root = await mkdtemp(join(tmpdir(), "factory-initial-source-refusal-"));
+    const root = await mkdtemp(join(tmpdir(), "kabiro-initial-source-refusal-"));
     const seed: InitialSourceSeed = {
       version: 1,
       id: crypto.randomUUID(),

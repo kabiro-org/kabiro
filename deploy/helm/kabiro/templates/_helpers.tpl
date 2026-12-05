@@ -9,13 +9,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- end -}}
 
 {{- define "kabiro.publicURL" -}}
-{{- $value := required "Set publicURL to the browser-facing Factory origin" .Values.publicURL -}}
+{{- $value := required "Set publicURL to the browser-facing Kabiro origin" .Values.publicURL -}}
 {{- $url := urlParse $value -}}
 {{- if or (not (has $url.scheme (list "http" "https"))) (not $url.host) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) -}}
 {{- fail "publicURL must be an HTTP(S) origin without credentials, query or path" -}}
 {{- end -}}
 {{- if and (not .Values.development) (ne $url.scheme "https") -}}
-{{- fail "Non-development Factory requires an HTTPS publicURL" -}}
+{{- fail "Non-development Kabiro requires an HTTPS publicURL" -}}
 {{- end -}}
 {{- if and (not .Values.development) (or (regexMatch "^[0-9.]+(:[0-9]+)?$" $url.host) (hasPrefix "[" $url.host)) -}}
 {{- fail "Use a DNS hostname for publicURL so isolated runtime wildcard hosts can be routed" -}}
@@ -33,13 +33,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 {{- fail "forgejoPublicURL must be an HTTP(S) origin without credentials, query or path" -}}
 {{- end -}}
 {{- if ne $url.scheme "https" -}}
-{{- fail "Native Factory requires an HTTPS forgejoPublicURL" -}}
+{{- fail "Native Kabiro requires an HTTPS forgejoPublicURL" -}}
 {{- end -}}
 {{- if or (regexMatch "^[0-9.]+(:[0-9]+)?$" $url.host) (hasPrefix "[" $url.host) (and (contains ":" $url.host) (not (hasSuffix ":443" $url.host))) -}}
 {{- fail "Native forgejoPublicURL requires a DNS hostname on TLS port 443" -}}
 {{- end -}}
 {{- if eq (trimSuffix "/" .Values.publicURL) (trimSuffix "/" $value) -}}
-{{- fail "Factory and Forgejo require distinct browser origins" -}}
+{{- fail "Kabiro and Forgejo require distinct browser origins" -}}
 {{- end -}}
 {{- trimSuffix "/" $value -}}
 {{- end -}}
@@ -55,11 +55,11 @@ resources:
 {{- end -}}
 
 {{- define "kabiro.zeroBrowserURL" -}}
-{{- $factory := include "kabiro.publicURL" . -}}
+{{- $kabiro := include "kabiro.publicURL" . -}}
 {{- if .Values.development -}}
 {{- $value := required "Set developmentZeroURL to the separate loopback planning-cache listener" .Values.developmentZeroURL -}}
 {{- $url := urlParse $value -}}
-{{- $public := urlParse $factory -}}
+{{- $public := urlParse $kabiro -}}
 {{- if or (ne $url.scheme $public.scheme) $url.userinfo $url.query $url.fragment (and $url.path (ne $url.path "/")) (ne (regexReplaceAll ":[0-9]+$" $url.host "") (regexReplaceAll ":[0-9]+$" $public.host "")) -}}
 {{- fail "developmentZeroURL must use the same loopback hostname and scheme as publicURL, without a path or credentials, so session cookies are forwarded" -}}
 {{- end -}}
@@ -71,14 +71,14 @@ resources:
 {{- if .Values.developmentZeroURL -}}
 {{- fail "developmentZeroURL is only for local port-forwarding; public planning traffic uses publicURL/zero" -}}
 {{- end -}}
-{{- printf "%s/zero" $factory -}}
+{{- printf "%s/zero" $kabiro -}}
 {{- end -}}
 {{- end -}}
 
 {{- define "kabiro.image" -}}
-{{- $value := required "image is required: set it to the Factory application image reference (an @sha256 digest outside local acceptance)" .Values.image -}}
+{{- $value := required "image is required: set it to Kabiro application image reference (an @sha256 digest outside local acceptance)" .Values.image -}}
 {{- if and (not .Values.development) (not (regexMatch "^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$" $value)) -}}
-{{- fail "Non-development Factory requires an image pinned by @sha256 digest" -}}
+{{- fail "Non-development Kabiro requires an image pinned by @sha256 digest" -}}
 {{- end -}}
 {{- $value | quote -}}
 {{- end -}}
@@ -157,12 +157,12 @@ secret:
 {{- end -}}
 
 {{- define "kabiro.ingressHosts" -}}
-{{- $factory := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
+{{- $kabiro := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.publicURL" .)).host "" -}}
 {{- $forge := regexReplaceAll ":[0-9]+$" (urlParse (include "kabiro.forgeURL" .)).host "" -}}
-{{- if eq $factory $forge -}}
-{{- fail "Managed Ingress TLS requires distinct Factory and Forgejo DNS hostnames" -}}
+{{- if eq $kabiro $forge -}}
+{{- fail "Managed Ingress TLS requires distinct Kabiro and Forgejo DNS hostnames" -}}
 {{- end -}}
-{{- $hosts := list $factory $forge (printf "*.runtime.%s" $factory) -}}
+{{- $hosts := list $kabiro $forge (printf "*.runtime.%s" $kabiro) -}}
 {{- range $host := $hosts -}}
 {{- if or (gt (len $host) 253) (not (regexMatch "^(\\*\\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $host)) -}}
 {{- fail "Managed Ingress TLS requires lowercase DNS hostnames" -}}
@@ -180,17 +180,17 @@ container and renewal Job mount the CA-key Secret. An online upgrade preserves t
 Missing or foreign identities refuse an upgrade instead of invalidating frozen Actor trust.
 */ -}}
 {{- define "kabiro.ingressIdentity" -}}
-{{- if not (hasKey . "_factoryIngressIdentity") -}}
+{{- if not (hasKey . "_kabiroIngressIdentity") -}}
 {{- $name := include "kabiro.name" . -}}
 {{- $ca := lookup "v1" "Secret" .Release.Namespace (printf "%s-ingress-ca" $name) -}}
 {{- $leaf := lookup "v1" "Secret" .Release.Namespace (printf "%s-ingress-tls" $name) -}}
 {{- $hosts := include "kabiro.ingressHosts" . -}}
 {{- if or (ne (empty $ca) (empty $leaf)) (and .Release.IsUpgrade (not $ca)) -}}
-{{- fail "The retained managed Ingress TLS identity is missing. Restore its original Secrets; refusing to replace Factory trust." -}}
+{{- fail "The retained managed Ingress TLS identity is missing. Restore its original Secrets; refusing to replace Kabiro trust." -}}
 {{- end -}}
 {{- range $previous := list $ca $leaf -}}
 {{- if $previous -}}
-{{- if or (ne (dig "metadata" "labels" "app.kubernetes.io/instance" "" $previous) $.Release.Name) (ne (dig "metadata" "labels" "app.kubernetes.io/component" "" $previous) "ingress-tls") (ne (dig "metadata" "annotations" "kabiro.org/tls-hosts" "" $previous) $hosts) -}}
+{{- if or (ne (dig "metadata" "labels" "app.kubernetes.io/instance" "" $previous) $.Release.Name) (ne (dig "metadata" "labels" "app.kubernetes.io/component" "" $previous) "ingress-tls") (ne (dig "metadata" "annotations" "kabiro.dev/tls-hosts" "" $previous) $hosts) -}}
 {{- fail "The retained managed Ingress TLS owner or hostnames changed; existing trust was not adopted." -}}
 {{- end -}}
 {{- end -}}
@@ -201,14 +201,14 @@ Missing or foreign identities refuse an upgrade instead of invalidating frozen A
 {{- if ne (index $ca.data "ca.crt") (index $leaf.data "ca.crt") -}}{{- fail "Retained Ingress leaf trust differs from its CA" -}}{{- end -}}
 {{- $_ := set $identity "leaf" (dict "crt" (required "Retained Ingress certificate is missing" (index $leaf.data "tls.crt")) "key" (required "Retained Ingress key is missing" (index $leaf.data "tls.key"))) -}}
 {{- else -}}
-{{- $generatedCA := genCA (printf "%s.%s Factory Ingress CA" $name .Release.Namespace) 3650 -}}
+{{- $generatedCA := genCA (printf "%s.%s Kabiro Ingress CA" $name .Release.Namespace) 3650 -}}
 {{- $generatedLeaf := genSignedCert (first (fromJsonArray $hosts)) nil (fromJsonArray $hosts) 90 $generatedCA -}}
 {{- $_ := set $identity "ca" (dict "crt" ($generatedCA.Cert | b64enc) "key" ($generatedCA.Key | b64enc)) -}}
 {{- $_ := set $identity "leaf" (dict "crt" ($generatedLeaf.Cert | b64enc) "key" ($generatedLeaf.Key | b64enc)) -}}
 {{- end -}}
-{{- $_ := set . "_factoryIngressIdentity" $identity -}}
+{{- $_ := set . "_kabiroIngressIdentity" $identity -}}
 {{- end -}}
-{{- toJson (get . "_factoryIngressIdentity") -}}
+{{- toJson (get . "_kabiroIngressIdentity") -}}
 {{- end -}}
 
 {{- /*

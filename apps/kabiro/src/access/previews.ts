@@ -15,8 +15,8 @@ import {
   workspaceShare,
 } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
-import { parseSystemContract } from "#system-contract/system-contract";
-import { factoryForgeSource } from "../knowledge/forge-source";
+import { parseSystemContract } from "#domain/system-contract/system-contract";
+import { kabiroForgeSource } from "../knowledge/forge-source";
 import { createAccessController } from "./controller";
 
 export type PreviewProcess = { state: string; exitCode?: number };
@@ -34,9 +34,9 @@ export function createProjectAppPreviews(
     const apiURL = process.env["KABIRO_FORGEJO_API_URL"];
     const owner = process.env["KABIRO_FORGEJO_OWNER"];
     const token = process.env["KABIRO_FORGEJO_TOKEN"];
-    if (!apiURL || !owner || !token) throw new Error("Factory Forgejo is unavailable");
+    if (!apiURL || !owner || !token) throw new Error("Kabiro Forgejo is unavailable");
     return {
-      repository: factoryForgeSource(
+      repository: kabiroForgeSource(
         repositoryURL,
         apiURL,
         owner,

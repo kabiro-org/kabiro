@@ -1,5 +1,5 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { type UsageRate, usageRate } from "#conversation-domain/usage";
+import { type UsageRate, usageRate } from "#domain/conversation/usage";
 import { plainErrorMessage } from "../command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";

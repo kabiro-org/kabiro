@@ -1,5 +1,5 @@
 // An owned real Git CGI remote behind the native fixture's existing TLS ingress.
-// It is not a Factory repository adapter or a replacement for live Project setup.
+// It is not a Kabiro repository adapter or a replacement for live Project setup.
 export function nativeGitHTTP(directory: string) {
   const username = "owned-native-git";
   const password = crypto.randomUUID();

@@ -1,13 +1,13 @@
 {{- /*
 Derived from the kubectl calls in packages/runtime-kubernetes, scripts/kubernetes/start.ts and
-scripts/kabiro/storage-readiness.ts. Factory creates developer-editor and exactly owned
+scripts/kabiro/storage-readiness.ts. Kabiro creates developer-editor and exactly owned
 storage-check Namespaces, with names that are unknown until runtime, and its Namespace-scoped objects cannot be
 granted by a Role. It cannot create RoleBindings (no RBAC administration is granted), so a
 ClusterRole bound cluster-wide is the only available shape. That binding also covers this release's
-own Namespace: the Factory ServiceAccount can read its Secrets and exec into its Pods. Consequently
-no Role for Factory itself is rendered; it would add nothing. (backup.yaml renders a separate Role
+own Namespace: Kabiro ServiceAccount can read its Secrets and exec into its Pods. Consequently
+no Role for Kabiro itself is rendered; it would add nothing. (backup.yaml renders a separate Role
 for the backup ServiceAccount.) Treat the ServiceAccount as trusted infrastructure and restrict who
-can run the Factory image. There is no namespace-scoped alternative: it would need RoleBindings,
+can run Kabiro image. There is no namespace-scoped alternative: it would need RoleBindings,
 which needs the RBAC administration this role deliberately lacks.
 resourceNames cannot narrow create because the targeted editor and probe objects
 have generated names. Native execution uses the Substrate API, not Kubernetes worker Pods.

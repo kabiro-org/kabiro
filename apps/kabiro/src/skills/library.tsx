@@ -4,7 +4,7 @@ import type {
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
-} from "#conversation-domain/skill-library";
+} from "#domain/conversation/skill-library";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
@@ -51,12 +51,9 @@ export function SkillLibrary(props: {
   let detailHeading: HTMLHeadingElement | undefined;
   let newButton: HTMLButtonElement | undefined;
   let importButton: HTMLButtonElement | undefined;
-  let filterRoot: HTMLDivElement | undefined;
-  let filterButton: HTMLButtonElement | undefined;
   let libraryRoot: HTMLDivElement | undefined;
   let galleryScroll: HTMLDivElement | undefined;
   let savedScroll = 0;
-  const filterID = `skill-filters-${crypto.randomUUID()}`;
 
   function clearFeedback() {
     setActivity((current) => ({ ...current, status: "", error: "" }));
@@ -134,18 +131,6 @@ export function SkillLibrary(props: {
       };
     },
   );
-  createEffect(
-    () => props.active,
-    (active) => {
-      if (active === false) return;
-      const dismiss = (event: PointerEvent) => {
-        if (!(event.target instanceof Node)) return;
-        if (filtersOpen() && !filterRoot?.contains(event.target)) setFiltersOpen(false);
-      };
-      document.addEventListener("pointerdown", dismiss);
-      return () => document.removeEventListener("pointerdown", dismiss);
-    },
-  );
 
   function openSkill(id: string) {
     savedScroll = galleryScroll?.scrollTop ?? 0;
@@ -196,7 +181,7 @@ export function SkillLibrary(props: {
 
   return (
     <div
-      class="skill-library @container/skill-library flex h-full min-h-0 min-w-0 flex-col gap-0 bg-transparent px-[var(--settings-canvas-inline,28px)] py-6 text-sm leading-[var(--leading-body)] caret-focus max-[760px]:p-4 [&_[hidden]]:hidden! [&::selection]:bg-accent-strong [&::selection]:text-ink [&_*::selection]:bg-accent-strong [&_*::selection]:text-ink [&_:is(button,input,select,summary,[tabindex])]:focus-visible:outline-2 [&_:is(button,input,select,summary,[tabindex])]:focus-visible:outline-offset-[3px] [&_:is(button,input,select,summary,[tabindex])]:focus-visible:outline-focus [&_:is(h2,h3,h4,p)]:m-0 [&_h2]:text-xl [&_h2]:font-semibold [&_h2]:tracking-[var(--tracking-tight)] [&_h3]:text-md [&_h3]:font-semibold [&_h3]:tracking-[-0.01em] [&_h4]:text-sm [&_h4]:font-semibold [&_summary]:cursor-pointer [&_summary]:font-medium [&_summary]:text-ink [&_label]:grid [&_label]:min-w-0 [&_label]:gap-1 [&_label]:font-sans [&_label]:text-sm [&_label]:font-medium [&_label]:leading-[var(--leading-body)] [&_label]:tracking-normal [&_label]:normal-case [&_:is(input,select,textarea)]:min-w-0 [&_:is(input,select,textarea)]:max-w-full [&_:is(input:not([type=checkbox]),select)]:min-h-[38px] [&_button.quiet-button]:min-h-[34px] [&_pre]:max-h-[28rem] [&_pre]:overflow-auto [&_pre]:whitespace-pre-wrap [&_pre]:[overflow-wrap:anywhere] [&_pre]:rounded-sm [&_pre]:bg-code! [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-[var(--leading-body)] pointer-coarse:[&_:is(button.quiet-button,input:not([type=checkbox]),select)]:min-h-11 pointer-coarse:[&_.skill-action-menu>button]:min-h-11 pointer-coarse:[&_details>summary:not(.workspace-menu-trigger)]:py-[calc((var(--touch-target)-1lh)/2)]"
+      class="skill-library @container/skill-library"
       data-detail={selectedEntry() ? "true" : "false"}
       ref={(element) => {
         libraryRoot = element;
@@ -215,18 +200,11 @@ export function SkillLibrary(props: {
         managing={managing()}
         filters={filters()}
         filtersOpen={filtersOpen()}
-        filterID={filterID}
         onImportButtonRef={(element) => {
           importButton = element;
         }}
         onNewButtonRef={(element) => {
           newButton = element;
-        }}
-        onFilterRootRef={(element) => {
-          filterRoot = element;
-        }}
-        onFilterButtonRef={(element) => {
-          filterButton = element;
         }}
         onOpenImport={() => {
           clearFeedback();
@@ -235,11 +213,7 @@ export function SkillLibrary(props: {
         }}
         onAddSkill={() => edit()}
         onUpdateFilters={(patch) => setFilters((current) => ({ ...current, ...patch }))}
-        onToggleFilters={() => setFiltersOpen((open) => !open)}
-        onDismissFilters={() => {
-          setFiltersOpen(false);
-          filterButton?.focus();
-        }}
+        onFiltersOpenChange={setFiltersOpen}
       />
       <SkillLibraryWorkflowScreens
         editorOpen={surface().kind === "editor"}

@@ -4,7 +4,7 @@ import { test } from "../fixtures/browser-test";
 async function sourceWatchFixture(accessStatus = 200, paused = false) {
   const built = await Bun.build({
     entrypoints: [
-      `${import.meta.dirname}/../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-source-client.ts`,
+      `${import.meta.dirname}/../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-source-client.ts`,
     ],
     target: "browser",
   });
@@ -29,8 +29,8 @@ async function sourceWatchFixture(accessStatus = 200, paused = false) {
 <button type="button">Close subscription</button>
 ${paused ? '<button type="button" id="current-files">Open current files</button>' : ""}
 <script type="module">
-import {FactorySourceClient} from "/source-client.js";
-const client=new FactorySourceClient(new URL(location.href));
+import {KabiroSourceClient} from "/source-client.js";
+const client=new KabiroSourceClient(new URL(location.href));
 const status=document.querySelector('[role="status"]');
 const stop=client.watch("workspace-a",async event=>{
   if(event.kind!=="resync")return;
@@ -48,24 +48,24 @@ document.querySelector("#current-files")?.addEventListener("click",async()=>{
 </script></html>`,
           { headers: { "content-type": "text/html" } },
         );
-      if (path === "/editor/__factory/workspaces/workspace-a/source/context") {
+      if (path === "/editor/__kabiro/workspaces/workspace-a/source/context") {
         observed.accessProbes++;
         return Response.json(
           { workspaceID: "workspace-a", label: "Owned Workspace" },
           { status: accessStatus },
         );
       }
-      if (path === "/editor/__factory/workspaces/workspace-a/source/list") {
+      if (path === "/editor/__kabiro/workspaces/workspace-a/source/list") {
         observed.fileRequests++;
         paused = false;
         return Response.json([{ name: "app.ts", kind: "file", size: 12, mtime: 1, ctime: 1 }]);
       }
-      if (path === "/editor/__factory/workspaces/workspace-a/source/stat") {
+      if (path === "/editor/__kabiro/workspaces/workspace-a/source/stat") {
         observed.fileRequests++;
         paused = false;
         return Response.json({ kind: "directory" });
       }
-      if (path === "/editor/__factory/workspaces/workspace-a/source/events") {
+      if (path === "/editor/__kabiro/workspaces/workspace-a/source/events") {
         observed.streams++;
         if (paused) return Response.json({ error: "Owned compute is paused" }, { status: 503 });
         if (observed.streams === 1)

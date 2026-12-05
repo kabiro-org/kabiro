@@ -10,13 +10,13 @@ export interface PcmStreamCaptureHandle {
   readonly stop: () => void;
 }
 
-const WORKLET_PROCESSOR_NAME = "factory-pcm16-processor";
+const WORKLET_PROCESSOR_NAME = "kabiro-pcm16-processor";
 
 const PCM16_WORKLET_SOURCE = `
 const TARGET_RATE = ${TARGET_PCM_SAMPLE_RATE};
 const CHUNK_SAMPLES = ${PCM_CHUNK_SAMPLES};
 
-class FactoryPcm16Processor extends AudioWorkletProcessor {
+class KabiroPcm16Processor extends AudioWorkletProcessor {
   constructor() {
     super();
     this._phase = 0;
@@ -96,7 +96,7 @@ class FactoryPcm16Processor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(${JSON.stringify(WORKLET_PROCESSOR_NAME)}, FactoryPcm16Processor);
+registerProcessor(${JSON.stringify(WORKLET_PROCESSOR_NAME)}, KabiroPcm16Processor);
 `;
 
 export function canStreamPcmAudio(): boolean {

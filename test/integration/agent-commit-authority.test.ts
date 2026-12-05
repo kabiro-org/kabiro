@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";

@@ -1,7 +1,7 @@
 import { and, count, eq, exists, or } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { administrator, project, projectMembership } from "#db/schema";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 
 export const projectFields = {
   id: project.id,
@@ -23,7 +23,7 @@ export async function createProjectIn(
     "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdBy"
   >,
 ) {
-  await transaction`SELECT pg_advisory_xact_lock(hashtextextended('factory-project-background-allocation',0))`;
+  await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-project-background-allocation',0))`;
   const db = drizzleTransaction(transaction);
   const used = await db
     .select({ key: project.desktopBackgroundKey, count: count() })

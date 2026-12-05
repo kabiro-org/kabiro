@@ -114,7 +114,7 @@ test("native publication runs one bound Forgejo job with only its scoped release
   expect(config.runner.envs).not.toHaveProperty("KABIRO_RELEASE_SOURCE");
   expect(JSON.stringify(process)).not.toContain("/workspace/project");
   expect(config.runner.envs).not.toHaveProperty("KABIRO_RUNNER_CONFIG");
-  expect(config.server.connections.factory.token).toBe("owned-runner-token");
+  expect(config.server.connections.kabiro.token).toBe("owned-runner-token");
   expect(process.command.join(" ")).toContain('"one-job", "--wait"');
   expect(process.command.join(" ")).toContain("--handle");
   expect(JSON.stringify(process)).not.toMatch(
@@ -131,7 +131,7 @@ test("native Verification without publication receives no release capability", (
     handle: "owned-exact-job",
   });
   expect(process.env.KABIRO_RUNNER_HANDLE).toBe("owned-exact-job");
-  expect(parse(process.env.KABIRO_RUNNER_CONFIG).server.connections.factory.labels).toEqual([
+  expect(parse(process.env.KABIRO_RUNNER_CONFIG).server.connections.kabiro.labels).toEqual([
     "kabiro-verification:host",
   ]);
   expect(JSON.stringify(process.env)).not.toContain("KABIRO_RELEASE_");

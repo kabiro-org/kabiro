@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { DatabaseTransaction } from "#db/client";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import { type SubstrateCall, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
@@ -198,9 +198,9 @@ test.each([
           if (!operation) throw Error("Owned Stop is not admitted");
           const headers = {
             authorization: `Bearer ${runtimeConnectorTokens("owned-native-secret", f.attemptID, 1).parent}`,
-            "X-Factory-Runtime-Actor-UID": operation.actorUID,
-            "X-Factory-Runtime-Generation": "1",
-            "X-Factory-Source-Protocol": "2",
+            "X-Kabiro-Runtime-Actor-UID": operation.actorUID,
+            "X-Kabiro-Runtime-Generation": "1",
+            "X-Kabiro-Source-Protocol": "2",
           };
           expect(await restore.lease(f.workspaceID)).toMatchObject({
             actorUID: operation.actorUID,

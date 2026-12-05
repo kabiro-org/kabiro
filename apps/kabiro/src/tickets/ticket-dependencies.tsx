@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { PrerequisiteView } from "#ticket-domain/dependency";
+import type { PrerequisiteView } from "#domain/ticket/dependency";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 

@@ -1,40 +1,31 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { attachmentInput } from "#conversation-domain/attachments";
+import { attachmentInput } from "#domain/conversation/attachments";
 import { retainAttachmentDraftInput } from "../attachments/commands";
-import { factoryFunction, factoryFunctionContext } from "./context";
+import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getAttachmentUsage = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID),
-        context = factoryFunctionContext();
-      return context.attachments.usage(project, context.actorID);
-    });
-  });
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) => context.attachments.usage(z.uuid().parse(projectID), context.actorID)),
+  );
 
 export const getAttachmentMetadata = createServerFn({ method: "POST" })
   .validator((args: [attachmentID: string]) => args)
-  .handler(async ({ data: [attachmentID] }) => {
-    return factoryFunction(async () => {
-      const id = z.uuid().parse(attachmentID),
-        context = factoryFunctionContext();
-      return context.attachments.metadata(context.actorID, id);
-    });
-  });
+  .handler(async ({ data: [attachmentID] }) =>
+    kabiroRead((context) =>
+      context.attachments.metadata(context.actorID, z.uuid().parse(attachmentID)),
+    ),
+  );
 
 export const beginAttachment = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof attachmentInput>]) => args)
-  .handler(async ({ data: [input] }) => {
-    return factoryFunction(async () => {
-      const value = attachmentInput.parse(input),
-        context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.attachments.begin(context.actorID, value);
-    });
-  });
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.attachments.begin(context.actorID, attachmentInput.parse(input)),
+    ),
+  );
 
 export const retainAttachmentDraft = createServerFn({ method: "POST" })
   .validator(
@@ -42,15 +33,15 @@ export const retainAttachmentDraft = createServerFn({ method: "POST" })
       args: [projectID: string, draftID: string, input: z.input<typeof retainAttachmentDraftInput>],
     ) => args,
   )
-  .handler(async ({ data: [projectID, draftID, input] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID),
-        draft = z.uuid().parse(draftID),
-        value = retainAttachmentDraftInput.parse(input),
-        context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.attachments.retainDraft(context.actorID, project, draft, value);
-    });
-  });
+  .handler(async ({ data: [projectID, draftID, input] }) =>
+    kabiroWrite((context) =>
+      context.attachments.retainDraft(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(draftID),
+        retainAttachmentDraftInput.parse(input),
+      ),
+    ),
+  );
 
 registerSharedReads(getAttachmentUsage, getAttachmentMetadata);

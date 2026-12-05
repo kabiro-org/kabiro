@@ -103,7 +103,7 @@ func (s *testControl) DeleteActorTemplate(_ context.Context, r *ate.DeleteActorT
 	return &ate.ActorTemplate{}, nil
 }
 
-func TestFactoryNativeTemplateSnapshotPolicy(t *testing.T) {
+func TestKabiroNativeTemplateSnapshotPolicy(t *testing.T) {
 	pair, ca := testCertificate(t, "api.ate-system.svc")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -351,11 +351,11 @@ func TestPublicGRPCTrustTokenRotationAndSafety(t *testing.T) {
 		t.Fatalf("normal native atespace creation: %v", err)
 	}
 	c.Method = "CreateAtespaceAccessPolicy"
-	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"editor","members":["user:system:serviceaccount:factory:control"]}]}}`)
+	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"editor","members":["user:system:serviceaccount:kabiro:control"]}]}}`)
 	if _, err := call(ctx, c); err != nil {
 		t.Fatalf("normal native editor grant: %v", err)
 	}
-	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"owner","members":["user:system:serviceaccount:factory:control"]}]}}`)
+	c.Request = json.RawMessage(`{"atespace":{"name":"fa-0123456789abcdef0123456789abcdef"},"accessPolicy":{"metadata":{"name":"default"},"bindings":[{"role":"owner","members":["user:system:serviceaccount:kabiro:control"]}]}}`)
 	if _, err := call(ctx, c); err == nil {
 		t.Fatal("native provisioning escalated to owner")
 	}

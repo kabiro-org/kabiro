@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
@@ -34,7 +34,7 @@ import {
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
 import { objectDigest } from "../../apps/kabiro/src/storage/objects";
-import { computeAllocationIn } from "../../apps/kabiro/src/usage/journal-api";
+import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
 import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/source-api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
@@ -74,8 +74,8 @@ test("native Workspace bootstrap carries installation registry CA without changi
       ?.get("ActorTemplate") as { containers: { env: { value: string }[] }[] } | undefined;
     if (!template) throw new Error("Owned native template missing");
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
-    const factoryCA = await Bun.file(f.configuration.factoryCAFile).text();
-    expect(bootstrap.factoryCA).toBe(`${factoryCA.trimEnd()}\n${registryCA}`);
+    const kabiroCA = await Bun.file(f.configuration.kabiroCAFile).text();
+    expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
     expect(
       await f.database
         .client`SELECT * FROM kabiro.operation WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${f.projectID}`,
@@ -95,36 +95,36 @@ test("native Workspace bootstrap carries installation registry CA without changi
 }, 60_000);
 
 test("native bootstrap trust preserves no-extra template hashes and refuses private keys", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-bootstrap-trust-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-bootstrap-trust-"));
   const previous = process.env["KABIRO_REGISTRY_CA_FILE"];
   try {
-    const factoryCA =
-      "\n-----BEGIN CERTIFICATE-----\nowned-factory-ca\n-----END CERTIFICATE-----\n\n";
+    const kabiroCA =
+      "\n-----BEGIN CERTIFICATE-----\nowned-kabiro-ca\n-----END CERTIFICATE-----\n\n";
     const ca = join(directory, "kabiro-ca.pem");
     const extra = join(directory, "registry-ca.pem");
-    await writeFile(ca, factoryCA);
-    await writeFile(extra, factoryCA.trim());
+    await writeFile(ca, kabiroCA);
+    await writeFile(extra, kabiroCA.trim());
     const config = {
       workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-      workerSelector: { "kabiro.org/deployment": "owned" },
+      workerSelector: { "kabiro.dev/deployment": "owned" },
     };
     const original = renderSubstrateTemplate(
       "owned",
       config,
-      nativeProjectBootstrap({ factoryCA }),
+      nativeProjectBootstrap({ kabiroCA }),
       nativeProjectDefinition,
     );
     for (const file of [undefined, "/etc/ssl/certs/ca-certificates.crt", ca, extra]) {
       if (file === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
       else process.env["KABIRO_REGISTRY_CA_FILE"] = file;
       const trust = substrateBootstrapCA(ca);
-      expect(trust).toBe(factoryCA);
+      expect(trust).toBe(kabiroCA);
       expect(
         substrateTemplateSHA256(
           renderSubstrateTemplate(
             "owned",
             config,
-            nativeProjectBootstrap({ factoryCA: trust }),
+            nativeProjectBootstrap({ kabiroCA: trust }),
             nativeProjectDefinition,
           ),
         ),
@@ -138,7 +138,7 @@ test("native bootstrap trust preserves no-extra template hashes and refuses priv
       "ENCRYPTED PRIVATE KEY",
       "OPENSSH PRIVATE KEY",
     ]) {
-      await writeFile(extra, `${factoryCA}-----BEGIN ${kind}-----\nowned-invalid`);
+      await writeFile(extra, `${kabiroCA}-----BEGIN ${kind}-----\nowned-invalid`);
       expect(() => substrateBootstrapCA(ca)).toThrow("public certificates only");
     }
     await writeFile(extra, "not a public certificate");
@@ -146,7 +146,7 @@ test("native bootstrap trust preserves no-extra template hashes and refuses priv
     process.env["KABIRO_REGISTRY_CA_FILE"] = join(directory, "missing.pem");
     expect(() => substrateBootstrapCA(ca)).toThrow();
     delete process.env["KABIRO_REGISTRY_CA_FILE"];
-    await writeFile(ca, `${factoryCA}-----BEGIN PRIVATE KEY-----\nowned-invalid`);
+    await writeFile(ca, `${kabiroCA}-----BEGIN PRIVATE KEY-----\nowned-invalid`);
     expect(() => substrateBootstrapCA(ca)).toThrow("public certificates only");
   } finally {
     if (previous === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
@@ -187,15 +187,15 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     database: f.config.database,
     connection: f.config.connection,
     provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-    editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
     connectorURL: f.config.connectorURL,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     profile: f.config.profile,
     runtime: f.config.runtime,
     workerSelector: {
-      "factory.runtime/profile": f.config.profile,
-      "kabiro.org/deployment": "owned",
+      "kabiro.runtime/profile": f.config.profile,
+      "kabiro.dev/deployment": "owned",
     },
     egressHosts: [],
   };
@@ -286,7 +286,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       containers: { name: string; image: string }[];
     };
     expect(template.containers.map(({ name, image }) => ({ name, image }))).toEqual([
-      { name: "factory-control", image: controlImage },
+      { name: "kabiro-control", image: controlImage },
       ...nativeProjectDefinition.containers.map(({ name, image }) => ({ name, image })),
     ]);
   }
@@ -336,13 +336,13 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${collaborator},'developer',${f.userID})`;
     await f.database
-      .client`INSERT INTO factory.workspace_share(workspace_id,user_id,permission,granted_by)
+      .client`INSERT INTO kabiro.workspace_share(workspace_id,user_id,permission,granted_by)
       VALUES(${f.workspaceID},${collaborator},'observe',${f.userID})`;
     await expect(controller().start(f.projectID, collaborator, f.workspaceID)).rejects.toThrow(
       "observation",
     );
     await f.database
-      .client`UPDATE factory.workspace_share SET permission='collaborate',version=version+1
+      .client`UPDATE kabiro.workspace_share SET permission='collaborate',version=version+1
       WHERE workspace_id=${f.workspaceID} AND user_id=${collaborator}`;
     expect((await controller().start(f.projectID, collaborator, f.workspaceID))?.id).toBe(
       f.attemptID,
@@ -353,12 +353,12 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       FROM kabiro.development_workspace workspace JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=workspace.id
       WHERE attempt.id=${f.attemptID}`;
     expect(shared).toEqual({ owner: f.userID, creator: f.userID });
-    await f.database.client`UPDATE factory.workspace_share SET revoked_at=now(),version=version+1
+    await f.database.client`UPDATE kabiro.workspace_share SET revoked_at=now(),version=version+1
       WHERE workspace_id=${f.workspaceID} AND user_id=${collaborator}`;
     await expect(controller().start(f.projectID, collaborator, f.workspaceID)).rejects.toThrow();
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
     const [saved] = await f.database
       .client`SELECT intent,resources->'template'->'value' AS template FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
@@ -462,8 +462,8 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       [3500, 7167],
       [3499, 7168],
     ]) {
-      await f.database.client`INSERT INTO factory.execution_policy(scope,version,policy,updated_by)
-        VALUES('factory',1,${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli, memoryMiB })}::jsonb,${f.userID})
+      await f.database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,updated_by)
+        VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli, memoryMiB })}::jsonb,${f.userID})
         ON CONFLICT(scope) DO UPDATE SET policy=EXCLUDED.policy`;
       await expect(controller().start(otherProjectID, other)).rejects.toMatchObject({
         code: "conflict",
@@ -471,7 +471,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       expect(creates.get("Actor")).toBe(1);
     }
     await f.database
-      .client`UPDATE factory.execution_policy SET policy=${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3500, memoryMiB: 7168 })}::jsonb WHERE scope='factory'`;
+      .client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...defaultExecutionPolicy(), cpuMilli: 3500, memoryMiB: 7168 })}::jsonb WHERE scope='kabiro'`;
     const installation = controller();
     extraAttemptID = (await installation.start(otherProjectID, other))?.id;
     expect(extraAttemptID).toBeDefined();
@@ -509,7 +509,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     let ownerCalls = 0;
     for (const state of ["pausing", "failed"]) {
       await f.database
-        .client`UPDATE kabiro.runtime_attempt SET state=${state}::factory.runtime_attempt_state WHERE id=${f.attemptID}`;
+        .client`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${f.attemptID}`;
       await expect(
         controller(async () => {
           ownerCalls++;
@@ -531,7 +531,7 @@ test.each(["personal", "ticket"] as const)(
   "direct %s Start admits its exact Source seed before native effects without opening Source",
   async (kind) => {
     const f = await substrateFixture("a".repeat(40), kind);
-    const directory = await mkdtemp(join(tmpdir(), "factory-start-seed-"));
+    const directory = await mkdtemp(join(tmpdir(), "kabiro-start-seed-"));
     const ca = join(directory, "ca.pem");
     await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
     const sources = createSubstrateSources(f.database, f.hub);
@@ -556,7 +556,7 @@ test.each(["personal", "ticket"] as const)(
           },
           {
             mode: "build",
-            modelId: "factory-coding-model",
+            modelId: "kabiro-coding-model",
             skillRevisionIds: [],
             requiredSkillRevisionIds: [],
             conversationVersion: null,
@@ -624,12 +624,12 @@ test.each(["personal", "ticket"] as const)(
           profile: f.config.profile,
           runtime: f.config.runtime,
           provisioner: f.config.connection,
-          editorPrincipal: "user:system:serviceaccount:owned:factory-control",
-          factoryCAFile: ca,
+          editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
+          kabiroCAFile: ca,
           workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
           workerSelector: {
-            "factory.runtime/profile": f.config.profile,
-            "kabiro.org/deployment": "owned",
+            "kabiro.runtime/profile": f.config.profile,
+            "kabiro.dev/deployment": "owned",
           },
           egressHosts: [],
         },
@@ -677,7 +677,7 @@ test("initial Source seed admission refuses missing history after any Runtime At
     });
     for (const state of ["create-intended", "stopped"]) {
       await f.database.client`UPDATE kabiro.runtime_attempt
-        SET state=${state}::factory.runtime_attempt_state WHERE id=${f.attemptID}`;
+        SET state=${state}::kabiro.runtime_attempt_state WHERE id=${f.attemptID}`;
       await expect(
         f.database.client.begin(async (sql) => {
           await sql`SELECT pg_advisory_xact_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
@@ -732,15 +732,15 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
     database: f.config.database,
     connection: f.config.connection,
     provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-    editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
     connectorURL: f.config.connectorURL,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     profile: f.config.profile,
     runtime: f.config.runtime,
     workerSelector: {
-      "factory.runtime/profile": f.config.profile,
-      "kabiro.org/deployment": "owned",
+      "kabiro.runtime/profile": f.config.profile,
+      "kabiro.dev/deployment": "owned",
     },
     egressHosts: [],
   };
@@ -853,7 +853,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
       },
       {
         mode: "build",
-        modelId: "factory-coding-model",
+        modelId: "kabiro-coding-model",
         skillRevisionIds: [],
         requiredSkillRevisionIds: [],
         conversationVersion: null,
@@ -903,8 +903,8 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
       change_id: f.changeID,
     });
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
@@ -943,7 +943,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
       (p: { name: string }) => p.name === "agent",
     ).env;
     expect(
-      JSON.parse(agentEnvironment.KABIRO_OPENCODE_CONFIG).providers.factory.settings.baseURL,
+      JSON.parse(agentEnvironment.KABIRO_OPENCODE_CONFIG).providers.kabiro.settings.baseURL,
     ).toBe(`https://kabiro.test/internal/model/${f.attemptID}/v1`);
     expect(agentEnvironment.KABIRO_BUILD_BROWSER_URL).toBe(
       `https://kabiro.test/internal/build-browser/${f.attemptID}`,
@@ -995,9 +995,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
       WHERE workspace_id=${f.workspaceID}`;
     const headers = {
       authorization: `Bearer ${runtimeConnectorTokens("owned-native-secret", f.attemptID, 1).parent}`,
-      "X-Factory-Runtime-Actor-UID": started?.native?.actorUID ?? "",
-      "X-Factory-Runtime-Generation": "1",
-      "X-Factory-Source-Protocol": "2",
+      "X-Kabiro-Runtime-Actor-UID": started?.native?.actorUID ?? "",
+      "X-Kabiro-Runtime-Generation": "1",
+      "X-Kabiro-Source-Protocol": "2",
     };
     const restore = await sources.restoreEndpoint(
       new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
@@ -1152,9 +1152,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
         new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
           headers: {
             authorization: `Bearer ${runtimeConnectorTokens("owned-native-secret", f.attemptID, 1).parent}`,
-            "X-Factory-Runtime-Actor-UID": started?.native?.actorUID ?? "",
-            "X-Factory-Runtime-Generation": "1",
-            "X-Factory-Source-Protocol": "2",
+            "X-Kabiro-Runtime-Actor-UID": started?.native?.actorUID ?? "",
+            "X-Kabiro-Runtime-Generation": "1",
+            "X-Kabiro-Source-Protocol": "2",
           },
         }),
         f.attemptID,
@@ -1228,7 +1228,7 @@ test.each([
 ] as const)(
   "Workspace Start selects authoritative Source configuration: %s",
   async (scenario) => {
-    const directory = await mkdtemp(join(tmpdir(), "factory-source-before-setup-"));
+    const directory = await mkdtemp(join(tmpdir(), "kabiro-source-before-setup-"));
     const repository = join(directory, "repository");
     const contract = {
       version: 1 as const,
@@ -1328,15 +1328,15 @@ test.each([
         database: f.config.database,
         connection: f.config.connection,
         provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-        editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+        editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
         connectorURL: f.config.connectorURL,
-        factoryCAFile: ca,
+        kabiroCAFile: ca,
         workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
         profile: f.config.profile,
         runtime: f.config.runtime,
         workerSelector: {
-          "factory.runtime/profile": f.config.profile,
-          "kabiro.org/deployment": "owned",
+          "kabiro.runtime/profile": f.config.profile,
+          "kabiro.dev/deployment": "owned",
         },
         egressHosts: [],
       },
@@ -1409,7 +1409,7 @@ test.each([
 
 test("Forge contract absence requires an available exact tree and never masks invalid or failed reads", async () => {
   const f = await substrateFixture();
-  const directory = await mkdtemp(join(tmpdir(), "factory-optional-forge-contract-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-optional-forge-contract-"));
   const ca = join(directory, "ca.pem");
   await writeFile(ca, "-----BEGIN CERTIFICATE-----\nowned-test\n-----END CERTIFICATE-----\n");
   let mode = "invalid";
@@ -1462,15 +1462,15 @@ test("Forge contract absence requires an available exact tree and never masks in
       database: f.config.database,
       connection: f.config.connection,
       provisioner: { ...f.config.connection, tokenFile: "/owner-token" },
-      editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+      editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
       connectorURL: f.config.connectorURL,
-      factoryCAFile: ca,
+      kabiroCAFile: ca,
       workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
       profile: f.config.profile,
       runtime: f.config.runtime,
       workerSelector: {
-        "factory.runtime/profile": f.config.profile,
-        "kabiro.org/deployment": "owned",
+        "kabiro.runtime/profile": f.config.profile,
+        "kabiro.dev/deployment": "owned",
       },
       egressHosts: [],
     },
@@ -1509,7 +1509,7 @@ test("Forge contract absence requires an available exact tree and never masks in
 
 test("first Source access admits a personal Source owner without creating native compute", async () => {
   const f = await substrateFixture();
-  const directory = await mkdtemp(join(tmpdir(), "factory-first-source-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-first-source-"));
   const repository = join(directory, "repository");
   await Bun.$`git init -b main ${repository}`.quiet();
   await writeFile(join(repository, "README"), "Fresh Source before compute\n");
@@ -1530,7 +1530,7 @@ test("first Source access admits a personal Source owner without creating native
   sources.forward = async (workspaceID, attemptID, operation, request) => {
     expect(workspaceID).toBe(f.workspaceID);
     expect(attemptID).toBeNull();
-    if (operation === "write") expect(request.headers.get("X-Factory-Writer-Epoch")).toBe("1");
+    if (operation === "write") expect(request.headers.get("X-Kabiro-Writer-Epoch")).toBe("1");
     forwarded.push(operation);
     return Response.json({ accepted: true });
   };
@@ -1600,8 +1600,8 @@ test("first Source access admits a personal Source owner without creating native
       ).toBe(200);
     expect(forwarded).toEqual(["read", "write"]);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
     await source.close();
@@ -1650,7 +1650,7 @@ test.each([
         },
         {
           mode: "build",
-          modelId: "factory-coding-model",
+          modelId: "kabiro-coding-model",
           skillRevisionIds: [],
           requiredSkillRevisionIds: [],
           conversationVersion: null,
@@ -1765,14 +1765,14 @@ test("native Build push and Delivery integration validate their admitted TLS des
       },
       {
         mode: "build",
-        modelId: "factory-coding-model",
+        modelId: "kabiro-coding-model",
         skillRevisionIds: [],
         requiredSkillRevisionIds: [],
         conversationVersion: null,
         requirementRevisionId: approval.revision,
       },
     );
-    const branch = `factory/change-${f.changeID.replaceAll("-", "").slice(0, 12)}`;
+    const branch = `kabiro/change-${f.changeID.replaceAll("-", "").slice(0, 12)}`;
     const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
     const leased = await createAgentTurnStore(f.database).claimPending(turn.id);
     if (!leased?.ownerToken) throw new Error("Owned Build lease missing");
@@ -1816,7 +1816,7 @@ test("native Build push and Delivery integration validate their admitted TLS des
     ).rejects.toThrow("admitted Forge TLS origin");
     expect(frames).toHaveLength(1);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.example";
     await f.database.client.begin(async (sql) => {

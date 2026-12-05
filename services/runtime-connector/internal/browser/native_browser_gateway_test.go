@@ -11,7 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const nativeBrowserUnitUID = "01994a7d-0000-7000-8000-000000000004"
@@ -63,8 +63,8 @@ func nativeBrowserUnitGateway(t *testing.T) (*nativeBrowserGateway, string, http
 	})
 	return gateway, "ws" + strings.TrimPrefix(server.URL, "http"), http.Header{
 		"Authorization":             {"Bearer " + bootstrap.Token},
-		"X-Factory-Actor-Uid":       {nativeBrowserUnitUID},
-		"X-Factory-Browser-Session": {bootstrap.Scope.SessionID},
+		"X-Kabiro-Actor-Uid":       {nativeBrowserUnitUID},
+		"X-Kabiro-Browser-Session": {bootstrap.Scope.SessionID},
 	}
 }
 
@@ -88,7 +88,7 @@ func nativeBrowserUnitDial(t *testing.T, address string, headers http.Header, pr
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { connection.Close() })
-	if connection.Subprotocol() != nativeBrowserProtocol || response.Header.Get("X-Factory-Actor-Uid") != nativeBrowserUnitUID {
+	if connection.Subprotocol() != nativeBrowserProtocol || response.Header.Get("X-Kabiro-Actor-Uid") != nativeBrowserUnitUID {
 		t.Fatal("admitted socket lost its protocol or Actor identity")
 	}
 	// No operation, including renewal, is sent until the Actor proves its
@@ -103,7 +103,7 @@ func nativeBrowserUnitDial(t *testing.T, address string, headers http.Header, pr
 		t.Fatal("gateway did not send its initial Browser identity", err)
 	}
 	if hello.Type != "browser-connected" || hello.ActorUID != nativeBrowserUnitUID ||
-		hello.SessionID != headers.Get("X-Factory-Browser-Session") {
+		hello.SessionID != headers.Get("X-Kabiro-Browser-Session") {
 		t.Fatal("first gateway frame did not confirm the admitted Actor and Browser session")
 	}
 	return connection
@@ -121,11 +121,11 @@ func TestNativeBrowserGatewayUnitRejectedAdmissionDoesNotConsumeConnection(t *te
 			protocols := []string{nativeBrowserProtocol}
 			switch variant {
 			case "uid":
-				invalid.Set("X-Factory-Actor-Uid", "01994a7d-0000-7000-8000-000000000099")
+				invalid.Set("X-Kabiro-Actor-Uid", "01994a7d-0000-7000-8000-000000000099")
 			case "token":
 				invalid.Set("Authorization", "Bearer "+strings.Repeat("c", 64))
 			case "session":
-				invalid.Set("X-Factory-Browser-Session", "01994a7d-0000-7000-8000-000000000099")
+				invalid.Set("X-Kabiro-Browser-Session", "01994a7d-0000-7000-8000-000000000099")
 			case "origin":
 				invalid.Set("Origin", "https://foreign.test")
 			case "path":
@@ -139,9 +139,9 @@ func TestNativeBrowserGatewayUnitRejectedAdmissionDoesNotConsumeConnection(t *te
 			case "duplicate-authorization":
 				invalid.Add("Authorization", invalid.Get("Authorization"))
 			case "duplicate-uid":
-				invalid.Add("X-Factory-Actor-Uid", nativeBrowserUnitUID)
+				invalid.Add("X-Kabiro-Actor-Uid", nativeBrowserUnitUID)
 			case "duplicate-session":
-				invalid.Add("X-Factory-Browser-Session", gateway.bootstrap.Scope.SessionID)
+				invalid.Add("X-Kabiro-Browser-Session", gateway.bootstrap.Scope.SessionID)
 			}
 			nativeBrowserUnitDial(t, address+path, invalid, protocols, http.StatusForbidden)
 			if gateway.connected.Load() {
@@ -150,7 +150,7 @@ func TestNativeBrowserGatewayUnitRejectedAdmissionDoesNotConsumeConnection(t *te
 			connection := nativeBrowserUnitDial(t, address+nativeBrowserPath, headers,
 				[]string{nativeBrowserProtocol}, http.StatusSwitchingProtocols)
 			// A real renewal exchange proves the valid connection reaches the
-			// gateway loop without starting a host worker or writing /factory.
+			// gateway loop without starting a host worker or writing /kabiro.
 			scope := gateway.bootstrap.Scope
 			scope.ExpiresAt = time.Now().Add(20 * time.Second)
 			operation := nativeBrowserUnitOperation(t, gateway.bootstrap, scope, "browser-renew")
@@ -178,4 +178,29 @@ func TestNativeBrowserGatewayUnitOnlyOneConnectionIncludingAfterDisconnect(t *te
 	connection.Close()
 	gateway.handlers.Wait()
 	nativeBrowserUnitDial(t, address+nativeBrowserPath, headers, []string{nativeBrowserProtocol}, http.StatusConflict)
+}
+
+func TestNativeBrowserGatewayUnitFailedUpgradeDoesNotConsumeConnection(t *testing.T) {
+	gateway, address, headers := nativeBrowserUnitGateway(t)
+	httpURL := "http" + strings.TrimPrefix(address, "ws") + nativeBrowserPath
+	request, err := http.NewRequest(http.MethodGet, httpURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header = headers.Clone()
+	request.Header.Set("Sec-WebSocket-Protocol", nativeBrowserProtocol)
+	// Plain HTTP request passes scope checks but fails WebSocket upgrade.
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected failed upgrade status 400, got %d", response.StatusCode)
+	}
+	if gateway.connected.Load() {
+		t.Fatal("failed WebSocket upgrade permanently consumed the gateway connection slot")
+	}
+	_ = nativeBrowserUnitDial(t, address+nativeBrowserPath, headers,
+		[]string{nativeBrowserProtocol}, http.StatusSwitchingProtocols)
 }

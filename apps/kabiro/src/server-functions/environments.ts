@@ -4,20 +4,21 @@ import {
   environmentWrite,
   type ProjectEnvironment,
   projectEnvironment,
-} from "#project-domain/environment";
-import { factoryFunction, factoryFunctionContext } from "./context";
+} from "#domain/project/environment";
+import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getEnvironment = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, environment: ProjectEnvironment]) => args)
-  .handler(async ({ data: [projectID, environment] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const scope = projectEnvironment.parse(environment);
-      const context = factoryFunctionContext();
-      return context.environments.get(project, context.actorID, scope);
-    });
-  });
+  .handler(async ({ data: [projectID, environment] }) =>
+    kabiroRead((context) =>
+      context.environments.get(
+        z.uuid().parse(projectID),
+        context.actorID,
+        projectEnvironment.parse(environment),
+      ),
+    ),
+  );
 
 export const saveEnvironment = createServerFn({ method: "POST" })
   .validator(
@@ -29,37 +30,37 @@ export const saveEnvironment = createServerFn({ method: "POST" })
       ],
     ) => args,
   )
-  .handler(async ({ data: [projectID, environment, input] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const scope = projectEnvironment.parse(environment);
-      const command = environmentWrite
-        .refine(
-          (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 2_097_152,
-          {
-            message: "Environment settings are too large",
-          },
-        )
-        .parse(input);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.environments.save(project, context.actorID, scope, command);
-    });
-  });
+  .handler(async ({ data: [projectID, environment, input] }) =>
+    kabiroWrite((context) =>
+      context.environments.save(
+        z.uuid().parse(projectID),
+        context.actorID,
+        projectEnvironment.parse(environment),
+        environmentWrite
+          .refine(
+            (value) => new TextEncoder().encode(JSON.stringify(value)).byteLength <= 2_097_152,
+            {
+              message: "Environment settings are too large",
+            },
+          )
+          .parse(input),
+      ),
+    ),
+  );
 
 export const discardEnvironmentSave = createServerFn({ method: "POST" })
   .validator(
     (args: [projectID: string, environment: ProjectEnvironment, commandID: string]) => args,
   )
-  .handler(async ({ data: [projectID, environment, commandID] }) => {
-    return factoryFunction(async () => {
-      const project = z.uuid().parse(projectID);
-      const scope = projectEnvironment.parse(environment);
-      const command = z.uuid().parse(commandID);
-      const context = factoryFunctionContext();
-      await context.beforeWrite(false);
-      return context.environments.discard(project, context.actorID, scope, command);
-    });
-  });
+  .handler(async ({ data: [projectID, environment, commandID] }) =>
+    kabiroWrite((context) =>
+      context.environments.discard(
+        z.uuid().parse(projectID),
+        context.actorID,
+        projectEnvironment.parse(environment),
+        z.uuid().parse(commandID),
+      ),
+    ),
+  );
 
 registerSharedReads(getEnvironment);

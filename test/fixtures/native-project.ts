@@ -36,7 +36,7 @@ export function nativeProjectBootstrap(
     source: { workspaceId: "owned-workspace", projectId: "owned-project" },
     parentToken: "owned-parent",
     childToken: "owned-child",
-    factoryCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
+    kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
     entryTokens: { work: "owned-work-entry", database: "owned-database-entry" },
     ...input,
     assignment: { ...assignment, ...input.assignment },

@@ -96,7 +96,7 @@ func sourceXattrs(filename string) (map[string]string, error) {
 		if _, err := unix.Lgetxattr(filename, key, value); err != nil {
 			return nil, err
 		}
-		result["FACTORY.xattr."+base64.RawURLEncoding.EncodeToString([]byte(key))] = base64.StdEncoding.EncodeToString(value)
+		result["KABIRO.xattr."+base64.RawURLEncoding.EncodeToString([]byte(key))] = base64.StdEncoding.EncodeToString(value)
 	}
 	return result, nil
 }
@@ -187,7 +187,7 @@ func (source *Source) verifyBundleEntry(name string, expected syscall.Stat_t, at
 	}
 	wanted := map[string]string{}
 	for key, value := range attrs {
-		if strings.HasPrefix(key, "FACTORY.xattr.") {
+		if strings.HasPrefix(key, "KABIRO.xattr.") {
 			wanted[key] = value
 		}
 	}
@@ -530,10 +530,10 @@ func inspectBundleTree(input io.Reader) (*bundleTree, error) {
 			if key == "path" || key == "linkpath" || key == "mtime" || key == "atime" {
 				continue
 			}
-			if !strings.HasPrefix(key, "FACTORY.xattr.") {
+			if !strings.HasPrefix(key, "KABIRO.xattr.") {
 				return nil, errors.New("unsupported Source PAX metadata")
 			}
-			encodedName := strings.TrimPrefix(key, "FACTORY.xattr.")
+			encodedName := strings.TrimPrefix(key, "KABIRO.xattr.")
 			name, err := base64.RawURLEncoding.DecodeString(encodedName)
 			if err != nil || !strings.HasPrefix(string(name), "user.") || strings.ContainsRune(string(name), 0) ||
 				base64.RawURLEncoding.EncodeToString(name) != encodedName {
@@ -594,7 +594,7 @@ func inspectBundleTree(input io.Reader) (*bundleTree, error) {
 	}
 	sort.Strings(tree.ordered)
 	identity := sha256.New()
-	bundleIdentityString(identity, "Factory Source tree\x00v1")
+	bundleIdentityString(identity, "Kabiro Source tree\x00v1")
 	bundleIdentityUint64(identity, uint64(len(items)))
 	for _, name := range tree.ordered {
 		entry := items[name]
@@ -612,7 +612,7 @@ func inspectBundleTree(input io.Reader) (*bundleTree, error) {
 		bundleIdentityUint64(identity, uint64(h.ModTime.Nanosecond()))
 		var attrs []string
 		for key := range h.PAXRecords {
-			if strings.HasPrefix(key, "FACTORY.xattr.") {
+			if strings.HasPrefix(key, "KABIRO.xattr.") {
 				attrs = append(attrs, key)
 			}
 		}
@@ -753,8 +753,8 @@ func materializeBundle(input *os.File, destination string, syncFilesystem func(i
 			}
 		}
 		for key, value := range h.PAXRecords {
-			if strings.HasPrefix(key, "FACTORY.xattr.") {
-				attr, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, "FACTORY.xattr."))
+			if strings.HasPrefix(key, "KABIRO.xattr.") {
+				attr, _ := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(key, "KABIRO.xattr."))
 				data, _ := base64.StdEncoding.DecodeString(value)
 				if err := unix.Lsetxattr(filename, string(attr), data, 0); err != nil {
 					return err

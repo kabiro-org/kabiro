@@ -42,9 +42,9 @@ async function render(extra: string[] = []) {
       "portable",
       "deploy/helm/kabiro",
       "--namespace",
-      "factory-proof",
+      "kabiro-proof",
       "--set-string",
-      `image=registry.example/factory@sha256:${"a".repeat(64)}`,
+      `image=registry.example/kabiro@sha256:${"a".repeat(64)}`,
       "--set",
       "publicURL=https://kabiro.example.com",
       "--set",
@@ -98,7 +98,7 @@ test("Ingress supplies its own retained CA and valid certificates without host c
   expect(decode(leaf, "ca.crt")).toBe(decode(root, "ca.crt"));
   for (const resource of [root, leaf]) {
     expect(resource?.metadata.annotations?.["helm.sh/resource-policy"]).toBe("keep");
-    expect(resource?.metadata.annotations?.["kabiro.org/tls-hosts"]).toBe(JSON.stringify(hosts));
+    expect(resource?.metadata.annotations?.["kabiro.dev/tls-hosts"]).toBe(JSON.stringify(hosts));
   }
   const ingress = all.find((item) => item.kind === "Ingress");
   expect(ingress?.spec?.tls).toEqual([{ secretName: "portable-ingress-tls", hosts: [...hosts] }]);
@@ -230,7 +230,7 @@ test("the read-only preflight mounts managed public trust without an operator CA
 
 test("managed issuance rejects two origins that collapse to the same Ingress hostname", async () => {
   await expect(render(["--set", "publicURL=https://git.example.com:444"])).rejects.toThrow(
-    "distinct Factory and Forgejo DNS hostnames",
+    "distinct Kabiro and Forgejo DNS hostnames",
   );
 });
 
@@ -303,7 +303,7 @@ test("online upgrades retain renewed leaves and refuse lost or changed CA owners
             verbs: ["get"],
           })),
         });
-      const name = path.match(/^\/api\/v1\/namespaces\/factory-proof\/secrets\/([^/]+)$/)?.[1];
+      const name = path.match(/^\/api\/v1\/namespaces\/kabiro-proof\/secrets\/([^/]+)$/)?.[1];
       const resource = name ? saved.get(name) : undefined;
       return resource
         ? Response.json({ apiVersion: "v1", ...resource })

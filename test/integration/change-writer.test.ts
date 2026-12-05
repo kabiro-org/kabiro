@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   claimAgentWriterIn,
   lockChangeWriterIn,
@@ -12,7 +12,7 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 import { fixtureValue } from "../fixtures/value";
 import { guardWriterCoordination } from "../fixtures/writer-coordination";
@@ -155,7 +155,7 @@ test("editing approval rechecks its exact request epoch after real Change lock c
 test.each(["continue", "stop"] as const)(
   "an admitted Build waits for previous writer teardown before %s without a new command",
   async (action) => {
-    const processFixture = await factoryProcess();
+    const processFixture = await kabiroProcess();
     const owned = await fixture(undefined, undefined, processFixture.connect());
     const admission = createChangeAdmission(owned.database, buildModelID);
     const turns = createAgentTurnStore(owned.database);
@@ -196,7 +196,7 @@ test.each(["continue", "stop"] as const)(
               createdBy: owned.userID,
               parentHash: "b".repeat(64),
               childHash: "c".repeat(64),
-              connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+              connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
             }),
           ).toBe(replacementID);
           await owned.database
@@ -290,10 +290,10 @@ test.each(["continue", "stop"] as const)(
 test.each(["active", "failed"] as const)(
   "retrying an assigned startup failure on a %s Change fences its old Sandbox before granting a new Agent writer",
   async (changeState) => {
-    const processFixture = await factoryProcess();
+    const processFixture = await kabiroProcess();
     const owned = await fixture(undefined, undefined, processFixture.connect());
     const turns = createAgentTurnStore(owned.database);
-    const admission = createChangeAdmission(owned.database, "factory-coding-model");
+    const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
     const grants: string[][] = [];
     const stops: string[] = [];
     let stopped = false;
@@ -368,10 +368,10 @@ test.each(["active", "failed"] as const)(
 );
 
 test("an uncertain predecessor cannot be replaced even when its Session reports failure", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const owned = await fixture(undefined, undefined, processFixture.connect());
   const turns = createAgentTurnStore(owned.database);
-  const admission = createChangeAdmission(owned.database, "factory-coding-model");
+  const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
   try {
     const first = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-start",
@@ -403,7 +403,7 @@ test("an uncertain predecessor cannot be replaced even when its Session reports 
 }, 30_000);
 
 test("observing settled work never takes editing; explicit takeover retains its fences and rejects stale completion", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const owned = await fixture(undefined, undefined, processFixture.connect());
   let stopping = 0;
   let failProtection = true;
@@ -424,7 +424,7 @@ test("observing settled work never takes editing; explicit takeover retains its 
     },
   };
   try {
-    const admission = createChangeAdmission(owned.database, "factory-coding-model");
+    const admission = createChangeAdmission(owned.database, "kabiro-coding-model");
     const turns = createAgentTurnStore(owned.database);
     const complete = async (id: string) => {
       const claimed = await turns.claimPending(id);
@@ -690,7 +690,7 @@ test("native paused compute cannot settle an assigned Agent input or bypass its 
 }, 60_000);
 
 test("failed bootstrap takeover tears down exact compute before confirming an unsubmitted Agent Stop", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const owned = await fixture(undefined, undefined, processFixture.connect());
   const stop = createChangeAgentStop(owned.database, owned.hub);
   const events: string[] = [];
@@ -745,7 +745,7 @@ test("failed bootstrap takeover tears down exact compute before confirming an un
 }, 60_000);
 
 test("Ticket writer fences saves, requires settled Stop and compute teardown, and retains handoff across restart", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const owned = await fixture(undefined, undefined, processFixture.connect());
   let stopped = false;
   let stopConfirmed = false;
@@ -841,7 +841,7 @@ test("Ticket writer fences saves, requires settled Stop and compute teardown, an
 test.each(["source", "branch", "compute"] as const)(
   "an interrupted editing release resumes its exact intent after %s recovery without another command",
   async (failure) => {
-    const processFixture = await factoryProcess();
+    const processFixture = await kabiroProcess();
     const owned = await fixture(undefined, undefined, processFixture.connect());
     let releasing = false;
     let unavailable = true;
@@ -921,7 +921,7 @@ test.each(["source", "branch", "compute"] as const)(
 );
 
 test("duplicate takeover commands cannot stop newly acquired compute, and Agent preparation waits for teardown", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const owned = await fixture(undefined, undefined, processFixture.connect());
   let stopping = 0;
   let state = "ready";

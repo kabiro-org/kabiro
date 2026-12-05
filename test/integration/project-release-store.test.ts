@@ -4,26 +4,26 @@ import { and, eq } from "drizzle-orm";
 import { operation, projectRelease } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { releaseContract } from "#project-domain/release";
+import { releaseContract } from "#domain/project/release";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
 import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
 import { publicationWorkflow } from "../../apps/kabiro/src/releases/workflow";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 async function releaseStoreFixture() {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
   const otherProjectID = crypto.randomUUID();
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${userID},'Release store proof',${`${userID}@factory.invalid`},true)`;
+      VALUES(${userID},'Release store proof',${`${userID}@kabiro.invalid`},true)`;
     for (const id of [projectID, otherProjectID]) {
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${id},${`release-store-${id}`},'Release store proof','https://forge.example/factory/project.git',
+        VALUES(${id},${`release-store-${id}`},'Release store proof','https://forge.example/kabiro/project.git',
           'main','.kabiro/actor-template.json',${userID})`;
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
         VALUES(${id},${userID},'developer',true,${userID})`;
@@ -38,7 +38,7 @@ async function releaseStoreFixture() {
         signingKey: "owned-release-store-signing-key",
         apiURL: "https://forge.example/api/v1/",
         publicURL: "https://forge.example",
-        owner: "factory",
+        owner: "kabiro",
       },
       async close() {
         try {
@@ -97,7 +97,7 @@ test("release admission commits frozen intent before dispatch and rolls back con
         VALUES(${approvalID},${ticketID},${revisionID},${f.userID})`;
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
         VALUES(${changeID},${f.projectID},${ticketID},${approvalID},
-          ${`factory/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${sha},'active',${f.userID})`;
+          ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${sha},'active',${f.userID})`;
       await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
         VALUES(${crypto.randomUUID()},'delivery.staging_preview','project',${f.projectID},
           ${`delivery.staging_preview:${f.projectID}`},'pending',

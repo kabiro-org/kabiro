@@ -21,7 +21,7 @@ import {
   ticket,
   verification as verificationTable,
 } from "#db/schema";
-import { submittedCandidate } from "../agent/candidate-api";
+import { submittedCandidate } from "../agent/api";
 import type { Database, DrizzleDB } from "./controller-types";
 
 export async function countFailedCorrections(db: DrizzleDB, changeID: string) {

@@ -88,7 +88,7 @@ func readBrowserRecordingPosition(ctx context.Context, command browserRecordingC
 	return &value
 }
 
-// Recording is internal to Factory, never an agent-selected file/tool. Calls
+// Recording is internal to Kabiro, never an agent-selected file/tool. Calls
 // retain the browser's exact owner, lease, serialization and Stop boundary.
 func recordBrowser(runtime *browserRuntime, scope browserRuntimeRequest, action string, command browserRecordingCommand) (string, error) {
 	if !sameBrowserScope(runtime.scope, scope) {

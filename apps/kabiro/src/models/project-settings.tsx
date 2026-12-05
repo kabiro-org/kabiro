@@ -5,9 +5,11 @@ import {
   modelRoles,
   type PersonalModelSettings,
   type ProjectModelSettings as ProjectSettings,
-} from "#conversation-domain/model-inheritance";
+} from "#domain/conversation/model-inheritance";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import {
   getProjectModels,
   savePersonalModels,
@@ -198,7 +200,7 @@ export function ProjectModelSettings(props: {
                           ? t("settingsCore.modelsSourcePersonal")
                           : effective().source === "project"
                             ? t("settingsCore.modelsSourceProject")
-                            : t("settingsCore.modelsSourceFactory");
+                            : t("settingsCore.modelsSourceKabiro");
                       return (
                         <section
                           class="settings-row model-role-row"
@@ -221,7 +223,7 @@ export function ProjectModelSettings(props: {
                             <Show when={locked()}>
                               <small>
                                 {management()
-                                  ? t("settingsCore.modelsLockedByFactory")
+                                  ? t("settingsCore.modelsLockedByKabiro")
                                   : effective().lockedReason}
                               </small>
                             </Show>
@@ -230,26 +232,26 @@ export function ProjectModelSettings(props: {
                             </Show>
                           </div>
                           <div class="settings-row-control model-selection flex items-center gap-2">
-                            <select
+                            <ChoiceSelect
                               id={`${role}-project-model`}
                               value={selection(role) ?? ""}
                               disabled={busy() || locked()}
-                              onChange={(event) => select(role, event.currentTarget.value || null)}
-                            >
-                              <option value="">
-                                {t("settingsCore.modelsUseInheritedDefault")}
-                              </option>
-                              <Show
-                                when={selection(role) && !allowed().includes(selection(role) ?? "")}
-                              >
-                                <option value={selection(role) ?? ""}>
-                                  {t("settingsCore.modelsNoLongerPermitted", {
-                                    model: selection(role) ?? "",
-                                  })}
-                                </option>
-                              </Show>
-                              <For each={allowed()}>{(id) => <option value={id}>{id}</option>}</For>
-                            </select>
+                              options={[
+                                { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
+                                ...(selection(role) && !allowed().includes(selection(role) ?? "")
+                                  ? [
+                                      {
+                                        value: selection(role) ?? "",
+                                        label: t("settingsCore.modelsNoLongerPermitted", {
+                                          model: selection(role) ?? "",
+                                        }),
+                                      },
+                                    ]
+                                  : []),
+                                ...allowed().map((id) => ({ value: id, label: id })),
+                              ]}
+                              onChange={(value) => select(role, value || null)}
+                            />
                             <button
                               type="button"
                               class="quiet-button"
@@ -305,12 +307,11 @@ export function ProjectModelSettings(props: {
                   return (
                     <div class="model-policy grid gap-3 text-sm text-ink-muted">
                       <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={project()?.[role()].allowOverride !== false}
                           disabled={busy() || locked()}
-                          onChange={(event) => {
-                            const allowOverride = event.currentTarget.checked ? null : false;
+                          onCheckedChange={(checked) => {
+                            const allowOverride = checked === true ? null : false;
                             setProject((previous) =>
                               previous
                                 ? { ...previous, [role()]: { ...previous[role()], allowOverride } }
@@ -328,12 +329,11 @@ export function ProjectModelSettings(props: {
                         <For each={allowed()}>
                           {(id) => (
                             <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 disabled={busy()}
                                 checked={project()?.[role()].models?.includes(id) ?? true}
-                                onChange={(event) => {
-                                  const checked = event.currentTarget.checked;
+                                onCheckedChange={(next) => {
+                                  const checked = next === true;
                                   setProject((previous) => {
                                     if (!previous) return previous;
                                     const ids = previous[role()].models ?? allowed();

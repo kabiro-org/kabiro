@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 )
 
 const maxContainerTransfer = 128 << 20
@@ -336,7 +336,7 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 	if !allowed {
 		return View{}, errors.New("upload destination filesystem is unavailable")
 	}
-	temporary := filepath.Join(filepath.Dir(path), ".factory-upload-"+input.ID)
+	temporary := filepath.Join(filepath.Dir(path), ".kabiro-upload-"+input.ID)
 	file, err := manager.root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return View{}, err

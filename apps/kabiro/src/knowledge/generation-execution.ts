@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { validateWikiGeneration } from "#knowledge-domain/generation";
+import { validateWikiGeneration } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { recordedMastraUsage } from "../usage/record-mastra";
@@ -96,7 +96,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
           })
           .where(attemptWhere(generationID, attemptId, eq(operation.state, "running")));
       } catch {
-        console.error("[factory] Wiki progress could not be recorded");
+        console.error("[kabiro] Wiki progress could not be recorded");
       }
     };
     for (let retry = 0; retry < 3; retry++) {
@@ -122,6 +122,7 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         "The Wiki model could not finish a supported update. Saved pages are retained; retry the update.";
       try {
         const output = await generationAgent({
+          runId: `wiki:${generationID}:${attemptId}`,
           name: bundle.project.name,
           actorTemplatePath: bundle.project.actorTemplatePath,
           commit: generation.commitSha,

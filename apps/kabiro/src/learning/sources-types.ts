@@ -2,7 +2,7 @@ import {
   type LearningCase,
   type LearningTarget,
   learningCase,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;

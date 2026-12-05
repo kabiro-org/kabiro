@@ -3,10 +3,10 @@ import { createForgejoClient } from "#forge/forge";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import { createProjectService } from "../../apps/kabiro/src/projects/service";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Project public Forge source is admitted and read through its private API without runtime or inference", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -66,7 +66,7 @@ test("Project public Forge source is admitted and read through its private API w
   try {
     Object.assign(process.env, configuration);
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userID},'Owned source reader',${`${userID}@factory.invalid`})`;
+      VALUES(${userID},'Owned source reader',${`${userID}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project(
       id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${`source-${projectID}`},'Owned source',
@@ -134,14 +134,14 @@ test("Project public Forge source is admitted and read through its private API w
       `${publicURL}/owned/app.git/`,
     ]) {
       await database.client`UPDATE kabiro.project SET repository_url=${source} WHERE id=${projectID}`;
-      await expect(previews(projectID, userID)).rejects.toThrow("configured Factory Forgejo");
-      await expect(knowledge.documents(projectID)).rejects.toThrow("configured Factory Forgejo");
+      await expect(previews(projectID, userID)).rejects.toThrow("configured Kabiro Forgejo");
+      await expect(knowledge.documents(projectID)).rejects.toThrow("configured Kabiro Forgejo");
     }
     expect(calls).toHaveLength(2);
     expect(knowledgeReads).toEqual(["branch", "tree", "branch", "file"]);
     const administrator = crypto.randomUUID();
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${administrator},'Owned registration authority',${`${administrator}@factory.invalid`})`;
+      VALUES(${administrator},'Owned registration authority',${`${administrator}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${administrator})`;
     let registrations = 0;
     const registrationForge = createForgejoClient({

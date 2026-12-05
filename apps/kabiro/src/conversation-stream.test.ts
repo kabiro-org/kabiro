@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { streamConversation } from "./conversation-stream";
+import { CommandError } from "./command-error";
+import { observeConversationStream, streamConversation } from "./conversation-stream";
 import type { ConversationStreamEvent, ConversationView } from "./project-agent/contracts";
 
 const conversation: ConversationView = {
@@ -103,4 +104,65 @@ test("a caller detaches a stalled native conversation without reopening it", asy
   await expect(pending).rejects.toThrow();
   expect(detached).toBe(true);
   expect(requests).toBe(1);
+});
+
+test("read-only conversation observation reconnects after a drop and stops on completion", async () => {
+  const done = Promise.withResolvers<ConversationView>();
+  const answers: string[] = [];
+  let attempts = 0;
+  const close = observeConversationStream(
+    {
+      signal: AbortSignal.timeout(5_000),
+      reconnectDelayMs: 10,
+      onAnswer: (_id, text) => answers.push(text),
+      onComplete: (view) => done.resolve(view),
+    },
+    async () => {
+      attempts++;
+      return new ReadableStream<ConversationStreamEvent>({
+        start(controller) {
+          if (attempts === 1) {
+            controller.enqueue({ type: "answer", turnId, text: "First part" });
+            controller.close();
+            return;
+          }
+          controller.enqueue({ type: "answer", turnId, text: "First part and rest" });
+          controller.enqueue({ type: "complete", conversation });
+          controller.close();
+        },
+      });
+    },
+  );
+  try {
+    expect(await done.promise).toEqual(conversation);
+    expect(attempts).toBe(2);
+    expect(answers).toEqual(["First part", "First part and rest"]);
+  } finally {
+    close();
+  }
+});
+
+test("read-only conversation observation stops without retrying on command errors", async () => {
+  const errored = Promise.withResolvers<string>();
+  let attempts = 0;
+  const close = observeConversationStream(
+    {
+      signal: AbortSignal.timeout(5_000),
+      reconnectDelayMs: 10,
+      onAnswer: () => {},
+      onComplete: () => {},
+      onError: (message) => errored.resolve(message),
+    },
+    async () => {
+      attempts++;
+      throw new CommandError("not-found", "Conversation turn not found");
+    },
+  );
+  try {
+    expect(await errored.promise).toBe("Conversation turn not found");
+    await Bun.sleep(30);
+    expect(attempts).toBe(1);
+  } finally {
+    close();
+  }
 });

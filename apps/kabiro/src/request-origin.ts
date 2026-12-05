@@ -3,10 +3,10 @@ import { isolatedRuntimeOrigin } from "./runtime-origins";
 // TLS ends at the operator's Ingress. Restore only the configured public
 // identities from its preserved Host, never a caller's forwarded headers.
 // Internal Services and unrelated listeners retain their actual transport URL.
-export function factoryRequestURL(request: Request, factoryOrigin?: string) {
+export function kabiroRequestURL(request: Request, kabiroOrigin?: string) {
   const received = new URL(request.url);
-  if (!factoryOrigin) return received;
-  const configured = new URL(factoryOrigin);
+  if (!kabiroOrigin) return received;
+  const configured = new URL(kabiroOrigin);
   if (
     !["http:", "https:"].includes(configured.protocol) ||
     configured.username ||
@@ -15,7 +15,7 @@ export function factoryRequestURL(request: Request, factoryOrigin?: string) {
     configured.search ||
     configured.hash
   )
-    throw new Error("Factory public URL must be an HTTP(S) origin");
+    throw new Error("Kabiro public URL must be an HTTP(S) origin");
   if (received.protocol !== "http:" || configured.protocol !== "https:") return received;
   const publicURL = new URL(received);
   publicURL.protocol = configured.protocol;

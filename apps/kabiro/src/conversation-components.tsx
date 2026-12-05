@@ -5,13 +5,20 @@ import {
   type InterviewQuestion,
   interviewAnswerInput,
   interviewQuestionInput,
-} from "#conversation-domain/conversation";
-import { requirementContentInput } from "#requirement-domain/content";
+} from "#domain/conversation/conversation";
+import { requirementContentInput } from "#domain/requirement/content";
 import type { AgentMessage } from "./agent/contracts";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { attachmentText, readAttachmentContent } from "./attachments/composer";
 import { TextareaAttachments } from "./attachments/ui";
-import { activeActivity, activityStatus } from "./conversation-activity";
+import { Checkbox } from "./ui/checkbox";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
+import {
+  activeActivity,
+  activityGroupState,
+  activityGroupSummary,
+  activityStatus,
+} from "./conversation-activity";
 import { diffSpecProposals, type SpecProposalSnapshot } from "./conversation-proposal-diff";
 import { markdownHTML } from "./editor/client";
 import { formatPlural, formatTime, t } from "./i18n/client";
@@ -121,88 +128,6 @@ function parseProposalCardPreview(entry: ConversationEntry): ProposalCardPreview
   return undefined;
 }
 
-function localizedConversationMode(mode: ConversationEntry["mode"]): string {
-  switch (mode) {
-    case "investigate":
-      return t("common.chatModeInvestigate");
-    case "plan":
-      return t("common.chatModePlan");
-    case "build":
-      return t("common.chatModeBuild");
-  }
-}
-
-function localizedActivityGroupState(
-  messages: Pick<AgentMessage, "activity">[],
-  stopped = false,
-): string {
-  const active = messages.filter((message) => activeActivity(message, stopped)).length;
-  const interrupted = messages.filter(
-    (message) => activityStatus(message, stopped) === "interrupted",
-  ).length;
-  const failed = messages.filter((message) => message.activity?.status === "error").length;
-  return (
-    [
-      active ? t("common.chatActivityGroupActive", { count: active }) : "",
-      interrupted ? t("common.chatActivityGroupInterrupted", { count: interrupted }) : "",
-      failed ? t("common.chatActivityGroupFailed", { count: failed }) : "",
-    ]
-      .filter(Boolean)
-      .join(" · ") || t("common.chatActivityGroupCompleted")
-  );
-}
-
-type ActivitySummaryCategory = "fileRead" | "fileChange" | "command" | "search" | "activity";
-
-function localizedActivityGroupSummary(messages: Pick<AgentMessage, "activity">[]): string {
-  const counts = new Map<ActivitySummaryCategory, number>();
-  for (const message of messages) {
-    const name = message.activity?.name;
-    const category: ActivitySummaryCategory =
-      name === "read"
-        ? "fileRead"
-        : ["write", "edit", "apply_patch"].includes(name ?? "")
-          ? "fileChange"
-          : ["shell", "bash"].includes(name ?? "")
-            ? "command"
-            : ["grep", "glob", "search"].includes(name ?? "")
-              ? "search"
-              : "activity";
-    counts.set(category, (counts.get(category) ?? 0) + 1);
-  }
-  return [...counts]
-    .map(([category, count]) => {
-      switch (category) {
-        case "fileRead":
-          return formatPlural(count, {
-            one: "common.chatActivityFileReadOne",
-            other: "common.chatActivityFileReadOther",
-          });
-        case "fileChange":
-          return formatPlural(count, {
-            one: "common.chatActivityFileChangeOne",
-            other: "common.chatActivityFileChangeOther",
-          });
-        case "command":
-          return formatPlural(count, {
-            one: "common.chatActivityCommandOne",
-            other: "common.chatActivityCommandOther",
-          });
-        case "search":
-          return formatPlural(count, {
-            one: "common.chatActivitySearchOne",
-            other: "common.chatActivitySearchOther",
-          });
-        default:
-          return formatPlural(count, {
-            one: "common.chatActivityOtherOne",
-            other: "common.chatActivityOtherOther",
-          });
-      }
-    })
-    .join(" · ");
-}
-
 export function conversationQuestion(entry: ConversationEntry): InterviewQuestion | undefined {
   const parsed = interviewQuestionInput.safeParse(entry.payload["question"]);
   return parsed.success ? parsed.data : undefined;
@@ -218,7 +143,6 @@ function InterviewAnswerForm(props: {
     | ((answer: { selectedOptionIds: string[]; customText: string }) => void)
     | undefined;
   onRequestCustomReply?: ((selectedOptionIds: string[]) => void) | undefined;
-  onPause(): void;
 }) {
   const question = props.question;
   let restored = props.initialAnswer;
@@ -323,12 +247,11 @@ function InterviewAnswerForm(props: {
           <For each={choices.options}>
             {(option) => (
               <label>
-                <input
-                  type="checkbox"
+                <Checkbox
                   name="option"
                   value={option.id}
                   checked={selected().includes(option.id)}
-                  onChange={(event) => choose(option.id, event.currentTarget.checked)}
+                  onCheckedChange={(checked) => choose(option.id, checked === true)}
                 />
                 <span>
                   <strong>
@@ -448,13 +371,6 @@ function InterviewAnswerForm(props: {
       </Show>
       <div class="interview-answer-actions flex flex-wrap items-center gap-2">
         <button
-          type="button"
-          class="quiet-button px-2 border-transparent bg-transparent shadow-none translate-none rounded-xs hover:bg-accent max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
-          onClick={props.onPause}
-        >
-          {t("common.chatPauseClarification")}
-        </button>
-        <button
           type="submit"
           class="agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
           disabled={props.pending || !valid()}
@@ -514,12 +430,12 @@ export function ChangeAgentMessage(props: {
       {(activity) => {
         const status = () => activityStatus(props.message, props.stopped);
         return (
-          <details
+          <Collapsible
             class={`agent-activity group/activity ${status()} shrink-0 min-w-0 rounded-xs bg-transparent`}
-            onToggle={(event) => props.onActivityToggle?.(event.currentTarget.open)}
+            onOpenChange={(open) => props.onActivityToggle?.(open)}
           >
-            <summary
-              class={`agent-activity-heading grid grid-cols-[var(--space-4)_minmax(0,1fr)_auto] items-center gap-1.5 min-h-[var(--control-height)] max-[760px]:min-h-11 pointer-coarse:min-h-11 p-1 rounded-xs cursor-pointer list-none leading-[1.25] [&::-webkit-details-marker]:hidden [&>svg]:size-4 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:text-ink-muted [&>svg]:-rotate-90 group-open/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
+            <CollapsibleTrigger
+              class={`agent-activity-heading grid w-full grid-cols-[var(--space-4)_minmax(0,1fr)_auto] items-center gap-1.5 min-h-[var(--control-height)] max-[760px]:min-h-11 pointer-coarse:min-h-11 p-1 rounded-xs cursor-pointer leading-[1.25] [&>svg]:size-4 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:text-ink-muted [&>svg]:-rotate-90 group-data-[open]/activity:[&>svg]:rotate-0 focus-visible:outline-2 focus-visible:outline-river-deep focus-visible:outline-offset-1 ${
                 status() === "error" ? "bg-danger-surface" : ""
               }`}
             >
@@ -554,8 +470,8 @@ export function ChangeAgentMessage(props: {
                         ? t("common.chatActivityQueued")
                         : t("common.chatActivityRunning")}
               </span>
-            </summary>
-            <div class="agent-activity-content py-1.5 px-2 rounded-xs bg-code">
+            </CollapsibleTrigger>
+            <CollapsiblePanel class="agent-activity-content py-1.5 px-2 rounded-xs bg-code">
               <Show when={status() === "interrupted"}>
                 <p
                   class="activity-truncation mt-2 mb-0 mx-0 text-ink-muted text-xs leading-[var(--leading-body)]"
@@ -608,8 +524,8 @@ export function ChangeAgentMessage(props: {
                   {t("common.chatActivityTruncatedNote")}
                 </p>
               </Show>
-            </div>
-          </details>
+            </CollapsiblePanel>
+          </Collapsible>
         );
       }}
     </Show>
@@ -641,12 +557,12 @@ export function ChangeAgentActivityGroup(props: {
           <Icon name="chevron" />
           <span
             class="activity-group-summary min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
-            title={localizedActivityGroupSummary(props.messages)}
+            title={activityGroupSummary(props.messages)}
           >
-            {localizedActivityGroupSummary(props.messages)}
+            {activityGroupSummary(props.messages)}
           </span>
           <span class="activity-group-state shrink-0 ms-auto text-xs">
-            {localizedActivityGroupState(props.messages, props.stopped)}
+            {activityGroupState(props.messages, props.stopped)}
           </span>
         </button>
       </Show>
@@ -711,17 +627,35 @@ export function ConversationEntryCard(props: {
   onRequestCustomReply?:
     | ((question: InterviewQuestion, selectedOptionIds: string[]) => void)
     | undefined;
-  onPause(): void;
   onResume(): void;
   requirementVisible: boolean;
   onReviewRequirements(): void;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {
   const entry = props.entry;
+  const citationRefs = () =>
+    entry.citations.map((citation, index) => ({
+      reference: citation.reference ?? index + 1,
+      label: citation.label,
+    }));
+  const handleCitationClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest<HTMLButtonElement>("button[data-citation]");
+    if (!button || !event.currentTarget.contains(button)) return;
+    const reference = Number(button.dataset["citation"]);
+    const citation = entry.citations.find(
+      (value, index) => (value.reference ?? index + 1) === reference,
+    );
+    if (citation) props.onCitation(citation);
+  };
   const question = conversationQuestion(entry);
   if (entry.kind === "question" && question) {
     const choices = interviewOptions(question);
-    const normalizedAnswer = (props.answerSummary ?? "").toLowerCase();
+    const normalizedAnswer = () => (props.answerSummary ?? "").toLowerCase();
+    const questionMessage = () => String(entry.payload["message"] ?? "").trim();
+    const questionMessageHTML = createMemo(() =>
+      questionMessage() ? markdownHTML(questionMessage(), false, citationRefs()) : "",
+    );
     return (
       <Show
         when={!props.answered}
@@ -733,11 +667,14 @@ export function ConversationEntryCard(props: {
               tabindex="-1"
               title={formatChatClock(entry.createdAt) || undefined}
             >
-              <Show when={String(entry.payload["message"] ?? "")}>
-                {(message) => (
-                  <p>
-                    <InlineCodeText text={message()} />
-                  </p>
+              <Show when={questionMessageHTML()}>
+                {(html) => (
+                  /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
+                  <div
+                    class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
+                    innerHTML={html()}
+                    onClick={handleCitationClick}
+                  />
                 )}
               </Show>
               <strong>
@@ -750,18 +687,18 @@ export function ConversationEntryCard(props: {
                 >
                   <For each={choices.options}>
                     {(option) => {
-                      const chosen = normalizedAnswer.includes(option.label.toLowerCase());
+                      const chosen = () => normalizedAnswer().includes(option.label.toLowerCase());
                       return (
                         <li
                           class={`interview-poll-frozen-item flex items-baseline gap-1.5 text-xs ${
-                            chosen ? "is-chosen text-ink font-medium" : "text-ink-faint"
+                            chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint"
                           }`}
                         >
                           <span
                             class="interview-poll-check flex-none text-river-deep text-xs"
                             aria-hidden="true"
                           >
-                            {chosen ? "✓" : "○"}
+                            {chosen() ? "✓" : "○"}
                           </span>
                           <span>
                             <InlineCodeText text={option.label} />
@@ -801,11 +738,14 @@ export function ConversationEntryCard(props: {
           tabindex="-1"
           title={formatChatClock(entry.createdAt) || undefined}
         >
-          <Show when={String(entry.payload["message"] ?? "")}>
-            {(message) => (
-              <p>
-                <InlineCodeText text={message()} />
-              </p>
+          <Show when={questionMessageHTML()}>
+            {(html) => (
+              /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
+              <div
+                class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
+                innerHTML={html()}
+                onClick={handleCitationClick}
+              />
             )}
           </Show>
           <strong>
@@ -841,7 +781,6 @@ export function ConversationEntryCard(props: {
                         props.onRequestCustomReply?.(question, selectedOptionIds)
                     : undefined
                 }
-                onPause={props.onPause}
               />
             </Show>
           </Show>
@@ -1074,16 +1013,6 @@ export function ConversationEntryCard(props: {
       </article>
     );
   }
-  if (entry.kind === "mode-change") {
-    return (
-      <article class="conversation-boundary grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 w-full py-1 px-0 text-ink-muted">
-        <span class="font-sans text-xs font-medium capitalize">
-          {localizedConversationMode(entry.mode)}
-        </span>
-        <p class="m-0 text-xs leading-[var(--leading-body)]">{entry.body}</p>
-      </article>
-    );
-  }
   const rendered = createMemo(() =>
     markdownHTML(
       entry.body,
@@ -1138,21 +1067,25 @@ export function ConversationEntryCard(props: {
         <MessageCopy text={entry.body} scope={entry.id} user={false} />
       </Show>
       <Show when={entry.citations.length && !rendered().includes('class="inline-citation"')}>
-        <details class="conversation-sources text-ink-muted text-xs">
-          <summary>{t("common.chatSources")}</summary>
-          <For each={entry.citations}>
-            {(citation) => (
-              <button
-                type="button"
-                class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
-                title={citation.label}
-                onClick={() => props.onCitation(citation)}
-              >
-                {citation.label}
-              </button>
-            )}
-          </For>
-        </details>
+        <Collapsible class="conversation-sources text-ink-muted text-xs">
+          <CollapsibleTrigger class="text-xs text-ink-muted">
+            {t("common.chatSources")}
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <For each={entry.citations}>
+              {(citation) => (
+                <button
+                  type="button"
+                  class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
+                  title={citation.label}
+                  onClick={() => props.onCitation(citation)}
+                >
+                  {citation.label}
+                </button>
+              )}
+            </For>
+          </CollapsiblePanel>
+        </Collapsible>
       </Show>
     </article>
   );

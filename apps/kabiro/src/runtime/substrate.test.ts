@@ -9,7 +9,7 @@ const uid = "7337c55b-11e7-4a63-ae8c-71c843037959",
 const intent = {
   templateUID,
   runtime: fixtureRuntime,
-  actorSelector: { "kabiro.org/binding": "owned" },
+  actorSelector: { "kabiro.dev/binding": "owned" },
 } as unknown as SubstrateConfiguration & { actorSelector: Record<string, string> };
 function original() {
   return {

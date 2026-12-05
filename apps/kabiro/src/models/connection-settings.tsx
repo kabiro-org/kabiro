@@ -4,8 +4,8 @@ import type {
   ModelConnectionWrite,
   ModelProbeResult,
   ModelProvider,
-} from "#conversation-domain/model-connection";
-import type { ModelSettingsView } from "#conversation-domain/model-settings";
+} from "#domain/conversation/model-connection";
+import type { ModelSettingsView } from "#domain/conversation/model-settings";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
@@ -245,7 +245,7 @@ export function ModelConnectionSettings(props: {
   return (
     <section
       class="model-provider-setup mb-0 grid max-w-[var(--settings-canvas-max,52rem)] gap-4 [&_h3]:m-0 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-ink [&_input:not([type='checkbox'])]:w-full"
-      aria-label={t("settingsCore.modelsFactoryAria")}
+      aria-label={t("settingsCore.modelsKabiroAria")}
     >
       <Show
         when={data()}

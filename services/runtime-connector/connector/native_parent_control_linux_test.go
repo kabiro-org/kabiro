@@ -23,7 +23,7 @@ const (
 	nativeParentControlFenced          = "Source writers are fenced for the recorded checkpoint"
 )
 
-// Only the Factory peer and explicitly owned Git subprocess are controlled.
+// Only Kabiro peer and explicitly owned Git subprocess are controlled.
 // The production runNativeController owns dispatch, fencing, reconnect and Stop.
 // Tests are deliberately serial: that owner binds its fixed readiness port.
 type nativeParentControlFixture struct {
@@ -58,10 +58,10 @@ func newNativeParentControlFixture(t *testing.T) *nativeParentControlFixture {
 		}
 		for header, want := range map[string]string{
 			"Authorization":                "Bearer " + token,
-			"X-Factory-Runtime-Attempt":    fixture.assignment.RuntimeAttemptID,
-			"X-Factory-Runtime-Generation": strconv.FormatUint(fixture.assignment.Generation, 10),
-			"X-Factory-Runtime-Actor-UID":  fixture.assignment.NativeActorUID(),
-			"X-Factory-Connector-Role":     "parent",
+			"X-Kabiro-Runtime-Attempt":    fixture.assignment.RuntimeAttemptID,
+			"X-Kabiro-Runtime-Generation": strconv.FormatUint(fixture.assignment.Generation, 10),
+			"X-Kabiro-Runtime-Actor-UID":  fixture.assignment.NativeActorUID(),
+			"X-Kabiro-Connector-Role":     "parent",
 			"Sec-WebSocket-Protocol":       ConnectorProtocol,
 		} {
 			if r.Header.Get(header) != want {
@@ -71,7 +71,7 @@ func newNativeParentControlFixture(t *testing.T) *nativeParentControlFixture {
 			}
 		}
 		if r.URL.RequestURI() != "/runtime/connect" {
-			t.Error("native Parent changed its original Factory endpoint")
+			t.Error("native Parent changed its original Kabiro endpoint")
 			http.Error(w, "changed endpoint", http.StatusForbidden)
 			return
 		}
@@ -214,7 +214,7 @@ func newNativeParentControlGit(t *testing.T) *nativeParentControlGit {
 	t.Helper()
 	// Native Parent runs Git as UID 1000, so its owned fixture must not live
 	// below Go's root-only testing directory. Never touch a real checkout.
-	directory, err := os.MkdirTemp("", "factory-native-parent-control-git-")
+	directory, err := os.MkdirTemp("", "kabiro-native-parent-control-git-")
 	if err != nil {
 		t.Fatal(err)
 	}

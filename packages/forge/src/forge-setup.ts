@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { setupFile } from "#project-domain/setup";
+import { setupFile } from "#domain/project/setup";
 import type { ForgeRepository } from "./contracts";
 import type { ForgeBranches } from "./forge-branches";
 import type { ForgeFiles } from "./forge-files";
@@ -40,7 +40,7 @@ function verifySetupRepositoryIdentity(
   if (
     value.owner.login !== repository.owner ||
     value.name !== repository.name ||
-    value.description !== `Factory Project setup ${setupID}` ||
+    value.description !== `Kabiro Project setup ${setupID}` ||
     !value.private ||
     value.mirror
   ) {
@@ -103,7 +103,7 @@ export function createForgeSetup(
               service: "git",
               mirror: false,
               private: true,
-              description: `Factory Project setup ${input.setupID}`,
+              description: `Kabiro Project setup ${input.setupID}`,
               issues: false,
               labels: false,
               milestones: false,
@@ -115,7 +115,7 @@ export function createForgeSetup(
             }
           : {
               name: input.repository.name,
-              description: `Factory Project setup ${input.setupID}`,
+              description: `Kabiro Project setup ${input.setupID}`,
               default_branch: "main",
               private: true,
               auto_init: false,
@@ -162,7 +162,7 @@ export function createForgeSetup(
           "POST",
           setupFilesBatchPayload(
             input.branch,
-            `Initialize Factory Starter (${input.setupID})`,
+            `Initialize Kabiro Starter (${input.setupID})`,
             input.files,
           ),
         );
@@ -225,7 +225,7 @@ export function createForgeSetup(
           "POST",
           setupFilesBatchPayload(
             input.branch,
-            `Configure Factory Project (${input.proposalID})`,
+            `Configure Kabiro Project (${input.proposalID})`,
             input.files,
           ),
         );

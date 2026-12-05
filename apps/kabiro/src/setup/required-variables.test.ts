@@ -104,7 +104,7 @@ test.each([
   ".kabiro//actor-template.json",
   `\${localEnv:ACTOR_TEMPLATE}`,
   "$(select-template)",
-  ".factory\\actor-template.json",
+  ".kabiro\\actor-template.json",
   "C:/host/actor-template.json",
   "https://example.test/actor-template.json",
   ".kabiro/%2e%2e/actor-template.json",

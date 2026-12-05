@@ -21,13 +21,13 @@ type Resource = {
 
 test("the chart-owned bucket retains attachments and ranged QA media through replacement with unchanged credentials", async () => {
   const owner = crypto.randomUUID();
-  const namespace = `factory-files-proof-${owner}`;
+  const namespace = `kabiro-files-proof-${owner}`;
   const directory = resolve(".kabiro/test-results/object-storage", owner);
   await mkdir(directory, { recursive: true });
   const context = (await runCommand(["kubectl", "config", "current-context"])).stdout.trim();
   if (!context) throw new Error("Select an explicit native Kubernetes context");
   const kubectl = ["kubectl", "--context", context, "--namespace", namespace];
-  const label = "kabiro.org/object-storage-proof";
+  const label = "kabiro.dev/object-storage-proof";
   const helm = [
     "helm",
     "template",
@@ -44,15 +44,15 @@ test("the chart-owned bucket retains attachments and ranged QA media through rep
     "--set",
     "objectStorage.size=1Gi",
     "--set-string",
-    `factorybox.image=registry.invalid/worker@sha256:${"a".repeat(64)}`,
+    `kabirobox.image=registry.invalid/worker@sha256:${"a".repeat(64)}`,
     "--set-string",
-    `factorybox.executableSHA256=${"b".repeat(64)}`,
+    `kabirobox.executableSHA256=${"b".repeat(64)}`,
     "--set",
-    "factorybox.architecture=amd64",
+    "kabirobox.architecture=amd64",
     "--set",
-    "factorybox.nodeName=unused-owned-node",
+    "kabirobox.nodeName=unused-owned-node",
     "--set",
-    "factorybox.kernel=unused-owned-kernel",
+    "kabirobox.kernel=unused-owned-kernel",
   ];
   async function command(args: string[], input?: string) {
     const result = await runCommand(args, input, {
@@ -165,7 +165,7 @@ test("the chart-owned bucket retains attachments and ranged QA media through rep
     );
     await command([...kubectl, "rollout", "status", "statefulset/files-objects", "--timeout=20m"]);
     for (const [name, value] of Object.entries({
-      KABIRO_OBJECT_S3_BUCKET: "factory",
+      KABIRO_OBJECT_S3_BUCKET: "kabiro",
       KABIRO_OBJECT_S3_REGION: "garage",
       KABIRO_OBJECT_S3_ACCESS_KEY_ID: Buffer.from(
         fixtureValue(credential.data["access-key-id"], 'credential.data["access-key-id"]'),
@@ -210,13 +210,13 @@ test("the chart-owned bucket retains attachments and ranged QA media through rep
     const [storage] = await f.database.client<{ id: string }[]>`
       SELECT id FROM kabiro.operation
       WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`;
-    const videoKey = `factory-review/${fixtureValue(storage, "storage").id}/${recordingID}`;
+    const videoKey = `kabiro-review/${fixtureValue(storage, "storage").id}/${recordingID}`;
     const endpoint = fixtureValue(
       process.env["KABIRO_OBJECT_S3_ENDPOINT"],
       'process.env["KABIRO_OBJECT_S3_ENDPOINT"]',
     );
-    expect((await fetch(`${endpoint}/factory/${videoKey}`)).status).toBe(403);
-    expect((await fetch(`${endpoint}/factory`)).status).toBe(403);
+    expect((await fetch(`${endpoint}/kabiro/${videoKey}`)).status).toBe(403);
+    expect((await fetch(`${endpoint}/kabiro`)).status).toBe(403);
     const range = await media.read(f.changeID, f.userID, recordingID, "bytes=0-7");
     expect(range.status).toBe(206);
     expect(await range.text()).toBe("Retained");

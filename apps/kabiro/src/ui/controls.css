@@ -33,9 +33,16 @@
   }
   /* Unclassified desktop chrome stays quiet. Named action variants below
      retain the same appearance inside and outside the desktop. */
-  :where(.factory-desktop)
+  :where(.kabiro-desktop)
     button:where(
-      :not(.workspace-action, .quiet-button, .primary-button, .danger-button, .new-ticket-button)
+      :not(
+        .workspace-action,
+        .quiet-button,
+        .primary-button,
+        .danger-button,
+        .kabiro-select-trigger,
+        .kabiro-checkbox
+      )
     ) {
     border: 0;
     color: inherit;
@@ -50,7 +57,8 @@
       .quiet-button,
       .primary-button,
       .danger-button,
-      .new-ticket-button
+      .kabiro-select-trigger,
+      .kabiro-checkbox
     )
   ):hover {
     background-color: var(--material-chrome-hover);
@@ -58,8 +66,8 @@
   input:where(
     :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
   ),
-  textarea,
-  select {
+  textarea {
+    width: 100%;
     min-width: 0;
     max-width: 100%;
     min-height: var(--control-height);
@@ -75,12 +83,6 @@
       border-color var(--duration-fast) var(--ease-standard),
       box-shadow var(--duration-fast) var(--ease-standard);
   }
-  input:where(
-    :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
-  ),
-  textarea {
-    width: 100%;
-  }
   textarea {
     min-height: 6rem;
     line-height: var(--leading-body);
@@ -90,7 +92,7 @@
     color: var(--color-ink-faint);
     opacity: 1;
   }
-  input:where([type="checkbox"], [type="radio"]) {
+  input[type="radio"] {
     width: var(--control-icon-size);
     height: var(--control-icon-size);
     flex: none;
@@ -98,14 +100,14 @@
     padding: 0;
     accent-color: var(--color-river-deep);
   }
-  :where(button, input, textarea, select, .workspace-action):focus-visible {
+  :where(button, input, textarea, .workspace-action):focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
-  :where(input, textarea, select)[aria-invalid="true"] {
+  :where(input, textarea)[aria-invalid="true"] {
     border-color: var(--color-danger);
   }
-  :where(button, input, textarea, select):disabled {
+  :where(button, input, textarea):disabled {
     cursor: not-allowed;
     opacity: 0.45;
   }
@@ -124,7 +126,8 @@
     gap: var(--space-2);
     font-weight: var(--weight-regular);
   }
-  .control-check > input {
+  .control-check > input,
+  .control-check > .kabiro-checkbox {
     margin-block-start: var(--space-0-5);
   }
   .control-actions {
@@ -166,8 +169,7 @@
   }
   .quiet-button,
   .primary-button,
-  .danger-button,
-  .new-ticket-button {
+  .danger-button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -240,7 +242,6 @@
   }
   @media (pointer: coarse) {
     button,
-    select,
     .workspace-action,
     .control-check {
       min-height: var(--touch-target);
@@ -251,8 +252,7 @@
     input:where(
         :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
       ),
-    textarea,
-    select {
+    textarea {
       min-height: var(--touch-target);
       font-size: var(--text-lg);
     }
@@ -274,6 +274,9 @@
   .workspace-heading-meta {
     flex: 1 0 100%;
     min-width: 0;
+  }
+  .workspace-action-bar {
+    width: 100%;
   }
   .workspace-heading > .workspace-action-bar {
     flex: 0 1 auto;
@@ -436,18 +439,6 @@
   .settings-card + .settings-section {
     margin-top: var(--space-5);
   }
-  .settings-loading-skeleton {
-    display: grid;
-    align-content: start;
-    gap: var(--space-3);
-    min-height: 16rem;
-    padding: var(--space-4) var(--space-5);
-    border: 1px solid var(--glass-border);
-    border-radius: var(--radius-md);
-    background: var(--material-card);
-    color: var(--color-ink-muted);
-    font-size: var(--text-sm);
-  }
   .settings-skeleton-bar {
     display: block;
     border-radius: var(--radius-xs);
@@ -518,7 +509,7 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--space-2) var(--space-5);
-    padding: var(--space-3-5) var(--space-5);
+    padding: var(--space-3-5, 14px) var(--space-5);
     min-width: 0;
   }
   .settings-row + .settings-row {
@@ -605,9 +596,97 @@
       width: 100%;
       justify-content: space-between;
     }
-    .settings-scope-picker select {
+    .settings-scope-picker .kabiro-select-trigger {
       flex: 1;
       min-width: 0;
+    }
+  }
+  .skill-library {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    gap: 0;
+    background: transparent;
+    padding: var(--space-6) var(--settings-canvas-inline, 28px);
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+    caret-color: var(--color-focus);
+  }
+  @media (max-width: 760px) {
+    .skill-library {
+      padding: var(--space-4);
+    }
+  }
+  .skill-library [hidden] {
+    /* biome-ignore lint/complexity/noImportantStyles: hidden views must stay collapsed */
+    display: none !important;
+  }
+  .skill-library ::selection,
+  .skill-library::selection {
+    background: var(--material-accent-strong);
+    color: var(--color-ink);
+  }
+  .skill-library :is(button, input, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 3px;
+  }
+  .skill-library :is(h2, h3, h4, p) {
+    margin: 0;
+  }
+  .skill-library h2 {
+    font-size: var(--text-xl);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-tight);
+  }
+  .skill-library h3 {
+    font-size: var(--text-md);
+    font-weight: var(--weight-semibold);
+    letter-spacing: -0.01em;
+  }
+  .skill-library h4 {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+  }
+  .skill-library label {
+    display: grid;
+    min-width: 0;
+    gap: var(--space-1);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-body);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .skill-library :is(input, textarea) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .skill-library input:not([type="checkbox"]) {
+    min-height: 38px;
+  }
+  .skill-library button.quiet-button {
+    min-height: 34px;
+  }
+  .skill-library pre {
+    max-height: 28rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-radius: var(--radius-sm);
+    /* biome-ignore lint/complexity/noImportantStyles: keep code surface consistent inside glass panels */
+    background: var(--material-code) !important;
+    padding: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-body);
+  }
+  @media (pointer: coarse) {
+    .skill-library :is(button.quiet-button, input:not([type="checkbox"])),
+    .skill-library .skill-action-menu > button {
+      min-height: var(--touch-target);
     }
   }
 }

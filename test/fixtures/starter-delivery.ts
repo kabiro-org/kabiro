@@ -6,8 +6,8 @@ import { zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { deliveryViewSchema } from "../../apps/kabiro/src/delivery/contracts";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { eventually } from "./factory-process";
-import { callFactoryFunction } from "./server-functions";
+import { eventually } from "./kabiro-process";
+import { callKabiroFunction } from "./server-functions";
 import { saveTicketRequirements } from "./ticket-requirements";
 
 export async function approveStarterDelivery(
@@ -18,7 +18,7 @@ export async function approveStarterDelivery(
     changeID: string;
     commitSha: string;
   },
-  call = callFactoryFunction,
+  call = callKabiroFunction,
 ) {
   const { database, base, cookie, changeID, commitSha } = input;
   const [approval] = await database.client<{ id: string }[]>`
@@ -126,12 +126,12 @@ export async function starterDelivery(input: {
   const change = previous?.changeID
     ? { id: previous.changeID }
     : await serverCall(
-        callFactoryFunction(base, "implementTicket", [ticketID, command], { cookie }),
+        callKabiroFunction(base, "implementTicket", [ticketID, command], { cookie }),
       );
   if (!previous?.changeID)
     expect(
       await serverCall(
-        callFactoryFunction(base, "implementTicket", [ticketID, command], { cookie }),
+        callKabiroFunction(base, "implementTicket", [ticketID, command], { cookie }),
       ),
     ).toMatchObject({
       id: change.id,
@@ -151,7 +151,7 @@ export async function starterDelivery(input: {
         throw new Error("Starter retry requires a settled failed or stopped Build");
     }
     await serverCall(
-      callFactoryFunction(base, "startCoding", [change.id, { commandId: retryCommandID }], {
+      callKabiroFunction(base, "startCoding", [change.id, { commandId: retryCommandID }], {
         cookie,
       }),
     );
@@ -192,7 +192,7 @@ export async function starterDelivery(input: {
   const verified = await eventually(
     async () => {
       const delivery = deliveryViewSchema.parse(
-        await serverCall(callFactoryFunction(base, "getDelivery", [change.id], { cookie: cookie })),
+        await serverCall(callKabiroFunction(base, "getDelivery", [change.id], { cookie: cookie })),
       );
       if (delivery.verificationState === "failed")
         throw new Error(`Starter Verification failed: ${delivery.verificationSummary}`);
@@ -225,7 +225,7 @@ export async function starterDelivery(input: {
     JOIN kabiro.runtime_attempt attempt ON attempt.id::text=preview.payload->>'runtimeAttemptId'
     WHERE change.id=${change.id}`;
   if (completed?.state === "delivered" && ["stopped", "failed"].includes(completed.previewState))
-    await serverCall(callFactoryFunction(base, "ensureStaging", [projectID], { cookie }));
+    await serverCall(callKabiroFunction(base, "ensureStaging", [projectID], { cookie }));
   const promoted = await eventually(
     async () => {
       const [row] = await database.client<

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func TestTerminalActivityDistinguishesAnIdlePromptFromItsForegroundJob(t *testing.T) {

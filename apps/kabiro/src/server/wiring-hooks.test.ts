@@ -8,19 +8,19 @@ describe("createWiringHooks", () => {
     const hooks = createWiringHooks();
 
     expect(() => hooks.runtimeStatus("att-1", "ready")).toThrow(
-      'Factory wiring hook "runtimeStatus" was invoked before registration',
+      'Kabiro wiring hook "runtimeStatus" was invoked before registration',
     );
     expect(() => hooks.onMonitoringTrigger("proj-1")).toThrow(
-      'Factory wiring hook "onMonitoringTrigger" was invoked before registration',
+      'Kabiro wiring hook "onMonitoringTrigger" was invoked before registration',
     );
     expect(() => hooks.onProjectRegistered("proj-1", "user-1", false)).toThrow(
-      'Factory wiring hook "onProjectRegistered" was invoked before registration',
+      'Kabiro wiring hook "onProjectRegistered" was invoked before registration',
     );
     expect(() => hooks.stopAgent("chg-1")).toThrow(
-      'Factory wiring hook "stopCoding" was invoked before registration',
+      'Kabiro wiring hook "stopCoding" was invoked before registration',
     );
     expect(() => hooks.writerAccess.view("chg-1", "user-1")).toThrow(
-      'Factory wiring hook "writerAccess" was invoked before registration',
+      'Kabiro wiring hook "writerAccess" was invoked before registration',
     );
 
     const fakeSql = {} as DatabaseTransaction;
@@ -32,7 +32,7 @@ describe("createWiringHooks", () => {
         userID: "user-1",
         sourceCommit: "abc",
       }),
-    ).toThrow('Factory wiring hook "admitTechnical" was invoked before registration');
+    ).toThrow('Kabiro wiring hook "admitTechnical" was invoked before registration');
   });
 
   test("preserves exact unavailable CommandError when stopCoding is called before agent wiring", async () => {
@@ -53,7 +53,7 @@ describe("createWiringHooks", () => {
     const hooks = createWiringHooks();
     hooks.registerMonitoringTrigger(() => {});
     expect(() => hooks.registerMonitoringTrigger(() => {})).toThrow(
-      'Factory wiring hook "onMonitoringTrigger" is already registered',
+      'Kabiro wiring hook "onMonitoringTrigger" is already registered',
     );
   });
 

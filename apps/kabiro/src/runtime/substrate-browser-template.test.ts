@@ -4,7 +4,7 @@ import { renderSubstrateBrowserTemplate } from "./substrate-browser-template";
 const input = () => ({
   atespace: `fa-${"a".repeat(32)}`,
   image: `registry.test/browser@sha256:${"b".repeat(64)}`,
-  workerSelector: { "kabiro.org/deployment": "owned" },
+  workerSelector: { "kabiro.dev/deployment": "owned" },
   runtimeAttemptId: crypto.randomUUID(),
   generation: 1,
   sessionId: crypto.randomUUID(),

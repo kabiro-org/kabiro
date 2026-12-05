@@ -57,7 +57,7 @@ describe("branch access protection confirmation", () => {
     push_whitelist_teams: [],
     push_whitelist_deploy_keys: false,
     enable_merge_whitelist: true,
-    merge_whitelist_usernames: ["factory"],
+    merge_whitelist_usernames: ["kabiro"],
     merge_whitelist_teams: [],
     apply_to_admins: true,
   };
@@ -92,11 +92,11 @@ describe("branch access protection confirmation", () => {
         });
         await expect(
           adapter.protectBranch({
-            owner: "factory",
+            owner: "kabiro",
             repository: "fixture",
             branch: "main",
             writers: [],
-            merger: "factory",
+            merger: "kabiro",
             protectedFiles: requested,
           }),
         ).rejects.toThrow("protection was not confirmed");
@@ -134,11 +134,11 @@ describe("branch access protection confirmation", () => {
           },
         });
         await adapter.protectBranch({
-          owner: "factory",
+          owner: "kabiro",
           repository: "fixture",
           branch: "main",
           writers: [],
-          merger: "factory",
+          merger: "kabiro",
           ...(protectedFiles === undefined ? {} : { protectedFiles }),
         });
         expect(written).toBe(true);

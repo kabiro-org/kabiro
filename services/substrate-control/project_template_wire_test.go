@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// The same Project fragment is exercised by Factory's admission parser.
+// The same Project fragment is exercised by Kabiro's admission parser.
 // This proves pinned native wire compatibility, not server/image admission.
 func TestProjectTemplateUsesPinnedOfficialContainerAndVolumeWire(t *testing.T) {
 	content, err := os.ReadFile("../../test/fixtures/native-project/actor-template.json")
@@ -27,7 +27,7 @@ func TestProjectTemplateUsesPinnedOfficialContainerAndVolumeWire(t *testing.T) {
 		t.Fatal("Project ActorTemplate lost native container/volume semantics")
 	}
 	if native.GetMetadata() != nil || native.GetWorkerSelector() != nil || native.GetSnapshotConfig() != nil {
-		t.Fatal("Project fragment contains Factory-owned native authority")
+		t.Fatal("Project fragment contains Kabiro-owned native authority")
 	}
 	var project map[string]any
 	if err := json.Unmarshal(content, &project); err != nil {

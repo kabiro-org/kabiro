@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, count, desc, eq, inArray, ne, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import type { IdentityPolicy } from "#auth/policy";
-import { createFactoryAuth } from "#auth/server";
+import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { administrator, authSession, operation } from "#db/schema";
 import {
@@ -11,7 +11,7 @@ import {
   identityConfigurationView,
   identityConfigurationWrite,
   identityMetadata,
-} from "#identity-domain/configuration";
+} from "#domain/identity/configuration";
 import { CommandError } from "../command-error";
 import { createOpenBaoKV } from "../secrets/openbao";
 import { requireActiveAccountIn } from "./authority";
@@ -81,10 +81,10 @@ export function createIdentityConfiguration(
   secrets: SecretStore = createOpenBaoKV(),
   allowedOrigins: readonly string[] = [],
 ) {
-  let active = createFactoryAuth(database);
+  let active = createKabiroAuth(database);
   let activeVersion = 0;
   let recoveringActive = false;
-  const candidates = new Map<string, ReturnType<typeof createFactoryAuth>>();
+  const candidates = new Map<string, ReturnType<typeof createKabiroAuth>>();
   const setupFields = {
     id: operation.id,
     baseVersion: typedSQL<number>`(${operation.payload}->>'baseVersion')::bigint::float8`,
@@ -137,7 +137,7 @@ export function createIdentityConfiguration(
     if (!current || (current.version === activeVersion && !recoveringActive)) return;
     const row = await setup(current.setupID);
     try {
-      const next = createFactoryAuth(database, policy(await stored(row)));
+      const next = createKabiroAuth(database, policy(await stored(row)));
       if (current.version >= activeVersion) {
         active = next;
         activeVersion = current.version;
@@ -147,7 +147,7 @@ export function createIdentityConfiguration(
       // A protected-store outage must not become local password fallback or
       // remove the emergency administrator's recovery access.
       if (current.version >= activeVersion) {
-        active = createFactoryAuth(database, {
+        active = createKabiroAuth(database, {
           sessionDays: row.metadata.sessionDays,
           emergencyOnly: true,
         });
@@ -172,10 +172,10 @@ export function createIdentityConfiguration(
     if (row.state === "write-intended" || row.state === "saved")
       candidates.set(
         row.id,
-        createFactoryAuth(
+        createKabiroAuth(
           database,
           { ...policy(configuration), setupCommandID: row.id },
-          { cookiePrefix: `factory-test-${row.id}` },
+          { cookiePrefix: `kabiro-test-${row.id}` },
         ),
       );
   }
@@ -371,7 +371,7 @@ export function createIdentityConfiguration(
         .update(JSON.stringify(input))
         .digest("hex");
       const row = await database.client.begin(async (sql) => {
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-identity-configuration',0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-identity-configuration',0))`;
         const db = drizzleTransaction(sql);
         await manager(sql, userID);
         const [old] = await db
@@ -457,9 +457,9 @@ export function createIdentityConfiguration(
       const row = await setup(commandID);
       const configuration = await stored(row);
       // Build the native configuration before publishing its exact identity.
-      createFactoryAuth(database, policy(configuration));
+      createKabiroAuth(database, policy(configuration));
       await database.client.begin(async (sql) => {
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-identity-configuration',0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-identity-configuration',0))`;
         const db = drizzleTransaction(sql);
         await manager(sql, userID);
         const [target] = await db

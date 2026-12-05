@@ -5,7 +5,7 @@ import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 import { controlledStarterInput } from "./starter";
 
 // A fresh authored checkout, build output and database for every proof.
-// No retained Factory process, repository, user or runtime is touched.
+// No retained Kabiro process, repository, user or runtime is touched.
 export async function starterApplication() {
   const id = crypto.randomUUID();
   const directory = resolve(".kabiro/test-results/starters", id);

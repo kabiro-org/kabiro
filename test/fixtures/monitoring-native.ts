@@ -1,7 +1,7 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 
 export const monitoringNativeSource = z
   .object({
@@ -31,7 +31,7 @@ export async function ownedMonitoringForge(
       throw new Error("An exact owned Forge public HTTPS origin is required");
     publicURL = `${url.origin}/`;
   }
-  const container = `factory-owned-monitoring-forge-${id}`;
+  const container = `kabiro-owned-monitoring-forge-${id}`;
   const volumes = [`${container}-data`, `${container}-config`];
   const image =
     "codeberg.org/forgejo/forgejo:17.0.0-rootless@sha256:6554520f7574602100b7d6620c6ac5b18cec30325f823777497eac36234f5cf8";
@@ -50,7 +50,7 @@ export async function ownedMonitoringForge(
     const found = await docker(
       "inspect",
       "--format",
-      '{{index .Config.Labels "factory.owned-monitoring-forge"}}',
+      '{{index .Config.Labels "kabiro.owned-monitoring-forge"}}',
       container,
     );
     if (found !== id) throw new Error("Owned monitoring Forge identity differs");
@@ -103,12 +103,12 @@ export async function ownedMonitoringForge(
     await docker("start", container);
   } else {
     for (const volume of volumes) {
-      await docker("volume", "create", "--label", `factory.owned-monitoring-forge=${id}`, volume);
+      await docker("volume", "create", "--label", `kabiro.owned-monitoring-forge=${id}`, volume);
       const label = await docker(
         "volume",
         "inspect",
         "--format",
-        '{{index .Labels "factory.owned-monitoring-forge"}}',
+        '{{index .Labels "kabiro.owned-monitoring-forge"}}',
         volume,
       );
       if (label !== id) throw new Error("Owned monitoring Forge volume identity differs");
@@ -137,7 +137,7 @@ export async function ownedMonitoringForge(
       container,
       ...(network ? ["--network", network, "--network-alias", "forge"] : []),
       "--label",
-      `factory.owned-monitoring-forge=${id}`,
+      `kabiro.owned-monitoring-forge=${id}`,
       "--mount",
       `type=volume,src=${volumes[0]},dst=/var/lib/gitea`,
       "--mount",
@@ -244,7 +244,7 @@ export async function ownedMonitoringForge(
           "volume",
           "inspect",
           "--format",
-          '{{index .Labels "factory.owned-monitoring-forge"}}',
+          '{{index .Labels "kabiro.owned-monitoring-forge"}}',
           volume,
         );
         if (label !== id) throw new Error("Owned monitoring Forge volume cleanup refused");

@@ -16,10 +16,10 @@ import {
 import { authUser } from "./auth";
 import { agentTurn, buildBrowserSession } from "./coding";
 import { change, verification } from "./delivery";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { runtimeAttempt } from "./runtime";
 
-export const candidateReview = factorySchema.table(
+export const candidateReview = kabiroSchema.table(
   "candidate_review",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -127,7 +127,7 @@ export const candidateReview = factorySchema.table(
   ],
 );
 
-export const reviewFeedback = factorySchema.table(
+export const reviewFeedback = kabiroSchema.table(
   "review_feedback",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -186,7 +186,7 @@ export const reviewFeedback = factorySchema.table(
   ],
 );
 
-export const reviewMedia = factorySchema.table(
+export const reviewMedia = kabiroSchema.table(
   "review_media",
   {
     id: uuid("id").primaryKey().notNull(),

@@ -1,4 +1,4 @@
-import type { AgentTurnCommand } from "#conversation-domain/agent-turn";
+import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
 import type { ConversationEntry } from "../conversations/api";
 
 export function isRequirementsInterview(
@@ -12,12 +12,7 @@ export function isRequirementsInterview(
   // produced this question, not the fact that the next command is an answer.
   // Research during a paused interview does not replace its original intent.
   const request = question
-    ? history.findLast(
-        (entry) =>
-          entry.ordinal < question.ordinal &&
-          entry.kind === "user-message" &&
-          entry.payload["intent"] !== "project-research",
-      )
+    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
     : undefined;
   return request
     ? ["requirements-interview", "full-planning"].includes(String(request.payload["intent"]))
@@ -32,11 +27,6 @@ export function planningRequest(
     return history.find((entry) => entry.payload["commandId"] === command.commandId);
   const question = history.find((entry) => entry.id === command.questionEntryId);
   return question
-    ? history.findLast(
-        (entry) =>
-          entry.ordinal < question.ordinal &&
-          entry.kind === "user-message" &&
-          entry.payload["intent"] !== "project-research",
-      )
+    ? history.findLast((entry) => entry.ordinal < question.ordinal && entry.kind === "user-message")
     : undefined;
 }

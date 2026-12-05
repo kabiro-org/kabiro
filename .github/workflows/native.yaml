@@ -19,5 +19,5 @@ jobs:
           persist-credentials: false
       - name: Install locked dependencies
         run: mise exec -- bun install --frozen-lockfile
-      - name: Run the native Factory lane
+      - name: Run the native Kabiro lane
         run: mise exec -- bun run test:native

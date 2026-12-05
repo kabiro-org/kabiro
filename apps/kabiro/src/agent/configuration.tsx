@@ -1,8 +1,8 @@
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
-import type { ConversationMode } from "#conversation-domain/conversation";
-import type { InheritedModelSettingsView } from "#conversation-domain/model-inheritance";
-import { librarySkillsAvailable, type SkillLibraryView } from "#conversation-domain/skill-library";
-import type { TurnObservation } from "#conversation-domain/turn-observation";
+import type { ConversationMode } from "#domain/conversation/conversation";
+import type { InheritedModelSettingsView } from "#domain/conversation/model-inheritance";
+import { librarySkillsAvailable, type SkillLibraryView } from "#domain/conversation/skill-library";
+import type { TurnObservation } from "#domain/conversation/turn-observation";
 import { t } from "../i18n/client";
 import { getProjectModels } from "../server-functions/models";
 import { serverCall } from "../server-functions/result";

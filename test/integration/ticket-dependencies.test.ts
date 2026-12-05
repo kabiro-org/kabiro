@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { changeIdentity } from "#change-domain/change";
+import { changeIdentity } from "#domain/change/change";
 import { change as changeModel } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
@@ -130,7 +130,7 @@ function changeController(
 }
 
 async function fixture() {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();
@@ -358,7 +358,7 @@ test("Change and Build commands require exact delivered prerequisites, not cance
 
     await owned.delivered(first, changeId, verificationId);
     await owned.change(approvedSecond);
-    const admission = createChangeAdmission(database, "factory-coding-model");
+    const admission = createChangeAdmission(database, "kabiro-coding-model");
     const admitted = await admission.admit(approvedSecond.changeID, ctx.userId, {
       kind: "change-start",
       commandId: crypto.randomUUID(),

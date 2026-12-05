@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { RepositoryMirror } from "#project-domain/repository-mirror";
+import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import {
   clearMirrorToken,
   confirmingRemoteName,

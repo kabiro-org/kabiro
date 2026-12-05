@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { inheritedModelSettingsView } from "#conversation-domain/model-inheritance";
+import { inheritedModelSettingsView } from "#domain/conversation/model-inheritance";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  callFactoryFunction,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  callKabiroFunction,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
@@ -25,7 +25,7 @@ const environment = {
 };
 
 test("scoped model commands enforce hierarchy, roles, Reset and CAS across restart", async () => {
-  const process = await factoryProcess(undefined, {
+  const process = await kabiroProcess(undefined, {
     KABIRO_PROJECT_AGENT_MODEL: systemModel,
     KABIRO_AGENT_MODEL_ID: systemModel,
     KABIRO_MODEL_IDS: models.join(","),
@@ -57,13 +57,13 @@ test("scoped model commands enforce hierarchy, roles, Reset and CAS across resta
     const read = async () =>
       inheritedModelSettingsView.parse(
         await serverCall(
-          callFactoryFunction(process.base, "getProjectModels", [projectID], headers),
+          callKabiroFunction(process.base, "getProjectModels", [projectID], headers),
         ),
       );
     const write = async (scope: "project" | "personal", body: unknown) => {
       const result = await decodeResponse<ServerResult<unknown>>(
         await fetch(
-          await factoryFunctionRequest(
+          await kabiroFunctionRequest(
             process.base,
             scope === "personal" ? "savePersonalModels" : "saveProjectModels",
             [projectID, body],
@@ -78,12 +78,12 @@ test("scoped model commands enforce hierarchy, roles, Reset and CAS across resta
     expect(initial.canManageProject).toBe(false);
     expect(initial.effective.build.source).toBe("system");
     expect((await write("project", initial.project)).status).toBe(403);
-    expect(await callFactoryFunction(process.base, "getModelSettings", [], headers)).toMatchObject({
+    expect(await callKabiroFunction(process.base, "getModelSettings", [], headers)).toMatchObject({
       ok: false,
       status: 403,
     });
     expect(
-      await callFactoryFunction(process.base, "getProjectModels", [crypto.randomUUID()], headers),
+      await callKabiroFunction(process.base, "getProjectModels", [crypto.randomUUID()], headers),
     ).toMatchObject({ ok: false, status: 404 });
     await database.client`UPDATE kabiro.project_membership SET manage_project = true WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
     const project = {
@@ -146,7 +146,7 @@ test("scoped model commands enforce hierarchy, roles, Reset and CAS across resta
     ).toBe(409);
     expect((await read()).effective.build.lockedReason).toBe("Locked by Project Manager");
     // Tightening parent rules safely ignores obsolete lower-scope settings.
-    const systemResponse = await callFactoryFunction(
+    const systemResponse = await callKabiroFunction(
       process.base,
       "saveModelSettings",
       [
@@ -188,7 +188,7 @@ test("scoped model commands enforce hierarchy, roles, Reset and CAS across resta
     expect(reset.effective.build.available).toBe(true);
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
     expect(
-      await callFactoryFunction(process.base, "getProjectModels", [projectID], headers),
+      await callKabiroFunction(process.base, "getProjectModels", [projectID], headers),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
       (await write("personal", { ...reset.personal, planningModelId: null, buildModelId: null }))
@@ -208,7 +208,7 @@ test("scoped model commands enforce hierarchy, roles, Reset and CAS across resta
 }, 60_000);
 
 test("Build resolves the initiating human's model once; other viewers and settings cannot replace it", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   let owned: Awaited<ReturnType<typeof fixture>> | undefined;
   try {

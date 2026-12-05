@@ -3,10 +3,10 @@ import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { monitoringDigest } from "../../apps/kabiro/src/monitoring/payload";
 import { createMonitoringWorker } from "../../apps/kabiro/src/monitoring/worker";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Monitoring sweeps reach the tail and wrap to new arrivals while the first fifty projects stay busy", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userId = crypto.randomUUID();
   const controller = createMonitoringController(

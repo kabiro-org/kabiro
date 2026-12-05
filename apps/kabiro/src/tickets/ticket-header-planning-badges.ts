@@ -1,3 +1,4 @@
+import { t } from "../i18n/client";
 import type { TicketTechnicalBadgeState } from "./ticket-section-state";
 
 export function resolveHeaderPlanningBadges(options: {
@@ -7,18 +8,20 @@ export function resolveHeaderPlanningBadges(options: {
   technicalPlanningPending: boolean;
   planningBusy: boolean;
   canInterview: boolean;
-  clarificationAction: { label: string; status: boolean };
+  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
 }): {
   technicalBadge: { label: string; live: boolean } | undefined;
   clarificationStatus: string | undefined;
 } {
+  const clarificationWorking =
+    options.clarificationAction.working ??
+    (options.clarificationAction.label === "Clarification in progress" ||
+      options.clarificationAction.label === t("tickets.actionClarificationInProgress"));
   const technicalPlanningActive = Boolean(
     !options.hasChange &&
       !options.hasProposal &&
       options.technicalPlanningPending &&
-      (options.planningBusy ||
-        (options.clarificationAction.status &&
-          options.clarificationAction.label === "Clarification in progress")),
+      (options.planningBusy || (options.clarificationAction.status && clarificationWorking)),
   );
   const technicalBadge =
     options.technicalBadge.kind === "hidden"

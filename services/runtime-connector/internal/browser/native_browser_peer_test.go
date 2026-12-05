@@ -16,7 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type nativeBrowserUnitTrip struct {
@@ -251,13 +251,13 @@ func TestNativeBrowserPeerUnitWebSocketLoopbackTextBinaryAndCancellation(t *test
 			}
 			defer proxy.close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				r.URL.Scheme, r.URL.Host = "http", "web.factory.invalid"
+				r.URL.Scheme, r.URL.Host = "http", "web.kabiro.invalid"
 				proxy.ServeHTTP(w, r)
 			}))
 			defer server.Close()
 			dialer := websocket.Dialer{Subprotocols: []string{"owned-app"}, EnableCompression: true}
 			connection, response, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/hmr?q=original",
-				http.Header{"Authorization": {"Bearer isolated-app"}, "Cookie": {"session=app-only"}, "Origin": {"http://web.factory.invalid"}})
+				http.Header{"Authorization": {"Bearer isolated-app"}, "Cookie": {"session=app-only"}, "Origin": {"http://web.kabiro.invalid"}})
 			if response != nil {
 				defer response.Body.Close()
 			}
@@ -526,7 +526,7 @@ func TestNativeBrowserPeerUnitProxyRelaysReadsAndWrites(t *testing.T) {
 				replied <- nil
 			}()
 			response := httptest.NewRecorder()
-			proxy.ServeHTTP(response, httptest.NewRequest(method, "http://web.factory.invalid/screen?q=owned", nil))
+			proxy.ServeHTTP(response, httptest.NewRequest(method, "http://web.kabiro.invalid/screen?q=owned", nil))
 			relayError := <-replied
 			if response.Code != http.StatusOK || relayError != nil {
 				t.Fatalf("%s bypassed native App relay: HTTP %d, body %q, relay %v",

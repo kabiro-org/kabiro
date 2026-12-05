@@ -1,6 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import type { DesktopBackgroundKey } from "#interface-domain/background";
-import { factoryIdentityClient } from "./auth-client";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
+import { kabiroIdentityClient } from "./auth-client";
 import { plainErrorMessage } from "./command-error";
 import { t } from "./i18n/client";
 
@@ -24,7 +24,7 @@ export function SignIn(props: {
     setPending(true);
     props.setError("");
     try {
-      const response = await factoryIdentityClient.signIn.sso({
+      const response = await kabiroIdentityClient.signIn.sso({
         providerId: "company",
         callbackURL: location.href,
       });
@@ -47,7 +47,7 @@ export function SignIn(props: {
     setPending(true);
     props.setError("");
     try {
-      const response = await factoryIdentityClient.signIn.email({
+      const response = await kabiroIdentityClient.signIn.email({
         email: String(form.get("email")),
         password: String(form.get("password")),
       });
@@ -75,22 +75,10 @@ export function SignIn(props: {
         <p class="brand-mark absolute top-[clamp(28px,5vw,72px)] left-[clamp(28px,5vw,72px)] m-0 font-display text-xl font-normal italic">
           {t("common.brandName")}
         </p>
-        <h1 class="m-0 mb-6 max-w-[9ch] font-display text-[length:var(--text-display)] leading-[0.95] font-normal tracking-[var(--tracking-tight)] italic max-[760px]:text-[length:var(--text-title-mobile)]">
+        <h1 class="m-0 mb-6 max-w-[16ch] font-display text-[length:var(--text-display)] leading-[0.98] font-normal tracking-[var(--tracking-tight)] italic max-[760px]:text-[length:var(--text-title-mobile)]">
           {t("common.signInHeroTitle")}
         </h1>
         <p class="max-w-[36rem] text-lg leading-[1.6] text-ink">{t("common.signInHeroSubtitle")}</p>
-        <div
-          class="runtime-diagram mt-10 flex items-center gap-3 font-mono text-xs font-medium tracking-[var(--tracking-label)] text-ink uppercase max-[760px]:gap-2 [&>i]:h-px [&>i]:w-8 [&>i]:bg-line-strong max-[760px]:[&>i]:w-auto max-[760px]:[&>i]:min-w-2 max-[760px]:[&>i]:flex-1"
-          aria-hidden="true"
-        >
-          <span>{t("common.signInStepClarify")}</span>
-          <i />
-          <span>{t("common.signInStepBuild")}</span>
-          <i />
-          <span>{t("common.signInStepReview")}</span>
-          <i />
-          <span>{t("common.signInStepMerge")}</span>
-        </div>
       </section>
       <section class="signin-form glass-window flex min-h-0 flex-col justify-center rounded-xl border-glass-border-strong [background-image:var(--glass-sheen)] p-8">
         <form onSubmit={signIn} class="grid w-full gap-3">

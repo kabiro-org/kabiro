@@ -151,7 +151,6 @@ export const ticketsEn = {
   ticketDocumentAria: "Ticket document",
   elaboratedRequirementsAria: "Specification",
   ticketActions: "Ticket actions",
-  ticketActionsMenuAria: "Ticket actions menu",
   waitFilePreparation: "Wait for files to finish uploading.",
   workflowAria: "Ticket workflow",
   workflowPlan: "Plan",
@@ -194,7 +193,7 @@ export const ticketsEn = {
   acceptanceCriteria: "Acceptance criteria",
   outOfScope: "Out of scope",
   nonGoals: "Out of scope",
-  clarifyWithFactory: "Refine with AI",
+  clarifyWithKabiro: "Refine with AI",
   techPlanningIncomplete:
     "Technical design isn't finished yet. Continue in the Assistant or replan.",
   technicalNotes: "Technical design",
@@ -218,12 +217,13 @@ export const ticketsEn = {
   actionClarifyFurtherWithAi: "Refine further",
   actionContinueClarification: "Continue refining",
   actionClarificationInProgress: "Refining…",
-  actionClarificationPaused: "Refining paused",
   actionContinueTechnicalPlanning: "Continue technical design",
   actionStopImplementation: "Stop build",
   actionRestore: "Restore",
   actionConfirmProductSpec: "Confirm spec",
-  actionConfirmAnswers: "Confirm answers",
+  actionConfirmAnswers: "Confirm proposal",
+  progressInterviewWaiting:
+    "The interview is waiting for your answer in the Assistant before the spec is ready.",
   actionCancelQueuedImplementation: "Cancel queued build",
   actionResumeImplementation: "Resume build",
   actionResumeChecks: "Resume checks",
@@ -371,8 +371,18 @@ export const ticketsEn = {
   checksFindingDefect: "Issue",
   checksFindingSuggestion: "Suggestion",
   checksMainPreviewState: "Live app · {{ state }}",
+  checksMainPreviewNeedsAttention: "Live app update needs attention",
+  checksCleanupAttention: "Cleanup needs attention",
   checksMainPreviewNotReady:
     "The live app update didn't start cleanly. The previous version stays live.",
+  promotionStatePending: "queued",
+  promotionStateStarting: "starting",
+  promotionStateSwitching: "switching traffic",
+  promotionStateSucceeded: "live",
+  promotionStateFailed: "failed",
+  promotionStateCancelled: "cancelled",
+  promotionStateSuperseded: "superseded",
+  promotionStateUnknown: "in progress",
 
   // Ticket action reasons & tooltips
   incompleteRequirementsReason:

@@ -13,7 +13,7 @@ func ownedInputStop() Assignment {
 		AttemptID: "695b38cf-a84c-51f7-8107-15c7f5a78503",
 		SessionID: "ses_owned_native_stop",
 		PromptID:  "msg_owned_native_input",
-		ModelID:   "owned-factory-model",
+		ModelID:   "owned-kabiro-model",
 		Version:   "2.0.27",
 		Mode:      "interrupt",
 	}

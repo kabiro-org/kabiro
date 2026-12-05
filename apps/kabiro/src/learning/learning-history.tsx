@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 import { formatDateTime, formatNumber, formatPlural, t } from "../i18n/client";
 import { SettingsDialog } from "../ui/settings-dialog";
 
@@ -53,7 +53,7 @@ function AppliedImprovements(props: {
                   {t("knowledge.learningAppliedMeta", {
                     scope:
                       application.targetScope === "system"
-                        ? t("knowledge.learningScopeFactory")
+                        ? t("knowledge.learningScopeKabiro")
                         : application.targetScope === "personal"
                           ? t("knowledge.learningScopePersonal")
                           : application.targetScope === "project"

@@ -1,8 +1,8 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { z } from "zod";
-import type { EpicProposal } from "#conversation-domain/epic-proposal";
-import { type CodingReasoning, codingReasoningInput } from "#conversation-domain/model-settings";
-import type { TechnicalDesignContent } from "#requirement-domain/technical-design";
+import type { EpicProposal } from "#domain/conversation/epic-proposal";
+import { type CodingReasoning, codingReasoningInput } from "#domain/conversation/model-settings";
+import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type { createAgentCommandIds } from "../agent-command-ids";
 import type { Change, Ticket, TicketDraft } from "../change/contracts";
 import { plainErrorMessage } from "../command-error";
@@ -161,15 +161,19 @@ export function createTicketCommands(dependencies: TicketCommandsDependencies) {
       description: input.description,
       requirement: input.requirement,
     };
-    const result = await dependencies.mutate(async () => {
-      const commandId = dependencies.agentCommandIds.forInput(scope, JSON.stringify(payload));
-      const saved = await serverCall(saveTicket({ data: [ticketID, { commandId, ...payload }] }));
-      dependencies.acknowledgeCommand(scope, commandId);
-      // A competing read may supersede this refresh. The write's exact base
-      // comes from its acknowledgement, never whichever projection arrives first.
-      await dependencies.refreshTicketDetail(ticketID).catch(() => undefined);
-      return saved;
-    });
+    const result = await dependencies.mutate(
+      async () => {
+        const commandId = dependencies.agentCommandIds.forInput(scope, JSON.stringify(payload));
+        const saved = await serverCall(saveTicket({ data: [ticketID, { commandId, ...payload }] }));
+        dependencies.acknowledgeCommand(scope, commandId);
+        // A competing read may supersede this refresh. The write's exact base
+        // comes from its acknowledgement, never whichever projection arrives first.
+        await dependencies.refreshTicketDetail(ticketID).catch(() => undefined);
+        return saved;
+      },
+      () => dependencies.selectedTicketID() === ticketID,
+      `autosave:${ticketID}`,
+    );
     return result.ok ? result.value : undefined;
   }
 

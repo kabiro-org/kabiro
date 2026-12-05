@@ -533,7 +533,7 @@ func TestNativeProjectWriterProof(t *testing.T) {
 	if os.Getenv("KABIRO_NATIVE_WRITER_PROOF") != "1" {
 		t.Skip("test-only native PID1 proof requires KABIRO_NATIVE_WRITER_PROOF=1")
 	}
-	if slices.Equal(os.Args[len(os.Args)-min(2, len(os.Args)):], []string{"--", "factory-native-writer-proof-child"}) {
+	if slices.Equal(os.Args[len(os.Args)-min(2, len(os.Args)):], []string{"--", "kabiro-native-writer-proof-child"}) {
 		nativeWriterProofTickChild(t)
 		return
 	}
@@ -565,9 +565,9 @@ func TestNativeProjectWriterProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.CommandContext(ctx, executable, "-test.run=^TestNativeProjectWriterProof$", "-test.timeout=6m", "--", "factory-native-writer-proof-child")
+	child := exec.CommandContext(ctx, executable, "-test.run=^TestNativeProjectWriterProof$", "-test.timeout=6m", "--", "kabiro-native-writer-proof-child")
 	child.Dir = directory
-	// Do not give the writer the bearer token, role, or any Factory secrets.
+	// Do not give the writer the bearer token, role, or any Kabiro secrets.
 	child.Env = []string{"KABIRO_NATIVE_WRITER_PROOF=1", "GOMAXPROCS=2"}
 	child.WaitDelay = time.Second
 	if err := child.Start(); err != nil {

@@ -5,7 +5,7 @@ import {
   checkedReviewResult,
   type FindingCheckResult,
   reviewNeedsBrowser,
-} from "#conversation-domain/candidate-review";
+} from "#domain/conversation/candidate-review";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { candidateReview } from "#db/schema";
 import { CommandError } from "../command-error";

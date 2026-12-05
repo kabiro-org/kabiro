@@ -1,17 +1,10 @@
 import type { WorkspaceSourceView } from "./contracts";
-import type { EditorPhase } from "./developer-ide-model";
-import {
-  checkWorkspaceSource,
-  type DeveloperIDEObserved,
-  restartDeveloperIDE,
-  startWorkspaceSelection,
-} from "./developer-ide-operations";
-import type { DeveloperIDESession, WaitTimers } from "./developer-ide-session";
+import { checkWorkspaceSource, startWorkspaceSelection } from "./developer-ide-operations";
+import type { DeveloperIDESession } from "./developer-ide-session";
 import type { SourcePhase } from "./developer-ide-source-model";
 
 export function createDeveloperIDEActions(options: {
   session: DeveloperIDESession;
-  timers: WaitTimers;
   props: {
     readonly projectID: string | undefined;
     readonly workspaceID: string | undefined;
@@ -19,25 +12,15 @@ export function createDeveloperIDEActions(options: {
     readonly onRetrySelection?: (() => void) | undefined;
     readonly onStartSelection?: (() => Promise<void>) | undefined;
   };
-  getEditorPhase: () => EditorPhase;
-  setEditorPhase: (updater: (prev: EditorPhase) => EditorPhase) => void;
   getSourcePhase: () => SourcePhase;
   setSourcePhase: (updater: (prev: SourcePhase) => SourcePhase) => void;
   ensureSource: (signal: AbortSignal, workspaceID: string) => Promise<WorkspaceSourceView>;
-  stopEditor: (signal: AbortSignal) => Promise<unknown>;
-  readEditor: (signal: AbortSignal) => Promise<DeveloperIDEObserved>;
   onRetrySourceObservation: () => void;
-  onRestartConfirmed: () => void;
 }) {
   async function retrySource() {
     const workspaceID = options.props.workspaceID;
     if (!workspaceID) return options.props.onRetrySelection?.();
-    if (
-      !options.props.allowed ||
-      options.getSourcePhase().kind === "checking" ||
-      options.getEditorPhase().kind === "restarting"
-    )
-      return;
+    if (!options.props.allowed || options.getSourcePhase().kind === "checking") return;
     await checkWorkspaceSource({
       workspaceID,
       session: options.session,
@@ -65,22 +48,5 @@ export function createDeveloperIDEActions(options: {
     });
   }
 
-  function restartEditor() {
-    const projectID = options.props.projectID;
-    return restartDeveloperIDE({
-      projectID,
-      allowed: options.props.allowed,
-      editorRecovering: options.getEditorPhase().kind === "restarting",
-      sourceRecovering: options.getSourcePhase().kind === "checking",
-      session: options.session,
-      timers: options.timers,
-      setEditorPhase: options.setEditorPhase,
-      isScopeStillActive: () => options.props.projectID === projectID && options.props.allowed,
-      stop: options.stopEditor,
-      read: options.readEditor,
-      onRestartConfirmed: options.onRestartConfirmed,
-    });
-  }
-
-  return { retrySource, startSelection, restartEditor };
+  return { retrySource, startSelection };
 }

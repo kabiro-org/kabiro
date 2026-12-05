@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The Hub removed Factory credentials, or the native Browser owner admitted
+// The Hub removed Kabiro credentials, or the native Browser owner admitted
 // isolated App credentials. Neither changes the dial target.
 // Never source Authorization from generic Headers or Child/Parent/Agent credentials.
 func applyAppRequestHeaders(channel Channel, message Message, headers http.Header) (string, error) {

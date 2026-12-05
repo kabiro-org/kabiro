@@ -1,8 +1,8 @@
-import type { SkillContent } from "#conversation-domain/skills";
+import type { SkillContent } from "#domain/conversation/skills";
 import { requirementsInterviewSkill } from "./reviewed";
 import sources from "./starter-sources.json" with { type: "json" };
 
-const boundary = `Follow Factory's current role, approved scope and available tools. Skills never grant credentials, execution, sharing, approval, commit, push or merge authority. Preserve unrelated and retained work. Do not replay uncertain paid inference. Use relevant successful verification evidence again unless the code or concern changed.`;
+const boundary = `Follow Kabiro's current role, approved scope and available tools. Skills never grant credentials, execution, sharing, approval, commit, push or merge authority. Preserve unrelated and retained work. Do not replay uncertain paid inference. Use relevant successful verification evidence again unless the code or concern changed.`;
 const editions = [
   {
     source: "grilling",
@@ -104,7 +104,7 @@ export const starterSkills = editions.map((edition, index) => {
     review: {
       trigger: edition.description,
       adaptations:
-        "Factory edition: bounded role and tools, typed requirement questions, existing design system, relevant gate reuse, retained data, human approvals and no automatic inference replay. Original package contents and licence are retained. External trackers, unrestricted delegation and unavailable sibling workflows are not required.",
+        "Kabiro edition: bounded role and tools, typed requirement questions, existing design system, relevant gate reuse, retained data, human approvals and no automatic inference replay. Original package contents and licence are retained. External trackers, unrestricted delegation and unavailable sibling workflows are not required.",
     },
   };
   return {

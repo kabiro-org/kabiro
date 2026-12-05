@@ -11,16 +11,16 @@ import {
 } from "../../apps/kabiro/src/workspace/developer-ide-session";
 import { personalCodingPromptInput } from "../../apps/kabiro/src/workspace/personal-coding";
 import {
-  FactoryGitClient,
-  factoryGitStatus,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-git-client";
+  KabiroGitClient,
+  kabiroGitStatus,
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-git-client";
 
 const workspaceID = "11111111-1111-4111-8111-111111111111";
 const baseURL = "https://editor.invalid/editor/22222222-2222-4222-8222-222222222222/1/";
 
 test("Journey 1: Personal IDE Git SCM handles status, show, stage, commit, branch, push, and stash", async () => {
   const requests: Array<{ action: string; body: unknown }> = [];
-  const client = new FactoryGitClient(
+  const client = new KabiroGitClient(
     async (input, init) => {
       const action = String(input).split("/").at(-1) ?? "";
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
@@ -52,7 +52,7 @@ test("Journey 1: Personal IDE Git SCM handles status, show, stage, commit, branc
   const headContent = await client.show(workspaceID, "astro.config.mjs", "HEAD");
   expect(headContent.exists).toBe(true);
 
-  const staged = factoryGitStatus(
+  const staged = kabiroGitStatus(
     await client.request(workspaceID, "stage", {
       commandID: crypto.randomUUID(),
       path: "astro.config.mjs",
@@ -60,7 +60,7 @@ test("Journey 1: Personal IDE Git SCM handles status, show, stage, commit, branc
   );
   expect(staged.files[0]?.status).toBe("M ");
 
-  const committed = factoryGitStatus(
+  const committed = kabiroGitStatus(
     await client.request(workspaceID, "commit", {
       commandID: crypto.randomUUID(),
       expectedHead: "c".repeat(40),
@@ -69,7 +69,7 @@ test("Journey 1: Personal IDE Git SCM handles status, show, stage, commit, branc
   );
   expect(committed.files).toHaveLength(0);
 
-  const branched = factoryGitStatus(
+  const branched = kabiroGitStatus(
     await client.request(workspaceID, "branch-create", {
       commandID: crypto.randomUUID(),
       expectedHead: "c".repeat(40),
@@ -98,7 +98,7 @@ test("Journey 2 & 3: IDE frame messages bridge active file (@file) and ticket Su
   const submittedWorkspaces: string[] = [];
 
   handleEditorFrameMessage(
-    { type: "factory:active-file", workspaceID, path: "src/pages/index.astro" },
+    { type: "kabiro:active-file", workspaceID, path: "src/pages/index.astro" },
     {
       workspaceID,
       selectedWorkspaceID: workspaceID,
@@ -124,7 +124,7 @@ test("Journey 2 & 3: IDE frame messages bridge active file (@file) and ticket Su
   expect(activeIDEContext()?.kind).toBe("personal");
 
   handleEditorFrameMessage(
-    { type: "factory:submit-ticket", workspaceID },
+    { type: "kabiro:submit-ticket", workspaceID },
     {
       workspaceID,
       selectedWorkspaceID: workspaceID,

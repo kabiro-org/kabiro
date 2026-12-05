@@ -17,7 +17,7 @@ const nativeDirectory = z
   );
 
 // The trusted server starts in the actual CLI-selected container directory.
-// Read native context rather than inventing a second Factory workspace path.
+// Read native context rather than inventing a second Kabiro workspace path.
 export async function readOpenCodeWorkspace(client: ReturnType<typeof createOpenCodeClient>) {
   const context = await client.location.get(undefined, {
     signal: AbortSignal.timeout(5_000),
@@ -38,7 +38,7 @@ export function isOpenCodeObservationTransportError(error: unknown) {
 
 export function installedOpenCodeSkillIDs(skills: readonly { id: string; path: string }[]) {
   // OpenCode 2's built-ins have exact virtual package URIs. Anything else is
-  // an installed package and must match the Factory admission, even when it
+  // an installed package and must match Kabiro admission, even when it
   // resembles a built-in name or uses another path.
   return skills
     .filter((skill) => skill.path !== `skill://${skill.id}/SKILL.md`)
@@ -82,7 +82,7 @@ const admissionInput = z.object({
   }),
 });
 
-// Validate native OpenCode 2 receipt against immutable Factory input.
+// Validate native OpenCode 2 receipt against immutable Kabiro input.
 export function decodeOpenCodeAdmission(
   value: unknown,
   expected: RecordedInput,
@@ -96,7 +96,7 @@ export function decodeOpenCodeAdmission(
     admitted.payload.text !== expected.text ||
     JSON.stringify((admitted.payload.skills ?? []).map((skill) => ({ id: skill.id }))) !==
       JSON.stringify(expected.skills ?? []) ||
-    (expected.bootstrap && admitted.payload.metadata?.["factoryBootstrap"] !== true)
+    (expected.bootstrap && admitted.payload.metadata?.["kabiroBootstrap"] !== true)
   )
     throw new Error("OpenCode durable admission does not match its recorded input");
   return {
@@ -139,19 +139,19 @@ export async function readOpenCodeInputMessages(
 
 // API-managed instruction entries are rebased by native compaction. Input
 // attachments alone are conversation history and can disappear from context.
-// Replace only this Factory-owned namespace when a new turn selects guidance.
+// Replace only this Kabiro-owned namespace when a new turn selects guidance.
 export async function syncOpenCodeInputGuidance(
   client: ReturnType<typeof createOpenCodeClient>,
   input: {
     sessionID: string;
     skills: readonly { id: string }[];
-    skillManifest: { files: readonly { path: string; body: string }[] } | null;
+    skillManifest: { files: readonly { path: string; body: string }[] };
   },
 ) {
-  const prefix = "factory-skill-";
+  const prefix = "kabiro-skill-";
   const expected = new Map<string, string>(
     input.skills.map((skill) => {
-      const file = input.skillManifest?.files.find((file) => file.path === `${skill.id}/SKILL.md`);
+      const file = input.skillManifest.files.find((file) => file.path === `${skill.id}/SKILL.md`);
       if (!file) throw new Error("Admitted native guidance has no exact Skill package");
       return [`${prefix}${skill.id}`, Buffer.from(file.body, "base64").toString("utf8")] as const;
     }),
@@ -200,7 +200,7 @@ export async function promptRecordedOpenCodeInput(
     id: input.promptID,
     text: input.text,
     ...(input.skills?.length ? { skills: input.skills } : {}),
-    ...(input.bootstrap ? { metadata: { factoryBootstrap: true } } : {}),
+    ...(input.bootstrap ? { metadata: { kabiroBootstrap: true } } : {}),
     delivery: "queue",
     resume,
   });
@@ -235,8 +235,8 @@ export async function ensureOpenCodeMessageBoundary(
   }
   const messages = await client.message.list({ sessionID, limit: 1 });
   if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
-  // Interview questions use Factory's own question/answer commands. Coding uses
-  // admitted text follow-ups, not native forms with no Factory reply owner.
+  // Interview questions use Kabiro's own question/answer commands. Coding uses
+  // admitted text follow-ups, not native forms with no Kabiro reply owner.
   // Apply this before every input, including retained/restored Sessions, without
   // widening any existing review, Skill or tool permission.
   const permissions = z.object({

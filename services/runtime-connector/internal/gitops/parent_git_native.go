@@ -6,14 +6,14 @@ import (
 	"os"
 	"strings"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Network credentials never enter a process that reads Project Git config,
 // attributes, filters or hooks. Only this new Parent-private bare repository
 // receives them. It is not retained Source and contains no Project configuration.
 func nativeRemoteRepository(ctx context.Context) (string, func(), error) {
-	directory, err := os.MkdirTemp("", "factory-native-remote-*")
+	directory, err := os.MkdirTemp("", "kabiro-native-remote-*")
 	if err != nil {
 		return "", nil, errors.New("private native Git directory is unavailable")
 	}

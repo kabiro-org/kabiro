@@ -5,7 +5,7 @@ import {
   type ReleaseArtifact,
   releaseArtifact,
   releasePackageOwner,
-} from "#project-domain/release";
+} from "#domain/project/release";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { ReleaseAccessGrants, ReleaseControllerOptions } from "./access-grants";
@@ -49,7 +49,7 @@ export function createReleaseReconciler(
                   return (
                     value.event === "workflow_dispatch" &&
                     value.workflow_id === "kabiro-release.yml" &&
-                    JSON.parse(value.event_payload).inputs?.factory_release_id === row.attemptID &&
+                    JSON.parse(value.event_payload).inputs?.kabiro_release_id === row.attemptID &&
                     value.trigger_user.login === context.repository.owner
                   );
                 } catch {
@@ -118,7 +118,7 @@ export function createReleaseReconciler(
             observed.event !== "workflow_dispatch" ||
             observed.workflow_id !== "kabiro-release.yml" ||
             observed.trigger_user.login !== context.repository.owner ||
-            JSON.parse(observed.event_payload).inputs?.factory_release_id !== row.attemptID ||
+            JSON.parse(observed.event_payload).inputs?.kabiro_release_id !== row.attemptID ||
             JSON.parse(observed.event_payload).inputs?.version !== row.version ||
             JSON.parse(observed.event_payload).inputs?.package_owner !==
               releasePackageOwner(row.projectID)
@@ -279,7 +279,7 @@ export function createReleaseReconciler(
             context.repository,
             row.version,
             row.commitSHA,
-            `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- factory-release:${row.id} -->`,
+            `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- kabiro-release:${row.id} -->`,
           );
         });
         await sql.begin(async (tx) => {

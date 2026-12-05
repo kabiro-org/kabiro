@@ -12,7 +12,7 @@ import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { createModelSettingsController } from "../models/api";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { generateWiki } from "./generation-agent";
 import type { WikiGenerationInput } from "./generation-contracts";
 import { executeWikiGeneration } from "./generation-execution";
@@ -98,7 +98,7 @@ export function createKnowledgeController(
       while (executions.size) await Promise.allSettled([...executions]);
     },
     async close() {
-      lifetime.abort(new Error("Factory is shutting down; Wiki work was cancelled."));
+      lifetime.abort(new Error("Kabiro is shutting down; Wiki work was cancelled."));
       while (executions.size) await Promise.allSettled([...executions]);
     },
     async recover() {

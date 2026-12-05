@@ -7,7 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/connector"
 )
 
 func main() {

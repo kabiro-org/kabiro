@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { candidateReviewPermissions } from "#conversation-domain/candidate-review";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import type { DatabaseTransaction } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { runtimeBuildBrowserToken } from "#runtime-domain/identity";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
@@ -14,13 +14,13 @@ import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
 import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { observe } from "../fixtures/pinned-opencode";
 
 test("direct review admission also waits for exact Verification cleanup and runner revocation", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   let owned: Awaited<ReturnType<typeof candidateReviewFixture>> | undefined;
   let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -36,7 +36,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
     const attemptID = await native.startVerification(f.verificationID, f.userID);
     expect(native.projectReads).toEqual([
       {
-        repository: "https://owned-build.factory.invalid/owned/review.git",
+        repository: "https://owned-build.kabiro.invalid/owned/review.git",
         revision: f.commit,
         actorTemplatePath: nativeProjectTemplate.path,
       },
@@ -44,7 +44,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
     const [provision] = await database.client`
       SELECT intent FROM kabiro.substrate_provision WHERE kind='verification' AND runtime_attempt_id=${attemptID}`;
     expect(provision?.["intent"]).toMatchObject({
-      repository: "https://owned-build.factory.invalid/owned/review.git",
+      repository: "https://owned-build.kabiro.invalid/owned/review.git",
       revision: f.commit,
       actorTemplatePath: nativeProjectTemplate.path,
       projectTemplate: nativeProjectTemplate,
@@ -116,7 +116,7 @@ test("direct review admission also waits for exact Verification cleanup and runn
 });
 
 test("a queued review rechecks original Actor deletion immediately before dispatch", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   let owned: Awaited<ReturnType<typeof candidateReviewFixture>> | undefined;
   let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -133,7 +133,7 @@ test("a queued review rechecks original Actor deletion immediately before dispat
     const attemptID = await native.startVerification(f.verificationID, f.userID);
     expect(native.projectReads).toEqual([
       {
-        repository: "https://owned-build.factory.invalid/owned/review.git",
+        repository: "https://owned-build.kabiro.invalid/owned/review.git",
         revision: f.commit,
         actorTemplatePath: nativeProjectTemplate.path,
       },
@@ -291,7 +291,7 @@ test.each([true, false])(
       const endpoint = createBuildBrowserEndpoint(browser, review);
       async function call(name: string, args: unknown, id: string) {
         return endpoint(
-          new Request("https://factory.invalid/internal/build-browser/owned", {
+          new Request("https://kabiro.invalid/internal/build-browser/owned", {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -427,7 +427,7 @@ test("independent review freezes the exact candidate and the original Coding con
               JOIN kabiro.change_agent_turn_intent intent ON intent.turn_id=review.turn_id
               WHERE review.id=${f.reviewID}`;
               expect(recorded).toMatchObject({
-                session_id: `ses_factory_review_${f.reviewID.replaceAll("-", "")}`,
+                session_id: `ses_kabiro_review_${f.reviewID.replaceAll("-", "")}`,
                 bootstrap: true,
                 runtime_attempt_id: null,
               });
@@ -1183,7 +1183,7 @@ test("a frontend review can cover protected checks with an observed source-only 
           id: "protected-checks",
           status: "passed",
           observed:
-            "Inspected the immutable source; Factory already confirmed this exact candidate's CI",
+            "Inspected the immutable source; Kabiro already confirmed this exact candidate's CI",
         },
       },
       "checks-result",

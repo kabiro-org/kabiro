@@ -1,8 +1,8 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { MCPAssignment } from "#conversation-domain/mcp-library";
-import { resolveMCPChoice } from "#conversation-domain/mcp-library";
-import { defaultAutofixInstructions, type inputDelegation } from "#conversation-domain/monitoring";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
+import { resolveMCPChoice } from "#domain/conversation/mcp-library";
+import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
@@ -53,7 +53,7 @@ export async function monitoringAssignmentIn(
   if (!entry || entry.scope === "personal")
     throw new CommandError(
       "conflict",
-      "Inputs use Project or Factory connections, never personal credentials",
+      "Inputs use Project or Kabiro connections, never personal credentials",
     );
   const connection = await library.connectionIn(sql, connectionId);
   await library.usableIn(sql, connection, projectId, userId);

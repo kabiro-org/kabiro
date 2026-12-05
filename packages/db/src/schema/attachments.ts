@@ -13,10 +13,10 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const attachment = factorySchema.table(
+export const attachment = kabiroSchema.table(
   "attachment",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -74,7 +74,7 @@ export const attachment = factorySchema.table(
   ],
 );
 
-export const attachmentReference = factorySchema.table(
+export const attachmentReference = kabiroSchema.table(
   "attachment_reference",
   {
     attachmentId: uuid("attachment_id").notNull(),

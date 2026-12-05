@@ -9,8 +9,8 @@ const version = process.env.KABIRO_RELEASE_VERSION;
 const registry = process.env.KABIRO_RELEASE_REGISTRY;
 const owner = process.argv[2];
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "") || !registry || !/^[a-z0-9-]+$/.test(owner ?? ""))
-  throw new Error("An admitted Factory publication is required");
-const directory = mkdtempSync(join(tmpdir(), "factory-publish-"));
+  throw new Error("An admitted Kabiro publication is required");
+const directory = mkdtempSync(join(tmpdir(), "kabiro-publish-"));
 process.env.DOCKER_CONFIG = join(directory, "docker");
 process.env.HELM_REGISTRY_CONFIG = join(directory, "helm-registry.json");
 function run(command, args, input) {

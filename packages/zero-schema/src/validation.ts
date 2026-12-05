@@ -1,10 +1,10 @@
 import type { ReadonlyJSONValue } from "@rocicorp/zero";
 
 type Issue = { readonly message: string };
-export interface FactoryValidator<T extends ReadonlyJSONValue> {
+export interface KabiroValidator<T extends ReadonlyJSONValue> {
   readonly "~standard": {
     readonly version: 1;
-    readonly vendor: "factory";
+    readonly vendor: "kabiro";
     readonly types: { readonly input: T; readonly output: T };
     readonly validate: (
       value: unknown,
@@ -14,11 +14,11 @@ export interface FactoryValidator<T extends ReadonlyJSONValue> {
 
 export function validator<T extends ReadonlyJSONValue>(
   parse: (value: unknown) => T,
-): FactoryValidator<T> {
+): KabiroValidator<T> {
   return {
     "~standard": {
       version: 1,
-      vendor: "factory",
+      vendor: "kabiro",
       types: undefined as never,
       validate(value) {
         try {

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Wiki search combines active pages and source documents without repeating exact reads", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect(1);
   const projectID = crypto.randomUUID();
   const userID = crypto.randomUUID();
@@ -39,7 +39,7 @@ test("Wiki search combines active pages and source documents without repeating e
       VALUES(${projectID},${`wiki-search-${projectID}`},'Wiki search',${`${configuration.KABIRO_FORGEJO_PUBLIC_URL}/${owner}/wiki.git`},'main','.kabiro/actor-template.json',${userID})`;
     for (const state of ["active", "archived"] as const) {
       await database.client`INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,state,current_body,generated_body,source_commit_sha,created_by)
-        VALUES(${crypto.randomUUID()},${projectID},${state},'Release overview',${state}::factory.knowledge_page_state,
+        VALUES(${crypto.randomUUID()},${projectID},${state},'Release overview',${state}::kabiro.knowledge_page_state,
         'Release safely with a rollback plan.','Release safely with a rollback plan.',${commit},${userID})`;
     }
     const contributor = crypto.randomUUID();

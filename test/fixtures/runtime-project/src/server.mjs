@@ -40,7 +40,7 @@ function readClientFrames(socket, initialData) {
 }
 
 const server = createServer(async (request, response) => {
-  if (request.method === "POST" && request.url === "/__factory_fixture_source") {
+  if (request.method === "POST" && request.url === "/__kabiro_fixture_source") {
     let body = "";
     for await (const chunk of request) body += chunk;
     const { version } = JSON.parse(body);

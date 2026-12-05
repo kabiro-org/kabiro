@@ -2,6 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
+import { ChoiceSelect } from "../ui/select";
+import { LibraryFilterPopover } from "../ui/settings-controls";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import type { SkillFilters } from "./gallery-state";
 import { activeSkillFilterCount } from "./library-state";
@@ -19,16 +21,12 @@ export function SkillLibraryHeader(props: {
   managing: boolean;
   filters: SkillFilters;
   filtersOpen: boolean;
-  filterID: string;
   onImportButtonRef: (element: HTMLButtonElement) => void;
   onNewButtonRef: (element: HTMLButtonElement) => void;
-  onFilterRootRef: (element: HTMLDivElement) => void;
-  onFilterButtonRef: (element: HTMLButtonElement) => void;
   onOpenImport: () => void;
   onAddSkill: () => void;
   onUpdateFilters: (patch: Partial<SkillFilters>) => void;
-  onToggleFilters: () => void;
-  onDismissFilters: () => void;
+  onFiltersOpenChange: (open: boolean) => void;
 }) {
   const filterCount = () => activeSkillFilterCount(props.filters);
   return (
@@ -95,83 +93,75 @@ export function SkillLibraryHeader(props: {
               onInput={(event) => props.onUpdateFilters({ query: event.currentTarget.value })}
             />
           </label>
-          <div class="skill-filter-control" ref={props.onFilterRootRef}>
-            <button
-              ref={props.onFilterButtonRef}
-              type="button"
-              class="workspace-action skill-filter-toggle whitespace-nowrap"
-              aria-expanded={props.filtersOpen ? "true" : "false"}
-              aria-controls={props.filterID}
-              onClick={props.onToggleFilters}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  props.onDismissFilters();
-                }
-              }}
-            >
-              {filterCount() > 0
+          <LibraryFilterPopover
+            open={props.filtersOpen}
+            onOpenChange={props.onFiltersOpenChange}
+            label={
+              filterCount() > 0
                 ? t("settingsOps.filterWithCount", { count: filterCount() })
-                : t("settingsOps.filter")}
-            </button>
-            <div
-              class="skill-filter-options glass-document-popover absolute top-[calc(100%+var(--space-2))] right-0 z-[var(--layer-panel)] grid w-[min(280px,100cqw)] gap-3 rounded-sm p-3 shadow-float [&[hidden]]:hidden! [&_select]:w-full"
-              id={props.filterID}
-              hidden={!props.filtersOpen}
-            >
-              <label>
-                {t("settingsOps.filterOwnership")}
-                <select
-                  value={props.filters.owner}
-                  onChange={(event) =>
-                    props.onUpdateFilters({
-                      owner: event.currentTarget.value as SkillFilters["owner"],
-                    })
-                  }
-                >
-                  <option value="all">{t("settingsOps.filterAllOwners")}</option>
-                  <Show when={!props.managing}>
-                    <option value="personal">{t("settingsOps.scopeOnlyMe")}</option>
-                  </Show>
-                  <option value="project">{t("settingsOps.scopeProject")}</option>
-                  <option value="system">{t("settingsOps.scopeFactory")}</option>
-                </select>
-              </label>
-              <label>
-                {t("settingsOps.filterWorkType")}
-                <select
-                  value={props.filters.role}
-                  onChange={(event) =>
-                    props.onUpdateFilters({
-                      role: event.currentTarget.value as SkillFilters["role"],
-                    })
-                  }
-                >
-                  <option value="all">{t("settingsOps.filterAllWorkTypes")}</option>
-                  <option value="planning">{t("settingsOps.rolePlanning")}</option>
-                  <option value="build">{t("settingsOps.roleBuild")}</option>
-                </select>
-              </label>
-              <label>
-                {t("settingsOps.skillsFilterAvailability")}
-                <select
-                  value={props.filters.availability}
-                  onChange={(event) =>
-                    props.onUpdateFilters({
-                      availability: event.currentTarget.value as SkillFilters["availability"],
-                    })
-                  }
-                >
-                  <option value="all">{t("settingsOps.skillsFilterAnyAvailability")}</option>
-                  <option value="enabled">{t("common.enabled")}</option>
-                  <option value="disabled">{t("settingsOps.skillsAvailabilityOff")}</option>
-                  <option value="required">{t("settingsOps.optionRequired")}</option>
-                  <option value="updates">{t("settingsOps.skillsFilterUpdatesAvailable")}</option>
-                </select>
-              </label>
+                : t("settingsOps.filter")
+            }
+          >
+            <div class="grid gap-1">
+              <span class="text-sm font-medium">{t("settingsOps.filterOwnership")}</span>
+              <ChoiceSelect
+                class="w-full"
+                aria-label={t("settingsOps.filterOwnership")}
+                value={props.filters.owner}
+                options={[
+                  { value: "all", label: t("settingsOps.filterAllOwners") },
+                  ...(!props.managing
+                    ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
+                    : []),
+                  { value: "project", label: t("settingsOps.scopeProject") },
+                  { value: "system", label: t("settingsOps.scopeKabiro") },
+                ]}
+                onChange={(value) =>
+                  props.onUpdateFilters({
+                    owner: value as SkillFilters["owner"],
+                  })
+                }
+              />
             </div>
-          </div>
+            <div class="grid gap-1">
+              <span class="text-sm font-medium">{t("settingsOps.filterWorkType")}</span>
+              <ChoiceSelect
+                class="w-full"
+                aria-label={t("settingsOps.filterWorkType")}
+                value={props.filters.role}
+                options={[
+                  { value: "all", label: t("settingsOps.filterAllWorkTypes") },
+                  { value: "planning", label: t("settingsOps.rolePlanning") },
+                  { value: "build", label: t("settingsOps.roleBuild") },
+                ]}
+                onChange={(value) =>
+                  props.onUpdateFilters({
+                    role: value as SkillFilters["role"],
+                  })
+                }
+              />
+            </div>
+            <div class="grid gap-1">
+              <span class="text-sm font-medium">{t("settingsOps.skillsFilterAvailability")}</span>
+              <ChoiceSelect
+                class="w-full"
+                aria-label={t("settingsOps.skillsFilterAvailability")}
+                value={props.filters.availability}
+                options={[
+                  { value: "all", label: t("settingsOps.skillsFilterAnyAvailability") },
+                  { value: "enabled", label: t("common.enabled") },
+                  { value: "disabled", label: t("settingsOps.skillsAvailabilityOff") },
+                  { value: "required", label: t("settingsOps.optionRequired") },
+                  { value: "updates", label: t("settingsOps.skillsFilterUpdatesAvailable") },
+                ]}
+                onChange={(value) =>
+                  props.onUpdateFilters({
+                    availability: value as SkillFilters["availability"],
+                  })
+                }
+              />
+            </div>
+          </LibraryFilterPopover>
         </Show>
       </div>
     </header>

@@ -3,8 +3,62 @@ import { codeReadInput } from "../knowledge/contracts";
 import { nativeInputSize, nativeStepGuard } from "../models/execution-policy";
 
 type Prompt = ProcessLLMRequestArgs["prompt"];
+type ToolMessage = Extract<Prompt[number], { role: "tool" }>;
+type JsonToolOutput = Extract<ToolMessage["content"][number]["output"], { type: "json" }>["value"];
 const maximumInputBytes = 256 * 1024;
 const maximumMediaBytes = 16 * 1024 * 1024;
+
+const COMPACTABLE_READ_TOOLS = new Set([
+  "readProject",
+  "read_project",
+  "searchProject",
+  "search_project",
+  "findCode",
+  "attachment_list",
+]);
+
+function compactReadCodeOutput(value: unknown, input: unknown) {
+  const target = codeReadInput.safeParse(input);
+  if (!target.success) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (typeof (value as Record<string, unknown>)["body"] !== "string") return undefined;
+  return {
+    ...(value as Record<string, unknown>),
+    body: "[Earlier immutable source text omitted from this model request. The complete result remains cached for this turn. Call readCode with the same arguments to inspect it again; this marker is not source evidence.]",
+    sourceTextOmittedFromPrompt: true,
+    reread: { tool: "readCode", arguments: target.data },
+  };
+}
+
+function compactProjectReadOutput(toolName: string, value: unknown, input: unknown) {
+  if (!value || typeof value !== "object") return undefined;
+  const record = Array.isArray(value) ? undefined : (value as Record<string, unknown>);
+  if (record && typeof record["body"] === "string") {
+    return {
+      ...record,
+      body: `[Earlier ${toolName} text omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again; this marker is not source evidence.]`,
+      sourceTextOmittedFromPrompt: true,
+      reread: { tool: toolName, arguments: input },
+    };
+  }
+  if (record && typeof record["content"] === "string" && record["content"].length > 400) {
+    return {
+      ...record,
+      content: `[Earlier ${toolName} content omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again; this marker is not source evidence.]`,
+      sourceTextOmittedFromPrompt: true,
+      reread: { tool: toolName, arguments: input },
+    };
+  }
+  if (Array.isArray(value) && value.length > 0) {
+    return {
+      omittedEntries: value.length,
+      note: `[Earlier ${toolName} listing omitted from this model request. The complete result remains cached for this turn. Call ${toolName} with the same arguments to inspect it again.]`,
+      sourceTextOmittedFromPrompt: true,
+      reread: { tool: toolName, arguments: input },
+    };
+  }
+  return undefined;
+}
 
 /** Project only older immutable reads; never change retained messages or tool execution. */
 export function compactResearchPrompt(prompt: Prompt): Prompt {
@@ -23,37 +77,58 @@ export function compactResearchPrompt(prompt: Prompt): Prompt {
       calls.set(part.toolCallId, { toolName: part.toolName, input: part.input });
   }
   const projected = [...prompt];
-  for (let messageIndex = 0; messageIndex < prompt.length; messageIndex++) {
-    const message = prompt[messageIndex];
-    if (message?.role !== "tool") continue;
-    for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
-      const part = message.content[partIndex];
-      if (part?.toolName !== "readCode" || latestCalls.has(part.toolCallId)) continue;
-      const call = calls.get(part.toolCallId);
-      if (call?.toolName !== part.toolName || part.output.type !== "json") continue;
-      const target = codeReadInput.safeParse(call.input);
-      if (!target.success) continue;
-      const value = part.output.value;
-      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-      if (typeof value["body"] !== "string") continue;
-      const output = {
-        ...value,
-        body: "[Earlier immutable source text omitted from this model request. The complete result remains cached for this turn. Call readCode with the same arguments to inspect it again; this marker is not source evidence.]",
-        sourceTextOmittedFromPrompt: true,
-        reread: { tool: part.toolName, arguments: target.data },
-      };
-      const saved =
-        Buffer.byteLength(JSON.stringify(value)) - Buffer.byteLength(JSON.stringify(output));
-      if (saved <= 0) continue;
-      const previous = projected[messageIndex];
-      if (previous?.role !== "tool") continue;
-      const content = [...previous.content];
-      content[partIndex] = { ...part, output: { type: "json", value: output } };
-      projected[messageIndex] = { ...previous, content };
-      bytes -= saved;
-      if (bytes <= maximumInputBytes) return projected;
+
+  function compactPass(
+    select: (
+      toolName: string,
+      value: unknown,
+      input: unknown,
+    ) => Record<string, unknown> | undefined,
+  ) {
+    for (let messageIndex = 0; messageIndex < projected.length; messageIndex++) {
+      const message = projected[messageIndex];
+      if (message?.role !== "tool") continue;
+      for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
+        const part = message.content[partIndex];
+        if (!part || latestCalls.has(part.toolCallId)) continue;
+        const call = calls.get(part.toolCallId);
+        if (call?.toolName !== part.toolName || part.output.type !== "json") continue;
+        const output = select(part.toolName, part.output.value, call.input);
+        if (!output) continue;
+        const saved =
+          Buffer.byteLength(JSON.stringify(part.output.value)) -
+          Buffer.byteLength(JSON.stringify(output));
+        if (saved <= 0) continue;
+        const previous = projected[messageIndex];
+        if (previous?.role !== "tool") continue;
+        const content = [...previous.content];
+        content[partIndex] = {
+          ...part,
+          output: { type: "json", value: output as JsonToolOutput },
+        };
+        projected[messageIndex] = { ...previous, content };
+        bytes -= saved;
+        if (bytes <= maximumInputBytes) return true;
+      }
     }
+    return false;
   }
+
+  // Pass 1: compact older readCode pages first (largest immutable text payloads).
+  if (
+    compactPass((toolName, value, input) =>
+      toolName === "readCode" ? compactReadCodeOutput(value, input) : undefined,
+    )
+  )
+    return projected;
+
+  // Pass 2: if still above bound, compact older read-only project/search results.
+  compactPass((toolName, value, input) =>
+    COMPACTABLE_READ_TOOLS.has(toolName)
+      ? compactProjectReadOutput(toolName, value, input)
+      : undefined,
+  );
+
   // The unchanged guard rejects an oversized core, latest batch or other tool
   // output. Never clip authored decisions, images, mutations or unknown results.
   return projected;
@@ -69,7 +144,7 @@ export function createResearchContextProcessor(input: {
     maxMediaBytes: maximumMediaBytes,
   });
   return {
-    id: "factory-project-research-context",
+    id: "kabiro-project-research-context",
     async processLLMRequest({ prompt }) {
       const projected = compactResearchPrompt(prompt);
       await guard({ messages: projected, systemMessages: [] });

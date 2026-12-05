@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import type { AttachmentInput, AttachmentSummary } from "#conversation-domain/attachments";
+import type { AttachmentInput, AttachmentSummary } from "#domain/conversation/attachments";
 import type { getAttachmentUsage } from "../server-functions/attachments";
 import type { ServerValue } from "../server-functions/result";
 

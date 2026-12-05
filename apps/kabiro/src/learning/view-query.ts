@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { learningProposal, learningTarget, learningView } from "#conversation-domain/learning";
+import { learningProposal, learningTarget, learningView } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
@@ -288,7 +288,7 @@ export async function loadLearningView(
   return learningView.parse({
     projectId,
     scope: personal ? "personal" : "project",
-    detailScope: !projectId ? "factory" : permitted.ownUsage ? "own" : "project",
+    detailScope: !projectId ? "kabiro" : permitted.ownUsage ? "own" : "project",
     enabled: (policy?.enabled ?? true) && parentEnabled,
     automaticSkills: policy?.automaticSkills ?? false,
     parentEnabled,

@@ -22,7 +22,7 @@ test("activity navigation uses structured tool identities, never guessed output 
     "a\\b",
     "https://evil.test",
     "src/\nfile",
-    ".factory-save-123",
+    ".kabiro-save-123",
   ])
     expect(activityNavigation("read", { path }, {})).toBeUndefined();
   expect(

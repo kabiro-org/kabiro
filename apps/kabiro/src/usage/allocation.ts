@@ -4,7 +4,7 @@ export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
 type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 
-// Caller holds factory-execution-capacity until the native Attempt/Browser intent is inserted.
+// Caller holds kabiro-execution-capacity until the native Attempt/Browser intent is inserted.
 export async function computeAllocationIn(sql: SQL, projectID: string | null) {
   const [allocation] = await sql<ComputeAllocation[]>`
     WITH allocations AS (

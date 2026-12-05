@@ -1,21 +1,22 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createDatabase } from "#db/client";
-import { createForgejoClient } from "#forge/forge";
 import { createWriterService } from "../access/writer-service";
 import { createAgentService } from "../agent/service";
+import { convertAttachment } from "../attachments/conversion";
 import { createBootstrapService } from "../bootstrap/service";
-import { factoryBuildDirectory } from "../build-directory";
+import { kabiroBuildDirectory } from "../build-directory";
 import { createTicketService } from "../change/service";
 import { createDeliveryService } from "../delivery/service";
-import { createEnvironmentService } from "../environments/service";
 import { createInboxService } from "../inbox/service";
 import { installationInMaintenance } from "../installation/maintenance";
 import { createKnowledgeService } from "../knowledge/service";
-import { createExternalFactoryMCP } from "../mcp/external";
+import { createExternalKabiroMCP } from "../mcp/external";
 import { createMCPService } from "../mcp/service";
 import { createInputService } from "../monitoring/service";
 import { createConversationService } from "../project-agent/service";
+import { createProjectAgentsController } from "../project-agents/controller";
+import { createProjectAgentRoutes } from "../project-agents/routes";
 import { createRepositoryMirrorController } from "../repository-mirrors/controller";
 import { createReviewService } from "../review/service";
 import { createRuntimeService } from "../runtime/service";
@@ -42,7 +43,7 @@ export type ServicesWiringInput = {
 };
 
 /**
- * Wires external-facing service surfaces: bootstrap, external Factory MCP,
+ * Wires external-facing service surfaces: bootstrap, external Kabiro MCP,
  * compiled server-function RPC endpoint, and static client assets.
  */
 export async function wireServices({
@@ -54,22 +55,31 @@ export async function wireServices({
   runtime,
   product,
 }: ServicesWiringInput) {
-  const { factoryOrigin, planningCacheURL } = config;
+  const { kabiroOrigin, planningCacheURL } = config;
   const {
     apiURL: forgeAPIURL,
     owner: forgeOwner,
-    token: forgeToken,
     transportOrigin: forgeTransportOrigin,
     publicOrigin: forgePublicOrigin,
   } = config.forge;
 
   const voiceRoutes = createVoiceRoutes({ config: config.voiceTranscription });
   const voiceStreamHandler = createVoiceStreamHandler({ config: config.voiceTranscription });
-  const buildDirectory = factoryBuildDirectory();
-  const externalMCP = createExternalFactoryMCP({
+  const projectAgentsController = createProjectAgentsController({
     database,
-    factoryAuth: platform.factoryAuth,
-    factoryOrigin,
+    forge: platform.forgeClient,
+    forgeOwner,
+    modelSettings: platform.modelSettingsController,
+    modelConnections: platform.modelConnections,
+    mcpConnections: platform.mcpConnections,
+    convertDocument: convertAttachment,
+  });
+  const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
+  const buildDirectory = kabiroBuildDirectory();
+  const externalMCP = createExternalKabiroMCP({
+    database,
+    kabiroAuth: platform.kabiroAuth,
+    kabiroOrigin,
     workspaceSources: runtime.workspaceSources,
     workspaceSharing: runtime.workspaceSharing,
     workspaceCommands: runtime.workspaceCommands,
@@ -84,7 +94,7 @@ export async function wireServices({
   });
 
   const bootstrapService = createBootstrapService({
-    policy: () => platform.factoryAuth.policy,
+    policy: () => platform.kabiroAuth.policy,
     preference: platform.uiPreferenceController.get,
     planningCacheURL,
     signingKey: runtimeSecret,
@@ -101,12 +111,12 @@ export async function wireServices({
   const serverFunctionEntry = pathToFileURL(resolve(buildDirectory, "server/entry.js")).href;
   const serverFunctions: typeof import("../start-server") = await import(serverFunctionEntry);
   const serverFunctionEndpoint = createServerFunctionEndpoint({
-    origin: factoryOrigin,
+    origin: kabiroOrigin,
     session: platform.requireSession,
     services: {
       repositoryMirrors: createRepositoryMirrorController({
         database,
-        forge: createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken }),
+        forge: platform.forgeClient,
         apiURL: forgeAPIURL,
         publicURL: forgePublicOrigin,
         owner: forgeOwner,
@@ -140,6 +150,7 @@ export async function wireServices({
         access: platform.accessController,
         controller: product.projectAgentController,
       }),
+      projectAgents: projectAgentsController,
       tickets: createTicketService({
         database,
         access: platform.accessController,
@@ -151,7 +162,7 @@ export async function wireServices({
       }),
       usage: platform.usageService,
       models: platform.modelService,
-      environments: createEnvironmentService(platform.environmentController),
+      environments: platform.environmentController,
       access: runtime.accessService,
       bootstrap: bootstrapService,
       desktopState: platform.desktopStateController,
@@ -160,6 +171,7 @@ export async function wireServices({
         drafts: product.projectSetup,
         inspection: product.setupInspection,
         readiness: product.setupReadiness,
+        access: platform.accessController,
       }),
       skills: platform.skillService,
       mcp: createMCPService(platform.mcpConnections),
@@ -192,7 +204,7 @@ export async function wireServices({
     },
     maintenance: () =>
       config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
-    requireFresh: (request) => platform.factoryAuth.requireFresh(request),
+    requireFresh: (request) => platform.kabiroAuth.requireFresh(request),
     handle: async (request, options) => serverFunctions.default.fetch(request, options),
     publicFunctionIDs: serverFunctions.publicFunctionIDs,
     functionIDs: serverFunctions.functionIDs,
@@ -210,6 +222,7 @@ export async function wireServices({
 
   return {
     externalMCP,
+    projectAgentRoutes,
     serverFunctionEndpoint,
     staticAssets,
     startFetch: serverFunctions.default.fetch,

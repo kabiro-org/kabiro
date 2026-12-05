@@ -3,8 +3,8 @@ import {
   attachmentIDs,
   attachmentToolCallInput,
   attachmentToolCatalogue,
-} from "#conversation-domain/attachments";
-import type { BuildBrowserResult } from "#conversation-domain/browser-tools";
+} from "#domain/conversation/attachments";
+import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
 import { createAgentTurnStore } from "../agent/turns-api";

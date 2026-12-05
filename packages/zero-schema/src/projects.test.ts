@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 import { projectBackgroundValidator } from "./projects";
 
 test("Project backgrounds accept only a Project identity and curated artwork", () => {

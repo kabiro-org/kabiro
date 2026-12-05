@@ -10,22 +10,24 @@ import {
   ticketConversation,
   ticketDocumentRevision,
 } from "#db/schema";
-import { createRequirementRevision } from "#requirement-domain/requirement";
+import { createRequirementRevision } from "#domain/requirement/requirement";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { broadcastWorkerGateIn } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/library-api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
 import {
+  admittedProjectContext,
   clarifyProjectInput,
   type InputClarification,
   inputClarification,
   type inputSkillAssignment,
+  ProjectAgentOutputError,
+  ProjectContextLimitError,
 } from "../project-agent/api";
-import { admittedProjectContext, ProjectContextLimitError } from "../project-agent/context-api";
-import { ProjectAgentOutputError } from "../project-agent/output-api";
 import type { createSkillController } from "../skills/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import { monitoringAuthorityIn } from "./authority";
@@ -266,6 +268,15 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           settledAt: automatic ? null : query<Date>`now()`,
         })
         .where(eq(monitoringIncident.id, incident.id));
+      if (!automatic) {
+        await broadcastWorkerGateIn(sql, {
+          projectId: incident.projectId,
+          ticketId,
+          gate: "needs-reply",
+          gateKey: `monitoring-prepared:${incident.id}`,
+          summary: result.title,
+        });
+      }
     });
   }
 

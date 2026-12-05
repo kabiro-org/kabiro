@@ -1,4 +1,4 @@
-import type { LearningResult, LearningView } from "#conversation-domain/learning";
+import type { LearningResult, LearningView } from "#domain/conversation/learning";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 export function calibratedResult(): LearningResult {
   return {

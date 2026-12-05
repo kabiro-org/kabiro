@@ -25,7 +25,7 @@ import {
   reviewFeedback,
   verification,
 } from "#db/schema";
-import type { AttentionCapability } from "#ticket-domain/attention";
+import type { AttentionCapability } from "#domain/ticket/attention";
 import {
   type AttentionSource,
   type InboxQueryContext,

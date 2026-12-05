@@ -1,20 +1,16 @@
 import { z } from "zod";
-import { conversationModeInput, sourceCitationInput } from "#conversation-domain/conversation";
-import { turnObservationInput } from "#conversation-domain/turn-observation";
+import { conversationModeInput, sourceCitationInput } from "#domain/conversation/conversation";
+import {
+  projectAgentProgressInput,
+  turnObservationInput,
+} from "#domain/conversation/turn-observation";
 import { agentMessageSchema } from "../agent/contracts";
 import { optionalString } from "../optional-values";
 
 export const conversationEntrySchema = z.object({
   id: z.string(),
   ordinal: z.coerce.number(),
-  kind: z.enum([
-    "user-message",
-    "agent-message",
-    "question",
-    "answer",
-    "requirement",
-    "mode-change",
-  ]),
+  kind: z.enum(["user-message", "agent-message", "question", "answer", "requirement"]),
   actor: z.enum(["user", "project-agent", "change-agent", "system"]),
   mode: conversationModeInput,
   body: z.string(),
@@ -65,6 +61,11 @@ export type ConversationView = z.infer<typeof conversationViewSchema>;
 
 export const conversationStreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("admitted"), turnId: z.uuid() }),
+  z.object({
+    type: z.literal("progress"),
+    turnId: z.uuid(),
+    progress: projectAgentProgressInput,
+  }),
   z.object({ type: z.literal("answer"), turnId: z.uuid(), text: z.string().max(12_000) }),
   z.object({ type: z.literal("complete"), conversation: conversationViewSchema }),
   z.object({ type: z.literal("error"), error: z.string() }),

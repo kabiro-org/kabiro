@@ -4,12 +4,14 @@ export interface TooltipTimingConfig {
   readonly normalDelayMs: number;
   readonly quickDelayMs: number;
   readonly warmupWindowMs: number;
+  readonly exitGraceMs: number;
 }
 
 export const defaultTooltipTiming: TooltipTimingConfig = {
   normalDelayMs: 520,
   quickDelayMs: 160,
   warmupWindowMs: 450,
+  exitGraceMs: 85,
 };
 
 export interface TooltipWarmupState {

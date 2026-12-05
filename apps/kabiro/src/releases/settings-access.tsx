@@ -1,7 +1,8 @@
 import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
-import type { ReleaseSettingsView } from "#project-domain/release";
+import type { ReleaseSettingsView } from "#domain/project/release";
 import { FreshAuthentication } from "../access/fresh-authentication";
 import { type TranslationKey, t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 import {
   CredentialCard,
@@ -228,19 +229,19 @@ export function ReleaseAccessPanel(props: {
                   placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
                 />
               </label>
-              <label class="grid gap-3 min-w-0">
-                {t("settingsOps.releaseReadScopeLabel")}
-                <select
+              <div class="grid gap-3 min-w-0">
+                <span class="text-sm font-medium">{t("settingsOps.releaseReadScopeLabel")}</span>
+                <ChoiceSelect
                   class="w-full"
+                  aria-label={t("settingsOps.releaseReadScopeLabel")}
                   value={props.state.scope()}
-                  onChange={(event) =>
-                    props.state.setScope(event.currentTarget.value as "git" | "packages")
-                  }
-                >
-                  <option value="git">{t("settingsOps.releaseScopeOptionGit")}</option>
-                  <option value="packages">{t("settingsOps.releaseScopeOptionPackages")}</option>
-                </select>
-              </label>
+                  options={[
+                    { value: "git", label: t("settingsOps.releaseScopeOptionGit") },
+                    { value: "packages", label: t("settingsOps.releaseScopeOptionPackages") },
+                  ]}
+                  onChange={(value) => props.state.setScope(value as "git" | "packages")}
+                />
+              </div>
             </div>
             <p class="release-note m-0 max-w-[72ch] text-ink-muted font-normal">
               {props.state.scope() === "git"

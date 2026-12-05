@@ -2,8 +2,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import type { DatabaseTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { runtimeBuildBrowserToken, runtimeModelToken } from "#runtime-domain/identity";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { runtimeBuildBrowserToken, runtimeModelToken } from "#domain/runtime/identity";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
@@ -17,12 +17,12 @@ import {
 import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { observe } from "../fixtures/pinned-opencode";
 
-let installation: Awaited<ReturnType<typeof factoryProcess>>;
+let installation: Awaited<ReturnType<typeof kabiroProcess>>;
 beforeAll(async () => {
-  installation = await factoryProcess();
+  installation = await kabiroProcess();
 }, 30_000);
 afterAll(async () => {
   await installation.dispose();
@@ -110,12 +110,12 @@ async function setup() {
 
 test("native browser MCP uses the bound Actor TLS origin, not the chart's private backchannel", async () => {
   const previous = process.env["KABIRO_INTERNAL_URL"];
-  process.env["KABIRO_INTERNAL_URL"] = "http://factory-internal.release.svc:3000";
+  process.env["KABIRO_INTERNAL_URL"] = "http://kabiro-internal.release.svc:3000";
   let scope: Awaited<ReturnType<typeof setup>> | undefined;
   try {
     scope = await setup();
     expect(scope.grant.runtimeEndpoint).toBe(
-      `https://owned-build.factory.invalid/internal/build-browser/${scope.owned.attemptID}/${scope.turn.id}`,
+      `https://owned-build.kabiro.invalid/internal/build-browser/${scope.owned.attemptID}/${scope.turn.id}`,
     );
     expect(scope.frames).toHaveLength(0);
   } finally {
@@ -1072,7 +1072,7 @@ test.each(["Stop", "completion"] as const)(
       await controller.prompt(owned.changeID, "Use only the declared App", owned.userID, commandID);
       await owned.requested;
       const promptIndex = nativeRequests.findIndex((request) => request.endsWith("/prompt"));
-      for (const server of ["factory_browser", "factory_sources"]) {
+      for (const server of ["kabiro_browser", "kabiro_sources"]) {
         const registration = nativeRequests.indexOf(`PUT /api/experimental/mcp/${server}`);
         expect(registration).toBeGreaterThanOrEqual(0);
         expect(registration).toBeLessThan(promptIndex);
@@ -1368,7 +1368,7 @@ for (const failure of [
         return forward(attempt, payload, beforeSend);
       };
       const response = await scope.endpoint(
-        new Request("http://factory.invalid/browser", {
+        new Request("http://kabiro.invalid/browser", {
           method: "POST",
           headers: { authorization: scope.authorization, "content-type": "application/json" },
           body: JSON.stringify({

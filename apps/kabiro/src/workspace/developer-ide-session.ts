@@ -1,8 +1,11 @@
-export type AbortSlot = "sourceRecovery" | "sourceObservation" | "editorRecovery" | "frameReload";
+export type AbortSlot = "sourceRecovery" | "sourceObservation" | "frameReload";
+
+export const POLL_BACKOFF_STEPS_MS = [250, 500, 1_000, 1_500] as const;
 
 export type WaitTimers = {
   pause(signal: AbortSignal): Promise<void>;
   outagePause(signal: AbortSignal): Promise<void>;
+  resetBackoff?(): void;
 };
 
 export type TimerAPI = {
@@ -17,8 +20,21 @@ export function createWaitTimers(
   },
 ): WaitTimers {
   const { setTimeout: schedule, clearTimeout: cancel } = timers;
+  const backoffBySignal = new WeakMap<AbortSignal, { epoch: number; step: number }>();
+  let backoffEpoch = 0;
   return {
+    resetBackoff() {
+      backoffEpoch++;
+    },
     pause(signal) {
+      const current = backoffBySignal.get(signal);
+      const stepIndex = current && current.epoch === backoffEpoch ? current.step : 0;
+      const delay =
+        POLL_BACKOFF_STEPS_MS[Math.min(stepIndex, POLL_BACKOFF_STEPS_MS.length - 1)] ?? 1_500;
+      backoffBySignal.set(signal, {
+        epoch: backoffEpoch,
+        step: Math.min(stepIndex + 1, POLL_BACKOFF_STEPS_MS.length - 1),
+      });
       return new Promise<void>((resolve, reject) => {
         const abort = () => {
           cancel(timer);
@@ -27,7 +43,7 @@ export function createWaitTimers(
         const timer = schedule(() => {
           signal.removeEventListener("abort", abort);
           resolve();
-        }, 200);
+        }, delay);
         if (signal.aborted) abort();
         else signal.addEventListener("abort", abort, { once: true });
       });
@@ -72,7 +88,6 @@ export function createDeveloperIDESession(): DeveloperIDESession {
   const slots: Record<AbortSlot, AbortController | undefined> = {
     sourceRecovery: undefined,
     sourceObservation: undefined,
-    editorRecovery: undefined,
     frameReload: undefined,
   };
   const tracking: {
@@ -161,7 +176,7 @@ export function postWorkspaceSelection(
     selectedWorkspaceID !== workspaceID &&
     origin
   )
-    frame?.contentWindow?.postMessage({ type: "factory:select-workspace", workspaceID }, origin);
+    frame?.contentWindow?.postMessage({ type: "kabiro:select-workspace", workspaceID }, origin);
 }
 
 export interface IDEThemePalette {
@@ -180,7 +195,7 @@ export function postThemePreference(
   if (allowed && ready && origin)
     frame?.contentWindow?.postMessage(
       {
-        type: "factory:set-theme",
+        type: "kabiro:set-theme",
         theme,
         ...(palette?.accent ? { accent: palette.accent } : {}),
         ...(palette?.surfaceRGB ? { surfaceRGB: palette.surfaceRGB } : {}),
@@ -198,7 +213,7 @@ export function postServiceLogsFocus(
 ) {
   if (allowed && ready && origin)
     frame?.contentWindow?.postMessage(
-      { type: "factory:focus-service-logs", ...(process ? { process } : {}) },
+      { type: "kabiro:focus-service-logs", ...(process ? { process } : {}) },
       origin,
     );
 }
@@ -225,7 +240,7 @@ export function postActivityNavigation<Target extends { id: string; workspaceID:
     frame?.contentWindow &&
     session.markNavigationSent(target.id)
   )
-    frame.contentWindow.postMessage({ ...target, type: "factory:open-activity" }, origin);
+    frame.contentWindow.postMessage({ ...target, type: "kabiro:open-activity" }, origin);
 }
 
 export function scheduleFrameReload(options: {
@@ -314,7 +329,7 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
     options.onPreview(preview);
     return;
   }
-  if (message.type === "factory:ide-ready") {
+  if (message.type === "kabiro:ide-ready") {
     options.session.resetNavigation();
     options.session.abort("frameReload");
     options.onReady();
@@ -325,7 +340,7 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
   ) {
     options.onWorkspaceSelected(options.workspaceID);
   } else if (
-    message.type === "factory:activity-opened" &&
+    message.type === "kabiro:activity-opened" &&
     "id" in message &&
     "workspaceID" in message &&
     options.navigation &&
@@ -339,7 +354,7 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
         : undefined,
     );
   } else if (
-    message.type === "factory:active-file" &&
+    message.type === "kabiro:active-file" &&
     "workspaceID" in message &&
     typeof message.workspaceID === "string" &&
     message.workspaceID === options.workspaceID
@@ -350,7 +365,7 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
         : undefined;
     options.onActiveFile?.(message.workspaceID, path);
   } else if (
-    message.type === "factory:submit-ticket" &&
+    message.type === "kabiro:submit-ticket" &&
     "workspaceID" in message &&
     typeof message.workspaceID === "string" &&
     message.workspaceID === options.workspaceID

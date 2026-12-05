@@ -10,8 +10,8 @@ import { createMCPSecrets } from "../../apps/kabiro/src/mcp/secrets";
 import { createOpenBaoKV } from "../../apps/kabiro/src/secrets/openbao";
 import { localOpenBao } from "../../scripts/kabiro/openbao";
 
-test("pinned OpenBao encrypts persistent values, limits Factory credentials and survives a sealed restart", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-owned-openbao-"));
+test("pinned OpenBao encrypts persistent values, limits Kabiro credentials and survives a sealed restart", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-owned-openbao-"));
   const service = await localOpenBao(directory);
   const commandID = crypto.randomUUID();
   const key = `projects/${crypto.randomUUID()}/development/${commandID}`;
@@ -55,7 +55,7 @@ test("pinned OpenBao encrypts persistent values, limits Factory credentials and 
       headers: { "X-Vault-Token": token },
     });
     expect(administrative.status).toBe(403);
-    const deletion = await fetch(`${configuration.KABIRO_OPENBAO_URL}/v1/factory/data/${key}`, {
+    const deletion = await fetch(`${configuration.KABIRO_OPENBAO_URL}/v1/kabiro/data/${key}`, {
       tls: { ca: await readFile(configuration.KABIRO_OPENBAO_CA_FILE, "utf8") },
       method: "DELETE",
       headers: { "X-Vault-Token": token },
@@ -80,9 +80,9 @@ test("pinned OpenBao encrypts persistent values, limits Factory credentials and 
     await service.start();
     expect(await adapter.read(key)).toEqual(value);
     // Owned policy-version drift exercises the scoped administrator upgrade after root revocation.
-    const policyFile = join(service.directory, "factory-policy-version");
+    const policyFile = join(service.directory, "kabiro-policy-version");
     const policyVersion = await readFile(policyFile, "utf8");
-    const adminFile = join(service.directory, "factory-admin-login.json");
+    const adminFile = join(service.directory, "kabiro-admin-login.json");
     const adminLogin = await readFile(adminFile, "utf8");
     await writeFile(policyFile, "owned-outdated-policy-version", { mode: 0o600 });
     await service.start();
@@ -124,14 +124,14 @@ test("pinned OpenBao encrypts persistent values, limits Factory credentials and 
     expect(await mcp.read(mcpKey)).toEqual(mcpValue);
     expect(mcpFingerprint((await mcp.read(mcpKey))?.material)).toBe(mcpValue.digest);
     await expect(mcp.create(mcpKey, mcpValue)).rejects.toThrow("unavailable");
-    const readable = await fetch(`${configuration.KABIRO_OPENBAO_URL}/v1/factory/data/${mcpKey}`, {
+    const readable = await fetch(`${configuration.KABIRO_OPENBAO_URL}/v1/kabiro/data/${mcpKey}`, {
       tls: { ca: await readFile(configuration.KABIRO_OPENBAO_CA_FILE, "utf8") },
       headers: { "X-Vault-Token": token },
     });
     expect(readable.status).toBe(200);
     await readable.body?.cancel();
     const replacement = await fetch(
-      `${configuration.KABIRO_OPENBAO_URL}/v1/factory/data/${mcpKey}`,
+      `${configuration.KABIRO_OPENBAO_URL}/v1/kabiro/data/${mcpKey}`,
       {
         tls: { ca: await readFile(configuration.KABIRO_OPENBAO_CA_FILE, "utf8") },
         method: "POST",

@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 	"golang.org/x/sys/unix"
 )
 
@@ -108,8 +108,8 @@ func startNativeSource(ctx context.Context, workspaceID string, generation, owne
 			return nil, nil, err
 		}
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", fmt.Sprint(access.Epoch))
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
 		response, err := client.Do(request)
 		if err == nil {
 			io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
@@ -138,8 +138,8 @@ func startNativeSource(ctx context.Context, workspaceID string, generation, owne
 			return "", err
 		}
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", fmt.Sprint(access.Epoch))
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
 		response, err := client.Do(request)
 		if err != nil {
 			return "", err
@@ -164,7 +164,7 @@ func nativeSourceProxy(socket string, access workspacefiles.Access) (*httputil.R
 			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 		},
 		// Checkpoint headers follow the complete Source export. Use the same
-		// two-minute window as Factory's checkpoint caller, not the short
+		// two-minute window as Kabiro's checkpoint caller, not the short
 		// ordinary readiness window. Request cancellation remains authoritative.
 		ResponseHeaderTimeout: 120 * time.Second,
 	}
@@ -173,8 +173,8 @@ func nativeSourceProxy(socket string, access workspacefiles.Access) (*httputil.R
 		Director: func(request *http.Request) {
 			request.URL.Scheme, request.URL.Host = "http", "source.internal"
 			request.Header.Set("Authorization", "Bearer "+access.Token)
-			request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-			request.Header.Set("X-Factory-Source-Epoch", fmt.Sprint(access.Epoch))
+			request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+			request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
 		},
 		Transport:     transport,
 		FlushInterval: -1,
@@ -185,7 +185,7 @@ func nativeSourceProxy(socket string, access workspacefiles.Access) (*httputil.R
 	return proxy, transport
 }
 
-// RunSourceHost is Factory's small independent Source-service launcher. Its
+// RunSourceHost is Kabiro's small independent Source-service launcher. Its
 // input is server-local, never accepted from an editor. The existing Go service
 // and its fixed API remain the only filesystem authority.
 func RunSourceHost(ctx context.Context) error {
@@ -263,7 +263,7 @@ func RunSourceHost(ctx context.Context) error {
 		for _, entry := range entries {
 			name := filepath.Join(spoolPath, entry.Name())
 			info, statErr := os.Lstat(name)
-			if statErr == nil && strings.HasPrefix(entry.Name(), "factory-source-bundle-") && info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Uid == 1000 && info.Sys().(*syscall.Stat_t).Nlink == 1 {
+			if statErr == nil && strings.HasPrefix(entry.Name(), "kabiro-source-bundle-") && info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Uid == 1000 && info.Sys().(*syscall.Stat_t).Nlink == 1 {
 				_ = os.Remove(name)
 			}
 		}

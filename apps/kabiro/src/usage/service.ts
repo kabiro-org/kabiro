@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, isNull, not } from "drizzle-orm";
 import { z } from "zod";
-import { usageRate } from "#conversation-domain/usage";
-import { currentComputeView, usageSettingsView } from "#conversation-domain/usage-view";
+import { usageRate } from "#domain/conversation/usage";
+import { currentComputeView, usageSettingsView } from "#domain/conversation/usage-view";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
 import { createAccessController } from "../access/api";

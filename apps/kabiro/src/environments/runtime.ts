@@ -8,8 +8,8 @@ import {
   environmentManifest,
   environmentMetadata,
   type ProjectEnvironment,
-} from "#project-domain/environment";
-import { hashConnectorToken, runtimeProjectEntryToken } from "#runtime-domain/identity";
+} from "#domain/project/environment";
+import { hashConnectorToken, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { CommandError } from "../command-error";
 import { json } from "../http";
@@ -162,7 +162,7 @@ export function createRuntimeEnvironmentEndpoint(
     if (request.method !== "GET") return denied();
     const token = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1];
     if (!token) return denied();
-    const nativeEntry = request.headers.has("X-Factory-Runtime-Container");
+    const nativeEntry = request.headers.has("X-Kabiro-Runtime-Container");
     return database.client
       .begin(async (sql) => {
         const db = drizzleTransaction(sql);
@@ -209,7 +209,7 @@ export function createRuntimeEnvironmentEndpoint(
         const version = Number(runtime.environmentPayload["version"]);
         let admittedSourceEpoch: number | undefined;
         if (nativeEntry) {
-          const container = request.headers.get("X-Factory-Runtime-Container") ?? "";
+          const container = request.headers.get("X-Kabiro-Runtime-Container") ?? "";
           let expected: string;
           try {
             expected = runtimeProjectEntryToken(
@@ -222,13 +222,13 @@ export function createRuntimeEnvironmentEndpoint(
             return denied();
           }
           if (
-            request.headers.get("X-Factory-Runtime-Generation") !== String(runtime.generation) ||
+            request.headers.get("X-Kabiro-Runtime-Generation") !== String(runtime.generation) ||
             token.length !== expected.length ||
             !timingSafeEqual(Buffer.from(token), Buffer.from(expected))
           )
             return denied();
           const binding = await nativeProjectEntryIn(sql, attemptID);
-          if (request.headers.get("X-Factory-Runtime-Actor-UID") !== binding.actorUID)
+          if (request.headers.get("X-Kabiro-Runtime-Actor-UID") !== binding.actorUID)
             return forbidden();
           const frozen = binding.projectTemplate;
           if (
@@ -280,7 +280,7 @@ export function createRuntimeEnvironmentEndpoint(
           const hash = hashConnectorToken(token);
           if (
             (runtime.workspaceID !== null && runtime.sourceCommitted !== true) ||
-            runtime.generation !== Number(request.headers.get("x-factory-runtime-generation")) ||
+            runtime.generation !== Number(request.headers.get("x-kabiro-runtime-generation")) ||
             runtime.parentHash.length !== hash.length ||
             !timingSafeEqual(Buffer.from(hash), Buffer.from(runtime.parentHash))
           )

@@ -1,4 +1,4 @@
-import type { VisualReview } from "#conversation-domain/visual-review";
+import type { VisualReview } from "#domain/conversation/visual-review";
 import { getRetainedReviewView, type PanelReviewCapture } from "./panel-state";
 
 export function readVideoMetrics(

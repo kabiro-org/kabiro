@@ -1,4 +1,5 @@
 import { Portal } from "@solidjs/web";
+import { bindLayer } from "@ui-sdk/core";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import { t } from "../i18n/client";
@@ -157,22 +158,32 @@ export function MentionSupport(props: {
           if (person) choose(person);
         }
       };
-      const outside = (event: PointerEvent) => {
-        if (event.target !== input && !popup?.contains(event.target as Node)) close();
-      };
       document.addEventListener("input", onInput);
       document.addEventListener("keydown", onKey, true);
-      document.addEventListener("pointerdown", outside);
       window.addEventListener("scroll", positionPopup, true);
       window.addEventListener("resize", positionPopup);
       return () => {
         close();
         document.removeEventListener("input", onInput);
         document.removeEventListener("keydown", onKey, true);
-        document.removeEventListener("pointerdown", outside);
         window.removeEventListener("scroll", positionPopup, true);
         window.removeEventListener("resize", positionPopup);
       };
+    },
+  );
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (!isOpen) return;
+      let unbind: (() => void) | undefined;
+      queueMicrotask(() => {
+        if (!open() || !popup?.isConnected) return;
+        unbind = bindLayer(popup, {
+          contains: (target) => target === input,
+          onDismiss: close,
+        });
+      });
+      return () => unbind?.();
     },
   );
   return (

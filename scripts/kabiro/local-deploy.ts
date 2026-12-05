@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
 const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
-const deployment = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "factory";
+const deployment = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 const platform =
   process.env["KABIRO_LOCAL_PLATFORM"] ??
   (process.arch === "arm64" ? "linux/arm64" : "linux/amd64");
@@ -89,13 +89,13 @@ if (!runtimeArtifacts) {
       "get",
       "pod",
       "-l",
-      "app.kubernetes.io/component=factory",
+      "app.kubernetes.io/component=kabiro",
       "-o",
       "jsonpath={.items[0].metadata.name}",
     ],
     kenv,
   );
-  if (!pod) throw new Error(`No running factory pod found in namespace ${namespace}`);
+  if (!pod) throw new Error(`No running kabiro pod found in namespace ${namespace}`);
   runtimeArtifacts = await run(
     ["kubectl", "-n", namespace, "exec", pod, "--", "cat", "/opt/kabiro/runtime-artifacts.json"],
     kenv,
@@ -179,7 +179,7 @@ if (helmUpgrade) {
       "set",
       "image",
       `deployment/${deployment}`,
-      `factory=${clusterImage}`,
+      `kabiro=${clusterImage}`,
     ],
     kenv,
   );

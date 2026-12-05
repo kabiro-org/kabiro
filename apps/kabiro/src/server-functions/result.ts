@@ -21,7 +21,7 @@ export async function serverCall<T>(call: Promise<ServerResult<T>>): Promise<T> 
     )
       throw new APIRequestError(
         409,
-        "Factory was updated. Reload before continuing. An unconfirmed command is not repeated.",
+        "Kabiro was updated. Reload before continuing. An unconfirmed command is not repeated.",
       );
     if (cause && typeof cause === "object" && "status" in cause && cause.status === 401)
       throw new APIRequestError(401, sessionExpiredMessage);

@@ -12,13 +12,13 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func TestControlServesNativeSourceWhileParentBootstrapHasNotStartedReading(t *testing.T) {
 	assignment := validAssignment()
 	assignment.SetNativeSource(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Factory-Writer-Epoch") != "17" || r.Header.Get("Authorization") != "" {
+		if r.Header.Get("X-Kabiro-Writer-Epoch") != "17" || r.Header.Get("Authorization") != "" {
 			http.Error(w, "wrong Source authority", http.StatusForbidden)
 			return
 		}
@@ -50,7 +50,7 @@ func TestControlServesNativeSourceWhileParentBootstrapHasNotStartedReading(t *te
 			{Type: "operation-request", OperationID: "queued-during-bootstrap", Action: "git-status"},
 			{Type: "http-request", StreamID: "source-before-ready", Channel: "source",
 				Method: http.MethodPost, Path: "/v1/workspaces/owned/read",
-				Headers: map[string]string{"x-factory-writer-epoch": "17", "authorization": "forged-browser-token"},
+				Headers: map[string]string{"x-kabiro-writer-epoch": "17", "authorization": "forged-browser-token"},
 				Data:    base64.StdEncoding.EncodeToString([]byte(`{"path":"README.md"}`))},
 		} {
 			if err := connection.WriteJSON(message); err != nil {

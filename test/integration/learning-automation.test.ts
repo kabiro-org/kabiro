@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { LearningEdit } from "#conversation-domain/learning";
+import type { LearningEdit } from "#domain/conversation/learning";
 import type { createDatabase } from "#db/client";
 import { createLearningAutomation } from "../../apps/kabiro/src/learning/automation";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
@@ -11,7 +11,7 @@ import { createLearningService } from "../../apps/kabiro/src/learning/service";
 import { createLearningTargets, learningEditDigest } from "../../apps/kabiro/src/learning/targets";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";
 import {
   comparisonAfter,
@@ -322,7 +322,7 @@ async function setup(
 test.each([false, true])(
   "deduplicated later method evidence qualifies the immutable one-case proposal, renewed grant %s",
   async (renewGrant) => {
-    const host = await factoryProcess(),
+    const host = await kabiroProcess(),
       database = host.connect();
     let worker: ReturnType<typeof createLearningAutomation> | undefined;
     try {
@@ -390,7 +390,7 @@ test.each([
 ] as const)(
   "deduplicated evidence fences %s before any comparison call",
   async (fence) => {
-    const host = await factoryProcess(),
+    const host = await kabiroProcess(),
       database = host.connect();
     let worker: ReturnType<typeof createLearningAutomation> | undefined;
     try {
@@ -480,7 +480,7 @@ test.each([
 );
 
 test("saved scoped permission adopts a demonstrated text fix, records real subsequent use and performs compared protected recovery", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const automation: ReturnType<typeof createLearningAutomation>[] = [];
   try {
@@ -564,7 +564,7 @@ for (const fence of [
   "cancel",
 ] as const) {
   test(`automatic comparison fences ${fence} without a write or paid replay`, async () => {
-    const host = await factoryProcess(),
+    const host = await kabiroProcess(),
       database = host.connect();
     let worker: ReturnType<typeof createLearningAutomation> | undefined;
     try {
@@ -662,7 +662,7 @@ for (const fence of [
   }, 60_000);
 }
 test("concurrent workers cannot duplicate a comparison, and a healthy baseline never earns adoption", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const workers: ReturnType<typeof createLearningAutomation>[] = [];
   try {
@@ -696,7 +696,7 @@ test("concurrent workers cannot duplicate a comparison, and a healthy baseline n
   }
 }, 60_000);
 test("private-to-shared edits, Build guidance and incomplete tasks stay manual without inference", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   const workers: ReturnType<typeof createLearningAutomation>[] = [];
   try {
@@ -722,7 +722,7 @@ test("private-to-shared edits, Build guidance and incomplete tasks stay manual w
 }, 60_000);
 
 test("a rejected application insert rolls back the exact Skill revision and choices while retaining completed comparison evidence", async () => {
-  const host = await factoryProcess(),
+  const host = await kabiroProcess(),
     database = host.connect();
   let worker: ReturnType<typeof createLearningAutomation> | undefined;
   try {
@@ -733,11 +733,11 @@ test("a rejected application insert rolls back the exact Skill revision and choi
         targets.current(sql, value.edit.target, value.userID, value.projectID),
       );
     const before = await current();
-    await database.client`CREATE FUNCTION factory.reject_owned_learning_application() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_owned_learning_application() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned application persistence failed'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_learning_application BEFORE UPDATE
       ON kabiro.learning_proposal FOR EACH ROW WHEN (NEW.application IS NOT NULL)
-      EXECUTE FUNCTION factory.reject_owned_learning_application()`;
+      EXECUTE FUNCTION kabiro.reject_owned_learning_application()`;
     worker = createLearningAutomation(database, value.dependencies);
     expect(await worker.sweep()).toBe(true);
     expect(value.calls()).toBe(3);
@@ -761,7 +761,7 @@ test("a rejected application insert rolls back the exact Skill revision and choi
       true,
     );
     await database.client`DROP TRIGGER reject_owned_learning_application ON kabiro.learning_proposal`;
-    await database.client`DROP FUNCTION factory.reject_owned_learning_application()`;
+    await database.client`DROP FUNCTION kabiro.reject_owned_learning_application()`;
     expect(await worker.sweep()).toBe(false);
     expect(value.calls()).toBe(3);
     expect(await current()).toEqual(before);

@@ -157,7 +157,7 @@ export function createAgentCandidates(
             username:
               process.env["KABIRO_FORGEJO_USERNAME"] ??
               process.env["KABIRO_FORGEJO_OWNER"] ??
-              "factory",
+              "kabiro",
             password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
           }),
         async (prepared) => {
@@ -323,7 +323,7 @@ export function createAgentCandidates(
         const recorded = await db
           .update(changeCommitOperation)
           .set({
-            state: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN 'failed'::factory.change_commit_state ELSE ${changeCommitOperation.state} END`,
+            state: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN 'failed'::kabiro.change_commit_state ELSE ${changeCommitOperation.state} END`,
             lastError: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN ${bounded(detail, 4_000)}
             ELSE ${bounded(`Commit outcome not confirmed. New Build waits for recovery. ${detail}`, 4_000)} END`,
             completedAt: query`CASE WHEN ${rejected} AND ${changeCommitOperation.lastError} IS NULL THEN now() ELSE NULL END`,
@@ -340,7 +340,7 @@ export function createAgentCandidates(
         await db
           .update(changeAgentSession)
           .set({
-            state: query`CASE WHEN ${recorded[0].state === "failed"} THEN 'failed'::factory.change_agent_state ELSE ${changeAgentSession.state} END`,
+            state: query`CASE WHEN ${recorded[0].state === "failed"} THEN 'failed'::kabiro.change_agent_state ELSE ${changeAgentSession.state} END`,
             lastError: query`(${db.select({ lastError: changeCommitOperation.lastError }).from(changeCommitOperation).where(eq(changeCommitOperation.id, operation.id))})`,
             updatedAt: query`now()`,
           })

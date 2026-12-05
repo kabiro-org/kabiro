@@ -1,5 +1,6 @@
 import type { AgentMessage } from "./agent/contracts";
 import type { ConversationTimelineItem } from "./conversation-timeline";
+import { formatPlural, t } from "./i18n/client";
 
 export type ConversationDisplayItem<TEntry, TMessage> =
   | ConversationTimelineItem<TEntry, TMessage>
@@ -51,7 +52,10 @@ export function activityStatus(message: Pick<AgentMessage, "activity">, stopped 
   return stopped && activeActivity(message) ? "interrupted" : message.activity?.status;
 }
 
-export function activityGroupState(messages: Pick<AgentMessage, "activity">[], stopped = false) {
+export function activityGroupState(
+  messages: Pick<AgentMessage, "activity">[],
+  stopped = false,
+): string {
   const active = messages.filter((message) => activeActivity(message, stopped)).length;
   const interrupted = messages.filter(
     (message) => activityStatus(message, stopped) === "interrupted",
@@ -59,25 +63,27 @@ export function activityGroupState(messages: Pick<AgentMessage, "activity">[], s
   const failed = messages.filter((message) => message.activity?.status === "error").length;
   return (
     [
-      active ? `${active} active` : "",
-      interrupted ? `${interrupted} interrupted` : "",
-      failed ? `${failed} failed` : "",
+      active ? t("common.chatActivityGroupActive", { count: active }) : "",
+      interrupted ? t("common.chatActivityGroupInterrupted", { count: interrupted }) : "",
+      failed ? t("common.chatActivityGroupFailed", { count: failed }) : "",
     ]
       .filter(Boolean)
-      .join(" · ") || "Completed"
+      .join(" · ") || t("common.chatActivityGroupCompleted")
   );
 }
 
+type ActivitySummaryCategory = "fileRead" | "fileChange" | "command" | "search" | "activity";
+
 /** Describe observed calls, never infer that a shell command is a successful check. */
-export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[]) {
-  const counts = new Map<string, number>();
+export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[]): string {
+  const counts = new Map<ActivitySummaryCategory, number>();
   for (const message of messages) {
     const name = message.activity?.name;
-    const category =
+    const category: ActivitySummaryCategory =
       name === "read"
-        ? "file read"
+        ? "fileRead"
         : ["write", "edit", "apply_patch"].includes(name ?? "")
-          ? "file change"
+          ? "fileChange"
           : ["shell", "bash"].includes(name ?? "")
             ? "command"
             : ["grep", "glob", "search"].includes(name ?? "")
@@ -87,13 +93,33 @@ export function activityGroupSummary(messages: Pick<AgentMessage, "activity">[])
   }
   return [...counts]
     .map(([category, count]) => {
-      const plural =
-        category === "activity"
-          ? "activities"
-          : category === "search"
-            ? "searches"
-            : `${category}s`;
-      return `${count} ${count === 1 ? category : plural}`;
+      switch (category) {
+        case "fileRead":
+          return formatPlural(count, {
+            one: "common.chatActivityFileReadOne",
+            other: "common.chatActivityFileReadOther",
+          });
+        case "fileChange":
+          return formatPlural(count, {
+            one: "common.chatActivityFileChangeOne",
+            other: "common.chatActivityFileChangeOther",
+          });
+        case "command":
+          return formatPlural(count, {
+            one: "common.chatActivityCommandOne",
+            other: "common.chatActivityCommandOther",
+          });
+        case "search":
+          return formatPlural(count, {
+            one: "common.chatActivitySearchOne",
+            other: "common.chatActivitySearchOther",
+          });
+        default:
+          return formatPlural(count, {
+            one: "common.chatActivityOtherOne",
+            other: "common.chatActivityOtherOther",
+          });
+      }
     })
     .join(" · ");
 }

@@ -51,7 +51,7 @@ cleanup() {
     kill -KILL "$child" 2>/dev/null || true
     wait "$child" 2>/dev/null || true
   fi
-  if docker container inspect --format '{{.Id}} {{index .Config.Labels "factory.starter-image-proof"}}' "$name" \
+  if docker container inspect --format '{{.Id}} {{index .Config.Labels "kabiro.starter-image-proof"}}' "$name" \
     > "$directory/observation" 2> "$directory/error"; then
     read -r actual_id actual_owner < "$directory/observation"
     expected_id="$(cat "$directory/cid" 2>/dev/null || true)"
@@ -80,7 +80,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 # Deliberately no --user: overriding it would conceal a root-default recipe.
-docker run --pull=never --name "$name" --label "factory.starter-image-proof=$owner" \
+docker run --pull=never --name "$name" --label "kabiro.starter-image-proof=$owner" \
   --cidfile "$directory/cid" --network=none --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges --cpus=1 --memory=256m \
   --env "KABIRO_STARTER_VERSION=$version" --entrypoint /bin/sh "$image" -ec "$proof" &

@@ -38,9 +38,8 @@ test("overlapping snapshots render one item per identity without removing legiti
   expect(items.at(-1)).toMatchObject({ kind: "change-agent", message: final });
 });
 
-test("the visible conversation retains human and agent history without internal mode announcements", () => {
+test("the visible conversation retains human and agent history in chronological order", () => {
   const entries = [
-    { id: "mode", ordinal: 1, kind: "mode-change", createdAt: "2026-10-08T12:00:00Z" },
     { id: "human", ordinal: 2, kind: "user-message", createdAt: "2026-10-08T12:00:01Z" },
     { id: "question", ordinal: 3, kind: "question", createdAt: "2026-10-08T12:00:04Z" },
   ];
@@ -54,7 +53,7 @@ test("the visible conversation retains human and agent history without internal 
     "change-agent:build",
     "question",
   ]);
-  expect(entries).toHaveLength(3);
+  expect(entries).toHaveLength(2);
 });
 test("Interview actions stay recorded without displaying a synthetic prompt as human chat", () => {
   const entries = [
@@ -124,18 +123,7 @@ test("superseding clarification uses ordinals even when input history is unorder
   const entries = [
     { id: "proposal", kind: "requirement", ordinal: 4, createdAt: "2026-10-09T08:00:00Z" },
     { id: "old", kind: "question", ordinal: 1, createdAt: "2026-10-09T08:00:00Z" },
-    {
-      id: "research",
-      kind: "user-message",
-      ordinal: 6,
-      payload: { intent: "project-research" },
-      createdAt: "2026-10-09T08:00:00Z",
-    },
     { id: "current", kind: "question", ordinal: 5, createdAt: "2026-10-09T08:00:00Z" },
   ];
-  expect(conversationTimeline(entries, []).map((item) => item.id)).toEqual([
-    "proposal",
-    "current",
-    "research",
-  ]);
+  expect(conversationTimeline(entries, []).map((item) => item.id)).toEqual(["proposal", "current"]);
 });

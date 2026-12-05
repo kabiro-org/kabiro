@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type ReviewFeedback, reviewRegion } from "#conversation-domain/visual-review";
+import { type ReviewFeedback, reviewRegion } from "#domain/conversation/visual-review";
 import type { PanelReviewCapture } from "./panel-state";
 
 export type PreviewBridgeMode = { kind: "idle" } | { kind: "connecting" } | { kind: "selecting" };
@@ -30,7 +30,7 @@ const readyInput = z.object({
 });
 
 const selectionInput = z.object({
-  type: z.literal("factory-review-selection"),
+  type: z.literal("kabiro-review-selection"),
   selectionId: z.uuid(),
   documentId: z.uuid(),
   region: reviewRegion,
@@ -162,19 +162,19 @@ export function buildPreviewPins(
 export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
   const data = raw as Record<string, unknown>;
-  if (data["type"] === "factory-review-ready") {
+  if (data["type"] === "kabiro-review-ready") {
     const parsed = readyInput.safeParse(data);
     return parsed.success
       ? { type: "ready", documentId: parsed.data.documentId, page: parsed.data.page }
       : null;
   }
-  if (data["type"] === "factory-review-cancel") return { type: "cancel" };
-  if (data["type"] === "factory-review-open-feedback") {
+  if (data["type"] === "kabiro-review-cancel") return { type: "cancel" };
+  if (data["type"] === "kabiro-review-open-feedback") {
     return typeof data["documentId"] === "string" && typeof data["feedbackId"] === "string"
       ? { type: "open-feedback", documentId: data["documentId"], feedbackId: data["feedbackId"] }
       : null;
   }
-  if (data["type"] === "factory-review-context-image") {
+  if (data["type"] === "kabiro-review-context-image") {
     const image = data["image"];
     if (
       typeof data["selectionId"] !== "string" ||
@@ -200,7 +200,7 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
       return null;
     }
   }
-  if (data["type"] === "factory-review-selection") {
+  if (data["type"] === "kabiro-review-selection") {
     const parsed = selectionInput.safeParse(data);
     return parsed.success ? { type: "selection", payload: parsed.data } : null;
   }

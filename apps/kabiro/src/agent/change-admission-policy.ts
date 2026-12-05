@@ -1,23 +1,21 @@
 import { and, eq, notInArray, sql as query } from "drizzle-orm";
-import { agentTurnAuthorityInput } from "#conversation-domain/agent-turn";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentTurnIntent,
   changeCommitOperation,
   conversationContext,
   modelConnectionVersion,
   operation,
 } from "#db/schema";
+import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { requireDeliveredPrerequisites } from "../change/api";
 import { CommandError } from "../command-error";
 import { codingReasoningIn } from "../models/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import type { createSkillController } from "../skills/api";
-import { codingBudgetIn } from "../usage/api";
-import { createContractRates } from "../usage/journal-api";
+import { codingBudgetIn, createContractRates } from "../usage/api";
 import type {
   AdmissionDatabase,
   ChangeAgentInput,
@@ -128,10 +126,8 @@ export async function resolveAdmissionPolicyIn(params: {
     .select({
       modelId: query<string>`${agentTurn.authority}->>'modelId'`,
       authority: agentTurn.authority,
-      skillManifest: changeAgentTurnIntent.skillManifest,
     })
     .from(agentTurn)
-    .leftJoin(changeAgentTurnIntent, eq(changeAgentTurnIntent.turnId, agentTurn.id))
     .where(eq(agentTurn.changeId, changeID))
     .orderBy(agentTurn.createdAt, agentTurn.id)
     .limit(1);
@@ -212,7 +208,6 @@ export async function resolveAdmissionPolicyIn(params: {
         personal: !monitoringIncidentID,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
-  const nativeSkills = firstTurn ? firstTurn.skillManifest !== null : true;
   if (current.stopPending)
     throw new CommandError(
       "conflict",
@@ -246,6 +241,5 @@ export async function resolveAdmissionPolicyIn(params: {
     codingReasoning,
     assignedSkills,
     admittedSkills,
-    nativeSkills,
   };
 }

@@ -1,8 +1,10 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
-import { knowledgeIcons, pageParentWouldCycle, pageSiblings } from "#knowledge-domain/page-tree";
+import { createSignal, For, Show } from "solid-js";
+import { knowledgeIcons, pageParentWouldCycle, pageSiblings } from "#domain/knowledge/page-tree";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { ChoiceSelect } from "../ui/select";
 import type { KnowledgePage, KnowledgePageOutline } from "./contracts";
 import type { PageMove } from "./page-tree";
 
@@ -14,24 +16,6 @@ export function PageOrganization(props: {
 }) {
   const [error, setError] = createSignal("");
   const [pending, setPending] = createSignal(false);
-  let menu: HTMLDetailsElement | undefined;
-  const outside = (event: PointerEvent) => {
-    if (event.target instanceof Node && menu?.open && !menu.contains(event.target))
-      menu.open = false;
-  };
-  const closeOnEscape = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && menu?.open) {
-      event.stopPropagation();
-      menu.open = false;
-      menu.querySelector("summary")?.focus();
-    }
-  };
-  document.addEventListener("pointerdown", outside);
-  document.addEventListener("keydown", closeOnEscape);
-  onCleanup(() => {
-    document.removeEventListener("pointerdown", outside);
-    document.removeEventListener("keydown", closeOnEscape);
-  });
   async function change(action: () => Promise<void>) {
     setPending(true);
     setError("");
@@ -59,79 +43,84 @@ export function PageOrganization(props: {
     );
   }
   return (
-    <details class="page-organization relative mt-0.5 flex-none" ref={menu}>
-      <summary
-        class="flex cursor-pointer list-none rounded-sm p-1 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center [&::-webkit-details-marker]:hidden [&_svg]:size-5!"
-        aria-label={t("knowledge.wikiOrganizePage")}
-      >
-        <Icon name={props.page.icon} />
-      </summary>
-      <div class="page-organization-menu glass-document-popover absolute top-full left-0 z-[var(--layer-menu)] w-64 rounded-menu p-[var(--popover-padding)] text-sm pointer-coarse:w-[min(20rem,calc(100vw-2.5rem))]">
-        <fieldset
-          class="page-icon-options m-0 flex gap-1 border-0 p-0 [&_svg]:size-5!"
-          aria-label={t("knowledge.wikiPageIcon")}
+    <div class="page-organization relative mt-0.5 flex-none">
+      <Popover>
+        <PopoverTrigger
+          class="flex min-h-0 cursor-pointer rounded-sm border-0 bg-transparent p-1 shadow-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center [&_svg]:size-5!"
+          aria-label={t("knowledge.wikiOrganizePage")}
         >
-          <For each={knowledgeIcons}>
-            {(icon) => (
-              <button
-                type="button"
-                class="rounded-sm p-2 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                aria-label={t("knowledge.wikiUseIcon", { icon })}
-                aria-pressed={props.page.icon === icon ? "true" : "false"}
-                disabled={pending()}
-                onClick={() => void change(() => props.onIcon(icon))}
-              >
-                <Icon name={icon} />
-              </button>
-            )}
-          </For>
-        </fieldset>
-        <label class="grid gap-1 p-2">
-          {t("knowledge.wikiMovePage")}
-          <select
-            class="w-full pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            aria-label={t("knowledge.wikiParentPage")}
-            disabled={pending()}
-            value={props.page.parentId ?? ""}
-            onChange={(event) => {
-              const parentId = event.currentTarget.value || null;
-              void change(() => props.onMove({ pageId: props.page.id, parentId, beforeId: null }));
-            }}
+          <Icon name={props.page.icon} />
+        </PopoverTrigger>
+        <PopoverContent
+          class="page-organization-menu glass-document-popover w-64 rounded-menu p-[var(--popover-padding)] text-sm pointer-coarse:w-[min(20rem,calc(100vw-2.5rem))]"
+          align="start"
+          aria-label={t("knowledge.wikiOrganizePage")}
+        >
+          <fieldset
+            class="page-icon-options m-0 flex gap-1 border-0 p-0 [&_svg]:size-5!"
+            aria-label={t("knowledge.wikiPageIcon")}
           >
-            <option value="">{t("knowledge.wikiRoot")}</option>
-            <For
-              each={props.pages.filter(
-                (page) => !pageParentWouldCycle(props.pages, props.page.id, page.id),
+            <For each={knowledgeIcons}>
+              {(icon) => (
+                <button
+                  type="button"
+                  class="rounded-sm p-2 aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                  aria-label={t("knowledge.wikiUseIcon", { icon })}
+                  aria-pressed={props.page.icon === icon ? "true" : "false"}
+                  disabled={pending()}
+                  onClick={() => void change(() => props.onIcon(icon))}
+                >
+                  <Icon name={icon} />
+                </button>
               )}
-            >
-              {(page) => <option value={page.id}>{page.title}</option>}
             </For>
-          </select>
-        </label>
-        <div class="page-order-actions flex gap-1">
-          <button
-            type="button"
-            class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            disabled={pending() || position() <= 0}
-            onClick={() => reorder(-1)}
-          >
-            {t("knowledge.wikiMoveUp")}
-          </button>
-          <button
-            type="button"
-            class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-            disabled={pending() || position() === siblings().length - 1}
-            onClick={() => reorder(1)}
-          >
-            {t("knowledge.wikiMoveDown")}
-          </button>
-        </div>
-        <Show when={error()}>
-          <p class="m-2 text-danger" role="alert">
-            {error()}
-          </p>
-        </Show>
-      </div>
-    </details>
+          </fieldset>
+          <div class="grid gap-1 p-2">
+            <span class="text-sm font-medium">{t("knowledge.wikiMovePage")}</span>
+            <ChoiceSelect
+              class="w-full pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              aria-label={t("knowledge.wikiParentPage")}
+              disabled={pending()}
+              value={props.page.parentId ?? ""}
+              options={[
+                { value: "", label: t("knowledge.wikiRoot") },
+                ...props.pages
+                  .filter((page) => !pageParentWouldCycle(props.pages, props.page.id, page.id))
+                  .map((page) => ({ value: page.id, label: page.title })),
+              ]}
+              onChange={(value) => {
+                const parentId = value || null;
+                void change(() =>
+                  props.onMove({ pageId: props.page.id, parentId, beforeId: null }),
+                );
+              }}
+            />
+          </div>
+          <div class="page-order-actions flex gap-1">
+            <button
+              type="button"
+              class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              disabled={pending() || position() <= 0}
+              onClick={() => reorder(-1)}
+            >
+              {t("knowledge.wikiMoveUp")}
+            </button>
+            <button
+              type="button"
+              class="rounded-sm p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              disabled={pending() || position() === siblings().length - 1}
+              onClick={() => reorder(1)}
+            >
+              {t("knowledge.wikiMoveDown")}
+            </button>
+          </div>
+          <Show when={error()}>
+            <p class="m-2 text-danger" role="alert">
+              {error()}
+            </p>
+          </Show>
+        </PopoverContent>
+      </Popover>
+    </div>
   );
 }

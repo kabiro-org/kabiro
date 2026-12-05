@@ -8,8 +8,8 @@ import type {
   projectSetupSave,
   SetupInspectionView,
   SetupTask,
-} from "#project-domain/setup";
-import { setupReadiness } from "#project-domain/setup";
+} from "#domain/project/setup";
+import { setupReadiness } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import type { createProjectSetupController } from "./controller";
@@ -21,8 +21,9 @@ export function createSetupService(options: {
   drafts: ReturnType<typeof createProjectSetupController>;
   inspection: ReturnType<typeof createSetupInspection>;
   readiness: ReturnType<typeof createSetupReadiness>;
+  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
-  const access = createAccessController(options.database);
+  const access = options.access ?? createAccessController(options.database);
   function confirmed<T extends ProjectSetupView | SetupInspectionView>(
     value: T | null | undefined,
   ): T {

@@ -172,7 +172,7 @@ export function createSessionArchives(
     try {
       const [lock] = await connection<
         { granted: boolean }[]
-      >`SELECT pg_try_advisory_lock(hashtext('factory-session-archive-save')) AS granted`;
+      >`SELECT pg_try_advisory_lock(hashtext('kabiro-session-archive-save')) AS granted`;
       if (!lock?.granted) return;
       await enqueue();
       const db = drizzleTransaction(connection);
@@ -248,7 +248,7 @@ export function createSessionArchives(
               payload: sql`${operation.payload} || jsonb_build_object('retryAfter', now() + interval '1 minute')`,
             })
             .where(and(eq(operation.idempotencyKey, key), ne(operation.state, "saved")));
-          console.warn("[factory] native transcript archive save failed", {
+          console.warn("[kabiro] native transcript archive save failed", {
             turnID: checkpoint.turnID,
           });
         }
@@ -423,7 +423,7 @@ export function createSessionArchives(
     savePending() {
       saving ??= save()
         .catch(() => {
-          console.warn("[factory] transcript archive reconciliation unavailable");
+          console.warn("[kabiro] transcript archive reconciliation unavailable");
         })
         .finally(() => {
           saving = undefined;

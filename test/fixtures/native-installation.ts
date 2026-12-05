@@ -15,10 +15,10 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
     database: "kabiro",
     connection,
     provisioner: { ...connection, tokenFile: "/run/kabiro/substrate-provisioner/token" },
-    editorPrincipal: "user:system:serviceaccount:factory:factory",
+    editorPrincipal: "user:system:serviceaccount:kabiro:kabiro",
     connectorURL: "wss://kabiro.example/internal/runtime-connect",
-    factoryCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
-    workloadImage: `registry.example/factory-runtime@sha256:${"a".repeat(64)}`,
+    kabiroCAFile: "/run/kabiro/substrate-configuration/kabiro-ca.pem",
+    workloadImage: `registry.example/kabiro-runtime@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },
     profile: pins.gvisor.version as SubstrateInstallationConfiguration["profile"],
     runtime: {
@@ -32,8 +32,8 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
       },
     },
     workerSelector: {
-      "factory.runtime/profile": pins.gvisor.version,
-      "kabiro.org/deployment": "native-proof",
+      "kabiro.runtime/profile": pins.gvisor.version,
+      "kabiro.dev/deployment": "native-proof",
     },
     egressHosts: ["git.example"],
   };

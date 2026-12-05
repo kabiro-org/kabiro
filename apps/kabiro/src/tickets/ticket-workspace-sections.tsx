@@ -251,7 +251,7 @@ export function TicketSpecificationSection(props: {
                 onClick={props.onClarify}
               >
                 <Icon name="agent" />
-                <span>{t("tickets.clarifyWithFactory")}</span>
+                <span>{t("tickets.clarifyWithKabiro")}</span>
               </button>
             </Show>
           </div>

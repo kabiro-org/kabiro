@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql as expression } from "drizzle-orm";
-import { defaultLibraryCover, libraryCoverInput } from "#conversation-domain/library-covers";
+import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   resolveLibraryChoice,
   skillChoiceInput,
   skillLibrarySaveInput,
   skillScopeInput,
-} from "#conversation-domain/skill-library";
-import { skillContentInput } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import { skillContentInput } from "#domain/conversation/skills";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, skillLibrary, skillRevision } from "#db/schema";
 import { CommandError } from "../command-error";

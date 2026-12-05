@@ -4,9 +4,10 @@ import type {
   LibraryChoice,
   SkillLibraryEntry,
   SkillScope,
-} from "#conversation-domain/skill-library";
-import type { SkillRole } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import type { SkillRole } from "#domain/conversation/skills";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { type SkillChoiceState, skillAvailability } from "./gallery-state";
 
@@ -19,7 +20,7 @@ function localizedSkillScope(scope: SkillScope) {
     ? t("settingsOps.scopeOnlyMe")
     : scope === "project"
       ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeFactory");
+      : t("settingsOps.scopeKabiro");
 }
 
 function localizedAvailabilityLabel(state: ReturnType<typeof skillAvailability>) {
@@ -64,9 +65,10 @@ export function SkillChoiceControls(props: {
   return (
     <Show when={state().compatible}>
       <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @max-[440px]/skill-library:grid-cols-1 @max-[440px]/skill-library:justify-items-start [&>label]:col-span-full @max-[440px]/skill-library:[&>label]:w-full [&_select]:w-full [&>small]:text-xs [&>small]:text-ink-muted">
-        <label>
-          <span>{localizedSkillRole(props.role)}</span>
-          <select
+        <div class="col-span-full grid gap-1">
+          <span class="text-sm font-medium">{localizedSkillRole(props.role)}</span>
+          <ChoiceSelect
+            class="w-full"
             aria-label={t("settingsOps.skillsChoiceAria", {
               name: props.entry.revisions[0]?.content.name ?? "",
               role: localizedSkillRole(props.role),
@@ -75,27 +77,25 @@ export function SkillChoiceControls(props: {
             disabled={
               props.busy || state().locked || (props.scope !== "system" && !props.projectId)
             }
-            onChange={(event) =>
-              props.onChoose(
-                props.entry,
-                props.scope,
-                props.role,
-                event.currentTarget.value as SkillChoiceState,
-              )
+            options={[
+              {
+                value: "inherit",
+                label:
+                  state().inherited && state().inherited?.state !== "disable"
+                    ? t("settingsOps.skillsFollowDefaultsOn")
+                    : t("settingsOps.skillsFollowDefaultsOff"),
+              },
+              { value: "enable", label: t("settingsOps.optionEnable") },
+              { value: "disable", label: t("settingsOps.optionDisable") },
+              ...(props.scope !== "personal"
+                ? [{ value: "required", label: t("settingsOps.optionRequired") }]
+                : []),
+            ]}
+            onChange={(value) =>
+              props.onChoose(props.entry, props.scope, props.role, value as SkillChoiceState)
             }
-          >
-            <option value="inherit">
-              {state().inherited && state().inherited?.state !== "disable"
-                ? t("settingsOps.skillsFollowDefaultsOn")
-                : t("settingsOps.skillsFollowDefaultsOff")}
-            </option>
-            <option value="enable">{t("settingsOps.optionEnable")}</option>
-            <option value="disable">{t("settingsOps.optionDisable")}</option>
-            <Show when={props.scope !== "personal"}>
-              <option value="required">{t("settingsOps.optionRequired")}</option>
-            </Show>
-          </select>
-        </label>
+          />
+        </div>
         <span
           class="skill-state inline-block text-xs leading-[var(--leading-body)] text-ink-muted data-[state=enabled]:rounded-xs data-[state=enabled]:bg-accent data-[state=enabled]:px-2 data-[state=enabled]:py-0.5 data-[state=enabled]:text-river-deep data-[state=required]:rounded-xs data-[state=required]:bg-accent data-[state=required]:px-2 data-[state=required]:py-0.5 data-[state=required]:text-river-deep"
           data-state={state().required ? "required" : state().enabled ? "enabled" : "disabled"}

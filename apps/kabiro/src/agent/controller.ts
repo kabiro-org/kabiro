@@ -1,8 +1,8 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { factorySigningSecret } from "#auth/signing-secret";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { CommandError } from "../command-error";
 import {
   createModelConnections,
@@ -31,6 +31,7 @@ import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive-store";
 import { createChangeAgentStop, type PendingWriterHandoff } from "./stop";
 import { createAgentTurnStore } from "./turn-store";
+import { createWorkerWatchdog } from "./watchdog";
 
 export function createAgentController(
   database: Database,
@@ -39,21 +40,27 @@ export function createAgentController(
   browser?: AgentBrowser,
   writers?: AgentWriters,
   settleRetainedStop?: RetainedStopSettler,
+  models?: {
+    settings?: ReturnType<typeof createModelSettingsController>;
+    connections?: ReturnType<typeof createModelConnections>;
+  },
 ) {
   const activity = createAgentActivity(hub, browser);
   const turns = createAgentTurnStore(database);
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, (attemptID) => opencode(hub, attemptID));
-  const modelSettings = createModelSettingsController(database);
-  const modelConnections = createModelConnections(
-    database,
-    createOpenBaoModelSecrets(),
-    factorySigningSecret(),
-    process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-      ?.split(",")
-      .map((origin) => origin.trim())
-      .filter(Boolean) ?? [],
-  );
+  const modelSettings = models?.settings ?? createModelSettingsController(database);
+  const modelConnections =
+    models?.connections ??
+    createModelConnections(
+      database,
+      createOpenBaoModelSecrets(),
+      kabiroSigningSecret(),
+      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? [],
+    );
   const admission = createChangeAdmission(
     database,
     (sql, context) => modelSettings.resolve("build", sql, context),
@@ -121,6 +128,14 @@ export function createAgentController(
     hasRetainedStopSettler: Boolean(settleRetainedStop),
   });
   const views = createAgentViews({ database, hub, archives, activity });
+  const watchdog = createWorkerWatchdog({
+    database,
+    modelSettings,
+    modelConnections,
+    retainedMessages: views.retainedMessages,
+    isClosed: activity.isClosed,
+    signal: activity.signal,
+  });
 
   return {
     shutdown: activity.shutdown,
@@ -267,5 +282,6 @@ export function createAgentController(
     retainedMessages: views.retainedMessages,
     newConversation: views.newConversation,
     get: views.get,
+    sweepWatchdog: watchdog.sweep,
   };
 }

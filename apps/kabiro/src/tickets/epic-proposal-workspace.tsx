@@ -1,8 +1,10 @@
 import { createSignal, For, Show } from "solid-js";
-import { type EpicProposal, epicProposalInput } from "#conversation-domain/epic-proposal";
+import { type EpicProposal, epicProposalInput } from "#domain/conversation/epic-proposal";
 import { MarkdownEditor } from "../editor/markdown-editor";
 import { t } from "../i18n/client";
 import { epicProposalProblem } from "../proposal-problems";
+import { Checkbox } from "../ui/checkbox";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 
 export function EpicProposalWorkspace(props: {
@@ -228,32 +230,34 @@ export function EpicProposalWorkspace(props: {
                     })}
                   </p>
                 </Show>
-                <details>
-                  <summary class="text-sm text-ink-muted">
+                <Collapsible>
+                  <CollapsibleTrigger class="text-sm text-ink-muted">
                     {t("tickets.epicProposalDependsOn")}
-                  </summary>
-                  <For
-                    each={proposal().members.filter((candidate) => candidate.key !== item().key)}
-                    keyed={(candidate) => candidate.key}
-                  >
-                    {(candidate) => (
-                      <label class="epic-dependency-choice flex items-center gap-2 p-1 pointer-coarse:min-h-[var(--touch-target)]">
-                        <input
-                          type="checkbox"
-                          checked={item().dependsOn.includes(candidate().key)}
-                          onChange={(event) =>
-                            member(item().key, {
-                              dependsOn: event.currentTarget.checked
-                                ? [...item().dependsOn, candidate().key]
-                                : item().dependsOn.filter((key) => key !== candidate().key),
-                            })
-                          }
-                        />
-                        {candidate().title}
-                      </label>
-                    )}
-                  </For>
-                </details>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <For
+                      each={proposal().members.filter((candidate) => candidate.key !== item().key)}
+                      keyed={(candidate) => candidate.key}
+                    >
+                      {(candidate) => (
+                        <label class="epic-dependency-choice flex items-center gap-2 p-1 pointer-coarse:min-h-[var(--touch-target)]">
+                          <Checkbox
+                            checked={item().dependsOn.includes(candidate().key)}
+                            onCheckedChange={(checked) =>
+                              member(item().key, {
+                                dependsOn:
+                                  checked === true
+                                    ? [...item().dependsOn, candidate().key]
+                                    : item().dependsOn.filter((key) => key !== candidate().key),
+                              })
+                            }
+                          />
+                          {candidate().title}
+                        </label>
+                      )}
+                    </For>
+                  </CollapsiblePanel>
+                </Collapsible>
               </section>
             )}
           </For>

@@ -141,12 +141,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   inboxRoleContributor: "Produkt-Mitwirkende",
   inboxNoMatchingMembers: "Keine passenden Projektmitglieder.",
 
-  // Inbox source navigation
-  inboxQueue: "Inbox-Warteschlange",
-  inboxBackToInbox: "Zurück zur Inbox",
-  inboxQueueEnd: "Keine weiteren Einträge in dieser Warteschlange",
-  inboxNextItem: "Nächster Eintrag",
-
   // Inbox ticket people
   inboxUnavailableMember: "Nicht verfügbares Mitglied",
   inboxResponsibleAria: "Verantwortlich: {{ name }}",
@@ -244,9 +238,9 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningTargetTests: "Tests",
   learningTargetCi: "Projekt-CI",
   learningTargetInstructions: "Repository-Anweisungen",
-  learningTargetFactoryDefect: "Kabiro-Defekt",
-  learningScopeFactoryWide: "Kabiro-weit",
-  learningScopeFactory: "Kabiro",
+  learningTargetKabiroDefect: "Kabiro-Defekt",
+  learningScopeKabiroWide: "Kabiro-weit",
+  learningScopeKabiro: "Kabiro",
   learningScopePersonal: "Persönlich",
   learningScopeProject: "Projekt",
   learningScopeExact: "Exakt",

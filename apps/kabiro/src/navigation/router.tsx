@@ -8,22 +8,22 @@ import {
   useContext,
 } from "solid-js";
 import { t } from "../i18n/client";
-import { type FactoryLocation, factoryLocation, factoryPath } from "./location";
+import { type KabiroLocation, kabiroLocation, kabiroPath } from "./location";
 
-type Destination = Exclude<FactoryLocation, { view: "unavailable" }>;
-export type FactoryNavigation = {
-  location(): FactoryLocation;
+type Destination = Exclude<KabiroLocation, { view: "unavailable" }>;
+export type KabiroNavigation = {
+  location(): KabiroLocation;
   path(): string;
   failure(): string;
   open(destination: Destination, replace?: boolean): void;
   retry(): void;
 };
-const Navigation = createContext<FactoryNavigation | null>(null);
+const Navigation = createContext<KabiroNavigation | null>(null);
 
-export function FactoryNavigationProvider(props: ParentProps) {
+export function KabiroNavigationProvider(props: ParentProps) {
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const location = createMemo(() => factoryLocation(pathname()));
+  const location = createMemo(() => kabiroLocation(pathname()));
   const [hasFailure, setHasFailure] = createSignal(false);
   const failure = () => (hasFailure() ? t("common.navigationOpenLinkError") : "");
   let version = 0;
@@ -51,6 +51,12 @@ export function FactoryNavigationProvider(props: ParentProps) {
           params: { projectId: destination.projectID, ticketId: destination.ticketID },
           replace,
         });
+      case "agents":
+        return router.navigate({
+          to: "/projects/$projectId/agents",
+          params: { projectId: destination.projectID },
+          replace,
+        });
       case "knowledge":
         return destination.pageID
           ? router.navigate({
@@ -75,7 +81,7 @@ export function FactoryNavigationProvider(props: ParentProps) {
   }
   function open(destination: Destination, replace = false) {
     const request = ++version;
-    const path = factoryPath(destination);
+    const path = kabiroPath(destination);
     setHasFailure(false);
     if (path === pathname()) {
       attempted = undefined;
@@ -105,6 +111,6 @@ export function FactoryNavigationProvider(props: ParentProps) {
 }
 
 // Feature components also have isolated, non-routed browser fixtures.
-export function useFactoryNavigation() {
+export function useKabiroNavigation() {
   return useContext(Navigation) ?? undefined;
 }

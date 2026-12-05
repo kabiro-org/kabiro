@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { PasswordChangeError } from "#auth/policy";
-import { createFactoryAuth } from "#auth/server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { createKabiroAuth } from "#auth/server";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const initial = "initial-password-for-owned-test";
 const rotated = "rotated-password-for-owned-test";
 
 test("self-service password change rotates the hash, keeps this session, ends the others and never logs passwords", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect(1);
   const previousBase = process.env["KABIRO_BASE_URL"];
   process.env["KABIRO_BASE_URL"] = fixture.base;
-  const identity = createFactoryAuth(database);
+  const identity = createKabiroAuth(database);
   const logged: string[] = [];
   const originals = { log: console.log, error: console.error, warn: console.warn };
   for (const level of ["log", "error", "warn"] as const)
@@ -129,10 +129,10 @@ test("self-service password change rotates the hash, keeps this session, ends th
     const [beforeCredential] = await database.client`
       SELECT password,updated_at::text FROM auth.account
       WHERE user_id=${person.id} AND provider_id='credential'`;
-    await database.client`CREATE FUNCTION factory.reject_owned_password_cleanup() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_owned_password_cleanup() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned password cleanup failed'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_password_cleanup BEFORE DELETE ON auth.session
-      FOR EACH ROW EXECUTE FUNCTION factory.reject_owned_password_cleanup()`;
+      FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_password_cleanup()`;
     await expect(identity.changePassword(person.id, current, input(initial))).rejects.toThrow();
     expect(
       (
@@ -142,7 +142,7 @@ test("self-service password change rotates the hash, keeps this session, ends th
     ).toEqual(beforeCredential);
     expect(await count()).toBe(3);
     await database.client`DROP TRIGGER reject_owned_password_cleanup ON auth.session`;
-    await database.client`DROP FUNCTION factory.reject_owned_password_cleanup()`;
+    await database.client`DROP FUNCTION kabiro.reject_owned_password_cleanup()`;
 
     await identity.changePassword(person.id, current, input(initial));
     expect(await count()).toBe(1);
@@ -191,7 +191,7 @@ test("self-service password change rotates the hash, keeps this session, ends th
     );
     expect((await login(person.email, rotated)).status).toBe(200);
 
-    // Accounts without a Factory password, and non-password sessions, never see this flow.
+    // Accounts without a Kabiro password, and non-password sessions, never see this flow.
     const [singleSignOn] = await database.client<{ id: string }[]>`
       INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${crypto.randomUUID()},'Owned SSO','sso@password.test',true) RETURNING id`;
     if (!singleSignOn) throw new Error("SSO account missing");
@@ -230,12 +230,12 @@ test("self-service password change rotates the hash, keeps this session, ends th
   }
 }, 60_000);
 
-test("managed account creation is atomic and Factory session reads recheck account status and administrator grants", async () => {
-  const fixture = await factoryProcess();
+test("managed account creation is atomic and Kabiro session reads recheck account status and administrator grants", async () => {
+  const fixture = await kabiroProcess();
   const database = fixture.connect(1);
   const previousBase = process.env["KABIRO_BASE_URL"];
   process.env["KABIRO_BASE_URL"] = fixture.base;
-  const identity = createFactoryAuth(database);
+  const identity = createKabiroAuth(database);
   const nativeGetSession = identity.auth.api.getSession;
   const input = {
     name: "Owned 'account' 東京",
@@ -246,16 +246,16 @@ test("managed account creation is atomic and Factory session reads recheck accou
     await identity.bootstrap();
     await identity.bootstrap();
     expect(await database.client`SELECT user_id FROM kabiro.administrator`).toHaveLength(1);
-    await database.client`CREATE FUNCTION factory.reject_owned_account_insert() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_owned_account_insert() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned credential insert failed'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_account_insert BEFORE INSERT ON auth.account
-      FOR EACH ROW EXECUTE FUNCTION factory.reject_owned_account_insert()`;
+      FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_account_insert()`;
     await expect(identity.createManagedUser(input)).rejects.toMatchObject({ code: "P0001" });
     expect(
       await database.client`SELECT id FROM auth."user" WHERE email=${input.email.toLowerCase()}`,
     ).toHaveLength(0);
     await database.client`DROP TRIGGER reject_owned_account_insert ON auth.account`;
-    await database.client`DROP FUNCTION factory.reject_owned_account_insert()`;
+    await database.client`DROP FUNCTION kabiro.reject_owned_account_insert()`;
 
     const person = await identity.createManagedUser(input);
     if (!person) throw new Error("Owned account creation was not confirmed");

@@ -1,6 +1,6 @@
 import { and, desc, eq, exists, inArray, isNull, sql } from "drizzle-orm";
-import { agentTurnAuthorityInput } from "#conversation-domain/agent-turn";
-import { turnObservationInput } from "#conversation-domain/turn-observation";
+import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
+import { turnObservationInput } from "#domain/conversation/turn-observation";
 import type { createDatabase } from "#db/client";
 import {
   agentTurn,

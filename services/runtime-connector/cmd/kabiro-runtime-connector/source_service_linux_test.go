@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 	"golang.org/x/sys/unix"
 )
 
@@ -25,7 +25,7 @@ func TestNativeSourceServiceRunsAsDevelopmentUser(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	directory, err := os.MkdirTemp("", "factory-source-identity-")
+	directory, err := os.MkdirTemp("", "kabiro-source-identity-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,9 +125,9 @@ func TestNativeSourceServiceRunsAsDevelopmentUser(t *testing.T) {
 			return nil, err
 		}
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", "1")
-		request.Header.Set("X-Factory-Writer-Epoch", "1")
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", "1")
+		request.Header.Set("X-Kabiro-Writer-Epoch", "1")
 		return client.Do(request)
 	}
 	until := time.Now().Add(10 * time.Second)

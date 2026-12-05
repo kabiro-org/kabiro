@@ -227,7 +227,7 @@ export async function settleTurn(
   database: Database,
   id: string,
   ownerToken: string,
-  state: "completed" | "failed" | "uncertain",
+  state: "completed" | "failed" | "stopped" | "uncertain",
   summary: string,
   persistOutcome?: (transaction: DatabaseTransaction) => Promise<void>,
 ) {

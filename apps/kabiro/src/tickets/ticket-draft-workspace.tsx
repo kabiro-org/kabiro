@@ -1,27 +1,26 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import { attachmentIDs } from "#conversation-domain/attachments";
+import { createEffect, createSignal, Show } from "solid-js";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { useAttachmentProject } from "../attachments/ui";
 import type { PersonalTicketDraft } from "../change/contracts";
 import {
   type DocumentBlock,
   type DocumentEditor,
   type DocumentFormat,
-  editorPopoverPosition,
   filterDocumentBlocks,
+  localizedDocumentBlocks,
 } from "../editor/client";
-import { DocumentLinkEditor } from "../editor/document-link-editor";
+import {
+  bindFloatingPopoverLifecycle,
+  DocumentSelectionToolbar,
+  DocumentSlashMenu,
+  handleSlashMenuKeyDown,
+  placeFloatingEditorPopover,
+} from "../editor/document-editor-popovers";
 import { RichDocumentSurface } from "../editor/rich-document-surface";
-import { type TranslationKey, t } from "../i18n/client";
+import { t } from "../i18n/client";
 import { retainAttachmentDraft } from "../server-functions/attachments";
 import { serverCall } from "../server-functions/result";
-import { VoiceInputButton } from "../ui/voice-input";
 import { TicketActionBar } from "./ticket-action-bar";
-import {
-  COMMAND_MENU_CLASS,
-  COMMAND_MENU_ITEM_CLASS,
-  localizedTicketDocumentBlocks,
-  SELECTION_TOOLBAR_CLASS,
-} from "./ticket-workspace-slash";
 
 export function TicketDraftWorkspace(props: {
   storageKey: string;
@@ -37,6 +36,12 @@ export function TicketDraftWorkspace(props: {
   const [menu, setMenu] = createSignal<{ query: string; range: Range; length: number }>();
   const [index, setIndex] = createSignal(0);
   const [selection, setSelection] = createSignal<{ range: Range }>();
+  const [linkOpen, setLinkOpen] = createSignal(false);
+  const [popoverElement, setPopoverElement] = createSignal<HTMLDivElement>();
+  const [formattingElement, setFormattingElement] = createSignal<HTMLDivElement>();
+  let editor: DocumentEditor | undefined;
+  let frame: HTMLDivElement | undefined;
+
   createEffect(
     () => [props.storageKey, props.initial.id] as const,
     () => {
@@ -44,50 +49,49 @@ export function TicketDraftWorkspace(props: {
       setError("");
       setMenu(undefined);
       setSelection(undefined);
+      setLinkOpen(false);
       attachmentKey = "";
       if (attachmentIDs(props.initial.description).length) retain({});
     },
   );
+
   createEffect(
-    () => Boolean(menu() || selection()),
-    (open) => {
-      if (!open) return;
-      const dismiss = (event: PointerEvent) => {
-        if (!(event.target instanceof Node)) return;
-        if (menu() && !popover?.contains(event.target)) setMenu(undefined);
-        if (selection() && !formatting?.contains(event.target)) {
-          setSelection(undefined);
-          setLinkOpen(false);
-        }
-      };
-      document.addEventListener("pointerdown", dismiss);
-      return () => document.removeEventListener("pointerdown", dismiss);
+    () => ({
+      slash: menu(),
+      selected: selection(),
+      link: linkOpen(),
+      popover: popoverElement(),
+      formatting: formattingElement(),
+    }),
+    (state) => {
+      const isSlash = Boolean(state.slash);
+      const anchor = state.slash?.range ?? state.selected?.range;
+      const element = isSlash ? state.popover : state.formatting;
+      if (!anchor || !element) return;
+      return bindFloatingPopoverLifecycle({
+        element,
+        viewport: frame?.closest<HTMLElement>(".ticket-workspace") ?? frame,
+        onDismiss: () => {
+          if (isSlash) setMenu(undefined);
+          else {
+            setSelection(undefined);
+            setLinkOpen(false);
+          }
+        },
+        position: () =>
+          placeFloatingEditorPopover({
+            element,
+            anchor,
+            root: frame,
+            viewport: frame?.closest<HTMLElement>(".ticket-workspace") ?? frame,
+            preferBelow: isSlash,
+          }),
+      });
     },
   );
-  let editor: DocumentEditor | undefined;
-  let frame: HTMLDivElement | undefined;
-  let popover: HTMLDivElement | undefined;
-  let formatting: HTMLDivElement | undefined;
-  const [linkOpen, setLinkOpen] = createSignal(false);
-  const choices = () => filterDocumentBlocks(localizedTicketDocumentBlocks(), menu()?.query ?? "");
-  function position(element: HTMLDivElement | undefined, range: Range | undefined, below: boolean) {
-    const anchor = range?.getBoundingClientRect();
-    const bounds = frame?.getBoundingClientRect();
-    if (!element || !anchor || !bounds) return;
-    const size = element.getBoundingClientRect();
-    const location = editorPopoverPosition({
-      anchor,
-      bounds,
-      width: size.width,
-      height: size.height,
-      gap: Number.parseFloat(getComputedStyle(element).getPropertyValue("--space-2")),
-      preferBelow: below,
-    });
-    if (!location) return;
-    element.style.left = `${location.left - bounds.left}px`;
-    element.style.top = `${location.top - bounds.top}px`;
-    element.setAttribute("data-positioned", "true");
-  }
+
+  const choices = () => filterDocumentBlocks(localizedDocumentBlocks(), menu()?.query ?? "");
+
   function select(element: HTMLElement) {
     const value = window.getSelection();
     const range =
@@ -100,18 +104,26 @@ export function TicketDraftWorkspace(props: {
         : undefined;
     setSelection(range ? { range } : undefined);
     if (range) setMenu(undefined);
-    queueMicrotask(() => position(formatting, range, false));
   }
+
   function format(command: DocumentFormat) {
     editor?.format(command, selection()?.range);
     setSelection(undefined);
     setLinkOpen(false);
   }
+
   function applyLink(href: string) {
     editor?.link(href, selection()?.range);
     setSelection(undefined);
     setLinkOpen(false);
   }
+
+  function closeFormatting() {
+    editor?.element.focus({ preventScroll: true });
+    setSelection(undefined);
+    setLinkOpen(false);
+  }
+
   function insertVoice(transcript: string, replaceSelection = false) {
     const clean = transcript.trim();
     if (!clean || !editor) return;
@@ -119,6 +131,7 @@ export function TicketDraftWorkspace(props: {
     editor.insertText(clean, range);
     if (replaceSelection) setSelection(undefined);
   }
+
   function retain(update: Partial<PersonalTicketDraft>) {
     const value = {
       ...draft(),
@@ -155,22 +168,25 @@ export function TicketDraftWorkspace(props: {
         });
     }
   }
+
   function updateMenu(element: HTMLElement) {
-    const selection = window.getSelection();
-    const range = selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined;
+    const currentSelection = window.getSelection();
+    const range = currentSelection?.rangeCount
+      ? currentSelection.getRangeAt(0).cloneRange()
+      : undefined;
     const slash = element.contains(range?.startContainer ?? null) ? editor?.slash() : undefined;
     setMenu(slash && range ? { ...slash, range } : undefined);
     setIndex(0);
-    queueMicrotask(() => position(popover, menu()?.range, true));
   }
+
   function insert(id: DocumentBlock) {
-    const current = menu();
-    if (current) {
+    if (menu()) {
       editor?.removeSlash();
       editor?.format(id);
     }
     setMenu(undefined);
   }
+
   async function create(stage: "inbox" | "ready") {
     if (!draft().title.trim()) {
       setError(t("tickets.draftTitleRequired"));
@@ -180,6 +196,7 @@ export function TicketDraftWorkspace(props: {
     if (!(await props.onCreate({ ...draft(), title: draft().title.trim() }, stage)))
       setError(t("tickets.draftCreateFailed"));
   }
+
   return (
     <section
       class="ticket-workspace ticket-draft-workspace col-span-full flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-transparent"
@@ -250,24 +267,13 @@ export function TicketDraftWorkspace(props: {
             }}
             onKeyDown={(event) => {
               if (!menu()) return;
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setMenu(undefined);
-              }
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                if (!choices().length) return;
-                setIndex(
-                  (value) =>
-                    (value + (event.key === "ArrowDown" ? 1 : -1) + choices().length) %
-                    choices().length,
-                );
-              }
-              if (event.key === "Enter") {
-                event.preventDefault();
-                const choice = choices()[index()];
-                if (choice) insert(choice.id);
-              }
+              handleSlashMenuKeyDown(event, {
+                items: choices(),
+                activeIndex: index(),
+                setActiveIndex: setIndex,
+                onSelect: (choice) => insert(choice.id),
+                onClose: () => setMenu(undefined),
+              });
             }}
           />
           <Show when={error()}>
@@ -275,139 +281,27 @@ export function TicketDraftWorkspace(props: {
           </Show>
         </div>
         <Show when={selection()}>
-          <div
-            class={`${SELECTION_TOOLBAR_CLASS}${linkOpen() ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}`}
-            role="toolbar"
-            aria-label={t("tickets.editorTextFormattingAria")}
-            ref={formatting}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.preventDefault();
-                editor?.element.focus({ preventScroll: true });
-                setSelection(undefined);
-                setLinkOpen(false);
-              }
-            }}
-          >
-            <Show
-              when={!linkOpen()}
-              fallback={
-                <DocumentLinkEditor
-                  inputLabel={t("tickets.editorLinkUrl")}
-                  onInsert={applyLink}
-                  onCancel={() => {
-                    setLinkOpen(false);
-                    setSelection(undefined);
-                  }}
-                />
-              }
-            >
-              <For
-                each={
-                  [
-                    {
-                      id: "heading",
-                      labelKey: "tickets.blockHeading",
-                      text: "H",
-                    },
-                    {
-                      id: "bullet-list",
-                      labelKey: "tickets.blockBulletList",
-                      text: "•",
-                    },
-                    {
-                      id: "checklist",
-                      labelKey: "tickets.blockChecklist",
-                      text: "☑",
-                    },
-                  ] as const satisfies ReadonlyArray<{
-                    id: DocumentFormat;
-                    labelKey: TranslationKey;
-                    text: string;
-                  }>
-                }
-              >
-                {(item) => (
-                  <button
-                    type="button"
-                    aria-label={t(item.labelKey)}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={() => format(item.id)}
-                  >
-                    {item.text}
-                  </button>
-                )}
-              </For>
-              <span
-                class="selection-toolbar-divider mx-1 h-4 w-px flex-none bg-line-subtle"
-                aria-hidden="true"
-              />
-              <For
-                each={
-                  [
-                    { id: "bold", labelKey: "tickets.editorFormatBold", text: "B" },
-                    { id: "italic", labelKey: "tickets.editorFormatItalic", text: "I" },
-                    { id: "code", labelKey: "tickets.editorFormatCode", text: "<>" },
-                  ] as const satisfies ReadonlyArray<{
-                    id: DocumentFormat;
-                    labelKey: TranslationKey;
-                    text: string;
-                  }>
-                }
-              >
-                {(item) => (
-                  <button
-                    type="button"
-                    aria-label={t(item.labelKey)}
-                    onPointerDown={(event) => event.preventDefault()}
-                    onClick={() => format(item.id)}
-                  >
-                    {item.text}
-                  </button>
-                )}
-              </For>
-              <button
-                type="button"
-                aria-label={t("tickets.editorFormatLink")}
-                onPointerDown={(event) => event.preventDefault()}
-                onClick={() => setLinkOpen(true)}
-              >
-                {t("tickets.editorFormatLink")}
-              </button>
-              <span class="selection-toolbar-voice inline-flex flex-none items-center has-[.voice-input-control]:before:mx-1 has-[.voice-input-control]:before:h-4 has-[.voice-input-control]:before:w-px has-[.voice-input-control]:before:flex-none has-[.voice-input-control]:before:bg-line-subtle has-[.voice-input-control]:before:content-['']">
-                <VoiceInputButton
-                  compact
-                  disabled={props.pending}
-                  onTranscript={(transcript) => insertVoice(transcript, true)}
-                />
-              </span>
-            </Show>
-          </div>
+          <DocumentSelectionToolbar
+            ref={setFormattingElement}
+            ariaLabel={t("tickets.editorTextFormattingAria")}
+            linkEditing={linkOpen()}
+            linkInputLabel={t("tickets.editorLinkUrl")}
+            voiceDisabled={props.pending}
+            onFormat={format}
+            onStartLink={() => setLinkOpen(true)}
+            onApplyLink={applyLink}
+            onClose={closeFormatting}
+            onVoiceTranscript={(transcript) => insertVoice(transcript, true)}
+          />
         </Show>
         <Show when={menu()}>
-          <div
-            class={COMMAND_MENU_CLASS}
-            role="menu"
-            aria-label={t("tickets.specBlocksAria")}
-            ref={popover}
-          >
-            <For each={choices()}>
-              {(choice, choiceIndex) => (
-                <button
-                  type="button"
-                  role="menuitem"
-                  class={`${COMMAND_MENU_ITEM_CLASS}${index() === choiceIndex() ? " active bg-accent" : ""}`}
-                  onPointerDown={(event) => event.preventDefault()}
-                  onClick={() => insert(choice.id)}
-                >
-                  {choice.label}
-                </button>
-              )}
-            </For>
-            <Show when={!choices().length}>
-              <small>{t("tickets.editorNoMatchingBlocks")}</small>
-            </Show>
-          </div>
+          <DocumentSlashMenu
+            ref={setPopoverElement}
+            ariaLabel={t("tickets.specBlocksAria")}
+            items={choices()}
+            activeIndex={index()}
+            onSelect={(choice) => insert(choice.id)}
+          />
         </Show>
       </div>
     </section>

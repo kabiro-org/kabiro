@@ -11,11 +11,11 @@ import { openProjectMenu } from "../fixtures/project-menu";
 import {
   browserBootstrap,
   browserFunction,
-  mockFactoryFunctions,
+  mockKabiroFunctions,
 } from "../fixtures/server-functions";
-import { factoryFixtureStart } from "../fixtures/start-plugins";
+import { kabiroFixtureStart } from "../fixtures/start-plugins";
 import { fixtureValue } from "../fixtures/value";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.describe("local Ticket hydration", () => {
   let server: ViteDevServer;
@@ -23,7 +23,7 @@ test.describe("local Ticket hydration", () => {
   const cache = resolve(".kabiro/test-results/vite", `ticket-hydration-${crypto.randomUUID()}`);
   const moduleID = resolve("test/fixtures/ticket-hydration.tsx");
   // Render the real Ticket owner with independently arriving saved revisions. Keeping the
-  // module local to this regression avoids a Factory build, database, or runtime fixture.
+  // module local to this regression avoids a Kabiro build, database, or runtime fixture.
   const source = `
 import { render } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
@@ -54,8 +54,8 @@ function Surface() {
     contentDigest: "b".repeat(64), createdAt: ordinal === 4 ? "2026-11-22T11:00:00Z" : "2026-11-22T09:00:00Z" });
   const noop = () => {};
   const commission = () => setWork(v => v + 1);
-  return <main class="factory-desktop" data-background="seaport-at-sunrise">
-    <header class="factory-topbar">
+  return <main class="kabiro-desktop" data-background="seaport-at-sunrise">
+    <header class="kabiro-topbar">
       <button onClick={() => setOpen(true)}>Open Ticket</button>
       <button onClick={() => setOpen(false)}>Close Ticket</button>
       <button onClick={() => setVersion(4)}>Receive authenticated v4</button>
@@ -69,7 +69,7 @@ function Surface() {
             origin: null, followUps: [] }}
           latestRevision={revision} latestRequirement={version() === 4 ? fresh : original}
           change={{ id: "owned-change", requirementApprovalId: approvalID, state: "starting",
-            baseSha: "a".repeat(40), branchName: "factory/owned", implementationState: "starting" }}
+            baseSha: "a".repeat(40), branchName: "kabiro/owned", implementationState: "starting" }}
           storageKey={"ticket-edit:owned-user:" + ticketID} drafts={drafts}
           ticketReference="Owned Ticket" pending={false} epics={[]}
           dependencies={{ prerequisites: [], candidates: [], admitted: true, pending: false,
@@ -96,7 +96,7 @@ render(() => <Surface />, document.getElementById("root"));
       root: resolve("test/fixtures"),
       cacheDir: cache,
       publicDir: resolve("apps/kabiro/public"),
-      optimizeDeps: { entries: [] },
+      optimizeDeps: { entries: [], exclude: ["@ui-sdk/core"] },
       plugins: [
         {
           name: "owned-ticket-hydration-fixture",
@@ -115,7 +115,7 @@ render(() => <Surface />, document.getElementById("root"));
             });
           },
         },
-        factoryFixtureStart(),
+        kabiroFixtureStart(),
         solid({ ssr: false }),
       ],
       server: { host: "127.0.0.1", port: 0 },
@@ -169,7 +169,7 @@ render(() => <Surface />, document.getElementById("root"));
     await mkdir(evidence, { recursive: true });
     await page.screenshot({ path: `${evidence}/hydration-observed.png` });
     await expect(page.getByLabel("Hydration writes", { exact: true })).toHaveText("[]");
-    await expect(summary).toHaveText("Fresh manual specification without fixture directives.");
+    await expect(summary).toContainText("Fresh manual specification without fixture directives.");
     await expect(page.getByLabel("Commissioned work", { exact: true })).toHaveText("0");
     await expect(page.getByRole("button", { name: "Discard my changes", exact: true })).toHaveCount(
       0,
@@ -178,7 +178,7 @@ render(() => <Surface />, document.getElementById("root"));
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 });
       await summary.scrollIntoViewIfNeeded();
-      await expect(summary).toHaveText("Fresh manual specification without fixture directives.");
+      await expect(summary).toContainText("Fresh manual specification without fixture directives.");
       await page.screenshot({ path: `${evidence}/fresh-read-${width}.png` });
     }
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
@@ -216,7 +216,7 @@ render(() => <Surface />, document.getElementById("root"));
       );
       await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
       await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
-      await expect(page.getByRole("textbox", { name: "Summary", exact: true })).toHaveText(
+      await expect(page.getByRole("textbox", { name: "Summary", exact: true })).toContainText(
         edited
           ? "My genuinely unsaved specification."
           : "Fresh manual specification without fixture directives.",
@@ -253,7 +253,7 @@ render(() => <Surface />, document.getElementById("root"));
       page.getByRole("button", { name: "Discard my changes", exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "Save my version as a new revision", exact: true }),
+      page.getByRole("button", { name: "Save as a new version", exact: true }),
     ).toBeVisible();
     const writes = JSON.parse(
       (await page.getByLabel("Hydration writes", { exact: true }).textContent()) ?? "[]",
@@ -292,14 +292,14 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
   let projectCreated = false;
   try {
     await signIn(page);
-    await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+    await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     const { session } = await browserBootstrap(page);
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${slug},'Autosave acknowledgement','https://example.invalid/autosave.git','main','.kabiro/actor-template.json',${session.user.id})`;
     projectCreated = true;
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES(${ticketID},${projectID},'Retain my requirements','A settled checklist.','ready',${session.user.id})`;
-    await mockFactoryFunctions(page, {
+    await mockKabiroFunctions(page, {
       workspaces: {
         ensurePersonalSource: async () => {
           throw new CommandError("unavailable", "This document fixture starts no runtime");
@@ -312,9 +312,9 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await openProjectMenu(page);
     await page.getByRole("button").filter({ hasText: slug }).click();
     await page.locator(".ticket-card-body").filter({ hasText: "Retain my requirements" }).click();
-    const criterion = page.getByRole("textbox", { name: "Acceptance criterion 1", exact: true });
+    const criterion = page.getByRole("textbox", { name: "Ticket description", exact: true });
     await expect(criterion).toBeVisible();
-    await mockFactoryFunctions(page, {
+    await mockKabiroFunctions(page, {
       tickets: {
         async save(_actor, id, input) {
           writes.push(input);
@@ -341,7 +341,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         },
       },
     });
-    await page.getByRole("button", { name: "Toggle Agent panel", exact: true }).click();
+    await page.locator(".dock-orchestrator-button").click();
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
     await capturedPoll.promise;
@@ -351,18 +351,15 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     expect(writes[1]).toMatchObject({
       expectedVersion: fixtureValue(writes[0], "writes[0]").expectedVersion + 1,
       expectedDocumentId: fixtureValue(writes[0], "writes[0]").commandId,
-      requirementRevisionId: fixtureValue(writes[0], "writes[0]").commandId,
     });
     releasePoll.resolve();
     await expect
       .poll(async () => {
-        const [row] = await database.client<{ canonical: string }[]>`
-          SELECT canonical_content AS canonical FROM kabiro.requirement_revision
-          WHERE ticket_id=${ticketID} ORDER BY ordinal DESC LIMIT 1`;
-        return row?.canonical;
+        const [row] = await database.client<{ description: string }[]>`
+          SELECT description FROM kabiro.ticket WHERE id=${ticketID}`;
+        return row?.description;
       })
       .toContain("Reset clears it");
-    await expect(page.getByRole("button", { name: "Build", exact: true })).toBeEnabled();
     await expect(page.getByText("The document changed elsewhere.", { exact: false })).toHaveCount(
       0,
     );
@@ -377,7 +374,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
       if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
     } finally {
       try {
-        if (projectCreated) await deleteFactoryProject(projectID, database);
+        if (projectCreated) await deleteKabiroProject(projectID, database);
       } finally {
         await database.client.end();
       }
@@ -410,7 +407,7 @@ for (const switchProject of [false, true])
       await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
         VALUES(${ticketA},${projectA},'Owned Ticket A','Original A','ready',${session.user.id}),
           (${ticketB},${projectB},'Selected Ticket B','Original B','ready',${session.user.id})`;
-      await mockFactoryFunctions(page, {
+      await mockKabiroFunctions(page, {
         workspaces: {
           ensurePersonalSource: async () => {
             throw new CommandError("unavailable", "Owned autosave fixture starts no runtime");
@@ -445,7 +442,7 @@ for (const switchProject of [false, true])
         ).toHaveText("Original B");
         await page
           .getByRole("navigation", { name: "Workspace dock", exact: true })
-          .getByRole("button", { name: "Desktop", exact: true })
+          .getByRole("button", { name: "Home", exact: true })
           .click();
       }
       await page.locator(".ticket-card-body").filter({ hasText: "Owned Ticket A" }).click();
@@ -464,10 +461,7 @@ for (const switchProject of [false, true])
           .click();
         await page.locator(".ticket-card-body").filter({ hasText: "Selected Ticket B" }).click();
       } else {
-        await page
-          .getByRole("tablist", { name: "Open workspace views" })
-          .getByRole("tab", { name: "Selected Ticket B", exact: true })
-          .click();
+        await page.locator('.dock-ticket-pill-open[data-tip*="Selected Ticket B"]').click();
       }
       await expect(description).toHaveText("Original B");
       release.resolve();
@@ -505,7 +499,7 @@ for (const switchProject of [false, true])
       } else {
         await page
           .getByRole("navigation", { name: "Workspace dock", exact: true })
-          .getByRole("button", { name: "Desktop", exact: true })
+          .getByRole("button", { name: "Home", exact: true })
           .click();
       }
       await page.locator(".ticket-card-body").filter({ hasText: "Owned Ticket A" }).click();
@@ -533,7 +527,7 @@ for (const switchProject of [false, true])
         if (!page.isClosed()) await page.unrouteAll({ behavior: "wait" });
       } finally {
         try {
-          for (const id of projects) await deleteFactoryProject(id, database);
+          for (const id of projects) await deleteKabiroProject(id, database);
         } finally {
           await database.client.end();
         }

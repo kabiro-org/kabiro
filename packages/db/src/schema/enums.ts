@@ -1,6 +1,6 @@
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 
-export const agentTurnState = factorySchema.enum("agent_turn_state", [
+export const agentTurnState = kabiroSchema.enum("agent_turn_state", [
   "pending",
   "dispatching",
   "running",
@@ -10,7 +10,7 @@ export const agentTurnState = factorySchema.enum("agent_turn_state", [
   "uncertain",
 ]);
 
-export const changeAgentState = factorySchema.enum("change_agent_state", [
+export const changeAgentState = kabiroSchema.enum("change_agent_state", [
   "starting",
   "working",
   "waiting",
@@ -19,13 +19,13 @@ export const changeAgentState = factorySchema.enum("change_agent_state", [
   "committed",
 ]);
 
-export const changeCommitSource = factorySchema.enum("change_commit_source", [
+export const changeCommitSource = kabiroSchema.enum("change_commit_source", [
   "agent",
   "integration",
   "workspace",
 ]);
 
-export const changeCommitState = factorySchema.enum("change_commit_state", [
+export const changeCommitState = kabiroSchema.enum("change_commit_state", [
   "commit-intended",
   "committed",
   "push-intended",
@@ -33,7 +33,7 @@ export const changeCommitState = factorySchema.enum("change_commit_state", [
   "failed",
 ]);
 
-export const changeState = factorySchema.enum("change_state", [
+export const changeState = kabiroSchema.enum("change_state", [
   "branch-pending",
   "starting",
   "active",
@@ -44,51 +44,43 @@ export const changeState = factorySchema.enum("change_state", [
   "delivered",
 ]);
 
-export const conversationActor = factorySchema.enum("conversation_actor", [
+export const conversationActor = kabiroSchema.enum("conversation_actor", [
   "user",
   "project-agent",
   "change-agent",
   "system",
 ]);
 
-export const conversationEntryKind = factorySchema.enum("conversation_entry_kind", [
+export const conversationEntryKind = kabiroSchema.enum("conversation_entry_kind", [
   "user-message",
   "agent-message",
   "question",
   "answer",
   "requirement",
-  "mode-change",
 ]);
 
-export const conversationMode = factorySchema.enum("conversation_mode", [
-  "investigate",
-  "plan",
-  "build",
-]);
+export const conversationMode = kabiroSchema.enum("conversation_mode", ["plan", "build"]);
 
-export const workspaceKind = factorySchema.enum("development_workspace_kind", [
+export const workspaceKind = kabiroSchema.enum("development_workspace_kind", [
   "personal",
   "ticket",
 ]);
 
-export const isolatedRuntimeKind = factorySchema.enum("isolated_runtime_kind", [
+export const isolatedRuntimeKind = kabiroSchema.enum("isolated_runtime_kind", [
   "staging",
   "verification",
   "publication",
 ]);
 
-export const knowledgePageState = factorySchema.enum("knowledge_page_state", [
-  "active",
-  "archived",
-]);
+export const knowledgePageState = kabiroSchema.enum("knowledge_page_state", ["active", "archived"]);
 
-export const knowledgeRevisionKind = factorySchema.enum("knowledge_revision_kind", [
+export const knowledgeRevisionKind = kabiroSchema.enum("knowledge_revision_kind", [
   "generated",
   "human",
   "proposed",
 ]);
 
-export const runtimeAttemptState = factorySchema.enum("runtime_attempt_state", [
+export const runtimeAttemptState = kabiroSchema.enum("runtime_attempt_state", [
   "create-intended",
   "starting",
   "ready",
@@ -102,7 +94,7 @@ export const runtimeAttemptState = factorySchema.enum("runtime_attempt_state", [
   "resuming",
 ]);
 
-export const ticketState = factorySchema.enum("ticket_state", [
+export const ticketState = kabiroSchema.enum("ticket_state", [
   "inbox",
   "backlog",
   "ready",
@@ -111,7 +103,7 @@ export const ticketState = factorySchema.enum("ticket_state", [
   "done",
 ]);
 
-export const verificationState = factorySchema.enum("verification_state", [
+export const verificationState = kabiroSchema.enum("verification_state", [
   "pending",
   "runner-starting",
   "running",

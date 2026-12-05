@@ -37,7 +37,7 @@ function payload(): SessionTransferData {
         type: "assistant",
         time: { created: 2, completed: 3 },
         agent: "build",
-        model: { id: "owned", providerID: "factory" },
+        model: { id: "owned", providerID: "kabiro" },
         finish: "stop",
         content: [{ type: "text", text: "Exact completed result" }],
       },

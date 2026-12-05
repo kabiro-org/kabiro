@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import {
   type CandidateReviewResult,
   candidateReviewResultInput,
-} from "#conversation-domain/candidate-review";
+} from "#domain/conversation/candidate-review";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
@@ -14,15 +14,15 @@ import { createDeliveryController } from "../../apps/kabiro/src/delivery/control
 import { createDeliveryService } from "../../apps/kabiro/src/delivery/service";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { observe } from "../fixtures/pinned-opencode";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
@@ -172,7 +172,7 @@ async function setup(autofix = false) {
     return latest.id;
   }
   const origin = "https://owned-candidate-delivery.test";
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     session: async (request) => ({
       user: { id: request.headers.get("x-owned-actor") ?? f.userID },
@@ -181,11 +181,11 @@ async function setup(autofix = false) {
     requireFresh: async () => {},
     services: {
       delivery: createDeliveryService({ access: createAccessController(f.database), controller }),
-    } as unknown as FactoryServices,
+    } as unknown as KabiroServices,
   });
   async function native(name: string, args: unknown[], userID = f.userID) {
     const result = await decodeResponse<ServerResult<unknown>>(
-      await endpoint(await factoryFunctionRequest(origin, name, args, { "x-owned-actor": userID })),
+      await endpoint(await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": userID })),
     );
     if (!result) throw new Error("Owned Delivery command returned no result");
     return serverCall(Promise.resolve(result));
@@ -946,7 +946,7 @@ test("automatic correction retains every compact finding rather than cutting fee
     expect(fixtureValue(f.corrections[0], "f.corrections[0]").length).toBeGreaterThan(8_000);
     expect(f.corrections[0]).toContain("Reproduce defect 5 using the approved action.");
     expect(f.corrections[0]).toEndWith(
-      "Factory will submit the corrected candidate for new exact Verification and independent review.",
+      "Kabiro will submit the corrected candidate for new exact Verification and independent review.",
     );
   } finally {
     await f.dispose();

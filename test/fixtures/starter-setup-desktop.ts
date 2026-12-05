@@ -6,9 +6,9 @@ import {
   recordedEditorIdentity,
   removeEditorFixtureNamespaceInChild,
 } from "./editor-source-resources";
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 import { openProjectMenu } from "./project-menu";
-import { callFactoryFunction } from "./server-functions";
+import { callKabiroFunction } from "./server-functions";
 
 export async function starterSetupDesktop(input: {
   browser: Browser;
@@ -24,15 +24,15 @@ export async function starterSetupDesktop(input: {
   async function stopOwnedEditor() {
     if (!ideCookie || !ideUserID) return;
     const editor = await serverCall(
-      callFactoryFunction(base, "getDeveloperIDE", [], { cookie: ideCookie }),
+      callKabiroFunction(base, "getDeveloperIDE", [], { cookie: ideCookie }),
     );
     if (!editor) return;
     const identity = await recordedEditorIdentity(input.database, ideUserID);
     if (!identity) return;
-    await serverCall(callFactoryFunction(base, "stopDeveloperIDE", [], { cookie: ideCookie }));
+    await serverCall(callKabiroFunction(base, "stopDeveloperIDE", [], { cookie: ideCookie }));
     await eventually(
       async () =>
-        (await serverCall(callFactoryFunction(base, "getDeveloperIDE", [], { cookie: ideCookie })))
+        (await serverCall(callKabiroFunction(base, "getDeveloperIDE", [], { cookie: ideCookie })))
           .state,
       (state) => state === "stopped",
       "Owned Starter editor did not Stop",
@@ -91,11 +91,11 @@ export async function starterSetupDesktop(input: {
       if (!response.ok) throw new Error(`Starter desktop ${path} failed: ${response.status}`);
       return response;
     }
-    const accounts = await serverCall(callFactoryFunction(base, "getAccounts", [], { cookie }));
+    const accounts = await serverCall(callKabiroFunction(base, "getAccounts", [], { cookie }));
     const user =
       accounts.users.find((value: { email: string }) => value.email === email) ??
       (await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           base,
           "createAccount",
           [{ name: "Starter developer", email, password }],
@@ -103,7 +103,7 @@ export async function starterSetupDesktop(input: {
         ),
       ));
     await serverCall(
-      callFactoryFunction(base, "saveProjectMember", [projectID, { email, role: "developer" }], {
+      callKabiroFunction(base, "saveProjectMember", [projectID, { email, role: "developer" }], {
         cookie,
       }),
     );
@@ -123,8 +123,8 @@ export async function starterSetupDesktop(input: {
     );
     await page.reload();
     await page.getByRole("button", { name: "IDE", exact: true }).click();
-    const iframe = page.locator('iframe[title="Factory IDE"]');
-    const frame = page.frameLocator('iframe[title="Factory IDE"]');
+    const iframe = page.locator('iframe[title="Kabiro IDE"]');
+    const frame = page.frameLocator('iframe[title="Kabiro IDE"]');
     await visible(frame.locator("#files").getByText("src", { exact: true })).toBeVisible({
       timeout: 150_000,
     });
@@ -135,7 +135,7 @@ export async function starterSetupDesktop(input: {
     const editor = frame.locator(".monaco-editor:visible");
     await visible(editor).toHaveAttribute(
       "data-uri",
-      `factory-workspace://${workspaceID}/src/web.tsx`,
+      `kabiro-workspace://${workspaceID}/src/web.tsx`,
     );
     // Monaco renders only viewport lines; the home heading is below the initial viewport.
     await visible(editor.locator(".view-lines")).toContainText('from "better-auth/client"');

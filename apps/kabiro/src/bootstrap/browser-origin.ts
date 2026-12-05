@@ -5,6 +5,6 @@ export function browserBootstrap(value: Bootstrap, development: boolean, origin:
   const planning = new URL(value.zeroCacheURL);
   return {
     ...value,
-    zeroCacheURL: `${origin}/__factory_zero${planning.pathname.replace(/\/$/, "")}`,
+    zeroCacheURL: `${origin}/__kabiro_zero${planning.pathname.replace(/\/$/, "")}`,
   };
 }

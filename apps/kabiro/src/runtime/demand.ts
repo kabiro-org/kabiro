@@ -1,4 +1,4 @@
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 
 export function runtimeDocumentRequest(request: Request) {
   return request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate";

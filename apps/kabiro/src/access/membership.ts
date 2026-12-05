@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, isNull, ne } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { accountAccess, authUser, projectMembership } from "#db/schema";
-import type { ProjectRole } from "#project-domain/access";
+import type { ProjectRole } from "#domain/project/access";
 import { CommandError } from "../command-error";
 import { projectAuthorityIn, requireActiveAccountIn } from "./authority";
 
@@ -15,7 +15,7 @@ export function createMembershipCommands(database: Database) {
     target: { email: string; role: ProjectRole; manageProject: boolean } | { userID: string };
   }): Promise<Membership | null> {
     return database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
       await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-membership:${input.projectID}`},0))`;
       await projectAuthorityIn(sql, input.actorID, input.projectID, true);
       const db = drizzleTransaction(sql);

@@ -30,7 +30,7 @@ test.each([
       await owned.database
         .client`UPDATE kabiro.change SET state='starting' WHERE id=${owned.changeID}`;
       await owned.database
-        .client`UPDATE kabiro.runtime_attempt SET state=${state}::factory.runtime_attempt_state WHERE id=${owned.attemptID}`;
+        .client`UPDATE kabiro.runtime_attempt SET state=${state}::kabiro.runtime_attempt_state WHERE id=${owned.attemptID}`;
       const runtime = {
         startPersisted: async () => {
           starts++;

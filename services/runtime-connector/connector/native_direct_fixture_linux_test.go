@@ -18,9 +18,9 @@ import (
 )
 
 // Explicit test-only control-plane peer for the native entrypoint proof. This
-// is not Factory product authority acceptance: real database grants have their
+// is not Kabiro product authority acceptance: real database grants have their
 // own controller tests. No arbitrary command or URL is accepted by this fixture.
-func TestNativeDirectFactoryFixture(t *testing.T) {
+func TestNativeDirectKabiroFixture(t *testing.T) {
 	if os.Getenv("KABIRO_NATIVE_DIRECT_FIXTURE") != "1" {
 		t.Skip("explicit native direct-entry fixture only")
 	}
@@ -91,12 +91,12 @@ func TestNativeDirectFactoryFixture(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/internal/runtime-connect", func(w http.ResponseWriter, r *http.Request) {
-		role := r.Header.Get("X-Factory-Connector-Role")
+		role := r.Header.Get("X-Kabiro-Connector-Role")
 		expected := map[string]string{"parent": input.Parent, "child": input.Child}[role]
 		if expected == "" || r.Header.Get("Authorization") != "Bearer "+expected ||
-			r.Header.Get("X-Factory-Runtime-Attempt") != input.AttemptID ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
-			!nativeProjectActorUID.MatchString(r.Header.Get("X-Factory-Runtime-Actor-UID")) {
+			r.Header.Get("X-Kabiro-Runtime-Attempt") != input.AttemptID ||
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+			!nativeProjectActorUID.MatchString(r.Header.Get("X-Kabiro-Runtime-Actor-UID")) {
 			w.WriteHeader(403)
 			return
 		}
@@ -146,11 +146,11 @@ func TestNativeDirectFactoryFixture(t *testing.T) {
 		}
 	})
 	mux.HandleFunc("/internal/runtime-environment/"+input.AttemptID, func(w http.ResponseWriter, r *http.Request) {
-		name := r.Header.Get("X-Factory-Runtime-Container")
+		name := r.Header.Get("X-Kabiro-Runtime-Container")
 		expected := input.Entries[name]
 		if r.Method != "GET" || expected == "" || r.Header.Get("Authorization") != "Bearer "+expected ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
-			!nativeProjectActorUID.MatchString(r.Header.Get("X-Factory-Runtime-Actor-UID")) {
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+			!nativeProjectActorUID.MatchString(r.Header.Get("X-Kabiro-Runtime-Actor-UID")) {
 			w.WriteHeader(403)
 			return
 		}
@@ -197,7 +197,7 @@ func TestNativeDirectFactoryFixture(t *testing.T) {
 			{"child", Message{Type: "operation-request", OperationID: identity, Action: "source-drain"}},
 			{"parent", Message{Type: "operation-request", OperationID: identity, Action: "source-drain", Data: identity}},
 			{"parent", Message{Type: "http-request", StreamID: identity, Channel: "source", Method: "POST",
-				Path: "/v1/workspaces/" + input.WorkspaceID + "/checkpoint", Headers: map[string]string{"x-factory-writer-epoch": "1"},
+				Path: "/v1/workspaces/" + input.WorkspaceID + "/checkpoint", Headers: map[string]string{"x-kabiro-writer-epoch": "1"},
 				Data: base64.StdEncoding.EncodeToString([]byte(`{"checkpointId":"` + identity + `","writerEpoch":1}`))}},
 		} {
 			messages, err := call(ctx, request.role, request.message)

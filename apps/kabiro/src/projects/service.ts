@@ -2,11 +2,11 @@ import { and, DrizzleQueryError, desc, eq, exists, notExists, or, sql } from "dr
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { administrator, operation, project, projectMembership } from "#db/schema";
-import { createRegisterProjectInput, type RegisterProjectInput } from "#project-domain/project";
+import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
-import { factoryForgeSource } from "../knowledge/forge-source";
+import { kabiroForgeSource } from "../knowledge/forge-source";
 import { projectSchema } from "./contracts";
 import { createProjectIn, projectFields } from "./creation";
 
@@ -111,12 +111,12 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
       try {
         const id = crypto.randomUUID();
         const admission = await dependencies.database.client.begin(async (client) => {
-          await client`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+          await client`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
           await requireSystemManagerIn(client, userID);
           const input = registerProjectInput.parse(value);
-          let repository: ReturnType<typeof factoryForgeSource>;
+          let repository: ReturnType<typeof kabiroForgeSource>;
           try {
-            repository = factoryForgeSource(
+            repository = kabiroForgeSource(
               input.repositoryUrl,
               dependencies.localRepositoryOrigin,
               dependencies.forgeOwner,
@@ -125,7 +125,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           } catch {
             throw new CommandError(
               "invalid",
-              "Project source must belong to the configured Factory Forgejo.",
+              "Project source must belong to the configured Kabiro Forgejo.",
             );
           }
           if (repository.name !== input.slug)
@@ -141,7 +141,7 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           // An unconfirmed remote read never admits Project or background work.
         }
         const rows = await dependencies.database.client.begin(async (client) => {
-          await client`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+          await client`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
           await requireSystemManagerIn(client, userID);
           if (!defaultBranch)
             throw new CommandError(

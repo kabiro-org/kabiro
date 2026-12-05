@@ -6,7 +6,7 @@ export function json(value: unknown, status = 200, headers?: HeadersInit) {
   return Response.json(value, headers ? { status, headers } : { status });
 }
 
-export function sameFactoryOrigin(request: Request) {
+export function sameKabiroOrigin(request: Request) {
   const origin = request.headers.get("origin");
   if (!origin) return false;
   try {

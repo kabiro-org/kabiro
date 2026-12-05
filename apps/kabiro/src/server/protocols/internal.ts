@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { project, runtimeAttempt } from "#db/schema";
-import { factoryRequestURL } from "../../request-origin";
+import { kabiroRequestURL } from "../../request-origin";
 import {
   runtimeSourcePath,
   serveRuntimeRepository,
@@ -10,12 +10,12 @@ import { substrateWorkspaceSourceIn } from "../../runtime/substrate-grant";
 import { substrateIsolatedSourceIn } from "../../runtime/substrate-isolated-grant";
 import { substrateVerificationSourceIn } from "../../runtime/substrate-verification-grant";
 import { personalGitRepository } from "../../workspace/personal-git";
-import type { FactoryApplication } from "../application";
+import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";
 
 type InternalServices = Pick<
-  FactoryApplication,
+  KabiroApplication,
   | "buildBrowserEndpoint"
   | "database"
   | "mcpSourceEndpoint"
@@ -23,7 +23,7 @@ type InternalServices = Pick<
   | "releaseController"
   | "runtimeEnvironmentEndpoint"
   | "workspaceSources"
-  | "factoryOrigin"
+  | "kabiroOrigin"
 >;
 export function createInternalProtocol(services: InternalServices) {
   const {
@@ -34,11 +34,11 @@ export function createInternalProtocol(services: InternalServices) {
     releaseController,
     runtimeEnvironmentEndpoint,
     workspaceSources,
-    factoryOrigin,
+    kabiroOrigin,
   } = services;
   return async (request: Request): Promise<Response> => {
     try {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       const nativeSource = url.pathname.match(/^\/internal\/substrate-source\/([0-9a-f-]{36})$/);
       if (nativeSource?.[1]) return await workspaceSources.nativeRestore(request, nativeSource[1]);
       const publicationCredentials = new URL(request.url).pathname.match(
@@ -56,7 +56,6 @@ export function createInternalProtocol(services: InternalServices) {
       );
       if (runtimeEnvironment?.[1])
         return await runtimeEnvironmentEndpoint(request, runtimeEnvironment[1]);
-      const _sourceEvent = url.pathname.match(/^\/api\/wiki\/source-events\/([0-9a-f-]{36})$/);
       const modelRelay = url.pathname.match(
         /^\/internal\/model\/([0-9a-f-]+)\/v1\/(chat\/completions|responses|messages)$/,
       );

@@ -14,7 +14,7 @@ export const wikiRole = (agent: string): WikiRole => roleOf[agent] ?? "writer";
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 /**
- * Counters and timings for one Wiki generation. They hold numbers and Factory-owned labels only,
+ * Counters and timings for one Wiki generation. They hold numbers and Kabiro-owned labels only,
  * never model prose, so they can go to the log and the persisted progress.
  */
 export function createWikiMetrics(clock: () => number = () => performance.now()) {

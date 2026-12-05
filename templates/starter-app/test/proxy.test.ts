@@ -11,7 +11,7 @@ const headers = {
   "x-forwarded-prefix": prefix,
 };
 
-test("Factory App context supports loopback and ordinary public wildcard TLS", () => {
+test("Kabiro App context supports loopback and ordinary public wildcard TLS", () => {
   assert.deepEqual(appProxyContext(headers), {
     origin: `http://${label}.localhost:58000`,
     basePath: prefix,
@@ -27,7 +27,7 @@ test("Factory App context supports loopback and ordinary public wildcard TLS", (
   );
 });
 
-test("isolated App origin root does not hydrate against an internal Factory mount", () => {
+test("isolated App origin root does not hydrate against an internal Kabiro mount", () => {
   for (const [protocol, host] of [
     ["http", `${label}.localhost:58000`],
     ["https", `${label}.kabiro.example.com`],

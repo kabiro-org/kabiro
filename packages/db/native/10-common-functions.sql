@@ -53,7 +53,7 @@ BEGIN
       WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
       FOR SHARE;
     IF paused THEN
-      RAISE EXCEPTION 'Factory is in maintenance; new work was not admitted'
+      RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
         USING ERRCODE = '55000';
     END IF;
   END IF;
@@ -235,7 +235,7 @@ BEGIN
     WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
     FOR SHARE;
   IF paused THEN
-    RAISE EXCEPTION 'Factory is in maintenance; new work was not admitted'
+    RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
       USING ERRCODE = '55000';
   END IF;
   RETURN NEW;

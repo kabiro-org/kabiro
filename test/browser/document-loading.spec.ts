@@ -3,8 +3,8 @@ import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
-import { mockFactoryFunctions } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 let database: ReturnType<typeof createDatabase>;
 let projectID = "";
@@ -25,7 +25,7 @@ test.afterEach(async ({ context }) => {
     await context.close();
   } finally {
     try {
-      if (projectID) await deleteFactoryProject(projectID, database);
+      if (projectID) await deleteKabiroProject(projectID, database);
     } finally {
       await database?.client.end();
       projectID = "";
@@ -38,7 +38,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
 }) => {
   test.setTimeout(60_000);
   // This proof owns a document draft, not IDE or source-access compute.
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Compute is outside this UI fixture.");
@@ -64,7 +64,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
   });
   await page.setViewportSize({ width: 1440, height: 960 });
   await signIn(page);
-  await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeVisible();
+  await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
   await page.goto(`/projects/${projectID}`);
   await expect(
     page.getByRole("button", { name: "Document loading, open project menu", exact: true }),
@@ -82,7 +82,7 @@ test("the Board defers the editor, which retains editing and drafts after its la
         decodedBytes: entry.decodedBodySize,
       })),
   );
-  await page.getByRole("button", { name: "New Ticket", exact: true }).click();
+  await page.getByRole("button", { name: "New ticket", exact: true }).click();
   const description = page.getByRole("textbox", { name: "Ticket description", exact: true });
   await expect(description).toBeVisible();
   await description.fill("Keep this draft after lazy loading.");
@@ -103,8 +103,8 @@ test("the Board defers the editor, which retains editing and drafts after its la
   await expect(description).toContainText("Keep this draft after lazy loading.");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: `${directory}/narrow.png`, fullPage: true });
-  await page.getByRole("button", { name: "Desktop", exact: true }).click();
-  await page.getByRole("button", { name: "New Ticket", exact: true }).click();
+  await page.getByRole("button", { name: "Home", exact: true }).click();
+  await page.getByRole("button", { name: "New ticket", exact: true }).click();
   await expect(description).toContainText("A heading after lazy load");
   expect(
     assets.filter((asset) => asset.bytes > 1024).every((asset) => asset.encoding === "br"),

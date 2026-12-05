@@ -27,7 +27,7 @@ test("Git HTTP and revision/archive preparation reject malformed bindings before
       expect(request.headers.get("authorization")).toBe(
         path.includes("/branches/")
           ? "Bearer owned-binding-test-token"
-          : `Basic ${Buffer.from("factory:owned-binding-test-token").toString("base64")}`,
+          : `Basic ${Buffer.from("kabiro:owned-binding-test-token").toString("base64")}`,
       );
       return path.includes("/branches/")
         ? Response.json({ name: "main", commit: { id: "a".repeat(40) } })
@@ -85,14 +85,14 @@ test("configured public Forge source resolves and streams only through its priva
         return Response.json({ name: "main", commit: { id: "a".repeat(40) } });
       }
       expect(request.headers.get("authorization")).toBe(
-        `Basic ${Buffer.from("factory:controlled-owned-token").toString("base64")}`,
+        `Basic ${Buffer.from("kabiro:controlled-owned-token").toString("base64")}`,
       );
       return new Response("owned-private-git");
     },
   });
   const values = {
     KABIRO_FORGEJO_API_URL: `${server.url}api/v1/`,
-    KABIRO_FORGEJO_PUBLIC_URL: "https://git.owned-factory.invalid",
+    KABIRO_FORGEJO_PUBLIC_URL: "https://git.owned-kabiro.invalid",
     KABIRO_FORGEJO_OWNER: "owned",
     KABIRO_FORGEJO_TOKEN: "controlled-owned-token",
   };
@@ -100,11 +100,11 @@ test("configured public Forge source resolves and streams only through its priva
   try {
     Object.assign(process.env, values);
     expect(
-      await resolveRepositoryRevision("https://git.owned-factory.invalid/owned/source.git", "main"),
+      await resolveRepositoryRevision("https://git.owned-kabiro.invalid/owned/source.git", "main"),
     ).toBe("a".repeat(40));
     const response = await serveRuntimeRepository(
       new Request("https://kabiro.test/source/info/refs?service=git-upload-pack"),
-      "https://git.owned-factory.invalid/owned/source.git",
+      "https://git.owned-kabiro.invalid/owned/source.git",
       "/source",
     );
     expect(await response.text()).toBe("owned-private-git");
@@ -114,11 +114,11 @@ test("configured public Forge source resolves and streams only through its priva
     ]);
     for (const url of [
       "https://unrelated.invalid/owned/source.git",
-      "https://user:password@git.owned-factory.invalid/owned/source.git",
-      "https://git.owned-factory.invalid/owned/source.git?token=not-allowed",
-      "https://git.owned-factory.invalid/owned/source.git#fragment",
-      "https://git.owned-factory.invalid/other/source.git",
-      "https://git.owned-factory.invalid/owned/nested/source.git",
+      "https://user:password@git.owned-kabiro.invalid/owned/source.git",
+      "https://git.owned-kabiro.invalid/owned/source.git?token=not-allowed",
+      "https://git.owned-kabiro.invalid/owned/source.git#fragment",
+      "https://git.owned-kabiro.invalid/other/source.git",
+      "https://git.owned-kabiro.invalid/owned/nested/source.git",
     ])
       await expect(resolveRepositoryRevision(url, "main")).rejects.toThrow(
         "outside the configured forge",
@@ -170,7 +170,7 @@ test("private forge Git reads keep credentials server-side and reject writes and
     expect(await response.text()).toBe("git-read");
     expect(response.headers.get("set-cookie")).toBeNull();
     expect(received[0]).toBe(
-      `Basic ${Buffer.from("factory:owned-git-read-sentinel").toString("base64")}`,
+      `Basic ${Buffer.from("kabiro:owned-git-read-sentinel").toString("base64")}`,
     );
     expect(
       (
@@ -244,9 +244,9 @@ describe("Project revision resolution", () => {
     await git(
       repository,
       "-c",
-      "user.name=Factory",
+      "user.name=Kabiro",
       "-c",
-      "user.email=factory@example.invalid",
+      "user.email=kabiro@example.invalid",
       "commit",
       "-m",
       "one",
@@ -259,9 +259,9 @@ describe("Project revision resolution", () => {
     await git(
       repository,
       "-c",
-      "user.name=Factory",
+      "user.name=Kabiro",
       "-c",
-      "user.email=factory@example.invalid",
+      "user.email=kabiro@example.invalid",
       "commit",
       "-m",
       "two",

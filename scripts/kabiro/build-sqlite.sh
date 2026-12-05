@@ -12,7 +12,7 @@ tar -xzf "$temporary/source.tar.gz" -C "$temporary"
 set -- "$temporary"/sqlite-autoconf-*
 test "$#" -eq 1
 cd "$1"
-# The receiving Forgejo Pod is musl-based, while Factory is glibc-based.
+# The receiving Forgejo Pod is musl-based, while Kabiro is glibc-based.
 # A static CLI works in either without installing packages in a live installation.
 cc -O2 -static -s -DSQLITE_THREADSAFE=1 -DSQLITE_DQS=0 \
   -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_FOREIGN_KEYS=1 \

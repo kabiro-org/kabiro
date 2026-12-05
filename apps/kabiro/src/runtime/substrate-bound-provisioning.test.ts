@@ -17,13 +17,13 @@ import {
 import { renderSubstrateTemplate } from "./substrate-template";
 
 const atespace = "fa-owned-bound-provisioning";
-const editorPrincipal = "user:system:serviceaccount:owned:factory-control";
+const editorPrincipal = "user:system:serviceaccount:owned:kabiro-control";
 const attempted = new Date("2026-11-20T12:00:00Z");
 const template = renderSubstrateTemplate(
   atespace,
   {
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
-    workerSelector: { "kabiro.org/deployment": "owned" },
+    workerSelector: { "kabiro.dev/deployment": "owned" },
   },
   nativeProjectBootstrap({ assignment: { runtimeAttemptId: crypto.randomUUID() } }),
   nativeProjectDefinition,
@@ -251,7 +251,7 @@ test("bound resource absence requires native NotFound, never a failed read", asy
 
 test("shared installation Atespace skips per-Attempt Atespace/Policy creates and uses editor only", async () => {
   const sharedTemplate = renderSubstrateTemplate(
-    "factory",
+    "kabiro",
     { workloadImage: `registry.example/workload@${"a".repeat(64)}`, workerSelector: { pool: "a" } },
     nativeProjectBootstrap(),
     nativeProjectDefinition,
@@ -260,7 +260,7 @@ test("shared installation Atespace skips per-Attempt Atespace/Policy creates and
   const sha = substrateTemplateSHA256(sharedTemplate);
   const checks = boundNativeProvisioningChecks(
     "Workspace",
-    "factory",
+    "kabiro",
     editorPrincipal,
     sharedTemplate,
     sha,
@@ -291,7 +291,7 @@ test("shared installation Atespace skips per-Attempt Atespace/Policy creates and
       if (method === "GetAtespace")
         return {
           metadata: {
-            name: "factory",
+            name: "kabiro",
             uid: "00000000-0000-4000-8000-000000000010",
             version: "1",
             createTime: oldTime,
@@ -317,7 +317,7 @@ test("shared installation Atespace skips per-Attempt Atespace/Policy creates and
           ...spec,
           metadata: {
             name: sharedTemplate.metadata.name,
-            atespace: "factory",
+            atespace: "kabiro",
             uid: "00000000-0000-4000-8000-000000000012",
             version: "1",
             createTime: now.toISOString(),
@@ -351,7 +351,7 @@ test("shared installation Atespace skips per-Attempt Atespace/Policy creates and
     "CreateActorTemplate",
     "GetActorTemplate",
   ]);
-  expect(result.atespace?.metadata.name).toBe("factory");
+  expect(result.atespace?.metadata.name).toBe("kabiro");
   expect(result.template?.metadata.name).toBe("runtime-0123456789abcdef0123456789abcdef");
   const unknown = new SubstrateRPCError("Unavailable", "lost read");
   await expect(

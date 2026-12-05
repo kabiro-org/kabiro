@@ -1,4 +1,4 @@
-import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
@@ -156,7 +156,7 @@ export function mountReviewScope(options: {
     if ((event as CustomEvent<string>).detail === options.changeID && options.isActive())
       void options.refresh(true).catch(() => {});
   };
-  window.addEventListener("factory-review-changed", changed);
+  window.addEventListener("kabiro-review-changed", changed);
   return () => {
     persistScopeState({
       key: options.key,
@@ -168,7 +168,7 @@ export function mountReviewScope(options: {
     });
     options.tracker.invalidateScope();
     options.getStage()?.pause();
-    window.removeEventListener("factory-review-changed", changed);
+    window.removeEventListener("kabiro-review-changed", changed);
   };
 }
 
@@ -225,7 +225,7 @@ export async function executeReviewCommand(
       if (ctx.tracker.isCurrent(epoch))
         setError("Saved, but the latest review could not load. Reload review to refresh it.");
     });
-    window.dispatchEvent(new CustomEvent("factory-review-changed", { detail: changeID }));
+    window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
     return true;
   } catch (cause) {
     if (ctx.tracker.isCurrent(epoch)) {

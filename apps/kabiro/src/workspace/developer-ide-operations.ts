@@ -1,15 +1,11 @@
-import type { DeveloperIDEState } from "#workspace-domain/developer-ide";
-import { confirmAccessStopped } from "../access-stop";
+import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
 import { plainErrorMessage } from "../command-error";
 import type { WorkspaceSourceView } from "./contracts";
 import {
   applyEditorObservedReady,
   applyEditorObservedState,
   type EditorPhase,
-  finishEditorRestarting,
   markEditorFailed,
-  markEditorRestartFailed,
-  markEditorRestarting,
   resetEditorForScopeChange,
   resumeEditorFromFailure,
   setEditorReconnectingPhase,
@@ -187,64 +183,6 @@ export async function checkWorkspaceSource(options: {
   }
 }
 
-export async function restartDeveloperIDE(options: {
-  projectID: string | undefined;
-  allowed: boolean;
-  editorRecovering: boolean;
-  sourceRecovering: boolean;
-  confirm?: () => boolean;
-  session: DeveloperIDESession;
-  timers: WaitTimers;
-  setEditorPhase: (updater: (prev: EditorPhase) => EditorPhase) => void;
-  isScopeStillActive: () => boolean;
-  stop: (signal: AbortSignal) => Promise<unknown>;
-  read: (signal: AbortSignal) => Promise<DeveloperIDEObserved>;
-  onRestartConfirmed: () => void;
-}) {
-  if (
-    !options.projectID ||
-    !options.allowed ||
-    options.editorRecovering ||
-    options.sourceRecovering
-  )
-    return;
-  const confirmed = options.confirm
-    ? options.confirm()
-    : window.confirm(
-        "Restart your editor? Unsaved editor changes may be lost. Running Apps and Builds will continue.",
-      );
-  if (!confirmed) return;
-  const { session, timers, setEditorPhase, isScopeStillActive, stop, read, onRestartConfirmed } =
-    options;
-  const cancel = session.start("editorRecovery");
-  session.abort("frameReload");
-  const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
-  setEditorPhase(markEditorRestarting);
-  try {
-    await confirmAccessStopped(
-      signal,
-      { stop, read, wait: timers.pause },
-      "Editor Stop was not confirmed. Nothing was restarted.",
-    );
-    if (!signal.aborted && isScopeStillActive()) {
-      setEditorPhase(finishEditorRestarting);
-      onRestartConfirmed();
-    }
-  } catch (cause) {
-    if (!cancel.signal.aborted)
-      setEditorPhase((prev) =>
-        markEditorRestartFailed(
-          prev,
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : "Editor restart could not be confirmed.",
-        ),
-      );
-  } finally {
-    if (session.clearIfCurrent("editorRecovery", cancel)) setEditorPhase(finishEditorRestarting);
-  }
-}
-
 export async function startWorkspaceSelection(options: {
   allowed: boolean;
   workspaceID: string | undefined;
@@ -286,7 +224,6 @@ export function syncEditorObservation(options: {
 }) {
   const { projectID, allowed, retry, session, timers, ensure, read, setEditorPhase } = options;
   if (session.syncEditorScope(projectID, allowed)) {
-    session.abort("editorRecovery");
     session.abort("frameReload");
     setEditorPhase(resetEditorForScopeChange);
   }

@@ -49,8 +49,8 @@ function fixture() {
     }),
   );
   const config = {
-    workloadImage: `registry.test/factory@sha256:${"f".repeat(64)}`,
-    workerSelector: { "kabiro.org/deployment": "owned", "kubernetes.io/arch": "arm64" },
+    workloadImage: `registry.test/kabiro@sha256:${"f".repeat(64)}`,
+    workerSelector: { "kabiro.dev/deployment": "owned", "kubernetes.io/arch": "arm64" },
   };
   const bootstrap = {
     sourceHandoff: true,
@@ -84,7 +84,7 @@ function fixture() {
     },
     parentToken: "parent-capability",
     childToken: "child-capability",
-    factoryCA: "-----BEGIN CERTIFICATE-----\nfactory-public-ca\n-----END CERTIFICATE-----\n",
+    kabiroCA: "-----BEGIN CERTIFICATE-----\nkabiro-public-ca\n-----END CERTIFICATE-----\n",
     entryTokens: {
       work: "work-entry-capability",
       database: "database-entry-capability",
@@ -112,7 +112,7 @@ function container(template: Template, name: string) {
 }
 
 function payload(template: Template, name: string) {
-  const key = name === "factory-control" ? "KABIRO_SUBSTRATE_BOOTSTRAP" : "KABIRO_NATIVE_PROJECT";
+  const key = name === "kabiro-control" ? "KABIRO_SUBSTRATE_BOOTSTRAP" : "KABIRO_NATIVE_PROJECT";
   const env = container(template, name).env.find((variable) => variable.name === key);
   if (!env) throw new Error(`Missing bootstrap environment: ${name}`);
   return JSON.parse(env.value) as Record<string, unknown>;
@@ -124,12 +124,12 @@ describe("native Actor template rendering", () => {
     const template = render(f);
     expect(template.metadata).toEqual({ atespace: "owned", name: "runtime" });
     expect(template.containers.map(({ name }) => name)).toEqual([
-      "factory-control",
+      "kabiro-control",
       "work",
       "database",
       "cache",
     ]);
-    expect(container(template, "factory-control")).toMatchObject({
+    expect(container(template, "kabiro-control")).toMatchObject({
       image: f.config.workloadImage,
       command: ["/usr/local/bin/kabiro-runtime-connector", "native-parent"],
       wakeupProbe: { httpGet: { path: "/readyz", port: 18081 }, timeoutSeconds: 300 },
@@ -151,7 +151,7 @@ describe("native Actor template rendering", () => {
       expect(actual.securityContext).toEqual({ capabilities: { drop: ["ALL"] } });
       expect(actual.wakeupProbe).toEqual(project.wakeupProbe);
     }
-    expect(JSON.stringify(template)).not.toContain("factory-rootless");
+    expect(JSON.stringify(template)).not.toContain("kabiro-rootless");
     expect(JSON.stringify(template)).not.toContain("/home/rootless");
   });
 
@@ -161,7 +161,7 @@ describe("native Actor template rendering", () => {
     expect(payload(template, "work")).toEqual({
       container: "work",
       entryToken: f.bootstrap.entryTokens["work"],
-      factoryCA: f.bootstrap.factoryCA,
+      kabiroCA: f.bootstrap.kabiroCA,
       assignment: {
         ...f.bootstrap.assignment,
         workspaceFolder: "/workspaces/monorepo/project",
@@ -177,7 +177,7 @@ describe("native Actor template rendering", () => {
     expect(payload(template, "work")["assignment"]).not.toHaveProperty("childToken");
     expect(payload(template, "work")).not.toHaveProperty("command");
     const { entryTokens, ...controlBootstrap } = f.bootstrap;
-    expect(payload(template, "factory-control")).toEqual({
+    expect(payload(template, "kabiro-control")).toEqual({
       ...controlBootstrap,
       assignment: {
         ...f.bootstrap.assignment,
@@ -187,7 +187,7 @@ describe("native Actor template rendering", () => {
         connectorStateDir: "/var/lib/kabiro/control",
       },
     });
-    const controlWire = JSON.stringify(payload(template, "factory-control"));
+    const controlWire = JSON.stringify(payload(template, "kabiro-control"));
     expect(controlWire).not.toContain("entryTokens");
     for (const token of Object.values(entryTokens)) expect(controlWire).not.toContain(token);
   });
@@ -209,7 +209,7 @@ describe("native Actor template rendering", () => {
       expect(wire).toEqual({
         container: name,
         entryToken: f.bootstrap.entryTokens[name],
-        factoryCA: f.bootstrap.factoryCA,
+        kabiroCA: f.bootstrap.kabiroCA,
         assignment: {
           version: 1,
           runtimeAttemptId: "owned-attempt",
@@ -262,7 +262,7 @@ describe("native Actor template rendering", () => {
         workspaceFolder: `${mountPath}/project`,
         remoteWorkspaceFolder: `${mountPath}/project`,
       });
-      expect(container(template, "factory-control").volumeMounts).toContainEqual({
+      expect(container(template, "kabiro-control").volumeMounts).toContainEqual({
         name: "source",
         mountPath: "/var/lib/kabiro/source",
       });
@@ -277,12 +277,12 @@ describe("native Actor template rendering", () => {
     const template = render(f);
     expect(template.volumes).toEqual([
       ...f.project.volumes,
-      { name: "factory-state", durableDir: {} },
-      { name: "factory-public", durableDir: {} },
-      { name: "factory-skills", durableDir: {} },
-      { name: "factory-tools", image: { reference: f.config.workloadImage } },
+      { name: "kabiro-state", durableDir: {} },
+      { name: "kabiro-public", durableDir: {} },
+      { name: "kabiro-skills", durableDir: {} },
+      { name: "kabiro-tools", image: { reference: f.config.workloadImage } },
       {
-        name: "factory-trust",
+        name: "kabiro-trust",
         systemInfo: {
           dataSources: [
             {
@@ -295,7 +295,7 @@ describe("native Actor template rendering", () => {
         },
       },
       {
-        name: "factory-identity",
+        name: "kabiro-identity",
         systemInfo: {
           dataSources: [
             { actorMetadata: { items: [{ field: "ACTOR_METADATA_FIELD_UID", path: "uid" }] } },
@@ -305,27 +305,27 @@ describe("native Actor template rendering", () => {
     ]);
     for (const actual of template.containers) {
       expect(actual.volumeMounts).toContainEqual({
-        name: "factory-public",
+        name: "kabiro-public",
         mountPath: "/run/kabiro-public",
       });
       expect(actual.volumeMounts).toContainEqual({
-        name: "factory-trust",
+        name: "kabiro-trust",
         mountPath: "/run/ate/egress-trust-bundle",
       });
       expect(actual.volumeMounts).toContainEqual({
-        name: "factory-identity",
+        name: "kabiro-identity",
         mountPath: "/run/ate/identity",
       });
       expect(new Set(actual.volumeMounts.map(({ name }) => name)).size).toBe(
         actual.volumeMounts.length,
       );
-      if (actual.name === "factory-control") {
+      if (actual.name === "kabiro-control") {
         expect(actual.volumeMounts).toContainEqual({
-          name: "factory-state",
+          name: "kabiro-state",
           mountPath: "/var/lib/kabiro/control",
         });
         expect(actual.volumeMounts).toContainEqual({
-          name: "factory-skills",
+          name: "kabiro-skills",
           mountPath: "/var/lib/kabiro/skills",
         });
         continue;
@@ -334,25 +334,25 @@ describe("native Actor template rendering", () => {
       for (const mount of original.volumeMounts ?? [])
         expect(actual.volumeMounts).toContainEqual(mount);
       expect(actual.volumeMounts).toContainEqual({
-        name: "factory-tools",
+        name: "kabiro-tools",
         mountPath: "/opt/kabiro-tools",
       });
-      expect(actual.volumeMounts.some(({ name }) => name === "factory-state")).toBe(false);
+      expect(actual.volumeMounts.some(({ name }) => name === "kabiro-state")).toBe(false);
       expect(actual.volumeMounts.some(({ mountPath }) => mountPath.includes("/control"))).toBe(
         false,
       );
       expect(actual.env.some(({ name }) => name === "KABIRO_SUBSTRATE_BOOTSTRAP")).toBe(false);
       if (actual.name === "work")
         expect(actual.volumeMounts).toContainEqual({
-          name: "factory-skills",
+          name: "kabiro-skills",
           mountPath: "/run/kabiro-skills",
         });
-      else expect(actual.volumeMounts.some(({ name }) => name === "factory-skills")).toBe(false);
+      else expect(actual.volumeMounts.some(({ name }) => name === "kabiro-skills")).toBe(false);
       if (actual.name !== "work")
         for (const name of ["source", "work-cache"])
           expect(actual.volumeMounts.some((mount) => mount.name === name)).toBe(false);
     }
-    const publicVolume = template.volumes.find(({ name }) => name === "factory-public");
+    const publicVolume = template.volumes.find(({ name }) => name === "kabiro-public");
     for (const token of [
       f.bootstrap.parentToken,
       f.bootstrap.childToken,
@@ -361,7 +361,7 @@ describe("native Actor template rendering", () => {
       expect(JSON.stringify(publicVolume)).not.toContain(token);
   });
 
-  test("preserves literal Project env and pins Factory transport to the root-owned public trust path", () => {
+  test("preserves literal Project env and pins Kabiro transport to the root-owned public trust path", () => {
     const f = fixture();
     // Admission also rejects reserved env; the renderer never lets it replace
     // the fixed native-project trust input or inject duplicate bootstrap keys.
@@ -449,14 +449,14 @@ describe("native Actor template rendering", () => {
       }),
     );
     const template = renderSubstrateTemplate(
-      "factory",
+      "kabiro",
       f.config,
       f.bootstrap,
       f.project,
       "runtime-0123456789abcdef0123456789abcdef",
     );
     expect(template.metadata).toEqual({
-      atespace: "factory",
+      atespace: "kabiro",
       name: "runtime-0123456789abcdef0123456789abcdef",
     });
     expect(template.snapshotConfig).toStrictEqual({
@@ -473,12 +473,12 @@ describe("native Actor template rendering", () => {
     expect(() => render(f)).toThrow(`Native Project entry token is missing: ${name}`);
   });
 
-  test.each(["factory-state", "factory-public", "factory-skills"])(
-    "never aliases Project data with the Factory-owned %s volume",
+  test.each(["kabiro-state", "kabiro-public", "kabiro-skills"])(
+    "never aliases Project data with Kabiro-owned %s volume",
     (name) => {
       const f = fixture();
       f.project.volumes.push({ name, durableDir: {} });
-      expect(() => render(f)).toThrow("belong to Factory control");
+      expect(() => render(f)).toThrow("belong to Kabiro control");
     },
   );
 
@@ -492,7 +492,7 @@ describe("native Actor template rendering", () => {
   ])("rejects Project mounts shadowing %s", (mountPath) => {
     const f = fixture();
     required(required(f.project.containers[0]).volumeMounts?.[0]).mountPath = mountPath;
-    expect(() => render(f)).toThrow("must not overlap Factory");
+    expect(() => render(f)).toThrow("must not overlap Kabiro");
   });
 
   test("renders deterministically from frozen inputs without mutating or aliasing them", () => {
@@ -515,10 +515,10 @@ describe("native Actor template rendering", () => {
     if (!("durableDir" in source)) throw new Error("Missing Source durable directory");
     Object.assign(source.durableDir, { changed: true });
     required(
-      container(first, "work").volumeMounts.find(({ name }) => name === "factory-public"),
+      container(first, "work").volumeMounts.find(({ name }) => name === "kabiro-public"),
     ).mountPath = "/changed";
     expect(container(first, "cache").volumeMounts).toContainEqual({
-      name: "factory-public",
+      name: "kabiro-public",
       mountPath: "/run/kabiro-public",
     });
     expect(f).toEqual(before);
@@ -527,28 +527,28 @@ describe("native Actor template rendering", () => {
 });
 
 test("substrateBootstrapCA retains exact public CA behavior without admitting private keys", () => {
-  const directory = mkdtempSync(join(tmpdir(), "factory-template-trust-"));
+  const directory = mkdtempSync(join(tmpdir(), "kabiro-template-trust-"));
   const previous = process.env["KABIRO_REGISTRY_CA_FILE"];
   try {
-    const factoryCA = "\n-----BEGIN CERTIFICATE-----\nfactory-ca\n-----END CERTIFICATE-----\n\n";
+    const kabiroCA = "\n-----BEGIN CERTIFICATE-----\nkabiro-ca\n-----END CERTIFICATE-----\n\n";
     const registryCA = "-----BEGIN CERTIFICATE-----\nregistry-ca\n-----END CERTIFICATE-----\n";
-    const factoryFile = join(directory, "factory.pem");
+    const kabiroFile = join(directory, "kabiro.pem");
     const registryFile = join(directory, "registry.pem");
-    writeFileSync(factoryFile, factoryCA);
-    writeFileSync(registryFile, factoryCA.trim());
+    writeFileSync(kabiroFile, kabiroCA);
+    writeFileSync(registryFile, kabiroCA.trim());
     for (const file of [
       undefined,
       "/etc/ssl/certs/ca-certificates.crt",
-      factoryFile,
+      kabiroFile,
       registryFile,
     ]) {
       if (file === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
       else process.env["KABIRO_REGISTRY_CA_FILE"] = file;
-      expect(substrateBootstrapCA(factoryFile)).toBe(factoryCA);
+      expect(substrateBootstrapCA(kabiroFile)).toBe(kabiroCA);
     }
     process.env["KABIRO_REGISTRY_CA_FILE"] = registryFile;
     writeFileSync(registryFile, registryCA);
-    expect(substrateBootstrapCA(factoryFile)).toBe(`${factoryCA.trimEnd()}\n${registryCA}`);
+    expect(substrateBootstrapCA(kabiroFile)).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
     for (const kind of [
       "PRIVATE KEY",
       "RSA PRIVATE KEY",
@@ -557,15 +557,15 @@ test("substrateBootstrapCA retains exact public CA behavior without admitting pr
       "OPENSSH PRIVATE KEY",
     ]) {
       writeFileSync(registryFile, `${registryCA}-----BEGIN ${kind}-----\nnot-public`);
-      expect(() => substrateBootstrapCA(factoryFile)).toThrow("public certificates only");
+      expect(() => substrateBootstrapCA(kabiroFile)).toThrow("public certificates only");
     }
     writeFileSync(registryFile, "not a certificate");
-    expect(() => substrateBootstrapCA(factoryFile)).toThrow("public certificates only");
+    expect(() => substrateBootstrapCA(kabiroFile)).toThrow("public certificates only");
     process.env["KABIRO_REGISTRY_CA_FILE"] = join(directory, "missing.pem");
-    expect(() => substrateBootstrapCA(factoryFile)).toThrow();
+    expect(() => substrateBootstrapCA(kabiroFile)).toThrow();
     delete process.env["KABIRO_REGISTRY_CA_FILE"];
-    writeFileSync(factoryFile, `${factoryCA}-----BEGIN PRIVATE KEY-----\nnot-public`);
-    expect(() => substrateBootstrapCA(factoryFile)).toThrow("public certificates only");
+    writeFileSync(kabiroFile, `${kabiroCA}-----BEGIN PRIVATE KEY-----\nnot-public`);
+    expect(() => substrateBootstrapCA(kabiroFile)).toThrow("public certificates only");
   } finally {
     if (previous === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
     else process.env["KABIRO_REGISTRY_CA_FILE"] = previous;

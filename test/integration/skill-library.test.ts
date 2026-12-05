@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
-import type { SkillContent } from "#conversation-domain/skills";
+import type { SkillContent } from "#domain/conversation/skills";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
+import { ensureConversationIn } from "../../apps/kabiro/src/conversations/store";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("product authors keep a private cross-Project library; managers share exact copies and choices inherit", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const admin = "01994a7d-0000-7000-8000-000000000001";
   const author = crypto.randomUUID(),
@@ -97,13 +97,9 @@ test("product authors keep a private cross-Project library; managers share exact
         skills.resolve("planning", sql, { projectID: secondProject, userID: author }),
       ),
     ).not.toContain(revisionId);
-    const conversation = await createProjectAgentController(database).setMode(
-      project,
-      undefined,
-      "plan",
-      author,
+    const conversation = await database.client.begin((sql) =>
+      ensureConversationIn(sql, project, undefined, author),
     );
-    if (!conversation) throw new Error("Owned conversation missing");
     const turns = createAgentTurnStore(database);
     await database.client.begin((sql) =>
       turns.admitIn(
@@ -135,13 +131,9 @@ test("product authors keep a private cross-Project library; managers share exact
     const ticketId = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,created_by)
       VALUES (${ticketId},${project},'Shared Skill proof','Inspect exact shared guidance.',${author})`;
-    const sharedConversation = await createProjectAgentController(database).setMode(
-      project,
-      ticketId,
-      "plan",
-      author,
+    const sharedConversation = await database.client.begin((sql) =>
+      ensureConversationIn(sql, project, ticketId, author),
     );
-    if (!sharedConversation) throw new Error("Owned shared conversation missing");
     await database.client.begin((sql) =>
       turns.admitIn(
         sql,

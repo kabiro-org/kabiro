@@ -1,7 +1,7 @@
 import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, operation } from "#db/schema";
-import { type SetupInspectionOutput, setupInspectionView } from "#project-domain/setup";
+import { type SetupInspectionOutput, setupInspectionView } from "#domain/project/setup";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type InspectionDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
@@ -17,20 +17,6 @@ export type InspectionState =
   | "confirming"
   | "confirmed"
   | "superseded";
-
-export const INSPECTION_TRANSITIONS: Record<InspectionState, readonly InspectionState[]> = {
-  inspecting: ["proposal", "failed", "superseded"],
-  proposal: ["confirming", "superseded"],
-  confirming: ["confirmed"],
-  complete: [],
-  failed: [],
-  confirmed: [],
-  superseded: [],
-};
-
-export function canTransitionInspectionState(from: InspectionState, to: InspectionState): boolean {
-  return INSPECTION_TRANSITIONS[from].includes(to);
-}
 
 export function setupInspectionKey(id: string) {
   return `${SETUP_INSPECTION_KIND}:${id}`;

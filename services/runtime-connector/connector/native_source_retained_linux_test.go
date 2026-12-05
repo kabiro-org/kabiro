@@ -42,7 +42,7 @@ func retainedSourceFixture(t *testing.T) (bootstrap, string, map[string]any, map
 		}
 	}
 	git("init")
-	git("config", "factory.repositoryIdentity", b.Source.ProjectID)
+	git("config", "kabiro.repositoryIdentity", b.Source.ProjectID)
 	write("tracked", "initial source\n")
 	git("add", "tracked")
 	git("-c", "user.name=Owned Fixture", "-c", "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "-m", "initial")
@@ -138,9 +138,9 @@ func retainedSourceRestore(t *testing.T, b bootstrap, actorUID string, wire map[
 		if r.Method != http.MethodGet || r.URL.RawQuery != "" ||
 			r.URL.Path != "/internal/substrate-source/"+b.Assignment.RuntimeAttemptID ||
 			r.Header.Get("Authorization") != "Bearer owned-parent" ||
-			r.Header.Get("X-Factory-Runtime-Actor-UID") != actorUID ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "2" ||
-			r.Header.Get("X-Factory-Source-Protocol") != "2" {
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID ||
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "2" ||
+			r.Header.Get("X-Kabiro-Source-Protocol") != "2" {
 			t.Error("retained Source requested a download/commit or lost its exact authority")
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -153,7 +153,7 @@ func retainedSourceRestore(t *testing.T, b bootstrap, actorUID string, wire map[
 	if calls.Load() > 1 {
 		t.Fatalf("retained Source performed %d requests instead of one authenticated lease read", calls.Load())
 	}
-	if stages, err := filepath.Glob(filepath.Join(filepath.Dir(b.Assignment.WorkspaceFolder), ".factory-source-restore-*")); err != nil || len(stages) != 0 {
+	if stages, err := filepath.Glob(filepath.Join(filepath.Dir(b.Assignment.WorkspaceFolder), ".kabiro-source-restore-*")); err != nil || len(stages) != 0 {
 		t.Fatal("retained Source staged/materialized an import")
 	}
 	return err
@@ -209,7 +209,7 @@ func TestSubstrateSourceRetainedColdRestoreUsesDurableFirstPublication(t *testin
 	if err != nil || info.Mode() != 0600 {
 		t.Fatal("first publication did not leave private proof:", err)
 	}
-	// No final role marker/ACK record is needed when the authenticated Factory
+	// No final role marker/ACK record is needed when the authenticated Kabiro
 	// lease confirms that this exact published import became its Actor owner.
 	if err := retainedSourceRestore(t, b, actorUID, wire); err != nil {
 		t.Fatal("durable first publication was not retained:", err)

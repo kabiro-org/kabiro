@@ -2,12 +2,12 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { runtimeAttempt, substrateProvision } from "#db/schema";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import type { SystemContract } from "#system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import { createCodingRuntimeShutdown } from "../agent/runtime-api";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateIsolatedConfiguration } from "./substrate";
@@ -41,7 +41,7 @@ import { substrateResourceReservation } from "./substrate-resources";
 
 type Database = ReturnType<typeof createDatabase>;
 
-// Factory's existing Staging/promotion/publication rows commission these jobs.
+// Kabiro's existing Staging/promotion/publication rows commission these jobs.
 // This records their concrete native creates and uses the same Actor adapter.
 export function createSubstrateIsolated(
   database: Database,

@@ -2,7 +2,7 @@ import {
   type EnvironmentSettingsView,
   type EnvironmentWrite,
   parseEnvironmentPaste,
-} from "#project-domain/environment";
+} from "#domain/project/environment";
 import { t } from "../i18n/client";
 
 export const grants = ["runtime", "verification"] as const;
@@ -13,15 +13,6 @@ export function grantLabel(grant: EnvironmentGrant): string {
     ? t("settingsCore.envGrantRuntime")
     : t("settingsCore.envGrantVerification");
 }
-
-export const grantLabels: Record<EnvironmentGrant, string> = {
-  get runtime() {
-    return t("settingsCore.envGrantRuntime");
-  },
-  get verification() {
-    return t("settingsCore.envGrantVerification");
-  },
-};
 
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
 

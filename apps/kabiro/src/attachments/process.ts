@@ -2,7 +2,7 @@ import type { ConvertedAttachment } from "./conversion-result";
 
 let activeConversions = 0;
 
-// Keep coordination in Factory; load native conversion engines only in the owned worker.
+// Keep coordination in Kabiro; load native conversion engines only in the owned worker.
 export async function processAttachment(
   data: Uint8Array,
   mediaType: string,

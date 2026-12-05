@@ -1,4 +1,4 @@
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 
 export type LearningFlowRecord = {
   id: string;
@@ -19,7 +19,7 @@ export const learningTargetLabels = {
   tests: "Tests",
   ci: "Project CI",
   instructions: "Repository instructions",
-  "factory-defect": "Factory defect",
+  "kabiro-defect": "Kabiro defect",
 };
 const newest = <T extends { createdAt: string }>(items: T[]) =>
   items.toSorted((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];

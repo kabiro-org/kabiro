@@ -5,13 +5,13 @@ import { CommandError } from "../../apps/kabiro/src/command-error";
 import { streamConversation } from "../../apps/kabiro/src/conversation-stream";
 import type { ConversationView } from "../../apps/kabiro/src/project-agent/contracts";
 import { createConversationService } from "../../apps/kabiro/src/project-agent/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import {
-  callFactoryFunction,
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  callKabiroFunction,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
 test("native CSRF accepts only the configured canonical origin across proxy Fetch Metadata", async () => {
@@ -28,7 +28,7 @@ test("native CSRF accepts only the configured canonical origin across proxy Fetc
     stopPending: false,
     stopId: null,
   });
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     services: {
       agent: {
@@ -37,21 +37,21 @@ test("native CSRF accepts only the configured canonical origin across proxy Fetc
           return value;
         },
       },
-    } as unknown as FactoryServices,
+    } as unknown as KabiroServices,
     session: async () => ({ user: { id: actor } }),
     maintenance: async () => false,
     requireFresh: async () => {},
   });
   for (const site of ["same-site", "cross-site"]) {
     const response = await endpoint(
-      await factoryFunctionRequest(origin, "getAgentView", [change], { "sec-fetch-site": site }),
+      await kabiroFunctionRequest(origin, "getAgentView", [change], { "sec-fetch-site": site }),
     );
     expect(await decodeResponse(response)).toMatchObject({ ok: true });
   }
   expect(
     (
       await endpoint(
-        await factoryFunctionRequest(origin, "getAgentView", [change], {
+        await kabiroFunctionRequest(origin, "getAgentView", [change], {
           origin: "https://foreign.test",
           "sec-fetch-site": "cross-site",
         }),
@@ -61,7 +61,7 @@ test("native CSRF accepts only the configured canonical origin across proxy Fetc
   expect(
     (
       await endpoint(
-        await factoryFunctionRequest(origin, "getAgentView", [change], {
+        await kabiroFunctionRequest(origin, "getAgentView", [change], {
           "sec-fetch-site": "none",
         }),
       )
@@ -101,18 +101,21 @@ test("compiled Project message streams admit once before provisional text and fi
     },
     controller: {
       async get() {
-        return result as Awaited<ReturnType<FactoryServices["conversations"]["get"]>> as never;
+        return result as Awaited<ReturnType<KabiroServices["conversations"]["get"]>> as never;
       },
       async newConversation() {
-        throw new Error("Not used");
-      },
-      async setMode() {
         throw new Error("Not used");
       },
       async answer() {
         throw new Error("Not used");
       },
       async confirmEpic() {
+        throw new Error("Not used");
+      },
+      async observe() {
+        throw new Error("Not used");
+      },
+      async stop() {
         throw new Error("Not used");
       },
       async message(projectID, ticketID, message, userID, commandID, intent, observer, contextID) {
@@ -134,16 +137,16 @@ test("compiled Project message streams admit once before provisional text and fi
       },
     },
   });
-  let endpoint: Awaited<ReturnType<typeof compiledFactoryEndpoint>>;
+  let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 180,
     fetch: (request) => endpoint(request),
   });
-  endpoint = await compiledFactoryEndpoint({
+  endpoint = await compiledKabiroEndpoint({
     origin: server.url.origin,
-    services: { conversations } as unknown as FactoryServices,
+    services: { conversations } as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actor } } : null),
     maintenance: async () => false,
     requireFresh: async () => {},
@@ -152,7 +155,7 @@ test("compiled Project message streams admit once before provisional text and fi
   const pending = streamConversation(
     async (signal) =>
       serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           server.url.origin,
           "sendConversationMessage",
           [project, { commandId: command, text: "Retain my message" }],
@@ -187,7 +190,7 @@ test("compiled Project message streams admit once before provisional text and fi
     expect(
       (
         await fetch(
-          await factoryFunctionRequest(server.url.origin, "sendConversationMessage", [
+          await kabiroFunctionRequest(server.url.origin, "sendConversationMessage", [
             project,
             { commandId: command, text: "Retain my message" },
           ]),
@@ -272,16 +275,16 @@ test("compiled Coding observations recheck current sessions and membership, reco
       },
     },
   });
-  let endpoint: Awaited<ReturnType<typeof compiledFactoryEndpoint>>;
+  let endpoint: Awaited<ReturnType<typeof compiledKabiroEndpoint>>;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     idleTimeout: 180,
     fetch: (request) => endpoint(request),
   });
-  endpoint = await compiledFactoryEndpoint({
+  endpoint = await compiledKabiroEndpoint({
     origin: server.url.origin,
-    services: { agent } as unknown as FactoryServices,
+    services: { agent } as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actor } } : null),
     maintenance: async () => false,
     requireFresh: async () => {},
@@ -290,7 +293,7 @@ test("compiled Coding observations recheck current sessions and membership, reco
     second = new AbortController();
   try {
     const open = async (signal: AbortSignal) =>
-      serverCall(callFactoryFunction(server.url.origin, "getAgentActivity", [change], {}, signal));
+      serverCall(callKabiroFunction(server.url.origin, "getAgentActivity", [change], {}, signal));
     const reader = (await open(first.signal)).getReader();
     expect((await reader.read()).value).toMatchObject({
       type: "snapshot",
@@ -312,9 +315,9 @@ test("compiled Coding observations recheck current sessions and membership, reco
     expect(detached).toBe(2);
     authenticated = true;
     membership = false;
-    expect(
-      await callFactoryFunction(server.url.origin, "getAgentActivity", [change]),
-    ).toMatchObject({ ok: false, status: 404 });
+    expect(await callKabiroFunction(server.url.origin, "getAgentActivity", [change])).toMatchObject(
+      { ok: false, status: 404 },
+    );
     expect(reads).toBe(2);
     expect(commands).toBe(0);
   } finally {

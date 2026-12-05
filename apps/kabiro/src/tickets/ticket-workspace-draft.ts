@@ -1,7 +1,8 @@
 import { createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
-import type { RequirementContent } from "#requirement-domain/content";
-import { ticketDocumentInput } from "#requirement-domain/document";
+import type { RequirementContent } from "#domain/requirement/content";
+import { ticketDocumentInput } from "#domain/requirement/document";
 import type { TicketDocumentSave, TicketDraft } from "../change/contracts";
+import { t } from "../i18n/client";
 import {
   appendRequirementSectionMarkdown,
   composeRequirementMarkdown,
@@ -111,8 +112,12 @@ export function createTicketDraft(options: {
   const [draftNonGoals, setDraftNonGoals] = draftSignal((source) =>
     (source.requirement.nonGoals.length ? source.requirement.nonGoals : [""]).map(createDraftBlock),
   );
+  const requirementHeadings = () => ({
+    acceptanceCriteria: t("tickets.acceptanceCriteria"),
+    outOfScope: t("tickets.outOfScope"),
+  });
   const [draftBodyMarkdown, setDraftBodyMarkdown] = draftSignal((source) =>
-    composeRequirementMarkdown(source.requirement, source.description),
+    composeRequirementMarkdown(source.requirement, source.description, requirementHeadings()),
   );
 
   const separateSummary = () =>
@@ -174,7 +179,9 @@ export function createTicketDraft(options: {
     setDraftNonGoals(
       (requirement.nonGoals.length ? requirement.nonGoals : [""]).map(createDraftBlock),
     );
-    setDraftBodyMarkdown(composeRequirementMarkdown(requirement, source.description));
+    setDraftBodyMarkdown(
+      composeRequirementMarkdown(requirement, source.description, requirementHeadings()),
+    );
     setSaveState((prev) =>
       prev.kind === "pristine"
         ? { kind: "pristine", saved: prev.saved }
@@ -310,7 +317,9 @@ export function createTicketDraft(options: {
           setDraftSummary(draft.requirement.summary);
           setDraftAcceptance(draft.requirement.acceptanceCriteria.map(createDraftBlock));
           setDraftNonGoals(draft.requirement.nonGoals.map(createDraftBlock));
-          setDraftBodyMarkdown(composeRequirementMarkdown(draft.requirement, draft.description));
+          setDraftBodyMarkdown(
+            composeRequirementMarkdown(draft.requirement, draft.description, requirementHeadings()),
+          );
         }
       }
       if (draft && !mismatchedProposal && !proposalID) onSettled(scheduleAutosave);

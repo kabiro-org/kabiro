@@ -119,7 +119,7 @@ printf 'postgres (PostgreSQL) %s (Debian owned-fixture)\\n' "$OWNED_PG_VERSION"
               "--memory=256m",
               `--entrypoint /bin/sh ${image} -ec`,
               "--pull=never",
-              "--label factory.starter-image-proof=",
+              "--label kabiro.starter-image-proof=",
               "--cidfile",
             ])
               expect(observed).toContain(flag);

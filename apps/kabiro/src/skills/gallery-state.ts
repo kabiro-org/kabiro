@@ -3,13 +3,12 @@ import {
   resolveLibraryChoice,
   type SkillLibraryEntry,
   type SkillScope,
-} from "#conversation-domain/skill-library";
-import type { SkillRole } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import type { SkillRole } from "#domain/conversation/skills";
 
-export const skillRoleLabel = (role: SkillRole) =>
-  role === "planning" ? "Investigate & Plan" : "Build";
+export const skillRoleLabel = (role: SkillRole) => (role === "planning" ? "Planning" : "Build");
 export const skillScopeLabel = (scope: SkillScope) =>
-  scope === "personal" ? "Only me" : scope === "project" ? "Project" : "Factory";
+  scope === "personal" ? "Only me" : scope === "project" ? "Project" : "Kabiro";
 export type SkillChoiceState = LibraryChoice["state"];
 export type SkillFilters = {
   query: string;

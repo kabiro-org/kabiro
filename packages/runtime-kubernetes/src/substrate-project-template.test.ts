@@ -77,14 +77,14 @@ describe("Project native ActorTemplate", () => {
   ])("rejects repository-owned infrastructure/unsupported %s", (key) => {
     expect(() => parse({ ...project(), [key]: {} })).toThrow();
   });
-  test.each(["args", "wakeupProbe"])("Factory rejects unsupported work %s", (key) => {
+  test.each(["args", "wakeupProbe"])("Kabiro rejects unsupported work %s", (key) => {
     const value = project();
     const [work] = value.containers;
     if (!work) throw new Error("missing work");
     Object.assign(work, {
       [key]: key === "wakeupProbe" ? { httpGet: { path: "/ready", port: 3000 } } : ["sh"],
     });
-    expect(() => parse(value)).toThrow(key === "args" ? /preparation command/ : /Factory owns/);
+    expect(() => parse(value)).toThrow(key === "args" ? /preparation command/ : /Kabiro owns/);
   });
   test("retains the native work preparation argv without a Dev Container hook language", () => {
     const value = project();
@@ -149,10 +149,10 @@ describe("Project native ActorTemplate", () => {
         if (value.containers[0]) value.containers[0].volumeMounts = [];
       },
       (value: ReturnType<typeof project>) => {
-        if (value.containers[0]) value.containers[0].name = "factory-control";
+        if (value.containers[0]) value.containers[0].name = "kabiro-control";
       },
       (value: ReturnType<typeof project>) => {
-        if (value.volumes[1]) value.volumes[1].name = "factory-skills";
+        if (value.volumes[1]) value.volumes[1].name = "kabiro-skills";
       },
       (value: ReturnType<typeof project>) => {
         if (value.containers[0]?.volumeMounts[0])

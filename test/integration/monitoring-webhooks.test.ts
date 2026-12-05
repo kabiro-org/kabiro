@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { monitoringDigest, monitoringSignals } from "../../apps/kabiro/src/monitoring/payload";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { monitoringFixture } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
 
 test("monitoring binds a shared source and Project, deduplicates occurrences and fences changed delegation", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const manager = crypto.randomUUID();
   const contributor = crypto.randomUUID();

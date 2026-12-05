@@ -6,7 +6,7 @@ import {
   type ModelConnectionWrite,
   type modelRoleConnectionInput,
   modelRoleConnectionView,
-} from "#conversation-domain/model-connection";
+} from "#domain/conversation/model-connection";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { modelConnectionVersion, modelSettings, operation as operationTable } from "#db/schema";
 import { CommandError } from "../command-error";

@@ -8,7 +8,7 @@ import {
   LearningResultRejected,
   learningEdit,
   validateLearningResult,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 
 export type PriorProposal = {
   id: string;
@@ -33,7 +33,7 @@ const historyEntry = z.object({
 });
 
 // The link belongs to the later review, not the original immutable proposal.
-// Only Factory's admitted history can identify an existing edit; task prose,
+// Only Kabiro's admitted history can identify an existing edit; task prose,
 // omitted passages and merely sharing a Skill do not establish that association.
 export function relatedProposalEdit(
   finding: LearningResult["findings"][number],

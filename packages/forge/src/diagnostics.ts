@@ -3,7 +3,7 @@ import {
   type VerificationDiagnosis,
   type VerificationReceipt,
   verificationReceiptInput,
-} from "#conversation-domain/verification";
+} from "#domain/conversation/verification";
 import type { ForgeRepository } from "./contracts";
 import { readVerificationDiagnostic, sanitizeVerificationOutput } from "./diagnostic-output";
 

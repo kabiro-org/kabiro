@@ -34,13 +34,13 @@ type ReadObserver = (
   read: (signal: AbortSignal) => Promise<void>,
   onError?: (cause: unknown) => void,
 ) => void;
-export const FactoryReads = createContext<{
+export const KabiroReads = createContext<{
   observe: ReadObserver;
   errors: Accessor<readonly string[]>;
   retry(): void;
 } | null>(null);
 
-export function FactoryReadProvider(props: ParentProps) {
+export function KabiroReadProvider(props: ParentProps) {
   const connection = useZeroConnection();
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const retries = new Set<() => void>();
@@ -179,7 +179,7 @@ export function FactoryReadProvider(props: ParentProps) {
       },
     );
   };
-  return FactoryReads({
+  return KabiroReads({
     value: {
       observe,
       errors: () => Object.values(errors()),
@@ -194,17 +194,17 @@ export function FactoryReadProvider(props: ParentProps) {
 }
 
 // Standalone UI fixtures keep their explicit initial/read actions. Production
-// mounts these components under FactoryReadProvider, never a polling fallback.
-export function observeFactoryRead(
+// mounts these components under KabiroReadProvider, never a polling fallback.
+export function observeKabiroRead(
   source: Accessor<ReadSource>,
   read: (signal: AbortSignal) => Promise<void>,
   onError?: (cause: unknown) => void,
 ) {
-  const owner = useContext(FactoryReads);
+  const owner = useContext(KabiroReads);
   owner?.observe(source, read, onError);
   return Boolean(owner);
 }
 
-export function useFactoryReadStatus() {
-  return useContext(FactoryReads);
+export function useKabiroReadStatus() {
+  return useContext(KabiroReads);
 }

@@ -50,7 +50,7 @@ spec:
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
             - name: DATABASE_URL
-              value: "postgresql://factory:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/factory"
+              value: "postgresql://kabiro:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/kabiro"
           volumeMounts:
             - {name: substrate-configuration, mountPath: /run/kabiro/substrate-configuration, readOnly: true}
             - {name: substrate-control, mountPath: /run/kabiro/substrate-control, readOnly: true}

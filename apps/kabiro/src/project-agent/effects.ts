@@ -1,9 +1,9 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { ProjectAgentOutput } from "#conversation-domain/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
-import type { TechnicalPlanningBase } from "#requirement-domain/technical-design";
+import type { TechnicalPlanningBase } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
 import {

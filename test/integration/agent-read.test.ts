@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
@@ -143,7 +143,7 @@ test("Build history uses immutable human input and hides injected bootstrap inst
     for (const input of inputs) {
       const { turn } = await admission.admit(owned.changeID, owned.userID, input);
       const intent = await admission.intent(turn.id);
-      expect(intent.text).toContain("Factory development browser:");
+      expect(intent.text).toContain("Kabiro development browser:");
       messages.unshift({
         id: intent.promptID,
         type: "user",

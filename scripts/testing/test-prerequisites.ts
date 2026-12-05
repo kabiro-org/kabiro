@@ -180,10 +180,10 @@ export async function prepareTestPrerequisites(
         !installed ||
         previous?.build !== build ||
         !(await Bun.file(
-          resolve(directory, "kabiro-ide-extension/lib/browser/factory-workspace-files.js"),
+          resolve(directory, "kabiro-ide-extension/lib/browser/kabiro-workspace-files.js"),
         ).exists())
       ) {
-        console.log("Compiling the pinned Factory editor adapter for its tests");
+        console.log("Compiling the pinned Kabiro editor adapter for its tests");
         await command(
           ["npm", "run", "build", "--workspace", "kabiro-ide-extension"],
           directory,

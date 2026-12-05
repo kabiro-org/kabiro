@@ -165,8 +165,8 @@ export function recoverExecution(ctx: SubstrateExecContext) {
 
 export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Request) {
   if (
-    request.headers.get("x-factory-runtime-attempt") !== ctx.attemptID ||
-    request.headers.get("x-factory-runtime-generation") !== String(ctx.config.generation)
+    request.headers.get("x-kabiro-runtime-attempt") !== ctx.attemptID ||
+    request.headers.get("x-kabiro-runtime-generation") !== String(ctx.config.generation)
   )
     return false;
   // Native Resume owns the lifecycle lock until its control wakeup passes.
@@ -180,13 +180,11 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
       !actorUID ||
       saved.deleting ||
       saved.deleted ||
-      request.headers.get("x-factory-runtime-actor-uid") !== actorUID
+      request.headers.get("x-kabiro-runtime-actor-uid") !== actorUID
     )
       return false;
     const retainedSourceParent = Boolean(
-      ctx.workspaceID &&
-        ctx.sources &&
-        request.headers.get("x-factory-connector-role") === "parent",
+      ctx.workspaceID && ctx.sources && request.headers.get("x-kabiro-connector-role") === "parent",
     );
     const db = drizzleTransaction(sql);
     const newer = alias(runtimeAttempt, "newer");
@@ -279,7 +277,7 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
     const stoppingInput = await nativeInputStopIn(sql, ctx.attemptID);
     if (stoppingInput) {
       if (
-        request.headers.get("x-factory-connector-role") !== "parent" ||
+        request.headers.get("x-kabiro-connector-role") !== "parent" ||
         !stoppingInput.resumed ||
         stoppingInput.completed
       )

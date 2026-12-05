@@ -1,8 +1,8 @@
 import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
-import { mergeGeneratedDocument } from "#knowledge-domain/document-merge";
-import type { WikiGenerationOutput, WikiPageSnapshot } from "#knowledge-domain/generation";
+import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
+import type { WikiGenerationOutput, WikiPageSnapshot } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
 import { WikiHumanEditConflict } from "./generation-failure";
 
@@ -158,7 +158,7 @@ export async function publishWikiPackage(
             ordinal: expression<number>`coalesce(max(${knowledgeRevision.ordinal}),0)+1`.as(
               "ordinal",
             ),
-            kind: expression<"generated">`'generated'::factory.knowledge_revision_kind`.as("kind"),
+            kind: expression<"generated">`'generated'::kabiro.knowledge_revision_kind`.as("kind"),
             title: expression<string>`${generated.title}`.as("title"),
             body: expression<string>`${merged.body}`.as("body"),
             generatedBody: expression<string>`${merged.generatedBody}`.as("generated_body"),

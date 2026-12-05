@@ -37,8 +37,8 @@ func serviceRequest(t *testing.T, server *httptest.Server, access Access, operat
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+access.Token)
-	request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-	request.Header.Set("X-Factory-Source-Epoch", "7")
+	request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+	request.Header.Set("X-Kabiro-Source-Epoch", "7")
 	response, err := server.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +100,8 @@ func TestIndependentSourceServiceRevokesWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+access.Token)
-	request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-	request.Header.Set("X-Factory-Source-Epoch", "7")
+	request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+	request.Header.Set("X-Kabiro-Source-Epoch", "7")
 	response, err := server.Client().Do(request)
 	if err != nil || response.StatusCode != http.StatusOK {
 		t.Fatalf("open scoped events: %v, %v", response, err)
@@ -160,7 +160,7 @@ func TestIndependentSourceExplorerOperations(t *testing.T) {
 
 func TestWriterFenceRejectsDelayedSaveAfterTakeover(t *testing.T) {
 	service, server, access := testService(t)
-	// A decoded old save may reach the service after Factory's request timed out.
+	// A decoded old save may reach the service after Kabiro's request timed out.
 	fence := serviceRequest(t, server, access, "fence", map[string]any{"writerEpoch": 4, "writable": true})
 	if fence.StatusCode != http.StatusOK {
 		t.Fatalf("writer fence was not acknowledged: %d", fence.StatusCode)
@@ -168,9 +168,9 @@ func TestWriterFenceRejectsDelayedSaveAfterTakeover(t *testing.T) {
 	call := func(epoch string, content string) int {
 		request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/workspaces/"+access.WorkspaceID+"/write", strings.NewReader(`{"path":"late.ts","content":"`+content+`"}`))
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", "7")
-		request.Header.Set("X-Factory-Writer-Epoch", epoch)
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", "7")
+		request.Header.Set("X-Kabiro-Writer-Epoch", epoch)
 		response, err := server.Client().Do(request)
 		if err != nil {
 			t.Fatal(err)
@@ -219,9 +219,9 @@ func TestWriterFenceWaitsForInFlightFilesystemSave(t *testing.T) {
 	go func() {
 		request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/workspaces/"+access.WorkspaceID+"/write", strings.NewReader(`{"path":"in-flight.ts","content":"c2F2ZWQ="}`))
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", "7")
-		request.Header.Set("X-Factory-Writer-Epoch", "4")
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", "7")
+		request.Header.Set("X-Kabiro-Writer-Epoch", "4")
 		response, err := server.Client().Do(request)
 		if err != nil {
 			saved <- 0
@@ -243,8 +243,8 @@ func TestWriterFenceWaitsForInFlightFilesystemSave(t *testing.T) {
 		body := strings.NewReader(`{"writerEpoch":5,"writable":false}`)
 		request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/workspaces/"+access.WorkspaceID+"/fence", body)
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", "7")
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", "7")
 		response, err := server.Client().Do(request)
 		if err != nil {
 			fenced <- 0

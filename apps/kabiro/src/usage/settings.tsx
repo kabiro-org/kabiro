@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { type ExecutionPolicy, executionPolicy } from "#conversation-domain/execution-policy";
-import type { currentComputeView, UsageSettingsView } from "#conversation-domain/usage-view";
+import { type ExecutionPolicy, executionPolicy } from "#domain/conversation/execution-policy";
+import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
 import { plainErrorMessage } from "../command-error";
 import {
   formatCurrency,
@@ -59,6 +59,35 @@ const usd = (nano: string) =>
   formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits: 4 });
 const tokens = (count: string) => formatNumber(Number(count));
 
+const USAGE_PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  coding: "settingsCore.usagePurposeCoding",
+  research: "settingsCore.usagePurposeResearch",
+  requirements: "settingsCore.usagePurposeRequirements",
+  wiki: "settingsCore.usagePurposeWiki",
+  setup: "settingsCore.usagePurposeSetup",
+  probe: "settingsCore.usagePurposeProbe",
+  learning: "settingsCore.usagePurposeLearning",
+};
+
+const COMPUTE_KIND_KEYS: Readonly<Record<string, TranslationKey>> = {
+  development: "settingsCore.usageComputeKindDevelopment",
+  personal: "settingsCore.usageComputeKindPersonal",
+  ticket: "settingsCore.usageComputeKindTicket",
+  staging: "settingsCore.usageComputeKindStaging",
+  verification: "settingsCore.usageComputeKindVerification",
+  publication: "settingsCore.usageComputeKindPublication",
+};
+
+function localizeUsagePurpose(purpose: string): string {
+  const key = USAGE_PURPOSE_KEYS[purpose];
+  return key ? t(key) : purpose;
+}
+
+function localizeComputeKind(kind: string): string {
+  const key = COMPUTE_KIND_KEYS[kind];
+  return t(key ?? "settingsCore.usageComputeKindSandbox");
+}
+
 export function UsageSettings(props: {
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
@@ -113,8 +142,8 @@ export function UsageSettings(props: {
     setView(value);
     setPolicy(
       activeProjectID()
-        ? (value.project ?? executionPolicy.parse({ finishPercent: value.factory.finishPercent }))
-        : value.factory,
+        ? (value.project ?? executionPolicy.parse({ finishPercent: value.kabiro.finishPercent }))
+        : value.kabiro,
     );
     setTimezone(value.timezone);
   }
@@ -237,7 +266,7 @@ export function UsageSettings(props: {
       });
     }
     if (props.systemManager || !effectiveProjectID()) {
-      items.push({ id: "system", label: t("settingsCore.usageScopeFactory") });
+      items.push({ id: "system", label: t("settingsCore.usageScopeKabiro") });
     }
     return items;
   });
@@ -246,9 +275,9 @@ export function UsageSettings(props: {
     const current = view();
     if (!activeProjectID()) {
       return {
-        label: t("settingsCore.authorityFactoryAdmin"),
+        label: t("settingsCore.authorityKabiroAdmin"),
         tone: "system" as const,
-        detail: t("settingsCore.usageAuthorityFactoryDetail"),
+        detail: t("settingsCore.usageAuthorityKabiroDetail"),
       };
     }
     if (!current) {
@@ -437,10 +466,9 @@ export function UsageSettings(props: {
                     : t("settingsCore.usageModelUsage")
                 }
                 description={t("settingsCore.usageModelUsageDescription")}
-                class="usage-breakdown min-w-0"
               >
                 <section
-                  class="usage-table overflow-auto mt-2 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  class="usage-table overflow-auto mt-1 border border-line-subtle rounded-md bg-card shadow-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
                   aria-label={t("settingsCore.usageModelTableAria")}
                   tabindex="0"
                 >
@@ -461,7 +489,9 @@ export function UsageSettings(props: {
                               {row.model}
                               <small>{row.provider}</small>
                             </td>
-                            <td class="usage-label capitalize">{row.purpose}</td>
+                            <td class="usage-label capitalize">
+                              {localizeUsagePurpose(row.purpose)}
+                            </td>
                             <td>
                               {tokens(row.input)} / {tokens(row.output)}
                               <small>
@@ -501,70 +531,74 @@ export function UsageSettings(props: {
                 },
               )}
             >
-              <Show
-                when={compute()}
-                fallback={
-                  <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                    {t("settingsCore.usageComputeUnavailable")}
-                  </p>
-                }
-              >
-                {(current) => (
-                  <>
-                    <Show
-                      when={current().observations.length}
-                      fallback={
+              <div class="grid gap-2">
+                <Show
+                  when={compute()}
+                  fallback={
+                    <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
+                      {t("settingsCore.usageComputeUnavailable")}
+                    </p>
+                  }
+                >
+                  {(current) => (
+                    <>
+                      <Show
+                        when={current().observations.length}
+                        fallback={
+                          <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
+                            {t("settingsCore.usageNoSandboxesRunning")}
+                          </p>
+                        }
+                      >
+                        <ul class="usage-observations list-none mt-1 mb-0 mx-0 p-0 grid border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
+                          <For each={current().observations}>
+                            {(observation) => (
+                              <li class="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-sm">
+                                <span class="usage-label capitalize">
+                                  {localizeComputeKind(observation.kind)}
+                                </span>
+                                <span>
+                                  {observation.status === "available" ||
+                                  observation.status === "stale"
+                                    ? t("settingsCore.usageObservationMetrics", {
+                                        cpu: Math.round(observation.cpuMilli ?? 0),
+                                        memory: Math.round(observation.memoryMiB ?? 0),
+                                      })
+                                    : t("settingsCore.usageObservationUnavailable")}
+                                </span>
+                                <small class="basis-full text-xs text-ink-muted">
+                                  {t("settingsCore.usageObservationFooter", {
+                                    status: observation.timestamp
+                                      ? observation.status === "stale"
+                                        ? t("settingsCore.usageObservationStale", {
+                                            time: formatTime(observation.timestamp),
+                                          })
+                                        : formatTime(observation.timestamp)
+                                      : observation.status === "forbidden"
+                                        ? t("settingsCore.usageObservationForbidden")
+                                        : t("settingsCore.usageObservationNone"),
+                                    since: formatDateTime(observation.startedAt, {
+                                      month: "short",
+                                      day: "numeric",
+                                      hour: "numeric",
+                                      minute: "2-digit",
+                                    }),
+                                  })}
+                                </small>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
+                      <Show when={current().hasMore}>
                         <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                          {t("settingsCore.usageNoSandboxesRunning")}
+                          {t("settingsCore.usageShowingFirstSixteen")}
                         </p>
-                      }
-                    >
-                      <ul class="usage-observations list-none mt-2 mb-0 mx-0 p-0 grid border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
-                        <For each={current().observations}>
-                          {(observation) => (
-                            <li class="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-sm">
-                              <span class="usage-label capitalize">{observation.kind}</span>
-                              <span>
-                                {observation.status === "available" ||
-                                observation.status === "stale"
-                                  ? t("settingsCore.usageObservationMetrics", {
-                                      cpu: Math.round(observation.cpuMilli ?? 0),
-                                      memory: Math.round(observation.memoryMiB ?? 0),
-                                    })
-                                  : t("settingsCore.usageObservationUnavailable")}
-                              </span>
-                              <small class="basis-full text-xs text-ink-muted">
-                                {t("settingsCore.usageObservationFooter", {
-                                  status: observation.timestamp
-                                    ? observation.status === "stale"
-                                      ? t("settingsCore.usageObservationStale", {
-                                          time: formatTime(observation.timestamp),
-                                        })
-                                      : formatTime(observation.timestamp)
-                                    : observation.status === "forbidden"
-                                      ? t("settingsCore.usageObservationForbidden")
-                                      : t("settingsCore.usageObservationNone"),
-                                  since: formatDateTime(observation.startedAt, {
-                                    month: "short",
-                                    day: "numeric",
-                                    hour: "numeric",
-                                    minute: "2-digit",
-                                  }),
-                                })}
-                              </small>
-                            </li>
-                          )}
-                        </For>
-                      </ul>
-                    </Show>
-                    <Show when={current().hasMore}>
-                      <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                        {t("settingsCore.usageShowingFirstSixteen")}
-                      </p>
-                    </Show>
-                  </>
-                )}
-              </Show>
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </div>
             </SettingsCard>
 
             <SettingsDialog
@@ -573,7 +607,7 @@ export function UsageSettings(props: {
               subtitle={
                 activeProjectID()
                   ? t("settingsCore.usageOptionalLimitsSubtitleProject")
-                  : t("settingsCore.usageOptionalLimitsSubtitleFactory")
+                  : t("settingsCore.usageOptionalLimitsSubtitleKabiro")
               }
               closeDisabled={busy()}
               onClose={() => {

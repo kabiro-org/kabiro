@@ -1,5 +1,3 @@
-import { assessBuildCompletion, type BuildCompletionContract } from "./build-completion";
-
 type TurnMessage = {
   readonly id: string;
   readonly type: string;
@@ -14,7 +12,6 @@ export function classifyAgentTurn(
   messages: readonly TurnMessage[],
   activeMessageID: string | null,
   sessionRunning: boolean,
-  completionContract?: BuildCompletionContract,
 ) {
   if (!activeMessageID) return { state: "pending" as const };
   const userIndex = messages.findIndex(
@@ -31,19 +28,7 @@ export function classifyAgentTurn(
     return { state: "failed" as const, error: assistant.error };
   }
   if (assistant.finish === "stop") {
-    const completion = assessBuildCompletion(
-      completionContract,
-      assistant.content
-        ?.filter((part) => part.type === "text")
-        .map((part) => part.text ?? "")
-        .join("\n") ?? "",
-    );
-    return completion.ready
-      ? {
-          state: "succeeded" as const,
-          ...(completion.summary ? { summary: completion.summary } : {}),
-        }
-      : { state: "failed" as const, error: completion.error };
+    return { state: "succeeded" as const };
   }
   if (["length", "content-filter", "unknown"].includes(assistant.finish ?? "")) {
     return {

@@ -1,5 +1,5 @@
 import { and, desc, eq } from "drizzle-orm";
-import type { BuildBrowserResult } from "#conversation-domain/browser-tools";
+import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { buildBrowserSession } from "#db/schema";
 import { createReviewMedia } from "../review/api";
 import {

@@ -13,15 +13,15 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { SourceCitation } from "#conversation-domain/conversation";
+import type { SourceCitation } from "#domain/conversation/conversation";
 import { authUser } from "./auth";
 import { change } from "./delivery";
 import { conversationActor, conversationEntryKind, conversationMode } from "./enums";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { requirementRevision, ticket } from "./tickets";
 
-export const conversationEntry = factorySchema.table(
+export const conversationEntry = kabiroSchema.table(
   "conversation_entry",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -81,14 +81,14 @@ export const conversationEntry = factorySchema.table(
   ],
 );
 
-export const conversationContext = factorySchema.table(
+export const conversationContext = kabiroSchema.table(
   "conversation_context",
   {
     id: uuid("id").primaryKey().notNull(),
     conversationId: uuid("conversation_id").notNull(),
     commandId: uuid("command_id").notNull(),
     kind: text("kind").$type<"research" | "coding">().notNull(),
-    mode: conversationMode("mode").default("investigate").notNull(),
+    mode: conversationMode("mode").default("plan").notNull(),
     ordinal: integer("ordinal").notNull(),
     title: text("title").notNull(),
     createdBy: uuid("created_by").notNull(),
@@ -153,13 +153,13 @@ export const conversationContext = factorySchema.table(
   ],
 );
 
-export const ticketConversation = factorySchema.table(
+export const ticketConversation = kabiroSchema.table(
   "ticket_conversation",
   {
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     ticketId: uuid("ticket_id"),
-    mode: conversationMode("mode").default("investigate").notNull(),
+    mode: conversationMode("mode").default("plan").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack }
 import { plainErrorMessage } from "../command-error";
 import { formatDateTime, formatNumber, t } from "../i18n/client";
 import { Icon } from "../icon";
-import { bindPopoverKeyboard } from "../popover-keyboard";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import { ChoiceSelect } from "../ui/select";
 import type { InboxItem, InboxView } from "./contracts";
 import { type InboxPosition, type InboxSection, inboxSectionItems } from "./navigation";
 
@@ -22,6 +23,7 @@ export function InboxWorkspace(props: {
   loading?: boolean;
   error?: string;
   busy?: boolean;
+  pendingActions?: Readonly<Record<string, unknown>> | undefined;
   onRefresh?(): void;
   onOpen?(item: InboxItem, queue: readonly string[]): void;
   onMark?(item: InboxItem, action: ReceiptAction): void | Promise<void>;
@@ -29,14 +31,12 @@ export function InboxWorkspace(props: {
   const section = () => props.position.section;
   const project = () => props.position.project;
   const [optionsOpen, setOptionsOpen] = createSignal(false);
-  const [pending, setPending] = createSignal<string>();
+  const [localPending, setLocalPending] = createSignal<ReadonlySet<string>>(new Set());
+  const [exitingIDs, setExitingIDs] = createSignal<ReadonlySet<string>>(new Set());
   const [writeError, setWriteError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   let root: HTMLElement | undefined;
   let list: HTMLUListElement | undefined;
-  let options: HTMLDetailsElement | undefined;
-  let optionsOpener: HTMLElement | undefined;
-  let optionsPanel: HTMLDivElement | undefined;
   const items = () => props.view?.items ?? [];
   const scoped = createMemo(() =>
     items().filter((item) => !project() || item.projectId === project()),
@@ -54,7 +54,12 @@ export function InboxWorkspace(props: {
     scoped().filter((item) =>
       name === "action" ? item.needsAction : !item.needsAction && !item.archived && item.unread,
     ).length;
-  const working = () => props.busy || !!pending();
+  const isItemPending = (id: string) =>
+    localPending().has(id) || Boolean(props.pendingActions?.[id]);
+  const working = () =>
+    props.busy ||
+    localPending().size > 0 ||
+    Boolean(props.pendingActions && Object.keys(props.pendingActions).length > 0);
   const error = () => writeError() || props.error;
   const description = () =>
     section() === "action"
@@ -63,22 +68,8 @@ export function InboxWorkspace(props: {
         ? t("knowledge.inboxDescActivity")
         : t("knowledge.inboxDescArchive");
   function closeOptions() {
-    if (options) options.open = false;
+    setOptionsOpen(false);
   }
-  createEffect(optionsOpen, (open) => {
-    if (!open || !optionsPanel) return;
-    const outside = (event: Event) => {
-      if (!options?.contains(event.target as Node)) closeOptions();
-    };
-    document.addEventListener("pointerdown", outside);
-    document.addEventListener("focusin", outside);
-    const dispose = bindPopoverKeyboard(optionsPanel, optionsOpener, closeOptions);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("focusin", outside);
-      dispose();
-    };
-  });
   let restored: number | undefined;
   createEffect(
     () => ({ loaded: !!props.view, key: props.restoreKey }),
@@ -172,7 +163,12 @@ export function InboxWorkspace(props: {
           )
         ];
       if (next) focusItem(next.id);
-    } else if (!event.repeat && !working() && !item.needsAction && (key === "e" || key === "u")) {
+    } else if (
+      !event.repeat &&
+      !isItemPending(item.id) &&
+      !item.needsAction &&
+      (key === "e" || key === "u")
+    ) {
       if (item.archived) return;
       const button = row?.querySelector<HTMLButtonElement>(
         key === "e" ? ".inbox-archive" : ".inbox-read",
@@ -184,19 +180,27 @@ export function InboxWorkspace(props: {
   }
   function refresh() {
     setWriteError("");
-    const wasOpen = options?.open;
     closeOptions();
-    if (wasOpen) optionsOpener?.focus({ preventScroll: true });
     props.onRefresh?.();
   }
   async function mark(item: InboxItem, action: ReceiptAction, opener: HTMLButtonElement) {
-    if (working() || !props.onMark) return;
+    if (isItemPending(item.id) || !props.onMark) return;
     const scope = `${section()}:${project()}`;
     const index = visible().findIndex((value) => value.id === item.id);
-    setPending(item.id);
+    setLocalPending((current) => new Set([...current, item.id]));
     setNotice("");
     setWriteError("");
+    const willExit = action === "archive" && !item.archived;
+    if (willExit) {
+      setExitingIDs((current) => new Set([...current, item.id]));
+    }
     try {
+      if (willExit) {
+        const reducedMotion =
+          typeof window !== "undefined" &&
+          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        await new Promise<void>((resolve) => setTimeout(resolve, reducedMotion ? 1 : 110));
+      }
       await props.onMark(item, action);
       const current = items().find((value) => value.id === item.id);
       // Only acknowledge an outcome reflected in the caller's retained view.
@@ -215,7 +219,20 @@ export function InboxWorkspace(props: {
         cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.inboxWriteFailed"),
       );
     } finally {
-      setPending(undefined);
+      if (willExit) {
+        setExitingIDs((current) => {
+          if (!current.has(item.id)) return current;
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        });
+      }
+      setLocalPending((current) => {
+        if (!current.has(item.id)) return current;
+        const next = new Set(current);
+        next.delete(item.id);
+        return next;
+      });
       requestAnimationFrame(() => {
         if (
           !root?.isConnected ||
@@ -247,83 +264,72 @@ export function InboxWorkspace(props: {
         <h2 class="m-0 font-sans text-xl font-medium leading-[var(--leading-label)]">
           {t("knowledge.inboxTitle")}
         </h2>
-        <label class="inbox-project-filter min-w-0 max-w-[min(18rem,55%)] ms-auto">
-          <span class="sr-only">{t("knowledge.inboxFilterByProject")}</span>
-          <select
-            class="w-full max-w-full min-h-[var(--control-height)] bg-transparent shadow-none text-ink-muted border-0 rounded-xs px-2 py-1 font-sans text-sm font-normal leading-[var(--leading-label)] hover:bg-chrome-hover pointer-coarse:min-h-11 pointer-coarse:text-lg"
+        <div class="inbox-project-filter min-w-0 max-w-[min(18rem,55%)] ms-auto">
+          <ChoiceSelect
+            class="w-full max-w-full min-h-[var(--control-height)] bg-transparent! shadow-none! text-ink-muted border-0! rounded-xs px-2 py-1 font-sans text-sm font-normal leading-[var(--leading-label)] hover:bg-chrome-hover! pointer-coarse:min-h-11 pointer-coarse:text-lg"
             aria-label={t("knowledge.inboxFilterByProject")}
             value={project()}
-            onChange={(event) => setProject(event.currentTarget.value)}
-          >
-            <option value="">{t("knowledge.inboxAllProjects")}</option>
-            <For each={projectOptions()} keyed={(item) => item.id}>
-              {(item) => <option value={item().id}>{item().name}</option>}
-            </For>
-          </select>
-        </label>
-        <details
-          class="inbox-options relative flex-none"
-          ref={options}
-          onToggle={(event) => setOptionsOpen(event.currentTarget.open)}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !options?.open) return;
-            event.preventDefault();
-            event.stopPropagation();
-            closeOptions();
-            optionsOpener?.focus({ preventScroll: true });
-          }}
-        >
-          <summary
-            class="workspace-action workspace-menu-trigger"
-            aria-label={t("knowledge.inboxOptionsAria")}
-            ref={optionsOpener}
-          >
-            <Icon name="more" />
-          </summary>
-          <div
-            class="inbox-options-panel glass-popover absolute z-[var(--layer-menu)] end-0 top-[calc(100%+var(--space-1))] w-[min(19rem,calc(100vw-var(--space-8)))] max-h-[min(28rem,70vh)] overflow-y-auto overscroll-contain text-ink-muted text-sm leading-[var(--leading-body)] [&>p]:m-0 [&>p]:mt-3"
-            ref={optionsPanel}
-          >
-            <button
-              type="button"
-              class="workspace-action justify-start gap-2 w-full rounded-popover-item"
-              aria-label={t("knowledge.inboxRefresh")}
-              onClick={refresh}
-              disabled={props.loading || working() || !props.onRefresh}
+            options={[
+              { value: "", label: t("knowledge.inboxAllProjects") },
+              ...projectOptions().map((item) => ({ value: item.id, label: item.name })),
+            ]}
+            onChange={setProject}
+          />
+        </div>
+        <div class="inbox-options relative flex-none">
+          <Popover open={optionsOpen()} onOpenChange={setOptionsOpen}>
+            <PopoverTrigger
+              class="workspace-action workspace-menu-trigger"
+              aria-label={t("knowledge.inboxOptionsAria")}
             >
-              <Icon name="refresh" />
-              {t("knowledge.inboxRefresh")}
-            </button>
-            <p>{description()}</p>
-            <dl class="inbox-shortcuts grid gap-2 m-0 mt-4 [&>div]:grid [&>div]:grid-cols-[4rem_minmax(0,1fr)] [&>div]:gap-2 [&_dt]:m-0 [&_dd]:m-0 [&_kbd]:[font:inherit] [&_kbd]:font-medium [&_kbd]:text-ink">
-              <div>
-                <dt>
-                  <kbd>J</kbd> / <kbd>K</kbd>
-                </dt>
-                <dd>{t("knowledge.inboxShortcutNextPrev")}</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>Enter</kbd>
-                </dt>
-                <dd>{t("knowledge.inboxShortcutOpen")}</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>E</kbd>
-                </dt>
-                <dd>{t("knowledge.inboxShortcutArchive")}</dd>
-              </div>
-              <div>
-                <dt>
-                  <kbd>U</kbd>
-                </dt>
-                <dd>{t("knowledge.inboxShortcutToggleRead")}</dd>
-              </div>
-            </dl>
-            <p>{t("knowledge.inboxShortcutHint")}</p>
-          </div>
-        </details>
+              <Icon name="more" />
+            </PopoverTrigger>
+            <PopoverContent
+              class="inbox-options-panel w-[min(19rem,calc(100vw-var(--space-8)))] max-h-[min(28rem,70vh)] text-ink-muted text-sm leading-[var(--leading-body)] [&>p]:m-0 [&>p]:mt-3"
+              align="end"
+              aria-label={t("knowledge.inboxOptionsAria")}
+            >
+              <button
+                type="button"
+                class="workspace-action justify-start gap-2 w-full rounded-popover-item"
+                aria-label={t("knowledge.inboxRefresh")}
+                onClick={refresh}
+                disabled={props.loading || working() || !props.onRefresh}
+              >
+                <Icon name="refresh" />
+                {t("knowledge.inboxRefresh")}
+              </button>
+              <p>{description()}</p>
+              <dl class="inbox-shortcuts grid gap-2 m-0 mt-4 [&>div]:grid [&>div]:grid-cols-[4rem_minmax(0,1fr)] [&>div]:gap-2 [&_dt]:m-0 [&_dd]:m-0 [&_kbd]:[font:inherit] [&_kbd]:font-medium [&_kbd]:text-ink">
+                <div>
+                  <dt>
+                    <kbd>J</kbd> / <kbd>K</kbd>
+                  </dt>
+                  <dd>{t("knowledge.inboxShortcutNextPrev")}</dd>
+                </div>
+                <div>
+                  <dt>
+                    <kbd>Enter</kbd>
+                  </dt>
+                  <dd>{t("knowledge.inboxShortcutOpen")}</dd>
+                </div>
+                <div>
+                  <dt>
+                    <kbd>E</kbd>
+                  </dt>
+                  <dd>{t("knowledge.inboxShortcutArchive")}</dd>
+                </div>
+                <div>
+                  <dt>
+                    <kbd>U</kbd>
+                  </dt>
+                  <dd>{t("knowledge.inboxShortcutToggleRead")}</dd>
+                </div>
+              </dl>
+              <p>{t("knowledge.inboxShortcutHint")}</p>
+            </PopoverContent>
+          </Popover>
+        </div>
       </header>
       <nav
         class="inbox-sections flex flex-none gap-1 overflow-x-auto px-4 pt-0 pb-2 border-b border-line-subtle max-[600px]:px-2"
@@ -453,8 +459,9 @@ export function InboxWorkspace(props: {
                   data-inbox-id={item().id}
                   data-unread={item().unread ? "true" : "false"}
                   data-needs-action={item().needsAction ? "true" : "false"}
-                  data-pending={pending() === item().id ? "true" : "false"}
-                  aria-busy={pending() === item().id ? "true" : "false"}
+                  data-pending={isItemPending(item().id) ? "true" : "false"}
+                  data-exiting={exitingIDs().has(item().id) ? "true" : undefined}
+                  aria-busy={isItemPending(item().id) ? "true" : "false"}
                 >
                   <button
                     type="button"
@@ -508,7 +515,7 @@ export function InboxWorkspace(props: {
                         </time>
                       </span>
                       <span class="inbox-preview line-clamp-2 [overflow-wrap:anywhere] max-w-[72ch] text-sm leading-[var(--leading-body)] text-ink-muted">
-                        {item().preview.replace(/\[@([^\]]+)\]\(factory-person:[^)]+\)/g, "@$1")}
+                        {item().preview.replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")}
                       </span>
                       <span class="inbox-item-meta flex items-center gap-x-3 gap-y-1 min-w-0 text-xs leading-[var(--leading-body)] text-ink-muted tabular-nums max-[600px]:group-data-[needs-action=false]/item:min-h-11 max-[600px]:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-3))]">
                         <span
@@ -524,7 +531,7 @@ export function InboxWorkspace(props: {
                             })}
                           </span>
                         </Show>
-                        <Show when={pending() === item().id}>
+                        <Show when={isItemPending(item().id)}>
                           <span class="flex-none whitespace-nowrap" role="status">
                             {t("common.saving")}
                           </span>
@@ -550,7 +557,7 @@ export function InboxWorkspace(props: {
                         <button
                           type="button"
                           class={`${INBOX_ITEM_ACTION_CLASS} inbox-read`}
-                          disabled={working() || !props.onMark}
+                          disabled={isItemPending(item().id) || !props.onMark}
                           data-tip={
                             item().unread
                               ? t("knowledge.inboxMarkAsRead")
@@ -577,7 +584,7 @@ export function InboxWorkspace(props: {
                       <button
                         type="button"
                         class={`${INBOX_ITEM_ACTION_CLASS} inbox-archive`}
-                        disabled={working() || !props.onMark}
+                        disabled={isItemPending(item().id) || !props.onMark}
                         data-tip={
                           item().archived
                             ? t("knowledge.inboxMoveToActivity")

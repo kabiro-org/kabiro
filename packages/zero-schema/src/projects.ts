@@ -1,6 +1,6 @@
 import { defineMutatorWithType, type ReadonlyJSONObject } from "@rocicorp/zero";
-import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#interface-domain/background";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface/background";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { record, uuid, validator } from "./validation";
 
 type BackgroundArgs = ReadonlyJSONObject & {
@@ -18,7 +18,7 @@ export const projectBackgroundValidator = validator<BackgroundArgs>((value) => {
   };
 });
 
-const defineMutator = defineMutatorWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>();
 
 export const projectMutators = {
   setBackground: defineMutator(projectBackgroundValidator, async ({ tx, ctx, args }) => {

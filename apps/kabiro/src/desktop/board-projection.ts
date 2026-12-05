@@ -4,12 +4,12 @@ import {
   type BoardStage,
   ticketBoardStage,
   ticketBoardStatus,
-} from "#interface-domain/ticket-board";
+} from "#domain/interface/ticket-board";
 import {
   dependencyWouldCycle,
   type PrerequisiteView,
   prerequisiteIsDelivered,
-} from "#ticket-domain/dependency";
+} from "#domain/ticket/dependency";
 import type { Change, Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import type { createProjectPlanning } from "../projects/planning";

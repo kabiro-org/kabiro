@@ -1,4 +1,4 @@
-name: Factory Verification
+name: Kabiro Verification
 
 on:
   pull_request:

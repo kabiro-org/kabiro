@@ -1,7 +1,7 @@
 const footer = /^(?:#{1,6}\s+)?sources\s*:?\s*$/im;
 const fence = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/;
 
-/** Removes a closing "Sources" section. Factory supplies provenance, so a repair round is wasted on it. */
+/** Removes a closing "Sources" section. Kabiro supplies provenance, so a repair round is wasted on it. */
 export function stripSourcesFooter(body: string) {
   const match = footer.exec(body);
   if (!match) return body;

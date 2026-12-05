@@ -129,7 +129,7 @@ test.each([
   30000,
 );
 
-test("shared submission fences human Source and confirms the Factory branch writer before pushing", async () => {
+test("shared submission fences human Source and confirms Kabiro branch writer before pushing", async () => {
   const f = await fixture();
   const base = "a".repeat(40),
     commit = "d".repeat(40);
@@ -146,7 +146,7 @@ test("shared submission fences human Source and confirms the Factory branch writ
       parentOperation: async (_attemptID, input, beforeSend) => {
         await beforeSend?.(() => calls.push(input.action));
         if (input.action === "git-push") {
-          if (!controlWriter) throw new Error("protected branch denies the Factory push: 403");
+          if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
           remote = commit;
         }
         return { commitSHA: commit, remoteSHA: remote };
@@ -154,7 +154,7 @@ test("shared submission fences human Source and confirms the Factory branch writ
     },
     { assertSaved: async () => {} },
     { getBranch: async () => ({ name: "branch", headSha: remote }) },
-    { username: "factory-control", password: "fixture" },
+    { username: "kabiro-control", password: "fixture" },
     {
       fenceSource: async (changeID: string, epoch: string, writable: boolean) => {
         expect(changeID).toBe(f.changeID);
@@ -171,7 +171,7 @@ test("shared submission fences human Source and confirms the Factory branch writ
       },
       protect: async (changeID: string, writers: readonly string[]) => {
         expect(changeID).toBe(f.changeID);
-        expect(writers).toEqual(["factory-control"]);
+        expect(writers).toEqual(["kabiro-control"]);
         controlWriter = true;
         calls.push("control-writer-confirmed");
       },
@@ -225,7 +225,7 @@ test.each(["Source fence", "branch protection"])(
       },
       { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: remote }) },
-      { username: "factory-control", password: "fixture" },
+      { username: "kabiro-control", password: "fixture" },
       {
         fenceSource: async () => {
           if (boundary === "Source fence" && loseReply) {
@@ -295,7 +295,7 @@ test.each(["writer epoch", "Project access"])(
       },
       { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: "a".repeat(40) }) },
-      { username: "factory-control", password: "fixture" },
+      { username: "kabiro-control", password: "fixture" },
       {
         fenceSource: async () => {
           if (boundary === "writer epoch")
@@ -346,7 +346,7 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
   let losePrepared = true;
   let connected = true;
   await f.database
-    .client`INSERT INTO auth."user"(id,name,email)VALUES(${peer},'Shared developer',${`${peer}@factory.invalid`})`;
+    .client`INSERT INTO auth."user"(id,name,email)VALUES(${peer},'Shared developer',${`${peer}@kabiro.invalid`})`;
   await f.database
     .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)VALUES(${f.projectID},${peer},'developer',${f.userID})`;
   await f.database
@@ -370,7 +370,7 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
       if (input["action"] === "git-push") {
         expect(input["expectedSha"]).toBe(base);
         expect(input["repositoryURL"]).toBe(
-          "https://owned-build.factory.invalid/owned/owned-build.git",
+          "https://owned-build.kabiro.invalid/owned/owned-build.git",
         );
         remote = sha;
         return { remoteSHA: sha };
@@ -440,16 +440,16 @@ test.each([
       .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1
       WHERE change_id=${f.changeID}`;
     if (boundary === "insecure Forge")
-      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://owned-build.factory.invalid";
+      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://owned-build.kabiro.invalid";
     else if (boundary === "foreign Forge")
-      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.factory.invalid";
+      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.kabiro.invalid";
     else if (boundary === "wrong port")
-      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://owned-build.factory.invalid:8443";
+      process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://owned-build.kabiro.invalid:8443";
     else
       await f.database.client`UPDATE kabiro.project SET repository_url=${
         boundary === "file repository"
           ? "file:///private/owned-build.git"
-          : "https://not-admitted.factory.invalid/owned/owned-build.git"
+          : "https://not-admitted.kabiro.invalid/owned/owned-build.git"
       } WHERE id=${f.projectID}`;
     const service = createWorkspaceSubmission(
       f.database,
@@ -515,10 +515,10 @@ test.each([
           if (input.action === "git-push") {
             if (boundary === "repository path")
               await f.database
-                .client`UPDATE kabiro.project SET repository_url='https://owned-build.factory.invalid/other/project.git'
+                .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/other/project.git'
                 WHERE id=${f.projectID}`;
             else if (boundary === "Forge origin")
-              process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.factory.invalid";
+              process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://not-admitted.kabiro.invalid";
             else if (boundary === "Workspace Stop")
               await f.database
                 .client`UPDATE kabiro.runtime_attempt SET state='stopping',stop_intended_at=now() WHERE id=${f.attemptID}`;
@@ -629,7 +629,7 @@ test.each([
       ensureDefaultBranchProtection: async () => {},
       ensurePullRequest: async () => ({
         number: 1,
-        url: "https://owned-build.factory.invalid/owned/owned-build/pulls/1",
+        url: "https://owned-build.kabiro.invalid/owned/owned-build/pulls/1",
         headSha: commit,
         merged: false,
       }),
@@ -643,7 +643,7 @@ test.each([
           workflowID: "kabiro-verification.yml",
           event: "pull_request",
           status: checksPassed ? "success" : "waiting",
-          url: "https://owned-build.factory.invalid/owned/owned-build/actions/runs/1",
+          url: "https://owned-build.kabiro.invalid/owned/owned-build/actions/runs/1",
         },
       ],
       registerEphemeralRunner: async () => ({
@@ -778,7 +778,7 @@ test.each([
 
 test("a lost native push retains its original repository and cannot be retargeted by Project edits", async () => {
   const f = await fixture();
-  const original = "https://owned-build.factory.invalid/owned/owned-build.git";
+  const original = "https://owned-build.kabiro.invalid/owned/owned-build.git";
   const requestID = crypto.randomUUID();
   const commit = "e".repeat(40);
   const sent: string[] = [],
@@ -827,7 +827,7 @@ test("a lost native push retains its original repository and cannot be retargete
     expect(saved?.attempted).not.toBeNull();
     for (const query of [
       f.database
-        .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{repositoryUrl}','"https://owned-build.factory.invalid/other/project.git"'::jsonb) WHERE id=${requestID} AND kind='workspace.submission'`,
+        .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{repositoryUrl}','"https://owned-build.kabiro.invalid/other/project.git"'::jsonb) WHERE id=${requestID} AND kind='workspace.submission'`,
       f.database
         .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{remoteHead}',to_jsonb(${"f".repeat(40)}::text)) WHERE id=${requestID} AND kind='workspace.submission'`,
       f.database
@@ -837,7 +837,7 @@ test("a lost native push retains its original repository and cannot be retargete
         "identity and dispatch facts are immutable",
       );
     await f.database
-      .client`UPDATE kabiro.project SET repository_url='https://owned-build.factory.invalid/other/project.git'
+      .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/other/project.git'
       WHERE id=${f.projectID}`;
     expect((await service.submit(f.userID, input)).state).toBe("succeeded");
     expect(sent).toEqual(["git-prepare-commit", "git-push"]);

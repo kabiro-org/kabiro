@@ -14,15 +14,15 @@ import {
 import { agentActivityStream } from "../../apps/kabiro/src/agent/activity-stream";
 import { type AgentView, agentViewSchema } from "../../apps/kabiro/src/agent/contracts";
 import type { Bootstrap } from "../../apps/kabiro/src/bootstrap/contracts";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 import { streamConversation } from "../../apps/kabiro/src/conversation-stream";
 import {
   type ConversationStreamEvent,
   conversationViewSchema,
 } from "../../apps/kabiro/src/project-agent/contracts";
 import type {
-  FactoryFunctionContext,
-  FactoryServices,
+  KabiroFunctionContext,
+  KabiroServices,
 } from "../../apps/kabiro/src/server-functions/context";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/server-functions/endpoint";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
@@ -67,16 +67,13 @@ const serviceFunctions = {
     startCoding: "start",
     resumeCoding: "resume",
     stopCoding: "stop",
-    checkCodingStop: "checkStop",
-    newCodingConversation: "newConversation",
     sendCodingPrompt: "prompt",
     requestCodingChanges: "requestChanges",
   },
   conversations: {
     getConversation: "get",
-    newProjectConversation: "newConversation",
     sendConversationMessage: "message",
-    setConversationMode: "mode",
+    observeConversationTurn: "observe",
     answerConversationQuestion: "answer",
     confirmEpicProposal: "confirmEpic",
   },
@@ -132,7 +129,6 @@ const serviceFunctions = {
   },
   writer: {
     getChangeWriterStatus: "status",
-    observeChangeWriter: "observe",
     takeOverChangeEditing: "takeOver",
     requestChangeEditing: "request",
     approveChangeEditing: "approve",
@@ -145,6 +141,9 @@ const serviceFunctions = {
     createReviewFeedback: "create",
     updateReviewFeedback: "update",
     sendReviewRevision: "send",
+  },
+  projectAgents: {
+    getProjectAgentsStudio: "snapshot",
   },
   mcp: {
     getMCPLibrary: "get",
@@ -250,7 +249,7 @@ const serviceFunctions = {
   },
 } as const;
 
-type ServiceDoubles = { [K in keyof FactoryServices]?: Partial<FactoryServices[K]> };
+type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
 type Functions = typeof import("../../apps/kabiro/src/server-functions/releases") &
   typeof import("../../apps/kabiro/src/server-functions/repository-mirrors") &
   typeof import("../../apps/kabiro/src/server-functions/learning") &
@@ -278,20 +277,23 @@ type Functions = typeof import("../../apps/kabiro/src/server-functions/releases"
 type FunctionName = {
   [K in keyof Functions]: Functions[K] extends (...args: never[]) => unknown ? K : never;
 }[keyof Functions];
-type BufferedFunctionName = Exclude<FunctionName, "getAgentActivity" | "sendConversationMessage">;
+type BufferedFunctionName = Exclude<
+  FunctionName,
+  "getAgentActivity" | "sendConversationMessage" | "observeConversationTurn"
+>;
 type FunctionResult<N extends FunctionName> = Awaited<ReturnType<Functions[N]>>;
 
 // Each build uses its compiler-produced entry and function identities.
 // Development references resolve by name; opaque hashes are never guessed.
-export async function compiledFactoryEndpoint(
+export async function compiledKabiroEndpoint(
   options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle" | "publicFunctionIDs">,
-  entrypoint = resolve(factoryBuildDirectory(), "server/entry.js"),
+  entrypoint = resolve(kabiroBuildDirectory(), "server/entry.js"),
 ) {
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
     pathToFileURL(entrypoint).href
   );
   const manifest = compiledManifest(entry);
-  const applicationEntry = resolve(factoryBuildDirectory(), "server/entry.js");
+  const applicationEntry = resolve(kabiroBuildDirectory(), "server/entry.js");
   const callerManifest =
     entrypoint === applicationEntry
       ? manifest
@@ -311,7 +313,7 @@ export async function compiledFactoryEndpoint(
     if (found) target.pathname = `/_server/data/${found.id}`;
     const fixtureRequest = new Request(target, request);
     // A component page has no Start Router to receive a route flight.
-    // Keep the native function wire, as in mockFactoryFunctions below.
+    // Keep the native function wire, as in mockKabiroFunctions below.
     fixtureRequest.headers.delete("x-single-flight");
     return endpoint(fixtureRequest);
   };
@@ -329,19 +331,19 @@ export function controlledFunctionNames(services: ServiceDoubles) {
   }
   return Object.entries(serviceFunctions).flatMap(([service, functions]) =>
     Object.entries(functions).flatMap(([name, method]) => {
-      const double = services[service as keyof FactoryServices];
+      const double = services[service as keyof KabiroServices];
       return double && method in double ? [name] : [];
     }),
   );
 }
 
-export async function mockFactoryFunctions(
+export async function mockKabiroFunctions(
   page: Page,
   services: ServiceDoubles,
   dropResponse?: (name: string) => boolean,
 ) {
   const names = controlledFunctionNames(services);
-  const entryURL = pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href;
+  const entryURL = pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href;
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(entryURL);
   const manifest = compiledManifest(entry);
   let network: ReturnType<typeof Bun.serve> | undefined;
@@ -356,9 +358,9 @@ export async function mockFactoryFunctions(
       return network;
     }
     networkOrigin = origin;
-    const endpoint = await compiledFactoryEndpoint({
+    const endpoint = await compiledKabiroEndpoint({
       origin,
-      services: services as FactoryServices,
+      services: services as KabiroServices,
       session: async () => ({
         user: { id: "owned-browser-fixture" },
         session: { id: "owned-browser-session" },
@@ -420,7 +422,11 @@ export async function mockFactoryFunctions(
     const compiled = manifest.functions.find((item: { name: string }) => item.name === name);
     if (!compiled) throw new Error(`Compiled fixture function is missing: ${name}`);
     const input = route.request();
-    if (name === "getAgentActivity" || name === "sendConversationMessage") {
+    if (
+      name === "getAgentActivity" ||
+      name === "sendConversationMessage" ||
+      name === "observeConversationTurn"
+    ) {
       // Playwright fulfilment buffers a body. Use a real native streaming
       // listener so provisional text, cancellation and reconnect remain real.
       const origin = new URL(input.url()).origin;
@@ -436,7 +442,7 @@ export async function mockFactoryFunctions(
     }
     const endpoint = createServerFunctionEndpoint({
       origin: new URL(input.url()).origin,
-      services: services as FactoryServices,
+      services: services as KabiroServices,
       session: async () => ({
         user: { id: "owned-browser-fixture" },
         session: { id: "owned-browser-session" },
@@ -451,7 +457,7 @@ export async function mockFactoryFunctions(
     target.pathname = `/_server/data/${compiled.id}`;
     // Component fixtures deliberately have no Start Router. Test the real
     // function wire without requesting a route refresh that cannot be consumed.
-    // Full Factory browser journeys retain the native router flight protocol.
+    // Full Kabiro browser journeys retain the native router flight protocol.
     const headers = new Headers(input.headers());
     headers.delete("x-single-flight");
     const response = await endpoint(
@@ -480,7 +486,7 @@ export async function mockFactoryFunctions(
 // still run; no old HTTP route or hand-written SSE frame is involved.
 export function agentActivityFixture(
   read: (userID: string, changeID: string, history?: boolean) => Promise<AgentView>,
-): FactoryServices["agent"]["activity"] {
+): KabiroServices["agent"]["activity"] {
   return async (userID, changeID, signal, currentSession) =>
     agentActivityStream({
       signal,
@@ -498,12 +504,12 @@ export function mockAgentView(
   read: (changeID: string, history: boolean) => unknown | Promise<unknown>,
   options: { activity?: boolean; history?: boolean } = {},
 ) {
-  const get: FactoryServices["agent"]["get"] = async (_actor, id, history = true) => {
+  const get: KabiroServices["agent"]["get"] = async (_actor, id, history = true) => {
     if (id !== changeID || (options.history !== undefined && history !== options.history))
       return serverCall(browserFunction(page, "getAgentView", [id, history]));
     return agentViewSchema.parse(await read(id, history));
   };
-  return mockFactoryFunctions(page, {
+  return mockKabiroFunctions(page, {
     agent: { get, ...(options.activity ? { activity: agentActivityFixture(get) } : {}) },
   });
 }
@@ -527,7 +533,7 @@ export function conversationCommand(
   return streamConversation(
     (wire) =>
       serverCall(
-        callFactoryFunction(base, "sendConversationMessage", [projectID, input], headers, wire),
+        callKabiroFunction(base, "sendConversationMessage", [projectID, input], headers, wire),
       ),
     { signal },
     () => {},
@@ -548,14 +554,14 @@ export async function browserConversation(
 
 export function mockUsageFunctions(
   page: Page,
-  usage: FactoryFunctionContext["usage"],
+  usage: KabiroFunctionContext["usage"],
   dropResponse?: () => boolean,
 ) {
-  return mockFactoryFunctions(page, { usage }, dropResponse);
+  return mockKabiroFunctions(page, { usage }, dropResponse);
 }
 
 export function mockBootstrap(page: Page, transform: (value: Bootstrap) => Bootstrap) {
-  return mockFactoryFunctions(page, {
+  return mockKabiroFunctions(page, {
     bootstrap: {
       async get() {
         return transform(await serverCall(browserFunction(page, "getBootstrap", [])));
@@ -575,14 +581,14 @@ export async function browserBootstrap(page: Page) {
 }
 
 export async function authenticatedBootstrap(base: string, headers: HeadersInit) {
-  const value = await serverCall(callFactoryFunction(base, "getBootstrap", [], headers));
-  if (!value.session) throw new Error("Owned Factory fixture requires an authenticated session");
+  const value = await serverCall(callKabiroFunction(base, "getBootstrap", [], headers));
+  if (!value.session) throw new Error("Owned Kabiro fixture requires an authenticated session");
   return { ...value, session: value.session };
 }
 
 // Use the compiler's manifest and native argument serializer in non-browser
 // controller/live lanes too. IDs and the wire representation are not fixtures.
-export async function factoryFunctionRequest(
+export async function kabiroFunctionRequest(
   base: string,
   name: string,
   args: unknown[],
@@ -590,11 +596,11 @@ export async function factoryFunctionRequest(
   signal?: AbortSignal,
 ) {
   const compiled: typeof import("../../apps/kabiro/src/start-server") = await import(
-    pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href
+    pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
   );
   const manifest = compiledManifest(compiled);
   const entry = manifest.functions.find((value: { name: string }) => value.name === name);
-  if (!entry) throw new Error(`Compiled Factory function is missing: ${name}`);
+  if (!entry) throw new Error(`Compiled Kabiro function is missing: ${name}`);
   const requestHeaders = new Headers(headers);
   requestHeaders.set("content-type", "text/plain");
   requestHeaders.set("x-server-function-format", "0");
@@ -607,23 +613,23 @@ export async function factoryFunctionRequest(
   });
 }
 
-export async function callFactoryFunction<N extends FunctionName>(
+export async function callKabiroFunction<N extends FunctionName>(
   base: string,
   name: N,
   args: NonNullable<Parameters<Functions[N]>[0]>["data"],
   headers: HeadersInit = {},
   signal?: AbortSignal,
 ): Promise<FunctionResult<N>> {
-  const result = await decodeFactoryResponse<FunctionResult<N>>(
+  const result = await decodeKabiroResponse<FunctionResult<N>>(
     await fetch(
-      await factoryFunctionRequest(base, name, args, headers, signal),
+      await kabiroFunctionRequest(base, name, args, headers, signal),
       // Native synchronous checkpoints can exceed Bun's five-minute socket
       // idle timer. Let the lifecycle owner finish; an explicit caller signal
       // still cancels transport, and an uncertain result is never redispatched.
       name === "stopRuntimeAttempt" ? { timeout: false } : undefined,
     ),
   );
-  if (result === undefined) throw new Error(`Factory function returned no result: ${name}`);
+  if (result === undefined) throw new Error(`Kabiro function returned no result: ${name}`);
   return result as FunctionResult<N>;
 }
 
@@ -642,7 +648,7 @@ export async function controlledBrowserFunction<N extends BufferedFunctionName>(
   name: N,
   args: NonNullable<Parameters<Functions[N]>[0]>["data"],
 ): Promise<FunctionResult<N>> {
-  const request = await factoryFunctionRequest(new URL(page.url()).origin, name, args);
+  const request = await kabiroFunctionRequest(new URL(page.url()).origin, name, args);
   const result = await page.evaluate(
     async ({ url, headers, body }) => {
       const response = await fetch(url, { method: "POST", headers, body });
@@ -658,13 +664,13 @@ export async function controlledBrowserFunction<N extends BufferedFunctionName>(
       body: await request.text(),
     },
   );
-  const decoded = await decodeFactoryResponse<FunctionResult<N>>(
+  const decoded = await decodeKabiroResponse<FunctionResult<N>>(
     new Response(new Uint8Array(result.body).buffer, {
       status: result.status,
       headers: result.headers,
     }),
   );
-  if (decoded === undefined) throw new Error("Factory function returned no result");
+  if (decoded === undefined) throw new Error("Kabiro function returned no result");
   return decoded;
 }
 
@@ -674,7 +680,7 @@ export async function requestFunction<N extends BufferedFunctionName>(
   args: NonNullable<Parameters<Functions[N]>[0]>["data"],
   base = process.env["KABIRO_BROWSER_BASE_URL"] ?? "http://127.0.0.1:3000",
 ): Promise<FunctionResult<N>> {
-  const request = await factoryFunctionRequest(base, name, args);
+  const request = await kabiroFunctionRequest(base, name, args);
   const response = await client
     .fetch(request.url, {
       method: request.method,
@@ -684,7 +690,7 @@ export async function requestFunction<N extends BufferedFunctionName>(
     .catch(() => {
       // Playwright transport errors include the complete request headers.
       // Retain the unconfirmed outcome without publishing session credentials.
-      throw new Error(`Factory function response is unconfirmed: ${name}`);
+      throw new Error(`Kabiro function response is unconfirmed: ${name}`);
     });
   return decodeBrowserFunction<FunctionResult<N>>(response);
 }
@@ -692,19 +698,19 @@ export async function requestFunction<N extends BufferedFunctionName>(
 export async function decodeBrowserFunction<T>(
   response: Pick<APIResponse, "body" | "status" | "headers">,
 ): Promise<T> {
-  const result = await decodeFactoryResponse<T>(
+  const result = await decodeKabiroResponse<T>(
     new Response(new Uint8Array(await response.body()).buffer, {
       status: response.status(),
       headers: response.headers(),
     }),
   );
-  if (result === undefined) throw new Error("Factory function returned no result");
+  if (result === undefined) throw new Error("Kabiro function returned no result");
   return result as T;
 }
 
 function compiledManifest(entry: typeof import("../../apps/kabiro/src/start-server")) {
   return {
-    functions: Object.entries(entry.factoryFunctions).map(([name, fn]) => ({
+    functions: Object.entries(entry.kabiroFunctions).map(([name, fn]) => ({
       name,
       id: entry.compiledFunctionID(fn),
     })),
@@ -727,29 +733,29 @@ function functionName(url: URL, manifest: ReturnType<typeof compiledManifest>) {
   }
   return undefined;
 }
-export async function decodeFactoryResponse<T>(response: Response): Promise<T | undefined> {
+export async function decodeKabiroResponse<T>(response: Response): Promise<T | undefined> {
   const value = await decodeNativeResponse<{ result?: T; error?: unknown }>(response);
   if (value?.error) throw value.error;
   return value?.result;
 }
 
-export async function factoryFunctionMatcher(name: string) {
+export async function kabiroFunctionMatcher(name: string) {
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
-    pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href
+    pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
   );
   const manifest = compiledManifest(entry);
   if (!manifest.functions.some((fn) => fn.name === name))
-    throw new Error(`Compiled Factory function is missing: ${name}`);
+    throw new Error(`Compiled Kabiro function is missing: ${name}`);
   return (url: URL) => functionName(url, manifest) === name;
 }
 
-export async function factoryFunctionMatches(url: string, name: string) {
-  return (await factoryFunctionMatcher(name))(new URL(url));
+export async function kabiroFunctionMatches(url: string, name: string) {
+  return (await kabiroFunctionMatcher(name))(new URL(url));
 }
 
-export async function factoryFunctionRequestMatcher(names: readonly string[]) {
+export async function kabiroFunctionRequestMatcher(names: readonly string[]) {
   const matchers = await Promise.all(
-    names.map(async (name) => ({ name, matches: await factoryFunctionMatcher(name) })),
+    names.map(async (name) => ({ name, matches: await kabiroFunctionMatcher(name) })),
   );
   return (request: Pick<BrowserRequest, "method" | "url">) => {
     if (request.method() !== "POST") return undefined;
@@ -760,6 +766,6 @@ export async function factoryFunctionRequestMatcher(names: readonly string[]) {
 }
 
 /** Service doubles do not write durable read versions. Wake existing read observers explicitly. */
-export async function wakeFactoryReads(page: Page) {
+export async function wakeKabiroReads(page: Page) {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 }

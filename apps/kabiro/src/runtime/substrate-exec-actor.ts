@@ -3,7 +3,7 @@ import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } fr
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, runtimeAttempt } from "#db/schema";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import {
   nativeActor,
   nativeMetadata,

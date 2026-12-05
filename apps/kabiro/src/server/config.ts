@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { projectImportOrigins } from "#project-domain/setup";
+import { projectImportOrigins } from "#domain/project/setup";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const DEFAULT_IDENTITY_ALLOWED_ORIGINS = ["https://login.microsoftonline.com"] as const;
@@ -23,9 +23,9 @@ const urlOriginSchema = z.string().transform((value, ctx) => {
 });
 
 export type ServerConfig = {
-  readonly factoryHost: string;
-  readonly factoryPort: string;
-  readonly factoryOrigin: string;
+  readonly kabiroHost: string;
+  readonly kabiroPort: string;
+  readonly kabiroOrigin: string;
   readonly startupID: string;
   readonly forge: {
     readonly apiURL: string;
@@ -57,29 +57,29 @@ export type ServerConfig = {
 };
 
 /**
- * Parses and validates Factory's server startup environment once at boot.
+ * Parses and validates Kabiro's server startup environment once at boot.
  * Preserves exact startup invariants (loopback auth guard, required Forgejo settings).
  */
 export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const factoryHost = env["KABIRO_HOST"] ?? "127.0.0.1";
-  const factoryPort = env["KABIRO_PORT"] ?? "3000";
-  const factoryOrigin = urlOriginSchema.parse(env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000");
+  const kabiroHost = env["KABIRO_HOST"] ?? "127.0.0.1";
+  const kabiroPort = env["KABIRO_PORT"] ?? "3000";
+  const kabiroOrigin = urlOriginSchema.parse(env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000");
 
   const forgeAPIURL = env["KABIRO_FORGEJO_API_URL"];
   if (!forgeAPIURL) {
-    throw new Error("Configure the Factory Forgejo API before starting the server");
+    throw new Error("Configure Kabiro Forgejo API before starting the server");
   }
   const forgeOwner = env["KABIRO_FORGEJO_OWNER"];
   const forgeToken = env["KABIRO_FORGEJO_TOKEN"];
   if (!forgeOwner || !forgeToken) {
-    throw new Error("Configure the Factory Forgejo owner and token before starting the server");
+    throw new Error("Configure Kabiro Forgejo owner and token before starting the server");
   }
   const forgeAdminToken = env["KABIRO_FORGEJO_ADMIN_TOKEN"];
   const forgeTransportOrigin = urlOriginSchema.parse(forgeAPIURL);
   const forgePublicOrigin = urlOriginSchema.parse(env["KABIRO_FORGEJO_PUBLIC_URL"] ?? forgeAPIURL);
 
   if (
-    !LOOPBACK_HOSTS.has(factoryHost) &&
+    !LOOPBACK_HOSTS.has(kabiroHost) &&
     (!env["KABIRO_AUTH_SECRET"] || !env["KABIRO_ADMIN_PASSWORD"])
   ) {
     throw new Error(
@@ -111,9 +111,9 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     : undefined;
 
   return {
-    factoryHost,
-    factoryPort,
-    factoryOrigin,
+    kabiroHost,
+    kabiroPort,
+    kabiroOrigin,
     startupID,
     forge: {
       apiURL: forgeAPIURL,
@@ -124,7 +124,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       publicOrigin: forgePublicOrigin,
       discoveryURL:
         env["KABIRO_FORGE_DISCOVERY_URL"] ??
-        `${factoryOrigin}/api/auth/.well-known/openid-configuration`,
+        `${kabiroOrigin}/api/auth/.well-known/openid-configuration`,
     },
     identityAllowedOrigins: [
       ...DEFAULT_IDENTITY_ALLOWED_ORIGINS,
@@ -136,7 +136,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
       receiverURL:
         env["KABIRO_WIKI_WEBHOOK_URL"] ??
         env["KABIRO_BASE_URL"] ??
-        `http://127.0.0.1:${factoryPort}`,
+        `http://127.0.0.1:${kabiroPort}`,
       ...(webhookSecret ? { webhookSecret } : {}),
     },
     planningCacheURL,

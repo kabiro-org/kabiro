@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { developerIDEIdentity } from "#workspace-domain/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import { fixtureValue } from "../../../test/fixtures/value";
 import {
   createDeveloperIDEClient,
@@ -479,7 +479,7 @@ test("editor recovery validates exact Pod, ownership and immutable outcomes with
       ...pod,
       metadata: {
         ...pod.metadata,
-        labels: { ...pod.metadata.labels, "kabiro.org/editor-epoch": "2" },
+        labels: { ...pod.metadata.labels, "kabiro.dev/editor-epoch": "2" },
       },
     },
     { ...pod, spec: { ...pod.spec, hostNetwork: true } },

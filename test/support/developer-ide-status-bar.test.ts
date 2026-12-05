@@ -27,8 +27,8 @@ mock.module(
     },
   }),
 );
-const { FactoryStatusBar } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-status-bar"
+const { KabiroStatusBar } = await import(
+  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-status-bar"
 );
 
 test("rich status hovers keep their commands and explicit accessibility names", async () => {
@@ -37,7 +37,7 @@ test("rich status hovers keep their commands and explicit accessibility names", 
     textContent = "Project language tools";
   }
   Object.defineProperty(globalThis, "HTMLElement", { configurable: true, value: ElementFixture });
-  const status = Object.create(FactoryStatusBar.prototype) as InstanceType<typeof FactoryStatusBar>;
+  const status = Object.create(KabiroStatusBar.prototype) as InstanceType<typeof KabiroStatusBar>;
   try {
     const tooltip = { value: "**Settings**", isTrusted: { enabledCommands: ["openSettings"] } };
     await status.setElement("session", {

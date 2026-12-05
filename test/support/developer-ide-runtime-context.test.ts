@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import {
-  FactoryRuntimeContext,
-  factoryProcessActionPath,
-  factoryTerminalClosePath,
-  factoryTerminalPath,
+  KabiroRuntimeContext,
+  kabiroProcessActionPath,
+  kabiroTerminalClosePath,
+  kabiroTerminalPath,
   runtimePreparationCopy,
-} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-runtime-context";
+} from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import { fixtureValue } from "../fixtures/value";
 
 const base =
@@ -22,14 +22,14 @@ test("independent editor terminal attach, reconnect and Close capture their orig
     value: { location: new URL(base) },
   });
   try {
-    expect(factoryTerminalPath(runtime, "terminal-a", base)).toBe(
-      `/editor/11111111-1111-4111-8111-111111111111/1/__factory/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/terminal/terminal-a`,
+    expect(kabiroTerminalPath(runtime, "terminal-a", base)).toBe(
+      `/editor/11111111-1111-4111-8111-111111111111/1/__kabiro/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/terminal/terminal-a`,
     );
-    expect(factoryTerminalClosePath(runtime, "terminal-a", base)).toBe(
-      `/editor/11111111-1111-4111-8111-111111111111/1/__factory/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/terminals/terminal-a`,
+    expect(kabiroTerminalClosePath(runtime, "terminal-a", base)).toBe(
+      `/editor/11111111-1111-4111-8111-111111111111/1/__kabiro/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/terminals/terminal-a`,
     );
-    expect(factoryProcessActionPath(runtime, "app-web", "restart", base)).toBe(
-      `/editor/11111111-1111-4111-8111-111111111111/1/__factory/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/processes/app-web/restart`,
+    expect(kabiroProcessActionPath(runtime, "app-web", "restart", base)).toBe(
+      `/editor/11111111-1111-4111-8111-111111111111/1/__kabiro/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}/processes/app-web/restart`,
     );
   } finally {
     Object.defineProperty(globalThis, "window", { configurable: true, value: previous });
@@ -40,7 +40,7 @@ test("source selection only reads compute state and discards an old Workspace's 
   const first = Promise.withResolvers<Response>();
   const calls: Array<{ path: string; method: string }> = [];
   const other = "44444444-4444-4444-8444-444444444444";
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       calls.push({ path: String(input), method: init?.method ?? "GET" });
@@ -69,7 +69,7 @@ test("only explicit preparation starts compute and its lost response cannot affe
   const preparing = Promise.withResolvers<Response>();
   const calls: string[] = [];
   const other = "44444444-4444-4444-8444-444444444444";
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       calls.push(init?.method ?? "GET");
@@ -101,7 +101,7 @@ test("only explicit preparation starts compute and its lost response cannot affe
 test("quiet runtime observation follows externally started compute without resetting an unchanged editor", async () => {
   let ready = false;
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
@@ -132,7 +132,7 @@ test("quiet runtime observation follows externally started compute without reset
 test("editable Source and writing authority stay read-only until explicit compute preparation", async () => {
   let state = "stopped";
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
@@ -165,7 +165,7 @@ test("editable Source and writing authority stay read-only until explicit comput
 test("an observation-only IDE cannot reuse its old opening demand after Coding Stop", async () => {
   let state = "ready";
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
@@ -199,7 +199,7 @@ test("an observation-only IDE cannot reuse its old opening demand after Coding S
 test("read-only selection of stopped Source does not wait indefinitely to start on authority changes", async () => {
   let state = "stopped";
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
@@ -225,7 +225,7 @@ test("read-only selection of stopped Source does not wait indefinitely to start 
 test("Source activity never wakes compute; explicit preparation resumes the original paused Attempt", async () => {
   let state = "ready";
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       const action = fixtureValue(
@@ -264,7 +264,7 @@ test("Source activity never wakes compute; explicit preparation resumes the orig
 
 test("failed explicit preparation is visible and is never repeated by observations or typing", async () => {
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       calls.push(init?.method ?? "GET");
@@ -318,7 +318,7 @@ test("a capacity-wait rejection on ensure stays visible across starting observat
   let serverState = "stopped";
   let capacityAvailable = false;
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (_input, init) => {
       const method = init?.method ?? "GET";
@@ -369,7 +369,7 @@ test("a capacity-wait rejection on ensure stays visible across starting observat
 
 test("a native failure settles without offering an unsupported destructive recovery", async () => {
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       const method = init?.method ?? "GET";
@@ -396,14 +396,14 @@ test("a native failure settles without offering an unsupported destructive recov
 
 test("an unknown restore outcome stays quarantined with no Start fresh", async () => {
   const calls: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       calls.push(`${init?.method ?? "GET"} ${String(input)}`);
       return Response.json({
         ...runtime,
         state: "resuming",
-        failure: "Factorybox resume outcome is unconfirmed: reply lost",
+        failure: "Kabirobox resume outcome is unconfirmed: reply lost",
       });
     },
   );
@@ -419,7 +419,7 @@ test("Pause shows pending immediately, keeps the original Attempt and resumes on
   const pending = Promise.withResolvers<Response>();
   const calls: Array<{ path: string; method: string; body: unknown }> = [];
   let state = "ready";
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       const path = String(input);
@@ -460,7 +460,7 @@ test("a lost Pause reply retains its exact requestID and never becomes a new Sta
   const requests: string[] = [];
   let lost = true;
   let observationLost = false;
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       if (String(input).endsWith("/pause")) {
@@ -506,7 +506,7 @@ test("observers cannot pause and a delayed Pause cannot replace another selected
   const pending = Promise.withResolvers<Response>();
   const other = "44444444-4444-4444-8444-444444444444";
   const writes: string[] = [];
-  const context = new FactoryRuntimeContext(
+  const context = new KabiroRuntimeContext(
     () => base,
     async (input, init) => {
       if (init?.method === "POST") {

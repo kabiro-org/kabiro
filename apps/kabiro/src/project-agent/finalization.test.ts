@@ -177,7 +177,7 @@ for (const streaming of [false, true]) {
         expect(inspected).toEqual(paths);
         expect(requests).toHaveLength(17);
         const final = requests.at(-1);
-        // The model chose to finish after inspecting all sources. Factory did not
+        // The model chose to finish after inspecting all sources. Kabiro did not
         // force an early answer by removing its research tools at a fixed step.
         expect((final?.tools ?? []).length).toBeGreaterThan(0);
         expect(final?.tool_choice ?? "auto").toBe("auto");

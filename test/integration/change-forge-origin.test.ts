@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { createForgejoClient } from "#forge/forge";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Change admission accepts the configured public Forge behind a private API and rejects foreign repository identities before Forge writes", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const configuration = {
     KABIRO_FORGEJO_API_URL: "http://forge-control.native.test:3000/api/v1/",
@@ -35,7 +35,7 @@ test("Change admission accepts the configured public Forge behind a private API 
   } as unknown as ReturnType<typeof createForgejoClient>;
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userID},'Native origin fixture',${`${userID}@factory.invalid`})`;
+      VALUES(${userID},'Native origin fixture',${`${userID}@kabiro.invalid`})`;
     Object.assign(process.env, configuration);
     const changes = createChangeController(
       database,

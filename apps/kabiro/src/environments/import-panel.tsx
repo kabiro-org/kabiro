@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { SettingsDialog } from "../ui/settings-dialog";
 import type { EnvImportState } from "./settings-state";
 
@@ -54,11 +55,9 @@ export function EnvironmentImportPanel(props: {
               />
             </label>
             <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
-              <input
-                type="checkbox"
-                class="w-auto min-h-0 h-auto"
+              <Checkbox
                 checked={current().shown}
-                onChange={(event) => props.onShownChange(event.currentTarget.checked)}
+                onCheckedChange={(checked) => props.onShownChange(checked === true)}
               />
               {t("settingsCore.envImportShowText")}
             </label>

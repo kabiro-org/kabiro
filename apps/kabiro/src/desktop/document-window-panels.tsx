@@ -14,13 +14,16 @@ import { TicketDraftWorkspace } from "../tickets/ticket-draft-workspace";
 import { TicketWorkspace } from "../tickets/ticket-workspace";
 import { TrashWorkspace } from "../trash-workspace";
 import { loadRuntimeWorkspace } from "../workspace-chunks";
-import type { DocumentWindowModel } from "./document-window-model";
+import type { DocumentWindowModel } from "./kabiro-view-models";
 
 const RuntimeWorkspaceTabs = lazy(async () => ({
   default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,
 }));
 const KnowledgeWorkspace = lazy(async () => ({
   default: (await import("../knowledge/knowledge-workspace")).KnowledgeWorkspace,
+}));
+const AgentsWorkspace = lazy(async () => ({
+  default: (await import("../project-agents/agents-workspace")).AgentsWorkspace,
 }));
 
 export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
@@ -306,6 +309,23 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
             </section>
           )}
         </Match>
+        <Match when={model.workspaceView() === "agents"}>
+          <Show when={model.selectedProjectID()} keyed>
+            {(projectID) => (
+              <AgentsWorkspace
+                projectID={projectID}
+                projectName={model.selectedProject()?.name ?? t("desktop.project")}
+                onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
+                onOpenSettings={() => model.openSettings()}
+                onOpenPreview={() => model.openPreviewSpace()}
+                onOpenIDE={() => {
+                  const target = model.ideTargets().find((entry) => !entry.changeId);
+                  if (target) void model.openIDETarget(target);
+                }}
+              />
+            )}
+          </Show>
+        </Match>
         <Match when={model.workspaceView() === "knowledge"}>
           <KnowledgeWorkspace
             projectID={model.selectedProjectID() ?? ""}
@@ -343,9 +363,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
             onArchive={() => void model.archiveKnowledgePage()}
             onMove={moveKnowledgePage}
             onIcon={updateKnowledgePageIcon}
-            onCreateTicketFromSelection={
-              model.openTicketDraft ? createTicketFromWikiSelection : undefined
-            }
+            onCreateTicketFromSelection={createTicketFromWikiSelection}
           />
         </Match>
         <Match when={model.workspaceView() === "inbox"}>
@@ -358,7 +376,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
             view={model.inbox.view()}
             loading={model.inbox.loading()}
             error={model.inbox.error()}
-            busy={model.inbox.busy()}
+            pendingActions={model.inbox.pendingActions()}
             onRefresh={() => void model.inbox.refresh()}
             onOpen={(item, queue) => void model.startInboxItem(item, queue)}
             onMark={(item, action) => model.inbox.mark(item, action)}

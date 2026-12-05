@@ -8,7 +8,7 @@ import {
   runtimeAttempt,
   ticket,
 } from "#db/schema";
-import type { createChangeWriterController } from "../access/writer-api";
+import type { createChangeWriterController } from "../access/api";
 import { CommandError } from "../command-error";
 import type { createRuntimeController } from "../runtime/api";
 import type { RuntimeHub } from "../runtime/transport-api";
@@ -118,7 +118,7 @@ export async function awaitConfiguredModel(
       if (!(await authorized()))
         throw new CommandError("conflict", "Build authority changed during startup");
       const models = await client.model.list(undefined, { signal: AbortSignal.timeout(2_000) });
-      if (models.data.some((model) => model.providerID === "factory" && model.id === modelID))
+      if (models.data.some((model) => model.providerID === "kabiro" && model.id === modelID))
         return;
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
@@ -250,7 +250,6 @@ export async function awaitReadyChange(
 
 export async function recordNativeSkillLoads(
   database: Database,
-  admission: AgentAdmission,
   turns: AgentTurnStore,
   turnID: string,
   ownerToken: string,
@@ -258,8 +257,6 @@ export async function recordNativeSkillLoads(
   messages: readonly unknown[],
 ) {
   if (!promptID) return;
-  const intent = await admission.intent(turnID);
-  if (intent.skillManifest === null) return;
   const [turn] = await database.db
     .select({
       ids: expression<

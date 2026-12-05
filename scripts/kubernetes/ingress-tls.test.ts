@@ -58,7 +58,7 @@ async function openssl(args: readonly string[], input?: string) {
 type Authority = { certFile: string; keyFile: string; cert: string; key: string };
 
 async function fixture() {
-  const directory = await realpath(await mkdtemp(join(tmpdir(), "factory-ingress-fixture-")));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "kabiro-ingress-fixture-")));
   fixtures.push(directory);
   let sequence = 0;
   const file = async (name: string, value: string) => {
@@ -79,7 +79,7 @@ async function fixture() {
         "distinguished_name = dn",
         "x509_extensions = root",
         "[dn]",
-        `CN = Factory test root ${id}`,
+        `CN = Kabiro test root ${id}`,
         "[root]",
         `basicConstraints = critical,CA:${options.ca === false ? "FALSE" : "TRUE"}`,
         "keyUsage = critical,keyCertSign,cRLSign",
@@ -219,17 +219,17 @@ async function fixture() {
     kind: "Secret",
     type: "kubernetes.io/tls",
     metadata: {
-      name: "factory-ingress-tls",
-      namespace: "factory",
+      name: "kabiro-ingress-tls",
+      namespace: "kabiro",
       uid: String(crypto.randomUUID()),
       resourceVersion: "17",
       labels: {
-        "app.kubernetes.io/name": "factory",
-        "app.kubernetes.io/instance": "factory",
+        "app.kubernetes.io/name": "kabiro",
+        "app.kubernetes.io/instance": "kabiro",
         "app.kubernetes.io/component": "ingress-tls",
       } as Record<string, string>,
       annotations: {
-        "kabiro.org/tls-hosts": JSON.stringify(hosts),
+        "kabiro.dev/tls-hosts": JSON.stringify(hosts),
         "helm.sh/resource-policy": "keep",
       } as Record<string, string>,
     },
@@ -272,13 +272,13 @@ async function fixture() {
       "--kubeconfig",
       config,
       "--context",
-      "factory",
+      "kabiro",
       "--request-timeout=10s",
       "--namespace",
-      "factory",
+      "kabiro",
     ]);
     if (args[8] === "get") {
-      expect(args.slice(8)).toEqual(["get", "secret", "factory-ingress-tls", "-o", "json"]);
+      expect(args.slice(8)).toEqual(["get", "secret", "kabiro-ingress-tls", "-o", "json"]);
       if (behavior.getFails)
         return { stdout: "", stderr: "private Secret diagnostics", exitCode: 1 };
       return { stdout: behavior.getBody ?? JSON.stringify(secret), stderr: "", exitCode: 0 };
@@ -316,8 +316,8 @@ async function fixture() {
     return { stdout: `secret/${secret.metadata.name}`, stderr: "", exitCode: 0 };
   }
   const options = {
-    namespace: "factory",
-    release: "factory",
+    namespace: "kabiro",
+    release: "kabiro",
     secretName: secret.metadata.name,
     hosts: [...hosts],
     caFile: ca.certFile,
@@ -553,7 +553,7 @@ test("a current leaf is observed once without OpenSSL, patching or host configur
 test("annotation JSON permits chart order and whitespace but still requires the exact DNS set", async () => {
   const f = await fixture();
   f.useLeaf(await f.leaf(90));
-  f.secret.metadata.annotations["kabiro.org/tls-hosts"] = JSON.stringify(
+  f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(
     ["kabiro.example", "git.example", "*.runtime.kabiro.example"],
     null,
     2,
@@ -594,10 +594,10 @@ test.each([
   else if (field === "name" || field === "namespace") f.secret.metadata[field] = "other";
   else if (field === "uid" || field === "resourceVersion") f.secret.metadata[field] = "";
   else if (field.startsWith("app.")) f.secret.metadata.labels[field] = "other";
-  else if (field === "hosts missing") delete f.secret.metadata.annotations["kabiro.org/tls-hosts"];
+  else if (field === "hosts missing") delete f.secret.metadata.annotations["kabiro.dev/tls-hosts"];
   else if (field === "hosts malformed")
-    f.secret.metadata.annotations["kabiro.org/tls-hosts"] = "{invalid";
-  else f.secret.metadata.annotations["kabiro.org/tls-hosts"] = JSON.stringify([...hosts, hosts[0]]);
+    f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = "{invalid";
+  else f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify([...hosts, hosts[0]]);
   await expect(renewIngressTLS(f.options)).rejects.toThrow("ownership");
   expect(f.calls).toHaveLength(1);
   await f.cleaned();
@@ -611,7 +611,7 @@ test.each(
     ["kabiro.example,other.example"],
     ["kabiro.example\0"],
     ["kabiro.example."],
-    ["Factory.example"],
+    ["Kabiro.example"],
     ["bad_name.example"],
     ["-bad.example"],
     ["bad-.example"],
@@ -629,9 +629,9 @@ test.each(
   const calls: string[][] = [];
   await expect(
     renewIngressTLS({
-      namespace: "factory",
-      release: "factory",
-      secretName: "factory-ingress-tls",
+      namespace: "kabiro",
+      release: "kabiro",
+      secretName: "kabiro-ingress-tls",
       hosts: invalid,
       execute: async (args) => {
         calls.push([...args]);
@@ -644,17 +644,17 @@ test.each(
 
 test.each([
   ["namespace", "--all-namespaces"],
-  ["namespace", "factory.other"],
-  ["release", "factory\nother"],
+  ["namespace", "kabiro.other"],
+  ["release", "kabiro\nother"],
   ["release", "x".repeat(54)],
-  ["secretName", "factory/other"],
+  ["secretName", "kabiro/other"],
 ])("rejects unsafe installation identity %s=%s", async (field, value) => {
   const calls: string[][] = [];
   await expect(
     renewIngressTLS({
-      namespace: "factory",
-      release: "factory",
-      secretName: "factory-ingress-tls",
+      namespace: "kabiro",
+      release: "kabiro",
+      secretName: "kabiro-ingress-tls",
       hosts,
       [field]: value,
       execute: async (args) => {
@@ -862,7 +862,7 @@ test("a retained backup identity refuses a changed otherwise valid host set", as
   f.useLeaf(await f.leaf(90));
   await renewIngressTLS({ ...f.options, stateDirectory });
   const changed = ["kabiro.example", "other.example"];
-  f.secret.metadata.annotations["kabiro.org/tls-hosts"] = JSON.stringify(changed);
+  f.secret.metadata.annotations["kabiro.dev/tls-hosts"] = JSON.stringify(changed);
   f.useLeaf(await f.leaf(90, { sans: changed.map((host) => `DNS:${host}`) }));
   await expect(renewIngressTLS({ ...f.options, hosts: changed, stateDirectory })).rejects.toThrow(
     "backup identity",
@@ -992,13 +992,11 @@ test.each(["observation", "malformed JSON", "request", "signing", "patch"])(
 test("a missing projected API address cannot fall back to an operator connection and cleans temp", async () => {
   const f = await fixture();
   delete process.env["KUBERNETES_SERVICE_HOST"];
-  const before = (await readdir(tmpdir())).filter((name) =>
-    name.startsWith("factory-ingress-tls-"),
-  );
+  const before = (await readdir(tmpdir())).filter((name) => name.startsWith("kabiro-ingress-tls-"));
   await expect(renewIngressTLS(f.options)).rejects.toThrow("in-cluster API address");
   expect(f.calls).toHaveLength(0);
   expect(
-    (await readdir(tmpdir())).filter((name) => name.startsWith("factory-ingress-tls-")),
+    (await readdir(tmpdir())).filter((name) => name.startsWith("kabiro-ingress-tls-")),
   ).toEqual(before);
 });
 
@@ -1020,9 +1018,9 @@ test("CLI does not echo malformed host configuration or parser input", async () 
     [process.execPath, "--no-env-file", resolve(import.meta.dir, "ingress-tls.ts")],
     {
       ...process.env,
-      KABIRO_NAMESPACE: "factory",
-      KABIRO_HELM_RELEASE: "factory",
-      KABIRO_INGRESS_TLS_SECRET: "factory-ingress-tls",
+      KABIRO_NAMESPACE: "kabiro",
+      KABIRO_HELM_RELEASE: "kabiro",
+      KABIRO_INGRESS_TLS_SECRET: "kabiro-ingress-tls",
       KABIRO_INGRESS_TLS_HOSTS: "private-configuration-must-not-appear-in-diagnostics",
     },
     { timeoutMS: 5_000, outputBytes: 1024 * 1024 },

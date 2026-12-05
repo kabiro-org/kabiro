@@ -6,7 +6,7 @@ import {
   agentTurnBoundary,
   agentTurnCommandInput,
   assertAgentTurnAuthority,
-} from "#conversation-domain/agent-turn";
+} from "#domain/conversation/agent-turn";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, operation } from "#db/schema";
 import { freezeAttachmentContextIn } from "../attachments/api";

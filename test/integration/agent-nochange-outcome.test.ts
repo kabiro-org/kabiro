@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createDatabase } from "#db/client";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import {
   ownedPostgresServer,
   ownedTestDatabase,

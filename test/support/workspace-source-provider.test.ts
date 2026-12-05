@@ -3,15 +3,15 @@ import { createHash } from "node:crypto";
 // Exercise the extension compiled by its pinned TypeScript build. Theia's
 // published const enums have no runtime exports for Bun's isolated transpiler.
 import {
-  FactorySourceClient,
+  KabiroSourceClient,
   type SourceChange,
   SourceResponseError,
   type SourceTransport,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-source-client";
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
 import {
-  FactoryWorkspaceFiles,
+  KabiroWorkspaceFiles,
   workspaceResource,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-files";
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
 import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 import { FileOperationError } from "../../deploy/theia-ide/node_modules/@theia/filesystem/lib/common/files";
 
@@ -35,7 +35,7 @@ test.each([401, 403, 404, 503])(
     const states: Array<boolean | undefined> = [];
     let close: (() => void) | undefined;
     try {
-      const client = new FactorySourceClient(new URL("http://owned.invalid/editor/"), async () =>
+      const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
         Response.json({ error: "Owned unavailable access" }, { status }),
       );
       close = client.watch(
@@ -88,7 +88,7 @@ test.each([200, 503])(
     const requests: string[] = [];
     let close: (() => void) | undefined;
     try {
-      const client = new FactorySourceClient(
+      const client = new KabiroSourceClient(
         new URL("http://owned.invalid/editor/"),
         async (url, init) => {
           requests.push(new URL(String(url)).pathname);
@@ -111,9 +111,9 @@ test.each([200, 503])(
       expect(owned.events).toHaveLength(2);
       expect(owned.events[0]?.closed).toBe(true);
       expect(owned.events[1]?.url.pathname).toBe(
-        "/editor/__factory/workspaces/workspace-a/source/events",
+        "/editor/__kabiro/workspaces/workspace-a/source/events",
       );
-      expect(requests).toEqual(["/editor/__factory/workspaces/workspace-a/source/context"]);
+      expect(requests).toEqual(["/editor/__kabiro/workspaces/workspace-a/source/context"]);
       owned.events[0]?.onmessage?.({ data: JSON.stringify({ kind: "updated", path: "old.ts" }) });
       owned.events[1]?.onmessage?.({ data: JSON.stringify({ kind: "resync", path: "" }) });
       expect(changed).toEqual([{ kind: "resync", path: "" }]);
@@ -129,7 +129,7 @@ test("native reconnect remains owned by the browser and disposal cancels a close
   const owned = closedSourceEvents(0);
   let close: (() => void) | undefined;
   try {
-    const client = new FactorySourceClient(new URL("http://owned.invalid/editor/"), async () =>
+    const client = new KabiroSourceClient(new URL("http://owned.invalid/editor/"), async () =>
       Response.json({ kind: "directory" }),
     );
     close = client.watch(
@@ -169,7 +169,7 @@ test("disposal fences a late failed Source probe without publishing another stat
   const pending = Promise.withResolvers<Response>();
   const states: Array<boolean | undefined> = [];
   let signal: AbortSignal | undefined;
-  const client = new FactorySourceClient(
+  const client = new KabiroSourceClient(
     new URL("http://owned.invalid/editor/"),
     async (_url, init) => {
       signal = init?.signal ?? undefined;
@@ -246,7 +246,7 @@ function sourceFixture() {
     writes,
     watchers,
     disconnects,
-    provider: new FactoryWorkspaceFiles(transport),
+    provider: new KabiroWorkspaceFiles(transport),
     subscriptions: () => subscriptions,
     closes: () => closes,
   };
@@ -257,7 +257,7 @@ describe("pinned Theia Workspace provider", () => {
     const calls: string[] = [];
     let changed: ((event: SourceChange) => void) | undefined;
     let mtime = 100;
-    const provider = new FactoryWorkspaceFiles({
+    const provider = new KabiroWorkspaceFiles({
       async request(_workspaceID, operation) {
         calls.push(operation);
         const metadata = { kind: "file", size: 4, mtime, ctime: 100 };
@@ -268,7 +268,7 @@ describe("pinned Theia Workspace provider", () => {
         return () => {};
       },
     });
-    const root = new URI("factory-workspace://workspace-a/");
+    const root = new URI("kabiro-workspace://workspace-a/");
     const file = root.resolve("app.ts");
     const watch = provider.watch(root, { recursive: true, excludes: [] });
     await provider.readdir(root);
@@ -290,7 +290,7 @@ describe("pinned Theia Workspace provider", () => {
     const metadata = { kind: "file", size: 4, mtime: 100, ctime: 100 };
     const directory = { ...metadata, kind: "directory" };
     const present = new Set<string>();
-    const provider = new FactoryWorkspaceFiles({
+    const provider = new KabiroWorkspaceFiles({
       async request(_workspaceID, operation, body) {
         calls.push(`${operation}:${String(body["path"])}`);
         if (operation === "list" && body["path"] === "")
@@ -306,7 +306,7 @@ describe("pinned Theia Workspace provider", () => {
       },
       watch: () => () => {},
     });
-    const root = new URI("factory-workspace://workspace-a/");
+    const root = new URI("kabiro-workspace://workspace-a/");
     for (const path of [".theia/settings.json", ".vscode/settings.json"]) {
       const error = await provider.stat(root.resolve(path)).catch((cause: unknown) => cause);
       expect(String((error as Error).message)).toBe("Source entry was not found");
@@ -316,7 +316,7 @@ describe("pinned Theia Workspace provider", () => {
     expect(calls).toEqual(["list:", "list:.vscode"]);
     present.add("settings");
     provider.dispose();
-    const fresh = new FactoryWorkspaceFiles({
+    const fresh = new KabiroWorkspaceFiles({
       async request(_workspaceID, operation, body) {
         calls.push(`${operation}:${String(body["path"])}`);
         if (operation === "list" && body["path"] === "") return [{ name: ".vscode", ...directory }];
@@ -335,8 +335,8 @@ describe("pinned Theia Workspace provider", () => {
 
   test("retains Workspace-qualified source identity through another Workspace read", async () => {
     const fixture = sourceFixture();
-    const original = new URI("factory-workspace://workspace-a/app.ts");
-    const alternate = new URI("factory-workspace://workspace-b/app.ts");
+    const original = new URI("kabiro-workspace://workspace-a/app.ts");
+    const alternate = new URI("kabiro-workspace://workspace-b/app.ts");
     fixture.documents.set("workspace-a/app.ts", "a");
     fixture.documents.set("workspace-b/app.ts", "b");
     expect(new TextDecoder().decode(await fixture.provider.readFile(original))).toBe("a");
@@ -353,7 +353,7 @@ describe("pinned Theia Workspace provider", () => {
 
   test("metadata refresh cannot authorize a stale buffer save", async () => {
     const fixture = sourceFixture();
-    const resource = new URI("factory-workspace://workspace-a/app.ts");
+    const resource = new URI("kabiro-workspace://workspace-a/app.ts");
     fixture.documents.set("workspace-a/app.ts", "original");
     await fixture.provider.readFile(resource);
     fixture.documents.set("workspace-a/app.ts", "runtime edit");
@@ -379,12 +379,12 @@ describe("pinned Theia Workspace provider", () => {
       changes.push(...events.map((event) => event.resource.toString())),
     );
     const options = { recursive: true, excludes: [] };
-    const first = fixture.provider.watch(new URI("factory-workspace://workspace-a/"), options);
-    const second = fixture.provider.watch(new URI("factory-workspace://workspace-a/src"), options);
-    const alternate = fixture.provider.watch(new URI("factory-workspace://workspace-b/"), options);
+    const first = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/"), options);
+    const second = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/src"), options);
+    const alternate = fixture.provider.watch(new URI("kabiro-workspace://workspace-b/"), options);
     expect(fixture.subscriptions()).toBe(2);
     fixture.watchers.get("workspace-a")?.({ kind: "updated", path: "app.ts" });
-    expect(changes).toEqual(["factory-workspace://workspace-a/app.ts"]);
+    expect(changes).toEqual(["kabiro-workspace://workspace-a/app.ts"]);
     first.dispose();
     first.dispose();
     expect(fixture.closes()).toBe(0);
@@ -399,16 +399,16 @@ describe("pinned Theia Workspace provider", () => {
     const fixture = sourceFixture();
     for (const identity of [
       "file:///etc/passwd",
-      "factory-workspace://workspace-a/.git/config",
-      "factory-workspace://workspace-a/a/../b",
-      "factory-workspace://workspace-a/app.ts?other=1",
+      "kabiro-workspace://workspace-a/.git/config",
+      "kabiro-workspace://workspace-a/a/../b",
+      "kabiro-workspace://workspace-a/app.ts?other=1",
     ]) {
       expect(() => workspaceResource(new URI(identity))).toThrow();
     }
     await expect(
       fixture.provider.rename(
-        new URI("factory-workspace://workspace-a/app.ts"),
-        new URI("factory-workspace://workspace-b/app.ts"),
+        new URI("kabiro-workspace://workspace-a/app.ts"),
+        new URI("kabiro-workspace://workspace-b/app.ts"),
         { overwrite: false },
       ),
     ).rejects.toThrow();
@@ -418,7 +418,7 @@ describe("pinned Theia Workspace provider", () => {
 
   test("reconnect reconciliation refreshes observed files without resetting their save versions", async () => {
     const fixture = sourceFixture();
-    const resource = new URI("factory-workspace://workspace-a/app.ts");
+    const resource = new URI("kabiro-workspace://workspace-a/app.ts");
     fixture.documents.set("workspace-a/app.ts", "original");
     await fixture.provider.readFile(resource);
     const changed: string[] = [];
@@ -429,7 +429,7 @@ describe("pinned Theia Workspace provider", () => {
       changed.push(...events.map((event) => event.resource.toString())),
     );
     fixture.provider.onFileWatchError(() => errors++);
-    const watcher = fixture.provider.watch(new URI("factory-workspace://workspace-a/"), {
+    const watcher = fixture.provider.watch(new URI("kabiro-workspace://workspace-a/"), {
       recursive: true,
       excludes: [],
     });
@@ -439,7 +439,7 @@ describe("pinned Theia Workspace provider", () => {
     fixture.documents.set("workspace-a/app.ts", "runtime edit");
     fixture.watchers.get("workspace-a")?.({ kind: "resync", path: "" });
     expect(connections.at(-1)?.size).toBe(0);
-    expect(changed).toEqual(["factory-workspace://workspace-a/", resource.toString()]);
+    expect(changed).toEqual(["kabiro-workspace://workspace-a/", resource.toString()]);
     expect(errors).toBe(0);
     await expect(
       fixture.provider.writeFile(resource, new TextEncoder().encode("dirty human edit"), {

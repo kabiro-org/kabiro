@@ -9,10 +9,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-const browserAuthorityPath = "/factory/browser/config/authority.json"
+const browserAuthorityPath = "/kabiro/browser/config/authority.json"
 
 type browserAuthority struct {
 	SessionID string    `json:"sessionId"`

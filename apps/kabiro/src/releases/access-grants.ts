@@ -2,19 +2,20 @@ import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { operation as operationTable, projectRelease, project as projectTable } from "#db/schema";
-import type { ForgeRepository } from "#forge/contracts";
-import type { createForgejoClient } from "#forge/forge";
-import type { createForgejoReleases } from "#forge/releases";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
 import {
   externalAccessInput,
   type ReleaseArtifact,
   type releaseContract,
   releasePackageOwner,
-} from "#project-domain/release";
+} from "#domain/project/release";
+import type { ForgeRepository } from "#forge/contracts";
+import type { createForgejoClient } from "#forge/forge";
+import type { createForgejoReleases } from "#forge/releases";
+import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { reportFailure } from "../failure-log";
 import type { ReleaseSecrets } from "./secrets";
 
 export type ReleaseDatabase = ReturnType<typeof createDatabase>;
@@ -435,7 +436,9 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
               eq(operationTable.kind, RELEASE_ACCESS_KIND),
             ),
           );
-        await revoke(command.commandID).catch(() => {});
+        await revoke(command.commandID).catch(
+          reportFailure("Release access revocation failed after grant error"),
+        );
         throw cause;
       }
     });

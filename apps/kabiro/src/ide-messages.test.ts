@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { openFactoryPreview } from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-runtime-context";
+import { openKabiroPreview } from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import { developmentPreviewMessage } from "./ide-messages";
 
 const attemptID = "01994a7d-0000-7000-8000-000000000001";
@@ -26,10 +26,10 @@ describe("IDE messages", () => {
     });
     Object.defineProperty(globalThis, "fetch", {
       configurable: true,
-      value: async () => Response.json({ factoryOrigin: "http://127.0.0.1:3000" }),
+      value: async () => Response.json({ kabiroOrigin: "http://127.0.0.1:3000" }),
     });
     try {
-      await openFactoryPreview({ workspaceID, attemptID }, "app-worker", "Worker monitor");
+      await openKabiroPreview({ workspaceID, attemptID }, "app-worker", "Worker monitor");
       expect(targets).toEqual(["http://127.0.0.1:3000"]);
     } finally {
       if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
@@ -42,14 +42,14 @@ describe("IDE messages", () => {
   test("accepts only the narrow development Preview message", () => {
     expect(
       developmentPreviewMessage({
-        type: "factory:open-development-preview",
+        type: "kabiro:open-development-preview",
         attemptID,
         workspaceID,
         process: "app-worker",
         label: "Worker monitor",
       }),
     ).toEqual({
-      type: "factory:open-development-preview",
+      type: "kabiro:open-development-preview",
       attemptID,
       workspaceID,
       process: "app-worker",
@@ -57,7 +57,7 @@ describe("IDE messages", () => {
     });
     expect(
       developmentPreviewMessage({
-        type: "factory:open-development-preview",
+        type: "kabiro:open-development-preview",
         attemptID,
         workspaceID,
         process: "ide",
@@ -69,7 +69,7 @@ describe("IDE messages", () => {
   test("requires the exact source Workspace as well as the execution Attempt", () => {
     expect(
       developmentPreviewMessage({
-        type: "factory:open-development-preview",
+        type: "kabiro:open-development-preview",
         attemptID,
         process: "app",
         label: "App",

@@ -1,8 +1,8 @@
 import type { IncomingHttpHeaders } from "node:http";
 
-// Factory strips caller-provided forwarding headers before proxying an App.
+// Kabiro strips caller-provided forwarding headers before proxying an App.
 // Bind its browser host and path to the same Runtime Attempt, including when
-// the public Factory runs behind ordinary wildcard DNS and TLS.
+// the public Kabiro runs behind ordinary wildcard DNS and TLS.
 export function appProxyContext(headers: IncomingHttpHeaders | Headers) {
   const header = (name: string) => (headers instanceof Headers ? headers.get(name) : headers[name]);
   const host = header("x-forwarded-host");

@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { factoryProtocolContext } from "../../server/request-context";
+import { kabiroProtocolContext } from "../../server/request-context";
 
 export const Route = createFileRoute("/api/$")({
   server: {
     handlers: {
-      ANY: ({ request, context }) => factoryProtocolContext(context).api(request),
+      ANY: ({ request, context }) => kabiroProtocolContext(context).api(request),
     },
   },
 });

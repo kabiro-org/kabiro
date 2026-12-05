@@ -7,10 +7,11 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import type { TechnicalDesignContent } from "#requirement-domain/technical-design";
+import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { plainErrorMessage } from "../command-error";
 import { type TranslationKey, t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { TechnicalDesignEditorForm } from "./ticket-planning-editor";
 import {
   activeTechnicalDesignState,
@@ -134,18 +135,18 @@ export function TicketChapterNavigation(props: {
             )}
           </For>
         </div>
-        <label class="ticket-chapter-select hidden max-[760px]:block">
-          <span class="sr-only">{t("tickets.chapterSelectAria")}</span>
-          <select
+        <div class="ticket-chapter-select hidden max-[760px]:block">
+          <ChoiceSelect
             class="w-full"
+            aria-label={t("tickets.chapterSelectAria")}
             value={active()}
-            onChange={(event) => go(event.currentTarget.value)}
-          >
-            <For each={chapters()} keyed={(chapter) => chapter.id}>
-              {(chapter) => <option value={chapter().id}>{chapterLabel(chapter())}</option>}
-            </For>
-          </select>
-        </label>
+            options={chapters().map((chapter) => ({
+              value: chapter.id,
+              label: chapterLabel(chapter),
+            }))}
+            onChange={go}
+          />
+        </div>
       </nav>
     </Show>
   );

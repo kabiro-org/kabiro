@@ -4,9 +4,9 @@ import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
-import { Factory } from "../factory-entry";
+import { Kabiro } from "../kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../i18n/client";
-import { FactoryNavigationProvider } from "../navigation/router";
+import { KabiroNavigationProvider } from "../navigation/router";
 import { PREPAINT_THEME_SCRIPT } from "../theme";
 import "../tokens.css";
 import "../style.css";
@@ -24,9 +24,9 @@ export const Route = createRootRoute({
   }),
   component: () => (
     <>
-      <FactoryNavigationProvider>
-        <Factory />
-      </FactoryNavigationProvider>
+      <KabiroNavigationProvider>
+        <Kabiro />
+      </KabiroNavigationProvider>
       <Outlet />
     </>
   ),

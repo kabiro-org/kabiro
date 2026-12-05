@@ -7,15 +7,15 @@ import { createChangeWriterController } from "../../apps/kabiro/src/access/write
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 import { fixtureValue } from "../fixtures/value";
 
 test("native source rejects timed-out human saves after Agent takeover and retains files through service restart", async () => {
   const owner = crypto.randomUUID();
-  const container = `factory-owned-writer-source-${owner}`;
-  const imageTag = `factory-owned-writer-source:${owner}`;
-  const temporary = await mkdtemp(join(tmpdir(), "factory-writer-source-"));
+  const container = `kabiro-owned-writer-source-${owner}`;
+  const imageTag = `kabiro-owned-writer-source:${owner}`;
+  const temporary = await mkdtemp(join(tmpdir(), "kabiro-writer-source-"));
   const owned = await substrateFixture("a".repeat(40), "ticket");
   let sources: ReturnType<typeof createWorkspaceSourceController> | undefined;
   async function docker(...args: string[]) {
@@ -47,7 +47,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
     await docker(
       "build",
       "--label",
-      `factory.owned-writer-source=${owner}`,
+      `kabiro.owned-writer-source=${owner}`,
       "--tag",
       imageTag,
       "--file",
@@ -69,7 +69,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       "--name",
       container,
       "--label",
-      `factory.owned-writer-source=${owner}`,
+      `kabiro.owned-writer-source=${owner}`,
       "--volume",
       `${temporary}:/workspace`,
       "--publish",
@@ -84,9 +84,9 @@ test("native source rejects timed-out human saves after Agent takeover and retai
         headers: {
           authorization: `Bearer ${access.token}`,
           "content-type": "application/json",
-          "X-Factory-Source-Service": access.serviceId,
-          "X-Factory-Source-Epoch": "1",
-          ...(epoch ? { "X-Factory-Writer-Epoch": epoch } : {}),
+          "X-Kabiro-Source-Service": access.serviceId,
+          "X-Kabiro-Source-Epoch": "1",
+          ...(epoch ? { "X-Kabiro-Writer-Epoch": epoch } : {}),
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(3_000),
@@ -103,7 +103,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
       return native(
         path.split("/").at(-1) ?? "",
         await request.json(),
-        request.headers.get("X-Factory-Writer-Epoch") ?? undefined,
+        request.headers.get("X-Kabiro-Writer-Epoch") ?? undefined,
       );
     };
     const actorUID = crypto.randomUUID();
@@ -141,7 +141,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
     });
     const human = await writers.takeOver(owned.changeID, owned.userID, crypto.randomUUID());
     const save = (text: string) =>
-      new Request("http://factory.invalid/write", {
+      new Request("http://kabiro.invalid/write", {
         method: "POST",
         body: JSON.stringify({
           path: "human.txt",
@@ -235,7 +235,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
         await docker(
           "inspect",
           "--format",
-          '{{index .Config.Labels "factory.owned-writer-source"}}',
+          '{{index .Config.Labels "kabiro.owned-writer-source"}}',
           container,
         ),
       ).toBe(owner);
@@ -248,7 +248,7 @@ test("native source rejects timed-out human saves after Agent takeover and retai
           "image",
           "inspect",
           "--format",
-          '{{index .Config.Labels "factory.owned-writer-source"}}',
+          '{{index .Config.Labels "kabiro.owned-writer-source"}}',
           imageTag,
         ),
       ).toBe(owner);

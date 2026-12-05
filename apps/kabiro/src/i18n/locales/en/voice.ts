@@ -10,7 +10,6 @@ export const voiceEn = {
   cancelTitle: "Cancel (Esc)",
   doneTitle: "Done",
   connecting: "Connecting…",
-  listening: "Listening…",
   transcribing: "Transcribing…",
   slashLabel: "Dictate with voice",
   contextHintDefault: "Software engineering, tickets, code, UI, API, QA",
@@ -29,7 +28,7 @@ export const voiceEn = {
   errCouldNotTranscribe: "Could not transcribe audio.",
   errServiceUnreachable: "Could not reach the voice transcription service.",
   errNotConfigured:
-    "Cluster voice transcription is not enabled on this installation. Configure voice in Helm or use browser dictation.",
+    "Server voice dictation isn't enabled on this installation. Ask your administrator to enable it, or use browser dictation.",
   errQueueFull: "Voice transcription queue is full. Wait a moment and try again.",
   errQueueTimeout: "Voice transcription timed out while waiting in queue.",
   errStreamBusy: "Too many active voice streams. Wait a moment and try again.",

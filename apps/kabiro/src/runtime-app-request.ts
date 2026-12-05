@@ -1,13 +1,13 @@
-import { factoryRequestURL } from "./request-origin";
+import { kabiroRequestURL } from "./request-origin";
 import { runtimeAppOriginRoute } from "./runtime-origins";
 
 // An isolated App hostname owns its entire origin. Root-relative pages,
-// framework commands, assets and sockets must never reach Factory's document
+// framework commands, assets and sockets must never reach Kabiro's document
 // or Server Function handler. The existing authenticated runtime protocol
 // still owns admission and forwarding after this URL normalization.
-export function runtimeAppRequest(request: Request, factoryOrigin: string) {
-  const url = factoryRequestURL(request, factoryOrigin);
-  const app = runtimeAppOriginRoute(factoryOrigin, url);
+export function runtimeAppRequest(request: Request, kabiroOrigin: string) {
+  const url = kabiroRequestURL(request, kabiroOrigin);
+  const app = runtimeAppOriginRoute(kabiroOrigin, url);
   if (!app) return request;
   const prefix = `/runtime/${app.attemptID}/preview/${app.channel}`;
   const existing =

@@ -1,8 +1,8 @@
 import { sql } from "drizzle-orm";
 import { check, integer, type PgTableExtraConfigValue, text, timestamp } from "drizzle-orm/pg-core";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 
-export const schemaMigration = factorySchema.table(
+export const schemaMigration = kabiroSchema.table(
   "schema_migration",
   {
     version: integer("version").primaryKey().notNull(),

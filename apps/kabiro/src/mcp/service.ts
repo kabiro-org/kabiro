@@ -1,12 +1,12 @@
 import type { z } from "zod";
-import { libraryCoverInput } from "#conversation-domain/library-covers";
+import { libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   mcpChoiceInput,
   mcpConnectInput,
   mcpLibraryView,
   mcpReviewInput,
   mcpSaveInput,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
 import { mcpGrantInput, mcpSharingInput } from "./commands";
 import type { createMCPConnections } from "./connections";

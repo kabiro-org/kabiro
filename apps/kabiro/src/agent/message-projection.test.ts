@@ -24,7 +24,7 @@ function projectToolError(name: string, error: unknown) {
 }
 
 test("browser_open transport failure does not blame a model provider that kept responding", () => {
-  const [tool, assistant] = projectToolError("factory_browser_browser_open", "fetch failed");
+  const [tool, assistant] = projectToolError("kabiro_browser_browser_open", "fetch failed");
   expect(tool).toMatchObject({
     id: "assistant-browser:tool:browser-open",
     role: "tool",
@@ -51,12 +51,12 @@ test("native browser MCP connection errors have safe inspection guidance", () =>
     {
       type: "tool.execution",
       message:
-        'MCP tool "browser_open" on server "factory_browser" failed: ECONNRESET: The socket connection was closed unexpectedly.',
+        'MCP tool "browser_open" on server "kabiro_browser" failed: ECONNRESET: The socket connection was closed unexpectedly.',
     },
     "Failed to fetch",
     "Not connected",
   ]) {
-    const [tool] = projectToolError("factory_browser_browser_open", error);
+    const [tool] = projectToolError("kabiro_browser_browser_open", error);
     const detail = tool?.activity?.detail;
     expect(detail).toContain("browser tool");
     expect(detail).toContain("inspect the App before another UI action");
@@ -68,7 +68,7 @@ test("native browser MCP connection errors have safe inspection guidance", () =>
 });
 
 test("other tool transport and status failures do not inherit provider blame or leak diagnostics", () => {
-  for (const name of ["factory_browser_browser_open", "source_read"]) {
+  for (const name of ["kabiro_browser_browser_open", "source_read"]) {
     for (const error of [
       "fetch failed https://user:private-password@tools.invalid/?token=private-token",
       "MCP connection failure Authorization: Bearer private-token",
@@ -103,7 +103,7 @@ test("tool errors retain authority, stop and unconfirmed-outcome guidance", () =
       "The work changed while this was running. Check its current status, then try again.",
     ],
     [
-      "Factory Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
+      "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
       "The Coding allowance is used up. Your code is kept. Resume after the allowance resets or is raised.",
     ],
     [
@@ -125,7 +125,7 @@ test("tool errors retain authority, stop and unconfirmed-outcome guidance", () =
     ],
     ["Patch failed at line 500", "Patch failed at line 500"],
   ]) {
-    for (const name of ["factory_browser_browser_open", "source_read"]) {
+    for (const name of ["kabiro_browser_browser_open", "source_read"]) {
       const [tool] = projectToolError(name, error);
       expect(tool?.activity?.detail).toBe(detail);
     }

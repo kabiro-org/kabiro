@@ -4,14 +4,14 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admiss
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { ensureConversationIn } from "../../apps/kabiro/src/conversations/store";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 
 test.each(["before Session", "retained Session"] as const)(
   "Stop during startup %s blocks late prompt dispatch and commit",
   async (boundary) => {
-    const process = await factoryProcess();
+    const process = await kabiroProcess();
     const database = process.connect();
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -78,7 +78,7 @@ function admit(owned: Owned, text: string) {
 }
 
 test("a missing Session cannot release a stopped input already assigned to OpenCode", async () => {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const database = isolated.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -183,7 +183,7 @@ test("a held Stop cannot interrupt newer work admitted into the same Session", a
 });
 
 test("Stop confirmation works with a single database connection", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect(1);
   const owned = await fixture(undefined, undefined, database);
   let confirming: Promise<unknown> | undefined;
@@ -529,7 +529,7 @@ test.each(["queue-unobserved", "staged-revert", "cancel-loss", "stopped-runtime"
         if (failure === "queue-unobserved") throw new Error("Owned queue unavailable");
         if (failure === "staged-revert") return Response.json({ data: [] });
         return Response.json({
-          data: [{ id: `msg_factory_${admitted.turn.id.replaceAll("-", "")}` }],
+          data: [{ id: `msg_kabiro_${admitted.turn.id.replaceAll("-", "")}` }],
         });
       }
       if (failure === "staged-revert" && path.endsWith(`/${owned.sessionID}`)) {

@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { EnvironmentBundle } from "#project-domain/environment";
+import type { EnvironmentBundle } from "#domain/project/environment";
 import {
   hashConnectorToken,
   runtimeConnectorTokens,
   runtimeIdentity,
   runtimeProjectEntryToken,
-} from "#runtime-domain/identity";
+} from "#domain/runtime/identity";
 import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
 import type {
   EnvironmentSecrets,
@@ -131,9 +131,9 @@ async function entryFixture(
     function request(overrides: Record<string, string | null> = {}, method = "GET") {
       const headers = new Headers({
         authorization: `Bearer ${runtimeProjectEntryToken(secret, attemptID, generation, "work")}`,
-        "X-Factory-Runtime-Generation": String(generation),
-        "X-Factory-Runtime-Actor-UID": actorUID,
-        "X-Factory-Runtime-Container": "work",
+        "X-Kabiro-Runtime-Generation": String(generation),
+        "X-Kabiro-Runtime-Actor-UID": actorUID,
+        "X-Kabiro-Runtime-Container": "work",
       });
       for (const [name, value] of Object.entries(overrides))
         if (value === null) headers.delete(name);
@@ -306,9 +306,9 @@ async function isolatedEntryFixture(
     function request(overrides: Record<string, string | null> = {}) {
       const headers = new Headers({
         authorization: `Bearer ${runtimeProjectEntryToken(secret, attemptID, 1, "work")}`,
-        "X-Factory-Runtime-Generation": "1",
-        "X-Factory-Runtime-Actor-UID": actorUID,
-        "X-Factory-Runtime-Container": "work",
+        "X-Kabiro-Runtime-Generation": "1",
+        "X-Kabiro-Runtime-Actor-UID": actorUID,
+        "X-Kabiro-Runtime-Container": "work",
       });
       for (const [name, value] of Object.entries(overrides))
         if (value === null) headers.delete(name);
@@ -360,30 +360,30 @@ test("native entry authenticates the exact container, capability, immutable UID 
       {
         authorization: `Bearer ${runtimeProjectEntryToken(secret, crypto.randomUUID(), 1, "work")}`,
       },
-      { "X-Factory-Runtime-Container": null },
-      { "X-Factory-Runtime-Container": "" },
-      { "X-Factory-Runtime-Container": "Work" },
-      { "X-Factory-Runtime-Container": "a".repeat(64) },
-      { "X-Factory-Runtime-Container": "database" },
+      { "X-Kabiro-Runtime-Container": null },
+      { "X-Kabiro-Runtime-Container": "" },
+      { "X-Kabiro-Runtime-Container": "Work" },
+      { "X-Kabiro-Runtime-Container": "a".repeat(64) },
+      { "X-Kabiro-Runtime-Container": "database" },
       ...[null, "0", "2", "01", "1.0", "1e0", "+1"].map((generation) => ({
-        "X-Factory-Runtime-Generation": generation,
+        "X-Kabiro-Runtime-Generation": generation,
       })),
     ])
       expect((await f.entry(overrides)).status).toBe(401);
     for (const actorUID of [null, crypto.randomUUID(), f.actorUID.toUpperCase()])
-      expect((await f.entry({ "X-Factory-Runtime-Actor-UID": actorUID })).status).toBe(403);
+      expect((await f.entry({ "X-Kabiro-Runtime-Actor-UID": actorUID })).status).toBe(403);
     expect((await f.entry({}, "POST")).status).toBe(401);
     expect(
       (
         await f.entry({
-          "X-Factory-Runtime-Container": "not-admitted",
+          "X-Kabiro-Runtime-Container": "not-admitted",
           authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "not-admitted")}`,
         })
       ).status,
     ).toBe(403);
     expect(f.reads()).toBe(before);
     const database = await f.entry({
-      "X-Factory-Runtime-Container": "database",
+      "X-Kabiro-Runtime-Container": "database",
       authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "database")}`,
     });
     expect(database.status).toBe(200);
@@ -436,7 +436,7 @@ test("native entry waits for trusted Parent Source, including missing transport 
       (
         await legacy(
           f.request({
-            "X-Factory-Runtime-Container": null,
+            "X-Kabiro-Runtime-Container": null,
             authorization: `Bearer ${f.tokens.parent}`,
           }),
           f.attemptID,
@@ -513,7 +513,7 @@ test.each([
       expect(await response.text()).not.toContain("never-admit");
       // Native restrictions must not change the existing Parent environment.
       const parent = await f.entry({
-        "X-Factory-Runtime-Container": null,
+        "X-Kabiro-Runtime-Container": null,
         authorization: `Bearer ${f.tokens.parent}`,
       });
       expect(parent.status).toBe(200);
@@ -568,7 +568,7 @@ test("native entry and Parent return only frozen runtime variables in the same e
     };
     expect(await response.json()).toEqual(expected);
     const parent = await f.entry({
-      "X-Factory-Runtime-Container": null,
+      "X-Kabiro-Runtime-Container": null,
       authorization: `Bearer ${f.tokens.parent}`,
     });
     expect(parent.status).toBe(200);
@@ -838,10 +838,10 @@ test.each(["verification", "staging", "publication"] as const)(
       f.setSourceConnected(false);
       expect((await f.entry()).status).toBe(409);
       expect(f.reads()).toBe(before);
-      expect((await f.entry({ "X-Factory-Runtime-Actor-UID": crypto.randomUUID() })).status).toBe(
+      expect((await f.entry({ "X-Kabiro-Runtime-Actor-UID": crypto.randomUUID() })).status).toBe(
         403,
       );
-      expect((await f.entry({ "X-Factory-Runtime-Generation": "2" })).status).toBe(401);
+      expect((await f.entry({ "X-Kabiro-Runtime-Generation": "2" })).status).toBe(401);
       f.setSourceConnected(true);
       const response = await f.entry();
       expect(response.status).toBe(200);
@@ -899,7 +899,7 @@ test.each(["verification", "staging", "publication"] as const)(
       expect(
         (
           await f.entry({
-            "X-Factory-Runtime-Container": "database",
+            "X-Kabiro-Runtime-Container": "database",
             authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "database")}`,
           })
         ).status,
@@ -908,7 +908,7 @@ test.each(["verification", "staging", "publication"] as const)(
       expect(
         (
           await f.entry({
-            "X-Factory-Runtime-Container": "frozen-service",
+            "X-Kabiro-Runtime-Container": "frozen-service",
             authorization: `Bearer ${runtimeProjectEntryToken(secret, f.attemptID, 1, "frozen-service")}`,
           })
         ).status,

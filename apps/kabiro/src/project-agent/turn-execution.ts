@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { interviewQuestionInput, type ProjectAgentOutput } from "#conversation-domain/conversation";
-import { modelProvider } from "#conversation-domain/model-connection";
-import type { SkillRevision } from "#conversation-domain/skills";
+import { interviewQuestionInput, type ProjectAgentOutput } from "#domain/conversation/conversation";
+import { modelProvider } from "#domain/conversation/model-connection";
+import type { SkillRevision } from "#domain/conversation/skills";
 import {
   type TechnicalPlanningBase,
   technicalPlanningBaseInput,
-} from "#requirement-domain/technical-design";
+} from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { createAgentTurnStore } from "../agent/turns-api";
 import { CommandError } from "../command-error";
@@ -138,6 +138,7 @@ export async function executeProjectTurn(
   deps: ProjectTurnExecutionDeps,
   record: AgentTurnRecord,
   observer?: ProjectResponseObserver,
+  turnAbort?: AbortController,
 ) {
   const { database, access, turns, modelConnections, skills, usage, progress, responses } = deps;
   const owner = await turns.claimPending(record.id);
@@ -185,7 +186,9 @@ export async function executeProjectTurn(
     await turns.failPending(
       owner.id,
       token,
-      "Project Agent unavailable before dispatch. Your input is saved.",
+      cause instanceof CommandError
+        ? cause.message
+        : "Project Agent unavailable before dispatch. Your input is saved.",
     );
     throw cause;
   }
@@ -201,7 +204,7 @@ export async function executeProjectTurn(
     throw new CommandError("conflict", "The conversation changed before Agent dispatch");
   }
 
-  const abort = new AbortController();
+  const abort = turnAbort ?? new AbortController();
   responses.add(abort);
   if (deps.isClosed()) abort.abort();
 
@@ -222,8 +225,9 @@ export async function executeProjectTurn(
 
   try {
     const state = createTurnObservationState(history, command.ticketId);
-    const isResearchMessage =
-      command.kind === "project-message" && command.intent === "project-research";
+    deps.setDeveloperRestricted?.(owner.id, () => Boolean(technicalPlanning || state.codeRead));
+    const streamableMessage =
+      command.kind === "project-message" && command.intent !== "requirements-interview";
     let output: ProjectAgentOutput;
     let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
     try {
@@ -236,16 +240,26 @@ export async function executeProjectTurn(
         ...(technicalPlanning ? { technicalPlanning } : {}),
         state,
       });
+      const streamRuntime = streamableMessage ? await deps.getStreamRuntime() : undefined;
       output = await generateProjectResponse({
-        factoryTools: tools.factoryTools,
+        ...(streamableMessage && streamRuntime
+          ? {
+              runId: owner.id,
+              streamRuntime,
+              durableCheckpoints: Boolean(technicalPlanning),
+            }
+          : {}),
+        kabiroTools: tools.kabiroTools,
         attachmentContext: tools.attachmentContext,
         attachmentRead: tools.attachmentRead,
         mcpTools: tools.mcpTools,
         skillsLoaded: tools.skillsLoaded,
         research: tools.research,
+        orchestratorMode:
+          command.ticketId === null && (command.kind !== "project-message" || !command.intent),
         requirementsInterview: isRequirementsInterview(command, history),
         ...(technicalPlanning ? { technicalPlanning } : {}),
-        mode: isResearchMessage ? "investigate" : authority.mode,
+        mode: authority.mode,
         modelId: authority.modelId,
         connection,
         prompt: input.body,
@@ -253,10 +267,14 @@ export async function executeProjectTurn(
         history,
         signal: abort.signal,
         usageObserved: (observation) => usage.record(owner.id, observation),
-        progress: (value) => progress.set(owner.id, value),
-        ...(observer &&
-        command.kind === "project-message" &&
-        command.intent !== "requirements-interview"
+        progress: (value) => {
+          progress.set(owner.id, value);
+          observer?.progress?.(owner.id, value);
+          if (streamRuntime) {
+            void streamRuntime.publishProgress(owner.id, value).catch(() => {});
+          }
+        },
+        ...(observer && streamableMessage
           ? {
               answerText: async (text: string) => {
                 if (state.codeRead)
@@ -269,7 +287,7 @@ export async function executeProjectTurn(
           id: `turn:${owner.id}`,
           projectID: command.projectId,
           userID: command.createdBy,
-          purpose: authority.mode === "plan" && !isResearchMessage ? "requirements" : "research",
+          purpose: "requirements",
           provider: connection.provider ?? "openai",
           model: authority.modelId,
         }),
@@ -279,6 +297,7 @@ export async function executeProjectTurn(
     } catch (cause) {
       const classified = classifyExecutionFailure(cause, abort.signal.reason);
       await turns.settle(owner.id, token, classified.status, classified.summary);
+      if (classified.status === "stopped") return;
       throw classified.errorToThrow;
     } finally {
       await tools?.close();

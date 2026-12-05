@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agent/runtime-shutdown";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
@@ -58,7 +58,7 @@ export async function substrateFixture(
       ? personalWorkspaceIdentity(projectID, userID).workspaceID
       : ticketWorkspaceIdentity(changeID).workspaceID;
   const branch =
-    kind === "personal" ? "main" : `factory/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
+    kind === "personal" ? "main" : `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
   const atespace = `fa-${attemptID.replaceAll("-", "")}`,
     name = `runtime-${attemptID.replaceAll("-", "")}`;
@@ -209,8 +209,8 @@ export async function substrateFixture(
       // provisioning itself use the ordinary empty-owner fixture.
       const workerSelector = {
         ...substrateActorSelector("owned-native-secret", attemptID),
-        "factory.runtime/profile": config.profile,
-        "kabiro.org/deployment": "owned",
+        "kabiro.runtime/profile": config.profile,
+        "kabiro.dev/deployment": "owned",
       };
       config.workerSelector = workerSelector;
       const installation: SubstrateInstallationConfiguration = {
@@ -218,9 +218,9 @@ export async function substrateFixture(
         database: config.database,
         connection: config.connection,
         provisioner: { ...config.connection, tokenFile: "/unused/owner-token" },
-        editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+        editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
         connectorURL: config.connectorURL,
-        factoryCAFile: "/unused/kabiro-ca.pem",
+        kabiroCAFile: "/unused/kabiro-ca.pem",
         workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
         profile: config.profile,
         runtime: config.runtime,

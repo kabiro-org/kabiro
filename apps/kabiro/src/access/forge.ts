@@ -1,6 +1,6 @@
 import { and, eq, exists, isNull, notExists, or, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   administrator,
@@ -229,7 +229,7 @@ export function createForgeAccessReconciliation(options: {
           .from(authUser)
           .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
           .where(eq(authUser.id, userID));
-        if (!person) throw new Error("Factory account access is unavailable");
+        if (!person) throw new Error("Kabiro account access is unavailable");
         const accountKey = `forge.account:${userID}`;
         const username = forgeUsername(userID);
         const [previous] = await db
@@ -315,7 +315,7 @@ export function createForgeAccessReconciliation(options: {
               !origins.has(repository.origin) ||
               repository.pathname.replace(/\.git$/, "") !== `/${owner}/${project.slug}`)
           )
-            throw new Error("Factory Project repository differs from its recorded forge identity");
+            throw new Error("Kabiro Project repository differs from its recorded forge identity");
           const grantScope = `${project.id}:${userID}`;
           const grantKey = `forge.grant:${grantScope}`;
           await db
@@ -357,9 +357,8 @@ export function createForgeAccessReconciliation(options: {
               ),
             );
         }
-        // Final enablement is ordered against account disablement and membership mutations.
-        await database.client.begin(async (transaction) => {
-          await transaction`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+        const verifyForgePermissions = async (transaction: DatabaseTransaction) => {
+          await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
           const db = drizzleTransaction(transaction);
           await db
             .select({ userId: accountAccess.userId })
@@ -384,14 +383,23 @@ export function createForgeAccessReconciliation(options: {
             AND (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=${userID}) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE project_id=project.id AND user_id=${userID} AND role='developer')))) AS same,
           EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=${userID} AND disabled_at IS NULL AND directory_disabled_at IS NULL)
             AND (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=${userID}) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer')) AS allowed`;
-          if (!current?.same || current.allowed !== person.allowed)
-            throw new Error("Forge permissions changed during reconciliation");
-          const observedID = await forge.ensureAccount({
-            userID,
-            sourceID: connection.sourceID,
-            ...person,
-            enabled: person.allowed,
-          });
+          return { db, unchanged: Boolean(current?.same && current.allowed === person.allowed) };
+        };
+        // Pre-check under the policy lock, run the external Forge HTTP RPC outside any DB
+        // transaction, then re-verify under the policy lock before committing the final state.
+        await database.client.begin(async (transaction) => {
+          const { unchanged } = await verifyForgePermissions(transaction);
+          if (!unchanged) throw new Error("Forge permissions changed during reconciliation");
+        });
+        const observedID = await forge.ensureAccount({
+          userID,
+          sourceID: connection.sourceID,
+          ...person,
+          enabled: person.allowed,
+        });
+        const committed = await database.client.begin(async (transaction) => {
+          const { db, unchanged } = await verifyForgePermissions(transaction);
+          if (!unchanged) return false;
           await db
             .update(operation)
             .set({
@@ -401,7 +409,21 @@ export function createForgeAccessReconciliation(options: {
               updatedAt: typedSQL`now()`,
             })
             .where(eq(operation.activeKey, accountKey));
+          return true;
         });
+        if (!committed) {
+          if (person.allowed) {
+            await forge
+              .ensureAccount({
+                userID,
+                sourceID: connection.sourceID,
+                ...person,
+                enabled: false,
+              })
+              .catch((cause) => console.error("[kabiro] Forge account rollback failed:", cause));
+          }
+          throw new Error("Forge permissions changed during reconciliation");
+        }
       } finally {
         try {
           await sql`SELECT pg_advisory_unlock(hashtextextended(${`forge-account:${userID}`},0))`;

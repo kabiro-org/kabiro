@@ -2,18 +2,18 @@ import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect as browserExpect, chromium } from "@playwright/test";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionMatches,
-  factoryFunctionRequest,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionMatches,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { fixtureValue } from "../fixtures/value";
 
 test("production Server Functions use real sessions, durable exact saves and no HTTP usage routes", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const browser = await chromium
     .launch({
@@ -50,12 +50,12 @@ test("production Server Functions use real sessions, durable exact saves and no 
     expect(assets.some((path) => path.includes("/document-engine-"))).toBe(false);
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("button", { name: "Open settings", exact: true }).click();
-    await chooseSettingsPage(page, "Usage & limits", "Factory administration");
+    await chooseSettingsPage(page, "Usage & limits", "Kabiro administration");
     const usage = page.getByRole("region", { name: "Usage & limits", exact: true });
     await browserExpect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("");
     await usage.getByLabel("Monthly Coding allowance").fill("7");
     const saveRequest = page.waitForRequest(
-      async (request) => await factoryFunctionMatches(request.url(), "saveUsage"),
+      async (request) => await kabiroFunctionMatches(request.url(), "saveUsage"),
     );
     await usage.getByRole("button", { name: "Save limits", exact: true }).click();
     const save = await saveRequest;
@@ -84,7 +84,7 @@ test("production Server Functions use real sessions, durable exact saves and no 
     expect(replay.status).toBe(200);
     expect(await decodeResponse(replay)).toMatchObject({ ok: true });
     const invalid = await fetch(
-      await factoryFunctionRequest(
+      await kabiroFunctionRequest(
         owned.base,
         "getEnvironment",
         ["not-a-project-id", "development"],
@@ -100,7 +100,7 @@ test("production Server Functions use real sessions, durable exact saves and no 
     expect(oldDeployment.headers.get("x-server-function-unknown")).toBe("true");
     const [saved] = await database.client<Array<{ version: number; amount: number }>>`
       SELECT version::int AS version,(policy->>'codingUSD')::int AS amount
-      FROM factory.execution_policy WHERE scope='factory'`;
+      FROM kabiro.execution_policy WHERE scope='kabiro'`;
     expect(saved).toEqual({ version: 1, amount: 7 });
     expect(
       (await database.client`SELECT id FROM kabiro.audit_event WHERE kind='usage.policy_command'`)
@@ -139,7 +139,7 @@ test("production Server Functions use real sessions, durable exact saves and no 
     await browserExpect(usage.getByRole("alert")).toContainText("Sign in again");
     expect(
       (
-        await database.client`SELECT version::int AS version FROM factory.execution_policy WHERE scope='factory'`
+        await database.client`SELECT version::int AS version FROM kabiro.execution_policy WHERE scope='kabiro'`
       )[0]?.["version"],
     ).toBe(1);
     await database.client`UPDATE auth.session SET authenticated_at=now()`;
@@ -152,10 +152,10 @@ test("production Server Functions use real sessions, durable exact saves and no 
     ).toBe(1);
     expect(errors).toEqual([]);
     expect(assets.some((path) => path.includes("/document-engine-"))).toBe(false);
-    const clientDirectory = resolve(factoryBuildDirectory(), "client");
+    const clientDirectory = resolve(kabiroBuildDirectory(), "client");
     for await (const path of new Bun.Glob("assets/*.js").scan(clientDirectory)) {
       const source = await Bun.file(resolve(clientDirectory, path)).text();
-      expect(source.includes("Missing authenticated Factory request context")).toBe(false);
+      expect(source.includes("Missing authenticated Kabiro request context")).toBe(false);
       expect(source.includes("SELECT id,kubernetes_namespace AS namespace")).toBe(false);
     }
     expect((await database.client`SELECT id FROM kabiro.runtime_attempt`).length).toBe(0);

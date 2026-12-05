@@ -3,8 +3,8 @@ import type {
   SkillLibraryEntry,
   SkillLibraryView,
   SkillScope,
-} from "#conversation-domain/skill-library";
-import type { SkillRevision } from "#conversation-domain/skills";
+} from "#domain/conversation/skill-library";
+import type { SkillRevision } from "#domain/conversation/skills";
 import { t } from "../i18n/client";
 import {
   SettingsAuthorityBadge,
@@ -49,7 +49,7 @@ export function SkillManageContextBar(props: {
     if (props.canManageSystem) {
       items.push({
         id: "system",
-        label: t("settingsOps.scopeFactory"),
+        label: t("settingsOps.scopeKabiro"),
         hint: t("settingsOps.skillsScopeSystemHint"),
       });
     }
@@ -58,9 +58,9 @@ export function SkillManageContextBar(props: {
   const authority = () =>
     activeValue() === "system"
       ? {
-          label: t("settingsOps.authorityFactoryLabel"),
+          label: t("settingsOps.authorityKabiroLabel"),
           tone: "system" as const,
-          detail: t("settingsOps.authorityFactoryDetail"),
+          detail: t("settingsOps.authorityKabiroDetail"),
         }
       : activeValue() === "project"
         ? {

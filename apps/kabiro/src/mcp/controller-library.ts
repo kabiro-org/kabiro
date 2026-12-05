@@ -1,11 +1,11 @@
 import { and, asc, desc, eq, sql as expression, max, or } from "drizzle-orm";
-import { defaultLibraryCover, libraryCoverInput } from "#conversation-domain/library-covers";
+import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   mcpDefinition,
   mcpLibraryView,
   mcpRevision,
   mcpSaveInput,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   type MCPProjectGrantRecord,

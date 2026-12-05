@@ -9,14 +9,14 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func TestNativeCheckoutRefreshKeepsGitMetadataOwnedByDevelopmentUser(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	root, err := os.MkdirTemp("", "factory-owned-native-git-")
+	root, err := os.MkdirTemp("", "kabiro-owned-native-git-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestNativeCheckoutRefreshKeepsGitMetadataOwnedByDevelopmentUser(t *testing.
 	git("init", "--initial-branch=main")
 	git("config", "user.name", "Owned native Source")
 	git("config", "user.email", "owned@example.invalid")
-	git("config", "factory.repositoryIdentity", "owned-native-source")
+	git("config", "kabiro.repositoryIdentity", "owned-native-source")
 	git("remote", "add", "origin", "https://example.invalid/old.git")
 	commitFile(t, workspace, "app.txt", "dirty retained Source\n")
 	git("add", "app.txt")
@@ -74,7 +74,7 @@ func TestNativeCheckoutRefreshKeepsGitMetadataOwnedByDevelopmentUser(t *testing.
 	commitFile(t, workspace, "app.txt", "owned native implementation\n")
 	assignment := Assignment{WorkspaceFolder: workspace}
 	assignment.SetNativeActorUID("owned-native-actor")
-	message := Message{Action: "git-prepare-commit", OperationID: "owned-native-commit", ExpectedSHA: strings.TrimSpace(base), CommitMessage: "Owned native implementation", AuthorName: "Factory", AuthorEmail: "owned@example.invalid"}
+	message := Message{Action: "git-prepare-commit", OperationID: "owned-native-commit", ExpectedSHA: strings.TrimSpace(base), CommitMessage: "Owned native implementation", AuthorName: "Kabiro", AuthorEmail: "owned@example.invalid"}
 	result := handleParentOperation(context.Background(), assignment, message)
 	if result.Error != "" || !validCommitSHA(result.CommitSHA) {
 		t.Fatalf("native commit was not confirmed: %s", result.Error)
@@ -137,7 +137,7 @@ func TestParentCommitKeepsCanonicalGitReadable(t *testing.T) {
 		return
 	}
 	syscall.Umask(0022)
-	root, err := os.MkdirTemp("", "factory-owned-git-permissions-")
+	root, err := os.MkdirTemp("", "kabiro-owned-git-permissions-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestParentCommitKeepsCanonicalGitReadable(t *testing.T) {
 	commitFile(t, workspace, "app.txt", "implementation\n")
 	message := Message{
 		Action: "git-prepare-commit", OperationID: "owned-canonical-git-permissions", ExpectedSHA: base,
-		CommitMessage: "Owned implementation", AuthorName: "Factory", AuthorEmail: "owned@kabiro.local",
+		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "owned@kabiro.local",
 	}
 	commit, err := prepareCommit(context.Background(), workspace, message)
 	if err != nil {
@@ -234,7 +234,7 @@ func TestParentIntegrationKeepsTrackedSourceOwnedByDeveloper(t *testing.T) {
 	commitGit(t, workspace, "commit", "-m", "New source directory")
 	message.MergeParentSHA = commitGit(t, workspace, "rev-parse", "HEAD")
 	commitGit(t, workspace, "checkout", message.Branch)
-	commitGit(t, workspace, "config", "factory.repositoryIdentity", "owned-integration")
+	commitGit(t, workspace, "config", "kabiro.repositoryIdentity", "owned-integration")
 	commitGit(t, workspace, "remote", "add", "origin", message.RepositoryURL)
 	if err := filepath.WalkDir(workspace, func(name string, _ os.DirEntry, err error) error {
 		if err != nil {
@@ -244,7 +244,7 @@ func TestParentIntegrationKeepsTrackedSourceOwnedByDeveloper(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	private := filepath.Join(workspace, ".git", "factory-opencode.db")
+	private := filepath.Join(workspace, ".git", "kabiro-opencode.db")
 	if err := os.WriteFile(private, []byte("private native session"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestParentIntegrationKeepsTrackedSourceOwnedByDeveloper(t *testing.T) {
 	for _, name := range []string{"new-source", "new-source/app.txt", "other.txt"} {
 		info, err := os.Stat(filepath.Join(workspace, name))
 		if err != nil || info.Sys().(*syscall.Stat_t).Uid != 1000 {
-			t.Fatalf("Factory left tracked source owned by another user: %s: %v, %v", name, info, err)
+			t.Fatalf("Kabiro left tracked source owned by another user: %s: %v, %v", name, info, err)
 		}
 	}
 	// Reproduce a retained private file written by an older Parent. A normal
@@ -380,7 +380,7 @@ func TestCanonicalGitPreparationRestoresReadabilityWithoutReset(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	root, err := os.MkdirTemp("", "factory-owned-existing-git-")
+	root, err := os.MkdirTemp("", "kabiro-owned-existing-git-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestCanonicalGitPreparationRestoresReadabilityWithoutReset(t *testing.T) {
 	commitGit(t, workspace, "config", "user.name", "Owned canonical source")
 	commitGit(t, workspace, "config", "user.email", "owned@kabiro.local")
 	commitGit(t, workspace, "config", "commit.gpgsign", "false")
-	commitGit(t, workspace, "config", "factory.repositoryIdentity", "owned-project")
+	commitGit(t, workspace, "config", "kabiro.repositoryIdentity", "owned-project")
 	commitGit(t, workspace, "remote", "add", "origin", "https://example.invalid/owned.git")
 	commitFile(t, workspace, "app.txt", "retained source\n")
 	commitGit(t, workspace, "add", "-A")
@@ -438,7 +438,7 @@ func TestCanonicalGitPreparationRestoresReadabilityWithoutReset(t *testing.T) {
 	if err := os.Chmod(object, 0400); err != nil {
 		t.Fatal(err)
 	}
-	private := filepath.Join(metadata, "factory-opencode.db")
+	private := filepath.Join(metadata, "kabiro-opencode.db")
 	if err := os.WriteFile(private, []byte("owned-private-session-fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestCanonicalGitReadabilityRejectsPrivateLinkTargets(t *testing.T) {
 	for _, kind := range []string{"symlink", "hardlink"} {
 		t.Run(kind, func(t *testing.T) {
 			workspace, _ := commitRepository(t)
-			commitGit(t, workspace, "config", "factory.repositoryIdentity", "owned-project")
+			commitGit(t, workspace, "config", "kabiro.repositoryIdentity", "owned-project")
 			commitGit(t, workspace, "remote", "add", "origin", "https://example.invalid/owned.git")
 			private := filepath.Join(t.TempDir(), "private-runtime-grant")
 			if err := os.WriteFile(private, []byte("owned-private-fixture"), 0600); err != nil {

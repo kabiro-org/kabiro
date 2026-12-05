@@ -11,9 +11,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/repositoryurl"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
 // The Dev Container user can write the repository's config, hooks, attributes
@@ -123,7 +123,7 @@ func PrepareCommit(ctx context.Context, workspace string, message protocol.Messa
 	if err != nil {
 		return "", err
 	}
-	commitMessage := message.CommitMessage + "\n\nFactory-Operation: " + message.OperationID
+	commitMessage := message.CommitMessage + "\n\nKabiro-Operation: " + message.OperationID
 	expectedParents := message.ExpectedSHA
 	if message.MergeParentSHA != "" {
 		if !ValidCommitSHA(message.MergeParentSHA) || message.MergeParentSHA == message.ExpectedSHA {
@@ -234,7 +234,7 @@ func commitGitEnvironment(message protocol.Message) ([]string, func(), error) {
 	if message.Username == "" && message.Password == "" {
 		return environment, func() {}, nil
 	}
-	askpass, err := os.CreateTemp("", "factory-git-askpass-*")
+	askpass, err := os.CreateTemp("", "kabiro-git-askpass-*")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -328,7 +328,7 @@ func CheckoutProject(ctx context.Context, assignment protocol.Assignment) error 
 		}
 		repositoryIdentity, identityErr := HardenedGitCommand(
 			ctx, assignment.WorkspaceFolder, nil,
-			"config", "--get", "factory.repositoryIdentity",
+			"config", "--get", "kabiro.repositoryIdentity",
 		).Output()
 		if identityErr != nil || strings.TrimSpace(string(repositoryIdentity)) != assignment.RepositoryIdentity {
 			return errors.New("workspace folder exists but its repository identity does not match the assignment")
@@ -385,7 +385,7 @@ func CheckoutProject(ctx context.Context, assignment protocol.Assignment) error 
 		return errors.New("Assigned Project revision could not be checked out")
 	}
 	if output, err := HardenedGitCommand(
-		ctx, assignment.WorkspaceFolder, nil, "config", "factory.repositoryIdentity", assignment.RepositoryIdentity,
+		ctx, assignment.WorkspaceFolder, nil, "config", "kabiro.repositoryIdentity", assignment.RepositoryIdentity,
 	).CombinedOutput(); err != nil {
 		return fmt.Errorf("record workspace repository identity: %w: %s", err, output)
 	}

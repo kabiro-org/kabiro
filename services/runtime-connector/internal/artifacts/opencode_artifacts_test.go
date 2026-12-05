@@ -175,7 +175,7 @@ func TestOpenCodeArtifactsManifestIsCompleteCanonicalAndDeterministic(t *testing
 	if err != nil || total != parsed.Server.Size+parsed.Glibc.Size+parsed.Musl.Size {
 		t.Fatal("safe payload size differs", total, err)
 	}
-	for _, name := range []string{"manifest.json", ".git/factory-opencode.db", "admitted-skills/private", "sessions/private", "environment.json"} {
+	for _, name := range []string{"manifest.json", ".git/kabiro-opencode.db", "admitted-skills/private", "sessions/private", "environment.json"} {
 		writeOpenCodeArtifactsTestFile(t, first, name, []byte("private-not-payload"), 0600)
 	}
 	current, err := OpenCodeArtifactsManifest(first)
@@ -631,7 +631,7 @@ func TestReadOpenCodeArtifactsManifestReturnsCanonicalPublicDigest(t *testing.T)
 func TestResetOpenCodeArtifactsRemovesOnlyOwnedPayloadWithoutFollowingLinks(t *testing.T) {
 	source, manifest := openCodeArtifactsTestPackage(t)
 	root := openCodeArtifactsTestInstalled(t, source, manifest, "musl")
-	untouched := []string{".git/factory-opencode.db", "admitted-skills/skill.md", "sessions/session.db",
+	untouched := []string{".git/kabiro-opencode.db", "admitted-skills/skill.md", "sessions/session.db",
 		"manifest.json", "glibc/bun", "musl/bun", "environment.json"}
 	for _, name := range untouched {
 		writeOpenCodeArtifactsTestFile(t, root, name, []byte("retained private sibling"), 0600)

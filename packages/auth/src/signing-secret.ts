@@ -21,9 +21,7 @@ function loopbackListener(environment: Record<string, string | undefined>) {
  * tokens and webhook keys. The development constant only exists for a
  * loopback, non-production listener.
  */
-export function factorySigningSecret(
-  environment: Record<string, string | undefined> = process.env,
-) {
+export function kabiroSigningSecret(environment: Record<string, string | undefined> = process.env) {
   const configured = environment["KABIRO_AUTH_SECRET"];
   const development = loopbackListener(environment);
   if (configured && configured !== developmentSigningSecret) {

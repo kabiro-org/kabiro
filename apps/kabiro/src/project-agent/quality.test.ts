@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { ProjectAgentOutput } from "#conversation-domain/conversation";
+import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import { createDatabase } from "#db/client";
 import {
   verifyExportPrerequisite,
@@ -176,7 +176,7 @@ for (const scenario of cases)
           payload: { projectContext: { project: { id: crypto.randomUUID() } } },
         });
         const output = await generateProjectResponse({
-          mode: scenario.research ? "investigate" : "plan",
+          mode: "plan",
           requirementsInterview: !scenario.research,
           modelId: defaults.planningModelId,
           connection,

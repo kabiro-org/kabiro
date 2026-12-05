@@ -4,7 +4,7 @@ import {
   feedbackDispatchInput,
   feedbackUpdateInput,
   visualReviewSchema,
-} from "#conversation-domain/visual-review";
+} from "#domain/conversation/visual-review";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";

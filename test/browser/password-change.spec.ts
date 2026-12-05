@@ -1,40 +1,18 @@
-import { mkdir, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import solid from "@solidjs/vite-plugin";
-import { createServer, type ViteDevServer } from "vite";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
-import { mockFactoryFunctions } from "../fixtures/server-functions";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
-import { factoryFixtureStart } from "../fixtures/start-plugins";
+import { signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/password-change";
-const cache = resolve(".kabiro/test-results/vite", `password-${crypto.randomUUID()}`);
 const current = "current-fixture-secret-1";
 const next = "new-fixture-secret-1234";
 const typo = "typo-fixture-secret-9999";
 const secrets = [current, next, typo];
-let server: ViteDevServer, origin: string;
 test.beforeAll(async () => {
-  server = await createServer({
-    configFile: false,
-    root: resolve("test/fixtures"),
-    cacheDir: cache,
-    publicDir: resolve("apps/kabiro/public"),
-    optimizeDeps: { entries: ["repository-mirrors.html"] },
-    plugins: [factoryFixtureStart(), solid({ ssr: false })],
-    server: { host: "127.0.0.1", port: 0, hmr: false },
-  });
-  await server.listen();
-  const address = server.resolvedUrls?.local[0];
-  if (!address) throw new Error("Password fixture address missing");
-  origin = address.replace(/\/$/, "");
   await mkdir(evidence, { recursive: true });
-});
-test.afterAll(async () => {
-  await server?.close();
-  await rm(cache, { recursive: true, force: true });
 });
 
 type Change = { currentPassword: string; newPassword: string; confirmPassword: string };
@@ -46,7 +24,16 @@ async function open(
   const calls: Change[] = [];
   const logs: string[] = [];
   page.on("console", (message) => logs.push(message.text()));
-  await mockFactoryFunctions(page, {
+  await signIn(page);
+  await mockKabiroFunctions(page, {
+    workspaces: {
+      ensurePersonalSource: async () => {
+        throw new CommandError("unavailable", "Password fixture owns no runtime");
+      },
+      ensureEditor: async () => {
+        throw new CommandError("unavailable", "Password fixture owns no runtime");
+      },
+    },
     access: {
       authentication: async () => ({
         fresh: options.fresh ?? true,
@@ -61,7 +48,7 @@ async function open(
       },
     },
   });
-  await page.goto(`${origin}/repository-mirrors.html`);
+  await page.goto("/settings");
   await chooseSettingsPage(page, "Profile & security", "Account");
   return { calls, logs, region: page.getByRole("region", { name: "Change password" }) };
 }
@@ -180,14 +167,16 @@ test.describe("touch password change", () => {
       confirmPassword: next,
     });
     const submit = dialog.getByRole("button", { name: "Change password", exact: true });
-    expect((await submit.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+    await expect
+      .poll(async () => (await submit.boundingBox())?.height ?? 0)
+      .toBeGreaterThanOrEqual(44);
     await submit.tap();
     await expect(region.getByRole("status")).toContainText("Password changed.");
     expect(calls).toHaveLength(1);
   });
 });
 
-test("accounts without a Factory password are not offered a change", async ({ page }) => {
+test("accounts without a Kabiro password are not offered a change", async ({ page }) => {
   await open(page, { available: false });
   await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Change password" })).toHaveCount(0);

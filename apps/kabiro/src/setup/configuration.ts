@@ -4,9 +4,9 @@ import {
   type SetupInspectionOutput,
   setupFile,
   setupInspectionOutput,
-} from "#project-domain/setup";
+} from "#domain/project/setup";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { parseSystemContract } from "#system-contract/system-contract";
+import { parseSystemContract } from "#domain/system-contract/system-contract";
 
 export const requiredConfiguration = [
   ".kabiro/actor-template.json",

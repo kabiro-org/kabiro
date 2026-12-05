@@ -29,7 +29,7 @@ test.each([
           VALUES(${f.changeID},${f.attemptID},${sessionID},'committed',now(),${f.userID})`;
         await disableStarterSkillsIn(sql, f.userID, f.projectID, database);
       });
-      const admitted = await createChangeAdmission(database, "factory-coding-model").admit(
+      const admitted = await createChangeAdmission(database, "kabiro-coding-model").admit(
         f.changeID,
         f.userID,
         { kind: "change-prompt", commandId: crypto.randomUUID(), text: "Owned cleanup coverage" },

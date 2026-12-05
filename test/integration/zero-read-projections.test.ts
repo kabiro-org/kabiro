@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { zeroQueries, zeroSchema } from "#zero-schema";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("read markers are atomic, content-free, scoped to current membership and private audiences", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect(2);
   const user = crypto.randomUUID(),
     colleague = crypto.randomUUID(),
@@ -58,7 +58,7 @@ test("read markers are atomic, content-free, scoped to current membership and pr
     ] as const)
       await database.client`INSERT INTO kabiro.conversation_entry
         (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${crypto.randomUUID()},${conversation},1,'user-message','user','investigate',${body},${JSON.stringify(payload)}::jsonb,${user})`;
+        VALUES(${crypto.randomUUID()},${conversation},1,'user-message','user','plan',${body},${JSON.stringify(payload)}::jsonb,${user})`;
     const zero = zeroDrizzle(zeroSchema, database.db);
     const read = (userId: string, resourceId: string, systemManager = false, projectId = project) =>
       zero.run(
@@ -92,7 +92,7 @@ test("read markers are atomic, content-free, scoped to current membership and pr
       (id,command_id,project_id,ticket_id,conversation_id,created_by,input,input_digest,authority,state,owner_token,owner_expires_at)
       VALUES(${turn},${turn},${project},${ticket},${shared},${user},
         '{"kind":"project-message","text":"Private provider input stays out of sync"}'::jsonb,
-        ${"a".repeat(64)},'{"mode":"investigate"}'::jsonb,'running',${owner},now()+interval '1 minute')`;
+        ${"a".repeat(64)},'{"mode":"plan"}'::jsonb,'running',${owner},now()+interval '1 minute')`;
     const beforeLease = JSON.stringify(await read(user, ticket));
     await database.client`UPDATE kabiro.agent_turn SET owner_expires_at=now()+interval '2 minutes',updated_at=now() WHERE id=${turn}`;
     expect(JSON.stringify(await read(user, ticket))).toBe(beforeLease);
@@ -109,7 +109,7 @@ test("read markers are atomic, content-free, scoped to current membership and pr
 }, 60_000);
 
 test("bounded planning reads retain history search and subscribe to only the selected Wiki body", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect(2);
   const user = crypto.randomUUID(),
     project = crypto.randomUUID();

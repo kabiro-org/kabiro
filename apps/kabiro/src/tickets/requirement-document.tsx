@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { RequirementContent } from "#requirement-domain/content";
+import type { RequirementContent } from "#domain/requirement/content";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
 

@@ -20,20 +20,3 @@ export type ChangeView = {
   mergeState: string | null;
   promotionState: string | null;
 };
-
-export type RequirementRevisionView = {
-  id: string;
-  ticketId: string;
-  ordinal: number;
-  canonicalContent: string;
-  contentDigest: string;
-  createdAt?: string;
-};
-
-export type RequirementApprovalView = {
-  id: string;
-  ticketId: string;
-  requirementRevisionId: string;
-  approvedBy: string;
-  approvedAt: string;
-};

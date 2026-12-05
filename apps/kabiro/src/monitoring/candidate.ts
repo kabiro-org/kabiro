@@ -1,6 +1,6 @@
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
-import { applicationFixPath } from "#requirement-domain/autofix";
+import { applicationFixPath } from "#domain/requirement/autofix";
 import { CommandError } from "../command-error";
 import { monitoringDigest } from "./payload";
 

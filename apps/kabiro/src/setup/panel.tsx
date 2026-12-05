@@ -3,7 +3,7 @@ import {
   type ProjectSetupFields,
   type ProjectSetupView,
   projectSetupFields,
-} from "#project-domain/setup";
+} from "#domain/project/setup";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -187,7 +187,6 @@ export function ProjectSetupPanel(props: {
     name: "",
     slug: "",
     kind: "starter",
-    includeDemoTickets: true,
     sourceURL: "",
   });
   const [saving, setSaving] = createSignal(false);
@@ -207,7 +206,6 @@ export function ProjectSetupPanel(props: {
           name: draft.name,
           slug: draft.slug,
           kind: draft.kind,
-          includeDemoTickets: draft.includeDemoTickets === true,
           sourceURL: draft.sourceURL,
         });
         setFields(serverFields);
@@ -289,7 +287,6 @@ export function ProjectSetupPanel(props: {
             name: draft.name,
             slug: draft.slug,
             kind: draft.kind,
-            includeDemoTickets: draft.includeDemoTickets === true,
             sourceURL: draft.sourceURL,
           },
           fields: parsed.data,
@@ -329,7 +326,7 @@ export function ProjectSetupPanel(props: {
             <Show when={draft().state === "draft"}>
               <form class="setup-form grid gap-4 mt-5" onSubmit={submit}>
                 <fieldset
-                  class="setup-choice grid grid-cols-2 gap-2 p-0 border-0 m-0"
+                  class="setup-choice grid grid-cols-1 sm:grid-cols-2 gap-2 p-0 border-0 m-0"
                   aria-label={t("settingsCore.setupProjectSourceAria")}
                   disabled={props.setup.pending()}
                 >
@@ -436,25 +433,6 @@ export function ProjectSetupPanel(props: {
                   <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">
                     {t("settingsCore.setupStarterNote")}
                   </p>
-                  <label class="flex items-start gap-2.5 p-3 border border-line-default rounded-sm bg-input text-sm font-sans tracking-normal normal-case cursor-pointer">
-                    <input
-                      type="checkbox"
-                      class="mt-0.5 size-4 accent-[var(--color-river-deep)] shrink-0"
-                      disabled={props.setup.pending()}
-                      checked={fields().includeDemoTickets === true}
-                      onChange={(event) =>
-                        update({ includeDemoTickets: event.currentTarget.checked })
-                      }
-                    />
-                    <span class="grid gap-1">
-                      <strong class="font-medium text-ink">
-                        {t("settingsCore.setupIncludeDemoTicketsLabel")}
-                      </strong>
-                      <span class="text-xs text-ink-muted leading-[var(--leading-body)]">
-                        {t("settingsCore.setupIncludeDemoTicketsHint")}
-                      </span>
-                    </span>
-                  </label>
                 </Show>
                 <div class="setup-submit flex justify-between items-center gap-2">
                   <span class="text-xs text-ink-muted" role="status">
@@ -469,9 +447,9 @@ export function ProjectSetupPanel(props: {
                     type="submit"
                     disabled={props.setup.pending() || saving()}
                   >
-                    {fields().kind === "starter"
-                      ? t("settingsCore.setupCreateProject")
-                      : t("settingsCore.setupImportProject")}
+                    {fields().kind === "import"
+                      ? t("settingsCore.setupImportProject")
+                      : t("settingsCore.setupCreateProject")}
                   </button>
                 </div>
               </form>

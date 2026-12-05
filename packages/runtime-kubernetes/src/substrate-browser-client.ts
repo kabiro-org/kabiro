@@ -150,15 +150,15 @@ async function openNativeBrowserSocket(
   credential: Buffer,
   signal: AbortSignal,
 ) {
-  const url = new URL("/internal/factory-browser", config.routerURL);
+  const url = new URL("/internal/kabiro-browser", config.routerURL);
   const socket = new NativeWebSocket(url, {
     protocols: [protocol],
     perMessageDeflate: false,
     headers: {
       "ate-target-actor": `${config.atespace}/${config.actorName}`,
       Authorization: `Bearer ${config.token}`,
-      "X-Factory-Actor-UID": config.actorUID,
-      "X-Factory-Browser-Session": config.scope.sessionId,
+      "X-Kabiro-Actor-UID": config.actorUID,
+      "X-Kabiro-Browser-Session": config.scope.sessionId,
     },
     tls: {
       ca,

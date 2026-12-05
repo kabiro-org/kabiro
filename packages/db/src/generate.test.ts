@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { is, SQL, StringChunk } from "drizzle-orm";
 import { getTableConfig, PgColumn, PgDialect, PgTable } from "drizzle-orm/pg-core";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 import { generateBaseline } from "./generate";
 import { baselineDigest } from "./migrations";
 import * as schema from "./schema";
@@ -75,7 +75,7 @@ test("schema checks and partial indexes bind column objects rather than bare SQL
 
 test("the baseline retains usage update triggers on the shared immutable routine", async () => {
   const baseline = await generateBaseline();
-  expect(baseline).not.toContain("CREATE FUNCTION factory.guard_usage_entry()");
+  expect(baseline).not.toContain("CREATE FUNCTION kabiro.guard_usage_entry()");
   expect(baseline).toContain(
     "CREATE TRIGGER audit_event_immutable BEFORE UPDATE OR DELETE ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();",
   );

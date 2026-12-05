@@ -58,7 +58,7 @@ export function MonitoringSettings(props: {
           {state.error()}
         </p>
       </Show>
-      <Show when={(state.running() || state.notice()) && !editorOpen()}>
+      <Show when={(state.running() || state.notice()) && !editorOpen() && !activeSecret()}>
         <p
           class="input-message input-help m-0 mb-3 wrap-anywhere max-w-[70ch] text-ink-muted text-xs"
           role="status"
@@ -89,9 +89,9 @@ export function MonitoringSettings(props: {
         <MonitoringSecretView secret={activeSecret} state={state} />
       </Show>
       <Show when={!activeSecret()}>
-        <header class="input-overview-heading workspace-heading mb-4">
+        <header class="input-overview-heading workspace-heading mb-5">
           <div class="workspace-heading-title basis-auto">
-            <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)]">
+            <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
               {t("settingsOps.monitoringTitle")}
             </h2>
             <div class="workspace-action-leading">{props.navigation}</div>
@@ -100,7 +100,7 @@ export function MonitoringSettings(props: {
             <Show
               when={state.view()}
               fallback={
-                <span class="settings-skeleton-bar h-8 w-24 rounded-control" aria-hidden="true" />
+                <span class="settings-skeleton-bar h-8 w-28 rounded-control" aria-hidden="true" />
               }
             >
               {(current) => (
@@ -110,8 +110,7 @@ export function MonitoringSettings(props: {
                       state.refs.addButton = element;
                     }}
                     type="button"
-                    class="workspace-action"
-                    data-primary="true"
+                    class="primary-button h-8 px-3.5 text-xs"
                     disabled={state.blocked()}
                     onClick={() => state.edit()}
                   >
@@ -122,7 +121,7 @@ export function MonitoringSettings(props: {
             </Show>
           </WorkspaceActionBar>
           <div class="workspace-heading-meta input-heading-meta mt-2 flex flex-wrap items-center justify-between gap-y-2 gap-x-3 border-b border-line-subtle pb-3">
-            <p class="m-0 max-w-[70ch] wrap-anywhere text-ink-muted">
+            <p class="m-0 max-w-[68ch] wrap-anywhere text-xs text-ink-muted">
               {t("settingsOps.monitoringSubtitle")}
             </p>
             <Show

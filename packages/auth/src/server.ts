@@ -6,9 +6,9 @@ import { requireLocalForgeIssuer } from "./local-issuer";
 import { createOidcMcpHelpers } from "./oidc-mcp";
 import type { IdentityPolicy } from "./policy";
 import { createSessionAccessHelpers } from "./session-access";
-import { factorySigningSecret } from "./signing-secret";
+import { kabiroSigningSecret } from "./signing-secret";
 
-export function createFactoryAuth(
+export function createKabiroAuth(
   database: AuthDatabase,
   policy: IdentityPolicy = { sessionDays: 7 },
   options: { cookiePrefix?: string } = {},
@@ -21,7 +21,7 @@ export function createFactoryAuth(
     KABIRO_AUTH_COOKIE_PREFIX,
   } = process.env;
   const baseURL = KABIRO_BASE_URL ?? "http://127.0.0.1:3000";
-  const secret = factorySigningSecret();
+  const secret = kabiroSigningSecret();
   const development =
     process.env["NODE_ENV"] !== "production" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname);
@@ -37,7 +37,7 @@ export function createFactoryAuth(
   if (backchannel && internalIssuer)
     throw new Error("A Kubernetes Forge backchannel cannot rename the retained issuer");
   if (!development && new URL(baseURL).protocol !== "https:")
-    throw new Error("Non-development installations require an HTTPS Factory URL");
+    throw new Error("Non-development installations require an HTTPS Kabiro URL");
   if (
     (process.env["NODE_ENV"] === "production" ||
       !["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) &&
@@ -52,7 +52,7 @@ export function createFactoryAuth(
     policy,
     baseURL,
     secret,
-    cookiePrefix: options.cookiePrefix ?? KABIRO_AUTH_COOKIE_PREFIX ?? "factory",
+    cookiePrefix: options.cookiePrefix ?? KABIRO_AUTH_COOKIE_PREFIX ?? "kabiro",
   });
 
   const sessionAccess = createSessionAccessHelpers({

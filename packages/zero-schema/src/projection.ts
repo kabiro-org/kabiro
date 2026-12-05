@@ -20,7 +20,7 @@ import {
   ticketDependency,
   verification,
 } from "#db/schema";
-import type { DesktopBackgroundKey } from "#interface-domain/background";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
 
 // Build-time allowlist. Source provenance, credentials and secret/binding columns never enter Zero.
 const tables = drizzleZeroConfig(
@@ -150,7 +150,7 @@ const tables = drizzleZeroConfig(
         id: true,
         projectId: true,
         ticketId: true,
-        mode: enumeration<"investigate" | "plan" | "build">(),
+        mode: enumeration<"plan" | "build">(),
         version: number(),
         createdBy: true,
         createdAt: number().from("created_at"),
@@ -162,10 +162,10 @@ const tables = drizzleZeroConfig(
         conversationId: true,
         ordinal: number(),
         kind: enumeration<
-          "user-message" | "agent-message" | "question" | "answer" | "requirement" | "mode-change"
+          "user-message" | "agent-message" | "question" | "answer" | "requirement"
         >(),
         actor: enumeration<"user" | "project-agent" | "change-agent" | "system">(),
-        mode: enumeration<"investigate" | "plan" | "build">(),
+        mode: enumeration<"plan" | "build">(),
         body: true,
         visibility: enumeration<"all" | "developer">(),
         payload: json(),

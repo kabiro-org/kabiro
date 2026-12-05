@@ -7,7 +7,7 @@
     "src"
   ],
   "imports": {
-    "#factory-jsonrpc": {
+    "#kabiro-jsonrpc": {
       "browser": "vscode-jsonrpc/browser",
       "default": "vscode-jsonrpc/node"
     }
@@ -38,11 +38,11 @@
     "typescript": "6.0.3"
   },
   "scripts": {
-    "build": "rm -rf lib && tsc && cp src/browser/factory-ide.css lib/browser/factory-ide.css"
+    "build": "rm -rf lib && tsc && cp src/browser/kabiro-ide.css lib/browser/kabiro-ide.css"
   },
   "theiaExtensions": [
     {
-      "frontend": "lib/browser/factory-ide-frontend-module"
+      "frontend": "lib/browser/kabiro-ide-frontend-module"
     }
   ]
 }

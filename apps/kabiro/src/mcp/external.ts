@@ -13,26 +13,26 @@ import type {
 } from "./external-schemas";
 import { registerWorkspaceTools } from "./external-workspaces";
 
-/** The existing Factory MCP gains a user-authenticated transport, not a second execution service. */
-export function createExternalFactoryMCP(services: ExternalMCPServices) {
-  const { database, factoryAuth, factoryOrigin, runtimeController } = services;
+/** The existing Kabiro MCP gains a user-authenticated transport, not a second execution service. */
+export function createExternalKabiroMCP(services: ExternalMCPServices) {
+  const { database, kabiroAuth, kabiroOrigin, runtimeController } = services;
   const lifecycle = createWorkspaceLifecycle(database, runtimeController);
 
   return async (request: Request): Promise<Response> => {
-    if (request.headers.has("origin") && request.headers.get("origin") !== factoryOrigin)
+    if (request.headers.has("origin") && request.headers.get("origin") !== kabiroOrigin)
       return json({ error: "MCP browser origin is not allowed" }, 403);
     let actor: ExternalMCPActor;
     try {
-      actor = await factoryAuth.mcpSession(request);
+      actor = await kabiroAuth.mcpSession(request);
     } catch {
-      return json({ error: "Factory MCP authentication required" }, 401, {
-        "www-authenticate": `Bearer resource_metadata="${factoryOrigin}/.well-known/oauth-protected-resource/api/mcp"`,
+      return json({ error: "Kabiro MCP authentication required" }, 401, {
+        "www-authenticate": `Bearer resource_metadata="${kabiroOrigin}/.well-known/oauth-protected-resource/api/mcp"`,
         "cache-control": "no-store",
       });
     }
     const handler = createMcpHandler(
       () => {
-        const server = new McpServer({ name: "factory", version: "1.0.0" });
+        const server = new McpServer({ name: "kabiro", version: "1.0.0" });
         const tool: RegisterExternalTool = <T extends z.ZodObject>(
           name: string,
           description: string,
@@ -50,7 +50,7 @@ export function createExternalFactoryMCP(services: ExternalMCPServices) {
             },
             async (args) => {
               try {
-                const verified = await factoryAuth.mcpSession(request);
+                const verified = await kabiroAuth.mcpSession(request);
                 if (
                   verified.userID !== actor.userID ||
                   (write && !verified.scopes.includes("kabiro:work"))
@@ -73,7 +73,7 @@ export function createExternalFactoryMCP(services: ExternalMCPServices) {
                             : {
                                 code: "unavailable",
                                 message:
-                                  "Factory could not confirm this operation. Observe its existing identity; do not replay it.",
+                                  "Kabiro could not confirm this operation. Observe its existing identity; do not replay it.",
                               },
                       }),
                     },

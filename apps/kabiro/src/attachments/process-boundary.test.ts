@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-test("the attachment store does not load conversion engines in the Factory process", async () => {
+test("the attachment store does not load conversion engines in Kabiro process", async () => {
   const result = await Bun.build({
     entrypoints: [new URL("./store.ts", import.meta.url).pathname],
     target: "bun",

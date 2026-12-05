@@ -2,14 +2,14 @@ import type { IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Plugin, ProxyOptions } from "vite";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 
 async function backendFunctionPaths() {
   const entry: typeof import("../../apps/kabiro/src/start-server") = await import(
-    pathToFileURL(resolve(factoryBuildDirectory(), "server/entry.js")).href
+    pathToFileURL(resolve(kabiroBuildDirectory(), "server/entry.js")).href
   );
   return new Map(
-    Object.entries(entry.factoryFunctions).map(([name, fn]) => [
+    Object.entries(entry.kabiroFunctions).map(([name, fn]) => [
       name,
       `/_server/data/${entry.compiledFunctionID(fn)}`,
     ]),
@@ -44,7 +44,7 @@ function loopbackURL(value: string) {
     url.search ||
     url.hash
   )
-    throw new Error("Factory development services must use credential-free loopback HTTP URLs");
+    throw new Error("Kabiro development services must use credential-free loopback HTTP URLs");
   return url;
 }
 
@@ -63,9 +63,9 @@ function ownOrigin(request: IncomingMessage) {
   }
 }
 
-export function factoryDevelopmentProxy(): Plugin {
+export function kabiroDevelopmentProxy(): Plugin {
   let backend: URL;
-  const zeroPrefix = "/__factory_zero";
+  const zeroPrefix = "/__kabiro_zero";
   return {
     name: "kabiro-local-development",
     apply: "serve",
@@ -89,7 +89,7 @@ export function factoryDevelopmentProxy(): Plugin {
         zero = loopbackURL(readiness.planningCacheURL);
       } catch {
         throw new Error(
-          "Factory development backend is unavailable. Start factory:up before factory:dev, or set KABIRO_DEV_BACKEND_URL to its loopback URL.",
+          "Kabiro development backend is unavailable. Start kabiro:up before kabiro:dev, or set KABIRO_DEV_BACKEND_URL to its loopback URL.",
         );
       }
       const api: ProxyOptions = {
@@ -98,7 +98,7 @@ export function factoryDevelopmentProxy(): Plugin {
         configure(proxy) {
           proxy.on("proxyReq", (outgoing, incoming) => {
             // Only translate requests from this frontend. Foreign origins keep
-            // their identity and are rejected by Factory's existing CSRF fence.
+            // their identity and are rejected by Kabiro's existing CSRF fence.
             if (ownOrigin(incoming)) outgoing.setHeader("origin", backend.origin);
           });
         },
@@ -119,7 +119,7 @@ export function factoryDevelopmentProxy(): Plugin {
               socket.destroy();
               return;
             }
-            // Zero forwards the WebSocket origin to Factory's mutation hook.
+            // Zero forwards the WebSocket origin to Kabiro's mutation hook.
             outgoing.setHeader("origin", backend.origin);
           });
         },

@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { children, createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { EnvironmentSettingsView, ProjectEnvironment } from "#project-domain/environment";
+import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
 import { t } from "../i18n/client";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
+import { SettingsDialog } from "../ui/settings-dialog";
 import {
   EnvironmentActionsMenu,
   type EnvironmentActionsMenuHandle,
@@ -78,6 +79,9 @@ function EnvironmentDocument(
   const [importState, setImportState] = createSignal<EnvImportState>({ kind: "closed" });
   const [filters, setFilters] = createSignal<VariableFilters>(defaultVariableFilters());
   const [editor, setEditor] = createSignal<VariableEditorState>({ kind: "idle" });
+  const [pendingEnvironmentSwitch, setPendingEnvironmentSwitch] = createSignal<
+    ProjectEnvironment | undefined
+  >();
   const [menuState, setMenuState] = createSignal<ActionMenuState>({
     open: false,
     index: undefined,
@@ -226,6 +230,7 @@ function EnvironmentDocument(
       setImportState({ kind: "closed" });
       setFilters(defaultVariableFilters(false));
       setEditor({ kind: "idle" });
+      setPendingEnvironmentSwitch(undefined);
       menuHandle?.close();
       void load(projectID, scope);
       return () => {
@@ -258,12 +263,8 @@ function EnvironmentDocument(
         }
         onAddVariable={addVariable}
         onEnvironmentChange={(next) => {
-          if (
-            next !== environment() &&
-            dirty() &&
-            typeof window !== "undefined" &&
-            !window.confirm(t("settingsCore.envConfirmSwitch"))
-          ) {
+          if (next !== environment() && dirty()) {
+            setPendingEnvironmentSwitch(next);
             return;
           }
           props.onEnvironmentChange(next);
@@ -394,6 +395,35 @@ function EnvironmentDocument(
           if (index !== undefined) removeVariable(index);
         }}
       />
+      <SettingsDialog
+        open={Boolean(pendingEnvironmentSwitch())}
+        title={t("settingsCore.envConfirmSwitchTitle")}
+        onClose={() => setPendingEnvironmentSwitch(undefined)}
+        footer={
+          <>
+            <button
+              type="button"
+              class="quiet-button"
+              onClick={() => setPendingEnvironmentSwitch(undefined)}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              class="danger-button"
+              onClick={() => {
+                const next = pendingEnvironmentSwitch();
+                setPendingEnvironmentSwitch(undefined);
+                if (next) props.onEnvironmentChange(next);
+              }}
+            >
+              {t("settingsCore.envConfirmSwitchAction")}
+            </button>
+          </>
+        }
+      >
+        <p class="m-0 text-sm text-ink-muted">{t("settingsCore.envConfirmSwitch")}</p>
+      </SettingsDialog>
     </section>
   );
 }

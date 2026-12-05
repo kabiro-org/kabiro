@@ -255,7 +255,7 @@ export async function applySubstrateEgress(
         spec: {
           template: {
             metadata: {
-              annotations: { "factory.runtime/egress-applied-at": new Date().toISOString() },
+              annotations: { "kabiro.runtime/egress-applied-at": new Date().toISOString() },
             },
           },
         },

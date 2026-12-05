@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { EpicProposal } from "#conversation-domain/epic-proposal";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { appendTicketAuthoringIn } from "#ticket-authoring/authoring";
+import type { EpicProposal } from "#domain/conversation/epic-proposal";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import {
@@ -12,12 +12,12 @@ import {
 import { readResearch, searchResearch } from "../../apps/kabiro/src/project-agent/research";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
-import { authenticatedBootstrap, callFactoryFunction } from "../fixtures/server-functions";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 test("Ticket detail hides unconfirmed code-derived proposals from Contributors after downgrade", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -42,9 +42,7 @@ test("Ticket detail hides unconfirmed code-derived proposals from Contributors a
     };
     const actor = session.session.user.id;
     const read = () =>
-      serverCall(
-        callFactoryFunction(process.base, "getTicketDetail", [owned.ticketID], { cookie }),
-      );
+      serverCall(callKabiroFunction(process.base, "getTicketDetail", [owned.ticketID], { cookie }));
     expect((await read()).proposal).toMatchObject({ id: entryID });
     await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${actor},'product-contributor',${actor})`;
     await db.client`DELETE FROM kabiro.administrator WHERE user_id=${actor}`;
@@ -58,7 +56,7 @@ test("Ticket detail hides unconfirmed code-derived proposals from Contributors a
 }, 60000);
 
 test("weighted indexed research finds current specs, typos, references and relations without scope leakage", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -254,7 +252,7 @@ test("weighted indexed research finds current specs, typos, references and relat
 }, 60000);
 
 test("exact-commit code reads share caches, reject secrets and recheck developer access", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -309,7 +307,7 @@ test("exact-commit code reads share caches, reject secrets and recheck developer
     let inventories = 0,
       reads = 0;
     const api = "https://forge.test/api/v1";
-    const owner = "factory";
+    const owner = "kabiro";
     await db.client`UPDATE kabiro.project SET repository_url=${`${new URL(api).origin}/${owner}/owned-code.git`} WHERE id=${owned.projectID}`;
     const previous = ["KABIRO_FORGEJO_API_URL", "KABIRO_FORGEJO_OWNER", "KABIRO_FORGEJO_TOKEN"].map(
       (key) => [key, Bun.env[key]] as const,
@@ -452,7 +450,7 @@ test("exact-commit code reads share caches, reject secrets and recheck developer
 }, 60000);
 
 test("Epic confirmation is atomic, versioned and replayable; converts intent and starts no work", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -617,7 +615,7 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
 }, 60000);
 
 test("Epic confirmation keeps an implemented origin and its admitted scope without starting member work", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -686,7 +684,7 @@ test("Epic confirmation keeps an implemented origin and its admitted scope witho
 }, 60000);
 
 test("draft Epic confirmation remains personal and handles an empty reused-Ticket set", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);

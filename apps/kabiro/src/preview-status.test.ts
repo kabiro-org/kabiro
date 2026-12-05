@@ -97,7 +97,7 @@ test("an unreachable App and a refused request are told apart", () => {
   expect(refused.detail).toContain("reloading the view");
 });
 
-test("an App-served 5xx page is described as the App's answer, never a Factory failure", () => {
+test("an App-served 5xx page is described as the App's answer, never a Kabiro failure", () => {
   expect(appResponseNotice(503, app)).toContain("returned HTTP 503");
   expect(appResponseNotice(503, app)).toContain("(:3000)");
   expect(appResponseNotice(200, app)).toBeUndefined();

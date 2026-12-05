@@ -1,5 +1,5 @@
 // Load the pinned upstream engine only in an owned, terminated worker. Never
-// install resource loaders or pass Factory credentials to the renderer.
+// install resource loaders or pass Kabiro credentials to the renderer.
 const ready = (async () => {
   const viz = await import("@viz-js/viz");
   Object.assign(globalThis, {

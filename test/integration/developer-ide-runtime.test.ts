@@ -5,10 +5,10 @@ import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("independent editor execution is exact-Workspace/Attempt-bound, explicitly prepared and role/session revocable", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const owned = await fixture(undefined, undefined, database);
   const sessionID = crypto.randomUUID();
@@ -66,7 +66,7 @@ test("independent editor execution is exact-Workspace/Attempt-bound, explicitly 
         embedded: true,
       },
     };
-    const prefix = `/__factory/workspaces/${source.id}/runtime`;
+    const prefix = `/__kabiro/workspaces/${source.id}/runtime`;
     const request = (method = "GET") => new Request("http://editor.invalid/", { method });
     const current = await runtime.route(prefix, request(), auth);
     expect(await current?.json()).toEqual({
@@ -196,7 +196,7 @@ test("independent editor execution is exact-Workspace/Attempt-bound, explicitly 
 }, 15_000);
 
 test("paused App projections retain declared channels without waking execution or reading a live Connector", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     const owned = await fixture(undefined, undefined, database);

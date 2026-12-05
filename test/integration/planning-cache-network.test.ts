@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("the actual cache reaches its private database and the loopback Factory callback without starting work", async () => {
-  const owned = await factoryProcess();
+test("the actual cache reaches its private database and the loopback Kabiro callback without starting work", async () => {
+  const owned = await kabiroProcess();
   const database = owned.connect();
   try {
     const cache = await owned.startPlanningCache();

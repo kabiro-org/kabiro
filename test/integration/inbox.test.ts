@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mentionText } from "#ticket-domain/attention";
+import { mentionText } from "#domain/ticket/attention";
 import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
 import { createInboxService } from "../../apps/kabiro/src/inbox/service";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 // Retained Coding records only. These fixtures never dispatch a model or native runtime.
@@ -34,7 +34,7 @@ async function retainedCodingTurn(
 }
 
 test("Inbox retains responsibility and personal receipts while deriving current authorized requests and grouped activity", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -290,7 +290,7 @@ test("Inbox retains responsibility and personal receipts while deriving current 
 }, 120_000);
 
 test("Delivery, review supersession and blocked Inputs use the actual decision categories and independent management right", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await candidateReviewFixture(undefined, database);
@@ -345,7 +345,7 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
 }, 120_000);
 
 test("a stored provider failure reaches the Inbox in plain words", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -365,7 +365,7 @@ test("a stored provider failure reaches the Inbox in plain words", async () => {
 });
 
 test("responsibility CAS, retries and history share the owned transaction, including rollback on a rejected event", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -404,10 +404,10 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
 
     // The failure occurs after the current responsibility write. It must roll back
     // that write and must not implicitly re-follow the recipient or retain an event.
-    await database.client`CREATE FUNCTION factory.reject_owned_inbox_event() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_owned_inbox_event() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned Inbox event rejected'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_inbox_event BEFORE INSERT
-      ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION factory.reject_owned_inbox_event()`;
+      ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_inbox_event()`;
     await expect(
       service.responsibility(owned.userID, owned.ticketID, {
         commandId: crypto.randomUUID(),
@@ -426,7 +426,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
       await database.client`SELECT * FROM kabiro.audit_event WHERE kind='tickets.responsibility_event' ORDER BY id`,
     ).toEqual(history);
     await database.client`DROP TRIGGER reject_owned_inbox_event ON kabiro.audit_event`;
-    await database.client`DROP FUNCTION factory.reject_owned_inbox_event()`;
+    await database.client`DROP FUNCTION kabiro.reject_owned_inbox_event()`;
     const cleared = await service.responsibility(owned.userID, owned.ticketID, {
       commandId: crypto.randomUUID(),
       expectedVersion: 1,
@@ -458,7 +458,7 @@ test("responsibility CAS, retries and history share the owned transaction, inclu
 }, 120_000);
 
 test("Inbox groups exact conversation, Coding and review targets without exposing developer or private Project histories", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -517,9 +517,6 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
     const questionA = await add("question", "Question in A", { contextId: contextA });
     const questionB = await add("question", "Question in B", { contextId: contextB });
     const original = await add("question", "Original question", {});
-    await add("user-message", "Research is independent of the pending answer", {
-      intent: "project-research",
-    });
     for (const question of [questionA, questionB, original])
       expect(
         (await service.list(peer)).items.find((item) => item.id === `question:${question.id}`),
@@ -716,7 +713,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
 }, 120_000);
 
 test("technical-design and failed Coding attention follows current revisions, pauses and retained terminal history", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -857,7 +854,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
 }, 120_000);
 
 test("review, Verification and editing requests retain exact candidate and writer-epoch selection", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await candidateReviewFixture(undefined, database);

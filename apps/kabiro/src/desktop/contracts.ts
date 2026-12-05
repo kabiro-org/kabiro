@@ -9,7 +9,7 @@ import type {
 } from "../change/contracts";
 import type { ProjectSummary } from "../projects/contracts";
 
-export type FactoryDesktopProps = Pick<
+export type KabiroDesktopProps = Pick<
   Bootstrap,
   "uiPreference" | "modelRelayConfigured" | "forgeOrigins"
 > & { session: Session };

@@ -423,7 +423,7 @@ test("Luna uses Responses with reasoning, retained search tools and no provider 
   });
   try {
     const output = await generateProjectResponse({
-      mode: "investigate",
+      mode: "plan",
       modelId: "gpt-6-luna",
       connection: { baseURL: `http://127.0.0.1:${model.port}/v1`, apiKey: "owned-test-token" },
       prompt: "How do our drafts work?",
@@ -539,7 +539,7 @@ test("native Mastra batches memoized research and rechecks authority without a s
   });
   try {
     const output = await generateProjectResponse({
-      mode: "investigate",
+      mode: "plan",
       modelId: "owned-model",
       connection: { baseURL: `http://127.0.0.1:${model.port}/v1`, apiKey: "owned-not-a-secret" },
       prompt: "Research",
@@ -572,7 +572,7 @@ test("native Mastra batches memoized research and rechecks authority without a s
   }
 });
 
-test("investigate mode uses lean instructions and forces synthesis at its step budget", async () => {
+test("planning mode forces synthesis at its step budget", async () => {
   const requests: Array<{ messages?: unknown; tool_choice?: unknown }> = [];
   const sourceID = crypto.randomUUID();
   const model = Bun.serve({
@@ -583,10 +583,10 @@ test("investigate mode uses lean instructions and forces synthesis at its step b
       const step = requests.push(body) - 1;
       const forceAnswer = body.tool_choice === "none";
       return Response.json({
-        id: `owned-investigate-${step}`,
+        id: `owned-plan-${step}`,
         object: "chat.completion",
         created: 1,
-        model: "owned-investigate",
+        model: "owned-plan",
         choices: [
           {
             index: 0,
@@ -624,8 +624,8 @@ test("investigate mode uses lean instructions and forces synthesis at its step b
   });
   try {
     const result = await generateProjectResponse({
-      mode: "investigate",
-      modelId: "owned-investigate",
+      mode: "plan",
+      modelId: "owned-plan",
       connection: {
         baseURL: `http://127.0.0.1:${model.port}/v1`,
         apiKey: "owned-not-a-secret",
@@ -646,13 +646,11 @@ test("investigate mode uses lean instructions and forces synthesis at its step b
       kind: "answer",
       message: "Synthesized answer at step budget.",
     });
-    expect(requests).toHaveLength(10);
+    expect(requests).toHaveLength(20);
     expect(requests.at(-1)?.tool_choice).toBe("none");
     const firstSystem = JSON.stringify(requests[0]?.messages ?? []);
-    expect(firstSystem).toContain("Batch independent tool calls in parallel");
-    expect(firstSystem).not.toContain("Requirement proposals must be crisp");
+    expect(firstSystem).toContain("Batch independent lookups in parallel");
     expect(firstSystem).not.toContain("@startuml");
-    expect(firstSystem).not.toContain("return kind epic");
   } finally {
     await model.stop(true);
   }

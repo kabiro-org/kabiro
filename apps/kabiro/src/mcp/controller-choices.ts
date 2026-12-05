@@ -1,6 +1,6 @@
 import { and, eq, sql as expression } from "drizzle-orm";
-import { defaultLibraryCover } from "#conversation-domain/library-covers";
-import { mcpChoiceInput } from "#conversation-domain/mcp-library";
+import { defaultLibraryCover } from "#domain/conversation/library-covers";
+import { mcpChoiceInput } from "#domain/conversation/mcp-library";
 import { drizzleTransaction } from "#db/client";
 import { mcpLibrary, mcpRevision as mcpRevisionTable, operation } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
@@ -46,7 +46,7 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
         "Create a shared definition before setting shared defaults",
       );
     if (input.scope === "system" && entry.scope !== "system")
-      throw new CommandError("conflict", "Factory defaults require a Factory-owned entry");
+      throw new CommandError("conflict", "Kabiro defaults require a Kabiro-owned entry");
     if (!revision.content.roles.includes(input.role))
       throw new CommandError("conflict", "MCP entry is unavailable for this work type");
     if (input.state === "enable" || input.state === "required") {

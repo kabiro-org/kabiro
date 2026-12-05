@@ -1,67 +1,12 @@
 import { expect, test } from "bun:test";
-import type { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
-import { createConversationService } from "../../apps/kabiro/src/project-agent/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { planningDesign } from "../fixtures/technical-planning";
-
-test("compiled Code mode returns the Implement action without changing a conversation or admitting work", async () => {
-  const origin = "https://owned-code-mode.test";
-  const actor = crypto.randomUUID();
-  const projectID = crypto.randomUUID();
-  const ticketID = crypto.randomUUID();
-  let writes = 0;
-  const database = {
-    client: {
-      async begin() {
-        writes++;
-        throw new Error("Code mode cannot persist implementation intent");
-      },
-    },
-  } as unknown as ReturnType<typeof createDatabase>;
-  const controller = createProjectAgentController(database);
-  const endpoint = await compiledFactoryEndpoint({
-    origin,
-    session: async () => ({ user: { id: actor } }),
-    maintenance: async () => false,
-    requireFresh: async () => {},
-    services: {
-      conversations: createConversationService({
-        access: {
-          requireProject: async (user, project) => {
-            expect(user).toBe(actor);
-            expect(project).toBe(projectID);
-          },
-        },
-        controller,
-      }),
-    } as FactoryServices,
-  });
-  try {
-    const result = await decodeResponse(
-      await endpoint(
-        await factoryFunctionRequest(origin, "setConversationMode", [
-          projectID,
-          { ticketId: ticketID, mode: "build" },
-        ]),
-      ),
-    );
-    expect(result).toMatchObject({
-      ok: false,
-      status: 409,
-      message: "Use Implement to approve the exact saved requirements and start Coding.",
-    });
-    expect(writes).toBe(0);
-  } finally {
-    await controller.shutdown();
-  }
-});
 
 test("compiled Ticket and Project commands validate exact input, bind the actor and detach cancellation without replay", async () => {
   const origin = "https://owned-tickets.test",
@@ -101,11 +46,11 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
   const project = {
     name: "Owned Project",
     slug: "owned-project",
-    repositoryUrl: "https://forge.test/factory/owned.git",
+    repositoryUrl: "https://forge.test/kabiro/owned.git",
     defaultBranch: "release",
     actorTemplatePath: ".kabiro/actor-template.json",
   };
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     session: async () => (authenticated ? { user: { id: actor } } : null),
     maintenance: async () => maintenance,
@@ -114,37 +59,37 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     },
     services: {
       tickets: {
-        async detail(...args: Parameters<FactoryServices["tickets"]["detail"]>) {
+        async detail(...args: Parameters<KabiroServices["tickets"]["detail"]>) {
           authority();
           effects.push(["detail", ...args]);
           return { ticket: { id: ticket } };
         },
-        async save(...args: Parameters<FactoryServices["tickets"]["save"]>) {
+        async save(...args: Parameters<KabiroServices["tickets"]["save"]>) {
           authority();
           effects.push(["save", ...args]);
           return { id: input.commandId, ticketVersion: 2, requirementRevisionId: null };
         },
         async saveTechnicalDesign(
-          ...args: Parameters<FactoryServices["tickets"]["saveTechnicalDesign"]>
+          ...args: Parameters<KabiroServices["tickets"]["saveTechnicalDesign"]>
         ) {
           authority();
           effects.push(["save-technical-design", ...args]);
           return { id: args[2].commandId };
         },
-        async followUp(...args: Parameters<FactoryServices["tickets"]["followUp"]>) {
+        async followUp(...args: Parameters<KabiroServices["tickets"]["followUp"]>) {
           authority();
           effects.push(["follow-up", ...args]);
           return { ticketId: args[2].commandId };
         },
-        async trash(...args: Parameters<FactoryServices["tickets"]["trash"]>) {
+        async trash(...args: Parameters<KabiroServices["tickets"]["trash"]>) {
           authority();
           effects.push(["trash", ...args]);
         },
-        async restore(...args: Parameters<FactoryServices["tickets"]["restore"]>) {
+        async restore(...args: Parameters<KabiroServices["tickets"]["restore"]>) {
           authority();
           effects.push(["restore", ...args]);
         },
-        async implement(...args: Parameters<FactoryServices["tickets"]["implement"]>) {
+        async implement(...args: Parameters<KabiroServices["tickets"]["implement"]>) {
           authority();
           effects.push(["implement", ...args]);
           admitted.resolve();
@@ -153,19 +98,19 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
         },
       },
       projects: {
-        async list(...args: Parameters<FactoryServices["projects"]["list"]>) {
+        async list(...args: Parameters<KabiroServices["projects"]["list"]>) {
           effects.push(["list-projects", ...args]);
           return { projects: [] };
         },
-        async register(...args: Parameters<FactoryServices["projects"]["register"]>) {
+        async register(...args: Parameters<KabiroServices["projects"]["register"]>) {
           effects.push(["register", ...args]);
           return { id: crypto.randomUUID(), ...project };
         },
       },
-    } as unknown as FactoryServices,
+    } as unknown as KabiroServices,
   });
   const call = async (name: string, args: unknown[]) =>
-    decodeResponse(await endpoint(await factoryFunctionRequest(origin, name, args)));
+    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, args)));
   const writes: Array<[string, unknown[]]> = [
     ["saveTicketDocument", [ticket, input]],
     ["saveTicketTechnicalDesign", [ticket, technicalInput]],
@@ -244,12 +189,12 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
     "approveRequirementRevision",
     "startTicketChange",
   ])
-    await expect(factoryFunctionRequest(origin, removed, [])).rejects.toThrow(
-      `Compiled Factory function is missing: ${removed}`,
+    await expect(kabiroFunctionRequest(origin, removed, [])).rejects.toThrow(
+      `Compiled Kabiro function is missing: ${removed}`,
     );
   const cancellation = new AbortController();
   const pending = endpoint(
-    await factoryFunctionRequest(
+    await kabiroFunctionRequest(
       origin,
       "implementTicket",
       [ticket, implementation],
@@ -267,6 +212,6 @@ test("compiled Ticket and Project commands validate exact input, bind the actor 
   ]);
   authenticated = false;
   expect(
-    (await endpoint(await factoryFunctionRequest(origin, "getTicketDetail", [ticket]))).status,
+    (await endpoint(await kabiroFunctionRequest(origin, "getTicketDetail", [ticket]))).status,
   ).toBe(401);
 });

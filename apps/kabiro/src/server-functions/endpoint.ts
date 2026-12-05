@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { SystemContractError } from "#system-contract/system-contract";
+import { SystemContractError } from "#domain/system-contract/system-contract";
 import { CommandError } from "../command-error";
 import { logFailure } from "../failure-log";
 import { json } from "../http";
-import type { FactoryFunctionContext, FactoryServices } from "./context";
+import type { KabiroFunctionContext, KabiroServices } from "./context";
 import type { ServerResult } from "./result";
 
 async function run<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
@@ -16,12 +16,12 @@ async function run<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
       return { ok: false, status: 400, message: "Invalid command. Check the entered values." };
     if (cause instanceof SystemContractError)
       return { ok: false, status: 422, message: cause.message };
-    logFailure("Factory server function failed", cause, { component: "server-functions" });
+    logFailure("Kabiro server function failed", cause, { component: "server-functions" });
     return {
       ok: false,
       status: 500,
       message:
-        "Factory could not finish that action. Reload to see whether it was saved, then try again.",
+        "Kabiro could not finish that action. Reload to see whether it was saved, then try again.",
     };
   }
 }
@@ -29,14 +29,14 @@ async function run<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
 type FunctionHandler = (
   request: Request,
   options: {
-    context: { factory: FactoryFunctionContext };
+    context: { kabiro: KabiroFunctionContext };
   },
 ) => Promise<Response>;
 
 export function createServerFunctionEndpoint(dependencies: {
   origin: string;
   session(request: Request): Promise<{ user: { id: string }; session?: { id: string } } | null>;
-  services: FactoryServices;
+  services: KabiroServices;
   maintenance(): Promise<boolean>;
   requireFresh(request: Request): Promise<unknown>;
   publicFunctionIDs?: ReadonlySet<string>;
@@ -49,7 +49,7 @@ export function createServerFunctionEndpoint(dependencies: {
     // Restore the configured public origin after TLS termination. Never trust forwarded headers.
     const origin = request.headers.get("origin");
     if (origin !== dependencies.origin || request.headers.get("sec-fetch-site") === "none")
-      return json({ error: "Factory command origin is invalid" }, 403, {
+      return json({ error: "Kabiro command origin is invalid" }, 403, {
         "cache-control": "no-store",
       });
     const target = new URL(request.url);
@@ -61,11 +61,11 @@ export function createServerFunctionEndpoint(dependencies: {
       return json({ error: "Authentication required" }, 401, { "cache-control": "no-store" });
     const id = target.pathname.split("/").at(-1) ?? "";
     if (dependencies.functionIDs && !dependencies.functionIDs.has(id))
-      return json({ error: "Factory was updated. Reload before continuing." }, 404, {
+      return json({ error: "Kabiro was updated. Reload before continuing." }, 404, {
         "cache-control": "no-store",
         "x-server-function-unknown": "true",
       });
-    const factory: FactoryFunctionContext = {
+    const kabiro: KabiroFunctionContext = {
       ...dependencies.services,
       get actorID() {
         if (!session) throw new CommandError("forbidden", "Authentication required");
@@ -96,7 +96,7 @@ export function createServerFunctionEndpoint(dependencies: {
         if (await dependencies.maintenance())
           throw new CommandError(
             "unavailable",
-            "Factory is being updated. Your saved work is retained. Try again after maintenance.",
+            "Kabiro is being updated. Your saved work is retained. Try again after maintenance.",
           );
         if (fresh) {
           try {
@@ -113,7 +113,7 @@ export function createServerFunctionEndpoint(dependencies: {
     // Only the exact public Origin accepted above may use the canonical host.
     canonicalRequest.headers.set("sec-fetch-site", "same-origin");
     const response = await dependencies.handle(canonicalRequest, {
-      context: { factory },
+      context: { kabiro },
     });
     // Native function bodies can carry long-lived typed streams even though
     // their content type is not SSE. Do not buffer or transform that wire.

@@ -1,7 +1,7 @@
 import { and, desc, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { operation, runtimeAttempt } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
@@ -70,7 +70,7 @@ export function createWorkspaceComputeAccess(
         "conflict",
         "Start this Workspace explicitly before accessing compute",
       );
-    if (closing()) throw new CommandError("unavailable", "Factory is stopping");
+    if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
     if (
       attempt.state === "paused" ||
@@ -95,7 +95,7 @@ export function createWorkspaceComputeAccess(
     for (;;) {
       signal?.throwIfAborted();
       if (closing())
-        throw new CommandError("unavailable", "Factory is stopping. No operation was dispatched.");
+        throw new CommandError("unavailable", "Kabiro is stopping. No operation was dispatched.");
       const [current] = await database.db
         .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
         .from(runtimeAttempt)

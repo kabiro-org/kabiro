@@ -3,7 +3,7 @@ import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/transport-api";
 import { createAgentTurnStore } from "./turn-store";
 
-// Factory serializes the frame send with persisted Stop, not the HTTP response.
+// Kabiro serializes the frame send with persisted Stop, not the HTTP response.
 // The Connector then retains that order through admission and control loss.
 export function createChangeAgentTransport(
   database: ReturnType<typeof createDatabase>,

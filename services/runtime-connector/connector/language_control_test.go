@@ -63,7 +63,7 @@ func TestLanguageBackpressureCannotBlockControlClose(t *testing.T) {
 		finished <- runtime.readLoop(ctx, newControlConnection(client))
 	}()
 	defer func() { client.Close(); <-finished }()
-	body := `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"factory-workspace://workspace-a/main.ts","languageId":"typescript","version":1,"text":"const n = 1;"}}}`
+	body := `{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"kabiro-workspace://workspace-a/main.ts","languageId":"typescript","version":1,"text":"const n = 1;"}}}`
 	if err := controlPeer.WriteJSON(Message{Type: "websocket-message", StreamID: "owned-language", MessageType: 1, Data: base64.StdEncoding.EncodeToString([]byte(body))}); err != nil {
 		t.Fatal(err)
 	}

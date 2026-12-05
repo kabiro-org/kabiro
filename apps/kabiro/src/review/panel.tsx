@@ -8,13 +8,13 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { pendingReviewThreads, type ReviewFeedback } from "#conversation-domain/visual-review";
+import { pendingReviewThreads, type ReviewFeedback } from "#domain/conversation/visual-review";
 import { zeroQueries } from "#zero-schema";
 import { useZeroQuery } from "#zero-solid";
 import { formatPlural, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getVisualReview } from "../server-functions/review";
-import { observeFactoryRead } from "../zero/reads";
+import { observeKabiroRead } from "../zero/reads";
 import { reviewMediaURL } from "./media-client";
 import { ReviewPanelBody } from "./panel-body";
 import {
@@ -219,7 +219,7 @@ export function ReviewPanel(props: {
     }
   });
 
-  observeFactoryRead(
+  observeKabiroRead(
     () =>
       props.projectID && props.active !== false
         ? { projectId: props.projectID, scope: "review", resourceId: props.changeID }

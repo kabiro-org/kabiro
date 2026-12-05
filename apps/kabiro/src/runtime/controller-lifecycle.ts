@@ -20,7 +20,7 @@ import {
   runtimeAttempt,
   verification as verificationModel,
 } from "#db/schema";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
@@ -54,24 +54,50 @@ export function selectRuntimeOwner<I, V, W>(
   }
 }
 
+const STOP_RECONCILE_BATCH = 16;
+const STOP_BACKOFF_BASE_MS = 30_000;
+const STOP_BACKOFF_MAX_MS = 10 * 60_000;
+
 export function createStopReconciler(
   database: Database,
   recoverAttempt: (attemptID: string) => Promise<unknown>,
+  now: () => number = () => Date.now(),
 ) {
+  const backoff = new Map<string, { failures: number; nextAttemptAt: number }>();
   let continuingStops: Promise<void> | undefined;
   return function reconcileStops() {
     if (continuingStops) return continuingStops;
     const work = (async () => {
+      const currentTime = now();
+      const skipped: string[] = [];
+      for (const [id, entry] of backoff) {
+        if (entry.nextAttemptAt > currentTime) skipped.push(id);
+      }
+      const predicates = [
+        isNotNull(runtimeAttempt.stopIntendedAt),
+        eq(runtimeAttempt.state, "stopping"),
+      ];
+      if (skipped.length) predicates.push(notInArray(runtimeAttempt.id, skipped));
       const stops = await database.db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)
-        .where(and(isNotNull(runtimeAttempt.stopIntendedAt), eq(runtimeAttempt.state, "stopping")))
+        .where(and(...predicates))
         .orderBy(runtimeAttempt.updatedAt, runtimeAttempt.id)
-        .limit(16);
+        .limit(STOP_RECONCILE_BATCH);
+      if (stops.length < STOP_RECONCILE_BATCH) {
+        const returned = new Set(stops.map((stop) => stop.id));
+        for (const [id, entry] of backoff) {
+          if (entry.nextAttemptAt <= currentTime && !returned.has(id)) backoff.delete(id);
+        }
+      }
       for (const stop of stops) {
         try {
           await recoverAttempt(stop.id);
+          backoff.delete(stop.id);
         } catch (cause) {
+          const failures = (backoff.get(stop.id)?.failures ?? 0) + 1;
+          const delay = Math.min(STOP_BACKOFF_MAX_MS, STOP_BACKOFF_BASE_MS * 2 ** (failures - 1));
+          backoff.set(stop.id, { failures, nextAttemptAt: now() + delay });
           reportFailure("Recorded native Stop cleanup is unavailable")(cause);
         }
       }

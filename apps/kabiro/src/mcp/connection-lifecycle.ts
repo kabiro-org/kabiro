@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt } from "drizzle-orm";
-import { mcpConnectInput } from "#conversation-domain/mcp-library";
+import { mcpConnectInput } from "#domain/conversation/mcp-library";
 import { drizzleTransaction } from "#db/client";
 import { mcpConnection, operation } from "#db/schema";
 import { CommandError } from "../command-error";

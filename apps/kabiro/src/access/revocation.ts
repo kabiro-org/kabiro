@@ -95,7 +95,7 @@ export function createAccessRevocation(
   return {
     drain,
     async start() {
-      listener = await database.client.listen("factory_access_revoked", wake);
+      listener = await database.client.listen("kabiro_access_revoked", wake);
       timer = setInterval(wake, 30_000);
       timer.unref();
       await drain().catch(reportFailure("Access revocation remains pending"));

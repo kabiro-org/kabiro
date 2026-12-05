@@ -50,8 +50,9 @@ export function createMonitoringRoutes(controller: ReturnType<typeof createMonit
       const url = new URL(request.url);
       if (!/^\/hooks\/(?:inputs|monitoring)\//.test(url.pathname)) return undefined;
       const route = url.pathname.match(
-        /^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})$/,
+        /^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})(\/v1\/traces)?$/,
       );
+      const isOtlpTraces = Boolean(route?.[3]);
       if (
         !route?.[1] ||
         !route[2] ||
@@ -65,20 +66,40 @@ export function createMonitoringRoutes(controller: ReturnType<typeof createMonit
       if (!contentType || !/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(contentType))
         return response({ error: "Send application/json" }, 415);
       try {
-        const raw = await boundedBody(request, 128 * 1024);
+        const raw = await boundedBody(request, isOtlpTraces ? 512 * 1024 : 128 * 1024);
         const payload: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+        const digest = createHash("sha256").update(raw).digest("hex");
+
+        if (isOtlpTraces) {
+          let result: Awaited<ReturnType<typeof controller.receiveOtel>>;
+          try {
+            result = await controller.receiveOtel(route[1], route[2], digest, payload);
+          } catch (cause) {
+            if (cause instanceof CommandError) throw cause;
+            return response(
+              { error: cause instanceof Error ? cause.message : "Invalid OTLP payload" },
+              400,
+            );
+          }
+          if (result.limited)
+            return response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
+          return response(
+            {
+              partialSuccess: {},
+              tracesAccepted: result.tracesAccepted,
+              incidentsAccepted: result.incidentsAccepted,
+            },
+            200,
+          );
+        }
+
         let signals: ReturnType<typeof monitoringSignals>;
         try {
           signals = monitoringSignals(payload);
         } catch (cause) {
           return response({ error: cause instanceof Error ? cause.message : "Invalid alert" }, 400);
         }
-        const result = await controller.receive(
-          route[1],
-          route[2],
-          createHash("sha256").update(raw).digest("hex"),
-          signals,
-        );
+        const result = await controller.receive(route[1], route[2], digest, signals);
         if (result.limited)
           return response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
         return response(

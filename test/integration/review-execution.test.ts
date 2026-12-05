@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { candidateReviewCallInput } from "#conversation-domain/candidate-review";
-import { environmentMetadata } from "#project-domain/environment";
+import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
+import { environmentMetadata } from "#domain/project/environment";
 import { createReviewExecutionReader } from "../../apps/kabiro/src/agent/review-execution";
 import type {
   EnvironmentSecrets,
@@ -9,7 +9,7 @@ import type {
 import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
 import type { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
 test("feedback CRUD rolls back its command snapshot and rejects a stale reply after real row contention", async () => {
@@ -19,11 +19,11 @@ test("feedback CRUD rolls back its command snapshot and rejects a stale reply af
   let holder: Promise<unknown> | undefined;
   let contender: Promise<unknown> | undefined;
   try {
-    await f.database.client.unsafe(`CREATE FUNCTION factory.owned_feedback_rollback() RETURNS trigger
+    await f.database.client.unsafe(`CREATE FUNCTION kabiro.owned_feedback_rollback() RETURNS trigger
       LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'Owned feedback command rollback'; END$$;
       CREATE TRIGGER owned_feedback_rollback BEFORE INSERT ON kabiro.audit_event
       FOR EACH ROW WHEN (NEW.kind='review.feedback_command')
-      EXECUTE FUNCTION factory.owned_feedback_rollback()`);
+      EXECUTE FUNCTION kabiro.owned_feedback_rollback()`);
     await expect(
       review.create(f.changeID, f.userID, {
         commandId: crypto.randomUUID(),
@@ -39,7 +39,7 @@ test("feedback CRUD rolls back its command snapshot and rejects a stale reply af
         (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='review.feedback_command' AND payload->>'changeId'=${f.changeID}) AS commands`;
     expect(rollback).toEqual({ feedback: 0, messages: 0, commands: 0 });
     await f.database.client.unsafe(`DROP TRIGGER owned_feedback_rollback ON kabiro.audit_event;
-      DROP FUNCTION factory.owned_feedback_rollback()`);
+      DROP FUNCTION kabiro.owned_feedback_rollback()`);
     const input = {
       commandId: crypto.randomUUID(),
       kind: "thread",
@@ -274,9 +274,9 @@ test("execution receipts use the last successful exact candidate and preserve mi
           ELSE ${"c".repeat(40)} END,
         'Private receipt message',change.id::text || ':receipt:' || sequence::text,
         CASE WHEN sequence=38 THEN 'commit-intended' WHEN sequence IN (2,36) THEN 'failed'
-          ELSE 'succeeded' END::factory.change_commit_state,
+          ELSE 'succeeded' END::kabiro.change_commit_state,
         CASE WHEN sequence=4 THEN 'integration'
-          WHEN sequence=5 THEN 'workspace' ELSE 'agent' END::factory.change_commit_source,
+          WHEN sequence=5 THEN 'workspace' ELSE 'agent' END::kabiro.change_commit_source,
         change.created_by,
         CASE WHEN sequence IN (36,37) THEN '2050-01-01 00:00:00.000003+00'
           WHEN sequence=35 THEN '2050-01-01 00:00:00.000002+00'
@@ -596,7 +596,7 @@ test.each(["workspace", "environment"])(
           revision: f.commit,
           parentHash: "a".repeat(64),
           childHash: "b".repeat(64),
-          connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+          connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
           state: "stopped",
           recordEnvironment: false,
         });

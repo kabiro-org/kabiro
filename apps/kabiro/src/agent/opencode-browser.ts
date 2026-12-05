@@ -1,13 +1,13 @@
 import type { createOpenCodeClient } from "./opencode-adapter";
 
-// Only Factory's restricted, turn-bound facades are registered. This is an
+// Only Kabiro's restricted, turn-bound facades are registered. This is an
 // in-memory upstream override, not Project configuration or a generic registry.
 const facades = {
-  factory_browser: {
+  kabiro_browser: {
     timeout: { startup: 10_000, catalog: 10_000, execution: 245_000 },
-    failure: "The native Factory browser tools did not connect before Build dispatch",
+    failure: "The native Kabiro browser tools did not connect before Build dispatch",
   },
-  factory_sources: {
+  kabiro_sources: {
     timeout: { startup: 10_000, catalog: 15_000, execution: 35_000 },
     failure: "The admitted MCP source tools did not connect before Build dispatch",
   },
@@ -48,7 +48,7 @@ export function connectOpenCodeBrowser(
   endpoint: string,
   bearer: string,
 ) {
-  return registerOpenCodeFacade(client, "factory_browser", endpoint, bearer);
+  return registerOpenCodeFacade(client, "kabiro_browser", endpoint, bearer);
 }
 
 export function connectOpenCodeSources(
@@ -58,7 +58,7 @@ export function connectOpenCodeSources(
 ) {
   return registerOpenCodeFacade(
     client,
-    "factory_sources",
+    "kabiro_sources",
     endpoint.replace("/internal/build-browser/", "/internal/mcp/"),
     bearer,
   );

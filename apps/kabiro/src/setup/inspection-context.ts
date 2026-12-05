@@ -2,9 +2,9 @@ import {
   type SetupInspectionOutput,
   setupFeedbackKey,
   setupInspectionOutput,
-} from "#project-domain/setup";
+} from "#domain/project/setup";
 import { SubstrateProjectTemplateError } from "#runtime-kubernetes/substrate-project-template";
-import { SystemContractError } from "#system-contract/system-contract";
+import { SystemContractError } from "#domain/system-contract/system-contract";
 import { CommandError, plainErrorMessage } from "../command-error";
 import { readableCodePath } from "../knowledge/code-read";
 import {

@@ -3,10 +3,11 @@ import { and, asc, eq, exists, sql as expression, isNull, or } from "drizzle-orm
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { operation, project, runtimeAttempt } from "#db/schema";
-import { type SetupTask, setupTask } from "#project-domain/setup";
+import { type SetupTask, setupTask } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import type { createEnvironmentController } from "../environments/api";
+import { reportFailure } from "../failure-log";
 
 const readinessKey = (projectID: string, task: SetupTask) =>
   `projects.setup_readiness:${projectID}:${task}`;
@@ -19,13 +20,16 @@ export function createSetupReadiness(input: {
   hook(projectID: string): Promise<void>;
   wiki(projectID: string, userID: string, automatic: boolean): Promise<string>;
   preview(projectID: string, userID: string): Promise<string>;
-  demoTickets?(projectID: string, userID: string): Promise<void>;
   requiredVariables?(projectID: string): Promise<readonly string[]>;
 }) {
   const sql = input.database.client;
   const db = input.database.db;
   const access = createAccessController(input.database);
   const running = new Map<string, Promise<void>>();
+  const rerun = new Map<
+    string,
+    { userID: string; starter: boolean; recovering: boolean; retryWiki: boolean }
+  >();
   let stopping = false;
   let closing: Promise<void> | undefined;
 
@@ -377,32 +381,9 @@ export function createSetupReadiness(input: {
         const ready = await status(projectID, userID);
         const isReady = (name: SetupTask) =>
           ready.some((row) => row.task === name && row.state === "ready");
-        const shouldSeedDemo = async () => {
-          if (!starter || !input.demoTickets) return false;
-          if (!isReady("development-secrets") || !isReady("protection")) return false;
-          const [intent] = await db
-            .select({
-              includeDemo: expression<boolean>`COALESCE((${operation.payload}->>'includeDemoTickets')::boolean, false)`,
-            })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, "projects.repository_intent"),
-                eq(operation.scopeType, "project"),
-                eq(operation.idempotencyKey, `projects.repository_intent:${projectID}`),
-              ),
-            )
-            .limit(1);
-          return intent?.includeDemo === true;
-        };
-        await Promise.all([
-          isReady("preview-secrets")
-            ? task(projectID, userID, "main-preview", () => input.preview(projectID, userID))
-            : Promise.resolve(),
-          (await shouldSeedDemo())
-            ? input.demoTickets?.(projectID, userID).catch(() => {})
-            : Promise.resolve(),
-        ]);
+        if (isReady("preview-secrets")) {
+          await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
+        }
       } finally {
         await connection`SELECT pg_advisory_unlock(hashtext(${`project-readiness:${projectID}`}))`;
       }
@@ -417,13 +398,32 @@ export function createSetupReadiness(input: {
     starter: boolean,
     recovering = false,
     retryWiki = false,
-  ) {
+  ): Promise<void> {
     if (stopping) return Promise.reject(new Error("Project preparation is shutting down"));
     const active = running.get(projectID);
-    if (active) return active;
-    const work = run(projectID, userID, starter, recovering, retryWiki).finally(() =>
-      running.delete(projectID),
-    );
+    if (active) {
+      const existing = rerun.get(projectID);
+      rerun.set(projectID, {
+        userID,
+        starter,
+        recovering: (existing?.recovering ?? false) || recovering,
+        retryWiki: (existing?.retryWiki ?? false) || retryWiki,
+      });
+      return active.then(
+        () => running.get(projectID),
+        () => running.get(projectID),
+      );
+    }
+    const work = run(projectID, userID, starter, recovering, retryWiki).finally(() => {
+      running.delete(projectID);
+      const next = rerun.get(projectID);
+      if (next && !stopping) {
+        rerun.delete(projectID);
+        void start(projectID, next.userID, next.starter, next.recovering, next.retryWiki).catch(
+          reportFailure("Project readiness rerun failed"),
+        );
+      }
+    });
     running.set(projectID, work);
     return work;
   }
@@ -494,10 +494,13 @@ export function createSetupReadiness(input: {
         ),
       );
     for (const project of projects)
-      void start(project.id, project.userID, project.starter, true).catch(() => {});
+      void start(project.id, project.userID, project.starter, true).catch(
+        reportFailure("Project readiness recovery failed"),
+      );
   }
   function close() {
     stopping = true;
+    rerun.clear();
     closing ??= Promise.allSettled([...running.values()]).then(() => {});
     return closing;
   }

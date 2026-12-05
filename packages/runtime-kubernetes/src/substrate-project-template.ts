@@ -1,10 +1,10 @@
 import { posix } from "node:path";
 import { z } from "zod";
-import { environmentManifest } from "#project-domain/environment";
+import { environmentManifest } from "#domain/project/environment";
 
 // Project-authored subset of the pinned official ActorTemplate wire format.
-// Placement, credentials, Factory containers/tools and golden snapshot policy
-// belong to Factory's admitted Attempt; Projects may select snapshot fidelity.
+// Placement, credentials, Kabiro containers/tools and golden snapshot policy
+// belong to Kabiro's admitted Attempt; Projects may select snapshot fidelity.
 const name = z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
 const image = z
   .string()
@@ -17,13 +17,13 @@ const argument = z
   .refine((value) => !value.includes("\0"));
 const argumentsList = z.array(argument).min(1).max(64);
 const reservedNames = new Set([
-  "factory-control",
-  "factory-tools",
-  "factory-trust",
-  "factory-identity",
-  "factory-state",
-  "factory-public",
-  "factory-skills",
+  "kabiro-control",
+  "kabiro-tools",
+  "kabiro-trust",
+  "kabiro-identity",
+  "kabiro-state",
+  "kabiro-public",
+  "kabiro-skills",
 ]);
 const reservedPaths = [
   "/opt/kabiro",
@@ -48,7 +48,7 @@ const mountPath = z
       reservedPaths.every(
         (path) => value !== path && !value.startsWith(`${path}/`) && !path.startsWith(`${value}/`),
       ),
-    "Use a clean absolute mount path outside Factory and system paths",
+    "Use a clean absolute mount path outside Kabiro and system paths",
   );
 const variableName = environmentManifest.shape.variables.element.shape.name.refine(
   (value) =>
@@ -62,7 +62,7 @@ const variableName = environmentManifest.shape.variables.element.shape.name.refi
       "ALL_PROXY",
       "NO_PROXY",
     ].includes(value.toUpperCase()),
-  "This variable belongs to Factory's native transport",
+  "This variable belongs to Kabiro's native transport",
 );
 const container = z.strictObject({
   name,
@@ -136,10 +136,10 @@ export const substrateProjectTemplate = z
     );
     for (const [index, item] of value.containers.entries()) {
       if (reservedNames.has(item.name))
-        issue(["containers", index, "name"], "Container name is reserved by Factory");
+        issue(["containers", index, "name"], "Container name is reserved by Kabiro");
       if (item.name === "work") {
         if (item.wakeupProbe)
-          issue(["containers", index], "Factory owns the work container readiness");
+          issue(["containers", index], "Kabiro owns the work container readiness");
         if (item.args && !item.command)
           issue(
             ["containers", index, "args"],
@@ -205,7 +205,7 @@ export const substrateProjectTemplate = z
     }
     for (const [index, volume] of value.volumes.entries()) {
       if (reservedNames.has(volume.name))
-        issue(["volumes", index, "name"], "Volume name is reserved by Factory");
+        issue(["volumes", index, "name"], "Volume name is reserved by Kabiro");
       if (!mounted.has(volume.name))
         issue(["volumes", index], "Every declared durable directory must be mounted");
     }

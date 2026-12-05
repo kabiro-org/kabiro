@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-func TestChildWaitsForFactoryBeforeInitialConnection(t *testing.T) {
+func TestChildWaitsForKabiroBeforeInitialConnection(t *testing.T) {
 	assignment := validAssignment()
 	assignment.WorkspaceFolder = t.TempDir()
 	assignment.Channels = nil
@@ -19,14 +19,14 @@ func TestChildWaitsForFactoryBeforeInitialConnection(t *testing.T) {
 	var requests atomic.Int32
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Factory-Runtime-Attempt") != assignment.RuntimeAttemptID ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
+		if r.Header.Get("X-Kabiro-Runtime-Attempt") != assignment.RuntimeAttemptID ||
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
 			r.Header.Get("Authorization") != "Bearer owned-test-capability" ||
-			r.Header.Get("X-Factory-Connector-Role") != "child" {
+			r.Header.Get("X-Kabiro-Connector-Role") != "child" {
 			t.Error("Child retry changed its admitted capability or identity")
 		}
 		if requests.Add(1) == 1 {
-			http.Error(w, "Factory restarting", http.StatusServiceUnavailable)
+			http.Error(w, "Kabiro restarting", http.StatusServiceUnavailable)
 			return
 		}
 		connection, err := upgrader.Upgrade(w, r, nil)
@@ -53,7 +53,7 @@ func TestChildWaitsForFactoryBeforeInitialConnection(t *testing.T) {
 	go func() { completed <- RunChild(ctx, assignment, "owned-test-capability") }()
 	select {
 	case err := <-completed:
-		t.Fatalf("Initial Factory downtime killed the admitted child: %v", err)
+		t.Fatalf("Initial Kabiro downtime killed the admitted child: %v", err)
 	case hello := <-observed:
 		if hello.Type != "hello" || hello.Role != "child" || hello.AttemptID != assignment.RuntimeAttemptID || hello.Generation != assignment.Generation {
 			t.Fatalf("Child changed admitted identity: %#v", hello)

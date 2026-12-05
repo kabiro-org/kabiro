@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import composition from "../../deploy/theia-ide/browser-app/package.json";
-import type { SourceTransport } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-source-client";
-import { FactoryWorkspaceSearch } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-search";
+import type { SourceTransport } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-source-client";
+import { KabiroWorkspaceSearch } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-search";
 import type { SearchInWorkspaceResult } from "../../deploy/theia-ide/node_modules/@theia/search-in-workspace/lib/common/search-in-workspace-interface";
 
 test("composition disables upstream symlink-following default and the adapter rejects overrides", async () => {
   expect(composition.theia.frontend.config.preferences["search.followSymlinks"]).toBe(false);
-  const search = new FactoryWorkspaceSearch(
+  const search = new KabiroWorkspaceSearch(
     {
       async request() {
         throw new Error("Unsupported search must never dispatch");
@@ -18,7 +18,7 @@ test("composition disables upstream symlink-following default and the adapter re
     undefined,
   );
   await expect(
-    search.search("TODO", ["factory-workspace://workspace-a/"], { followSymlinks: true }),
+    search.search("TODO", ["kabiro-workspace://workspace-a/"], { followSymlinks: true }),
   ).rejects.toThrow("symlink search");
   search.dispose();
 });
@@ -44,7 +44,7 @@ test("pinned Theia search routes to canonical source and preserves result Worksp
       throw new Error("Search must not start a watch");
     },
   };
-  const search = new FactoryWorkspaceSearch(transport, {
+  const search = new KabiroWorkspaceSearch(transport, {
     onResult(_id, result) {
       results.push(result);
     },
@@ -52,22 +52,22 @@ test("pinned Theia search routes to canonical source and preserves result Worksp
       complete.resolve(error);
     },
   });
-  const id = await search.search("TODO", ["factory-workspace://workspace-a/"], {
+  const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"], {
     matchWholeWord: true,
   });
   expect(id).toBeGreaterThan(0);
   expect(await complete.promise).toBeUndefined();
   expect(requests[0]).toContain("workspace-a:search:");
   expect(requests[0]).toContain('"wholeWord":true');
-  expect(results[0]?.fileUri).toBe("factory-workspace://workspace-a/src/app.ts");
-  expect(results[0]?.root).toBe("factory-workspace://workspace-a/");
+  expect(results[0]?.fileUri).toBe("kabiro-workspace://workspace-a/src/app.ts");
+  expect(results[0]?.root).toBe("kabiro-workspace://workspace-a/");
   search.dispose();
 });
 
 test("cancel before dispatch never searches or publishes another Workspace", async () => {
   let requests = 0;
   let callbacks = 0;
-  const search = new FactoryWorkspaceSearch(
+  const search = new KabiroWorkspaceSearch(
     {
       async request() {
         requests++;
@@ -86,7 +86,7 @@ test("cancel before dispatch never searches or publishes another Workspace", asy
       },
     },
   );
-  const id = await search.search("TODO", ["factory-workspace://workspace-a/"]);
+  const id = await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
   await search.cancel(id);
   await new Promise((resolve) => setTimeout(resolve, 5));
   expect(requests).toBe(0);
@@ -97,7 +97,7 @@ test("cancel before dispatch never searches or publishes another Workspace", asy
 
 test("truncated source search is visibly incomplete rather than an exhaustive result", async () => {
   const complete = Promise.withResolvers<string | undefined>();
-  const search = new FactoryWorkspaceSearch(
+  const search = new KabiroWorkspaceSearch(
     {
       async request() {
         return { results: [], truncated: true };
@@ -113,7 +113,7 @@ test("truncated source search is visibly incomplete rather than an exhaustive re
       },
     },
   );
-  await search.search("TODO", ["factory-workspace://workspace-a/"]);
+  await search.search("TODO", ["kabiro-workspace://workspace-a/"]);
   expect(await complete.promise).toContain("Narrow the query");
   search.dispose();
 });

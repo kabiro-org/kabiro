@@ -1,11 +1,11 @@
 # Reference multi-node Substrate v1.0.0 WorkerPool for production clusters.
 #
 # Recommended 2-pool cluster topology:
-#   1. Control/System node pool: runs Factory, Postgres, Zero, Forgejo, OpenBao,
+#   1. Control/System node pool: runs Kabiro, Postgres, Zero, Forgejo, OpenBao,
 #      Garage, Voice, and ate-system (no untrusted project code).
 #   2. Runtime worker node pool: dedicated autoscaled nodes (e.g. 8-16 vCPU,
-#      32-64 GiB RAM) tainted with `kabiro.org/role=runtime:NoSchedule` and
-#      labeled `kabiro.org/role=runtime`.
+#      32-64 GiB RAM) tainted with `kabiro.dev/role=runtime:NoSchedule` and
+#      labeled `kabiro.dev/role=runtime`.
 #
 # Actors from different Projects safely share this multi-replica WorkerPool —
 # never dedicate a Node or WorkerPool per Project. Adjust `replicas` (or scale
@@ -13,10 +13,10 @@
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
-  name: factory-workers
+  name: kabiro-workers
   namespace: ate-system
   labels:
-    kabiro.org/pool: shared
+    kabiro.dev/pool: shared
 spec:
   replicas: 2
   sandboxConfigName: gvisor
@@ -26,13 +26,13 @@ spec:
   template:
     metadata:
       labels:
-        kabiro.org/pool: shared
+        kabiro.dev/pool: shared
     spec:
       nodeSelector:
         kubernetes.io/os: linux
-        kabiro.org/role: runtime
+        kabiro.dev/role: runtime
       tolerations:
-        - key: kabiro.org/role
+        - key: kabiro.dev/role
           operator: Equal
           value: runtime
           effect: NoSchedule
@@ -42,4 +42,4 @@ spec:
             - topologyKey: kubernetes.io/hostname
               labelSelector:
                 matchLabels:
-                  kabiro.org/pool: shared
+                  kabiro.dev/pool: shared

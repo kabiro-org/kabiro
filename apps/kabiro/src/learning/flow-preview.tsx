@@ -1,3 +1,4 @@
+import { bindLayer } from "@ui-sdk/core";
 import { createEffect, Show } from "solid-js";
 import { editorPopoverPosition } from "../editor/client";
 import { formatDateTime } from "../i18n/client";
@@ -54,16 +55,15 @@ export function LearningFlowPreview(props: {
         cancelAnimationFrame(frame);
         frame = requestAnimationFrame(position);
       };
-      const dismissOnEscape = (event: KeyboardEvent) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        event.stopPropagation();
-        props.onDismiss();
-      };
+      let unbindLayer: (() => void) | undefined;
       queueMicrotask(() => {
         if (disposed || !popup.isConnected) return;
         popup.showPopover();
         position();
+        unbindLayer = bindLayer(popup, {
+          contains: (target) => anchor.contains(target),
+          onDismiss: props.onDismiss,
+        });
       });
       const observer = new ResizeObserver(schedulePosition);
       observer.observe(popup);
@@ -71,15 +71,14 @@ export function LearningFlowPreview(props: {
       window.addEventListener("resize", props.onDismiss);
       window.addEventListener("scroll", props.onDismiss, true);
       window.addEventListener("blur", props.onDismiss);
-      window.addEventListener("keydown", dismissOnEscape, true);
       return () => {
         disposed = true;
         cancelAnimationFrame(frame);
+        unbindLayer?.();
         observer.disconnect();
         window.removeEventListener("resize", props.onDismiss);
         window.removeEventListener("scroll", props.onDismiss, true);
         window.removeEventListener("blur", props.onDismiss);
-        window.removeEventListener("keydown", dismissOnEscape, true);
         if (popup.matches(":popover-open")) popup.hidePopover();
       };
     },

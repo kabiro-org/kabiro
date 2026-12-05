@@ -1,9 +1,10 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { TechnicalDesignContent } from "#requirement-domain/technical-design";
+import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { t } from "../i18n/client";
 import { documentationLanguage } from "../knowledge/client";
 import { createClipboardFeedback, setCopyButtonState } from "../ui/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { formatTechnicalDesignHTML } from "./ticket-planning-markdown";
 
 function TechnicalProse(props: {
@@ -122,24 +123,29 @@ export function ArchitectureFigure(props: {
           {t("tickets.designDiagramNotRendered")}
         </p>
       </Show>
-      <details class="ticket-diagram-source mt-1 text-xs text-ink-muted" open={!props.svg}>
-        <summary class="w-fit cursor-pointer py-1.5 font-medium pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3">
+      <Collapsible
+        class="ticket-diagram-source mt-1 text-xs text-ink-muted"
+        defaultOpen={!props.svg}
+      >
+        <CollapsibleTrigger class="w-fit cursor-pointer py-1.5 text-xs font-medium text-ink-muted pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3">
           {t("tickets.designPlantUmlSource")}
-        </summary>
-        <pre class="mt-2 mb-0 max-h-80 overflow-auto rounded-sm bg-code p-3 font-mono text-xs leading-[1.6]">
-          <code>{props.diagram.source}</code>
-        </pre>
-      </details>
+        </CollapsibleTrigger>
+        <CollapsiblePanel>
+          <pre class="mt-2 mb-0 max-h-80 overflow-auto rounded-sm bg-code p-3 font-mono text-xs leading-[1.6]">
+            <code>{props.diagram.source}</code>
+          </pre>
+        </CollapsiblePanel>
+      </Collapsible>
     </figure>
   );
 }
 
 export function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
-  let sourcesDetails: HTMLDetailsElement | undefined;
+  const [sourcesOpen, setSourcesOpen] = createSignal(false);
+  let sourcesContainer: HTMLDivElement | undefined;
   const revealSources = () => {
-    if (!sourcesDetails) return;
-    sourcesDetails.open = true;
-    sourcesDetails.scrollIntoView({ block: "nearest" });
+    setSourcesOpen(true);
+    sourcesContainer?.scrollIntoView({ block: "nearest" });
   };
   const groups = () =>
     [
@@ -201,26 +207,33 @@ export function TechnicalDesignReadView(props: { revision: TechnicalDesignRevisi
         )}
       </For>
       <Show when={props.revision.citations.length}>
-        <details ref={sourcesDetails} class="ticket-design-sources mt-1 text-xs text-ink-muted">
-          <summary class="w-fit cursor-pointer py-1.5 font-medium pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3">
+        <Collapsible
+          ref={sourcesContainer}
+          class="ticket-design-sources mt-1 text-xs text-ink-muted"
+          open={sourcesOpen()}
+          onOpenChange={setSourcesOpen}
+        >
+          <CollapsibleTrigger class="w-fit cursor-pointer py-1.5 text-xs font-medium text-ink-muted pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:py-3">
             {t("tickets.designInspectedSources", { count: props.revision.citations.length })}
-          </summary>
-          <ul class="mt-2 mb-0 ps-4 [overflow-wrap:anywhere]">
-            <For each={props.revision.citations}>
-              {(citation) => (
-                <li>
-                  {citation.source === "code" ? (
-                    <code>
-                      {citation.path} · {citation.commitSha?.slice(0, 8)}
-                    </code>
-                  ) : (
-                    citation.label
-                  )}
-                </li>
-              )}
-            </For>
-          </ul>
-        </details>
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <ul class="mt-2 mb-0 ps-4 [overflow-wrap:anywhere]">
+              <For each={props.revision.citations}>
+                {(citation) => (
+                  <li>
+                    {citation.source === "code" ? (
+                      <code>
+                        {citation.path} · {citation.commitSha?.slice(0, 8)}
+                      </code>
+                    ) : (
+                      citation.label
+                    )}
+                  </li>
+                )}
+              </For>
+            </ul>
+          </CollapsiblePanel>
+        </Collapsible>
       </Show>
     </div>
   );

@@ -302,9 +302,9 @@ test("native pool observations require exact create time, UID, labels, pin and r
     if (kind === "budget") changed.spec.template.resources.limits.memory = "1Gi";
     if (kind === "image")
       changed.spec.workerImage = `registry.test/foreign@sha256:${"a".repeat(64)}`;
-    if (kind === "label") changed.metadata.labels["kabiro.org/native-capacity"] = "foreign";
+    if (kind === "label") changed.metadata.labels["kabiro.dev/native-capacity"] = "foreign";
     if (kind === "creation-intent")
-      changed.metadata.annotations["kabiro.org/creation-intent"] = crypto.randomUUID();
+      changed.metadata.annotations["kabiro.dev/creation-intent"] = crypto.randomUUID();
     expect(() => requireNativeCapacityPool(changed, intended, at, uid)).toThrow("creation intent");
   }
 });
@@ -368,4 +368,9 @@ test("native WorkerPool parsing and ready replica accounting support 0, 1 and mu
   expect(() =>
     requireNativeCapacityBase({ items: [activeMulti, duplicateActive] }, f.selector, "amd64"),
   ).toThrow("one original admitted WorkerPool");
+
+  // An empty selector must never vacuously match every WorkerPool.
+  expect(() => requireNativeCapacityBase({ items: [f.base] }, {}, "amd64")).toThrow(
+    "non-empty WorkerPool selector",
+  );
 });

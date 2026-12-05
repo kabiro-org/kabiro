@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
+import { hasSuppressedTicketCheckAlert, localizePromotionState } from "./ticket-section-state";
 
 describe("resolveHeaderPlanningBadges", () => {
   test("shows Technical planning in progress and suppresses contradictory Clarification in progress", () => {
@@ -50,6 +51,22 @@ describe("resolveHeaderPlanningBadges", () => {
     });
   });
 
+  test("suppresses clarification status via explicit working flag regardless of locale label", () => {
+    const result = resolveHeaderPlanningBadges({
+      technicalBadge: { kind: "planning-required", label: "Technical design pending" },
+      hasChange: false,
+      hasProposal: false,
+      technicalPlanningPending: true,
+      planningBusy: false,
+      canInterview: true,
+      clarificationAction: { label: "Klärung läuft", status: true, working: true },
+    });
+    expect(result).toEqual({
+      technicalBadge: { label: "Technical planning in progress", live: true },
+      clarificationStatus: undefined,
+    });
+  });
+
   test("preserves Clarification in progress during product requirements interview", () => {
     const result = resolveHeaderPlanningBadges({
       technicalBadge: { kind: "hidden" },
@@ -64,5 +81,44 @@ describe("resolveHeaderPlanningBadges", () => {
       technicalBadge: undefined,
       clarificationStatus: "Clarification in progress",
     });
+  });
+});
+
+describe("hasSuppressedTicketCheckAlert", () => {
+  test.each([
+    ["checks paused via checksStopId", { checksStopId: "stop-1" }, true],
+    [
+      "waiting for check capacity",
+      { verificationState: "pending", verificationComputeWait: true },
+      true,
+    ],
+    [
+      "verification preparation failure",
+      {
+        verificationState: "runner-starting",
+        verificationPreparationFailure: "runner image error",
+      },
+      true,
+    ],
+    [
+      "promotion failure",
+      { promotionState: "failed", promotionFailure: "healthcheck failed" },
+      true,
+    ],
+    ["cleanup error", { promotionState: "succeeded", cleanupError: "volume retained" }, true],
+    [
+      "normal passing checks and review",
+      { verificationState: "succeeded", reviewState: "passed" },
+      false,
+    ],
+    ["normal running checks", { verificationState: "running" }, false],
+  ] as const)("%s -> %s", (_label, details, expected) => {
+    expect(hasSuppressedTicketCheckAlert(details, { building: false })).toBe(expected);
+  });
+
+  test("localizes raw promotionState enums instead of returning raw strings", () => {
+    expect(localizePromotionState("switching")).toBe("switching traffic");
+    expect(localizePromotionState("succeeded")).toBe("live");
+    expect(localizePromotionState("unexpected-backend-state")).toBe("in progress");
   });
 });

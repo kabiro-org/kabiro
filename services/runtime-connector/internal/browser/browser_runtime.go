@@ -14,11 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 var browserOwnerPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var browserContainerPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var errBrowserPagePending = errors.New("declared App navigation has not committed a page yet")
 
 type RuntimeRequest struct {
@@ -33,7 +32,7 @@ type RuntimeRequest struct {
 type browserRuntimeRequest = RuntimeRequest
 
 // Local MCP protocol, page and recording state shared by the native Browser
-// worker. Actor lifecycle and resource ownership belong to Factory/Substrate.
+// worker. Actor lifecycle and resource ownership belong to Kabiro/Substrate.
 type browserRuntime struct {
 	scope            browserRuntimeRequest
 	directory        string
@@ -182,7 +181,7 @@ func (runtime *browserRuntime) selectDeclaredPage(raw json.RawMessage, app strin
 		}
 		if current.URL == "about:blank" {
 			pending = true
-		} else if !strings.HasPrefix(current.URL, "http://"+app+".factory.invalid/") {
+		} else if !strings.HasPrefix(current.URL, "http://"+app+".kabiro.invalid/") {
 			return errors.New("browser did not retain the declared App page identity")
 		}
 		pageID = current.ID

@@ -75,7 +75,7 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
         memoryBytes: String(substrateBrowserResources.memoryMiB * 1024 ** 2),
       },
     },
-    // Browser state is ephemeral per execution owner. Factory deletes this
+    // Browser state is ephemeral per execution owner. Kabiro deletes this
     // Actor; it never promises to resume cookies or replay a Browser operation.
     snapshotConfig: {
       preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",

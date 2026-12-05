@@ -191,27 +191,28 @@ test("the native Starter retains the selected toolchain, application, auth and t
     return file.content;
   };
   const manifest = JSON.parse(content("package.json"));
-  const factory = await Bun.file(new URL("../../../../package.json", import.meta.url)).json();
+  const kabiro = await Bun.file(new URL("../../../../package.json", import.meta.url)).json();
   expect(manifest.engines.node).toBe(upstream.nodeDevelopment.version);
   expect(manifest.scripts["db:wait"]).toBe("node src/db/wait.ts");
   for (const name of ["solid-js", "@solidjs/web"]) {
-    expect(manifest.dependencies[name]).toBe(factory.dependencies[name]);
+    expect(manifest.dependencies[name]).toBe(kabiro.dependencies[name]);
     expect(manifest.dependencies[name]).toMatch(/^2\.\d+\.\d+$/);
   }
   expect(manifest.devDependencies["@solidjs/vite-plugin"]).toBe(
-    factory.devDependencies["@solidjs/vite-plugin"],
+    kabiro.devDependencies["@solidjs/vite-plugin"],
   );
   expect(manifest.devDependencies["@solidjs/vite-plugin"]).toMatch(/^3\.\d+\.\d+$/);
   for (const name of ["@tanstack/solid-router", "@tanstack/solid-start"])
-    expect(manifest.dependencies[name]).toBe(factory.dependencies[name]);
+    expect(manifest.dependencies[name]).toBe(kabiro.dependencies[name]);
   for (const name of ["@solidjs/compiler", "@solidjs/signals"]) {
-    expect(manifest.overrides[name]).toBe(factory.overrides[name]);
+    expect(manifest.overrides[name]).toBe(kabiro.overrides[name]);
     expect(manifest.overrides[name]).toMatch(/^2\.\d+\.\d+$/);
   }
   const lock = JSON.parse(content("package-lock.json"));
   expect(lock.packages[""].dependencies).toEqual(manifest.dependencies);
   expect(lock.packages[""].devDependencies).toEqual(manifest.devDependencies);
   expect(content("src/auth.ts")).toContain("betterAuth(");
+  expect(content("src/otel.ts")).toContain("OTEL_EXPORTER_OTLP_ENDPOINT");
   expect(content("test/auth.test.ts")).toContain("production HTTP routing");
   expect(
     files.some((file) => /(^|\/)(node_modules|dist|\.output|\.tanstack)\//.test(file.path)),

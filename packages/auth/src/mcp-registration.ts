@@ -2,9 +2,9 @@ import { oauthProvider } from "@better-auth/oauth-provider";
 import { createAuthEndpoint } from "better-auth/api";
 import { z } from "zod";
 
-export const factoryMCPScopes = ["kabiro:read", "kabiro:work", "offline_access"] as const;
-export const factoryMCPClientPrefix = "kabiro-mcp-";
-export const factoryMCPResource = (baseURL: string) => `${baseURL.replace(/\/$/, "")}/api/mcp`;
+export const kabiroMCPScopes = ["kabiro:read", "kabiro:work", "offline_access"] as const;
+export const kabiroMCPClientPrefix = "kabiro-mcp-";
+export const kabiroMCPResource = (baseURL: string) => `${baseURL.replace(/\/$/, "")}/api/mcp`;
 
 const metadata = z.object({
   client_name: z.string().min(1).max(160).optional(),
@@ -19,24 +19,22 @@ const metadata = z.object({
 });
 
 /** Public MCP registration is not the server-only, retained Forgejo client creator. */
-export function factoryMCPRegistration(
+export function kabiroMCPRegistration(
   developer: (userID: string) => Promise<void>,
   resource: string,
 ) {
   const registrar = oauthProvider({
     loginPage: "/",
     consentPage: "/",
-    scopes: [...factoryMCPScopes],
+    scopes: [...kabiroMCPScopes],
     grantTypes: ["authorization_code", "refresh_token"],
     allowDynamicClientRegistration: true,
     allowUnauthenticatedClientRegistration: true,
     clientRegistrationRequirePKCE: true,
-    resources: [
-      { identifier: resource, allowedScopes: [...factoryMCPScopes], accessTokenTtl: 300 },
-    ],
+    resources: [{ identifier: resource, allowedScopes: [...kabiroMCPScopes], accessTokenTtl: 300 }],
     clientRegistrationDefaultResources: [resource],
-    generateClientId: () => `${factoryMCPClientPrefix}${crypto.randomUUID()}`,
-    clientRegistrationDefaultScopes: [...factoryMCPScopes],
+    generateClientId: () => `${kabiroMCPClientPrefix}${crypto.randomUUID()}`,
+    clientRegistrationDefaultScopes: [...kabiroMCPScopes],
     clientPrivileges: async ({ user }) => {
       if (!user) return false;
       await developer(user.id);
@@ -66,11 +64,11 @@ export function factoryMCPRegistration(
         returnStatus: false,
         body: {
           ...input,
-          client_name: input.client_name ?? "Factory MCP client",
+          client_name: input.client_name ?? "Kabiro MCP client",
           application_type: native ? "native" : "web",
           grant_types: input.grant_types ?? ["authorization_code", "refresh_token"],
           response_types: input.response_types ?? ["code"],
-          scope: input.scope ?? factoryMCPScopes.join(" "),
+          scope: input.scope ?? kabiroMCPScopes.join(" "),
         },
       });
       context.setStatus(201);
@@ -79,7 +77,7 @@ export function factoryMCPRegistration(
   );
   return {
     id: "kabiro-mcp-registration" as const,
-    endpoints: { registerFactoryMCPClient: endpoint },
+    endpoints: { registerKabiroMCPClient: endpoint },
     rateLimit: [{ pathMatcher: (path: string) => path === "/mcp/register", window: 60, max: 5 }],
   };
 }

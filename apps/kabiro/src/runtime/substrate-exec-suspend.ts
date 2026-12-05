@@ -9,6 +9,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/runtime-api";
 import { CommandError } from "../command-error";
+import { reportFailure } from "../failure-log";
 import { removeRuntimeRepository } from "./git-http";
 import {
   allow,
@@ -327,7 +328,9 @@ export async function stopIn(
         if (!(error instanceof SubstrateRPCError && error.code === "NotFound")) throw error;
       }
     }
-    await removeRuntimeRepository(ctx.attemptID).catch(() => {});
+    await removeRuntimeRepository(ctx.attemptID).catch(
+      reportFailure("Runtime repository cleanup failed"),
+    );
     await db
       .update(runtimeAttempt)
       .set({ deletedAt: expression`now()` })

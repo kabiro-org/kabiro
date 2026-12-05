@@ -65,7 +65,7 @@ const metadata = z.object({
   }),
 });
 
-// Only the independent editor is a Factory-owned Kubernetes Pod. Project
+// Only the independent editor is a Kabiro-owned Kubernetes Pod. Project
 // execution and retained Source belong to their native Substrate owners.
 export function createDeveloperIDEKubernetesClient(
   run: typeof kubectl = kubectl,
@@ -95,10 +95,10 @@ export function createDeveloperIDEKubernetesClient(
         !/^editor-[1-9][0-9]*$/.test(pod.metadata.name) ||
         pod.metadata.namespace !== namespace.metadata.name ||
         namespace.metadata.labels["app.kubernetes.io/managed-by"] !== "kabiro" ||
-        !namespace.metadata.labels["kabiro.org/runtime-owner"]
+        !namespace.metadata.labels["kabiro.dev/runtime-owner"]
       )
         throw new Error("Developer IDE requires its exact Namespace and editor Pod declaration");
-      const ownerID = namespace.metadata.labels["kabiro.org/runtime-owner"];
+      const ownerID = namespace.metadata.labels["kabiro.dev/runtime-owner"];
       const current = await getNamespace(namespace.metadata.name);
       let namespaceUID: string;
       if (current) {
@@ -106,7 +106,7 @@ export function createDeveloperIDEKubernetesClient(
           !expectedNamespace?.uid ||
           current.uid !== expectedNamespace.uid ||
           expectedNamespace.ownerID !== ownerID ||
-          current.labels["kabiro.org/runtime-owner"] !== ownerID ||
+          current.labels["kabiro.dev/runtime-owner"] !== ownerID ||
           current.labels["app.kubernetes.io/managed-by"] !== "kabiro"
         )
           throw new Error("Refusing to adopt a changed or unowned Developer IDE Namespace");

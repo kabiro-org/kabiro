@@ -5,13 +5,13 @@ import { resolve } from "node:path";
 import { createPageHint } from "./page-hints";
 
 test("page hints preload only the primary Latin variable font", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "factory-hints-"));
+  const root = await mkdtemp(resolve(tmpdir(), "kabiro-hints-"));
   try {
     await mkdir(`${root}/assets`);
     for (const name of [
       "inter-latin-wght-normal-Q1w2E3r4.woff2",
       "inter-latin-ext-wght-normal-Q1w2E3r4.woff2",
-      "factory-AbCd1234.js",
+      "kabiro-AbCd1234.js",
     ])
       await writeFile(`${root}/assets/${name}`, "x");
     const hint = createPageHint(root);

@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 import { z } from "zod";
-import { requirementContentInput } from "#requirement-domain/content";
+import { requirementContentInput } from "#domain/requirement/content";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "../agent-view-state";
 import { followConversation } from "../assistant-interaction";
 import {
@@ -16,7 +16,7 @@ import { Icon } from "../icon";
 import { repositoryLink } from "../knowledge/source-link";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./assistant-panel-model";
+import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
 import { OrchestratorActionCards } from "./orchestrator-chrome";
 import {
@@ -131,7 +131,7 @@ function openCitation(
 }
 
 function replyProgressLabel(model: AssistantPanelModel) {
-  const progress = model.conversation()?.turn?.progress;
+  const progress = model.liveProgress?.() ?? model.conversation()?.turn?.progress;
   if (!progress) return t("desktop.progressPreparing");
   const label = {
     guidance: t("desktop.progressGuidance"),
@@ -178,10 +178,22 @@ export function AssistantThread(props: {
         prev?.kind === "conversation" &&
         prev.entry.actor === item.entry.actor &&
         prev.entry.kind !== "question" &&
-        item.entry.kind !== "question" &&
-        item.entry.kind !== "mode-change";
+        item.entry.kind !== "question";
       return { item, divider, grouped };
     });
+  });
+
+  const provisionalUsers = createMemo(() => {
+    const list = props.model.provisionalUserMessages?.() ?? [];
+    if (list.length === 0) return list;
+    const persisted = new Set<string>();
+    for (const item of props.model.visibleConversation()) {
+      if (item.kind === "conversation" && item.entry.kind === "user-message") {
+        const commandId = item.entry.payload["commandId"];
+        if (typeof commandId === "string") persisted.add(commandId);
+      }
+    }
+    return persisted.size > 0 ? list.filter((msg) => !persisted.has(msg.commandId)) : list;
   });
 
   const previousRequirementByEntryID = createMemo(() => {
@@ -423,9 +435,7 @@ export function AssistantThread(props: {
                                 props.model.pendingInterview() &&
                                 props.model.currentInterviewQuestion()?.id === entry().id
                               }
-                              onPause={() => props.model.pauseClarification(true)}
                               onResume={() => {
-                                props.model.pauseClarification(false);
                                 props.model.setAgentOpen(true);
                               }}
                               onAnswer={(event, question) =>
@@ -518,6 +528,36 @@ export function AssistantThread(props: {
           );
         }}
       </For>
+      <For each={provisionalUsers()} keyed={(msg) => msg.commandId}>
+        {(msg) => (
+          <article
+            class={`agent-message user relative min-w-0 shrink-0 block box-border w-fit max-w-[80%] self-end mt-2 first:mt-0 p-0 border-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none ${
+              msg().state === "failed" ? "opacity-100" : "opacity-85"
+            }`}
+            data-provisional="true"
+            data-provisional-state={msg().state}
+            aria-label={t("desktop.provisionalMessageAria")}
+            aria-busy={msg().state === "sending" ? "true" : undefined}
+          >
+            <div
+              class={`${MARKDOWN_BODY_CLASS} py-2 px-3.5 border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-xs)_var(--radius-lg)] bg-[var(--material-message-user)] [background-image:var(--glass-sheen)] shadow-control ${
+                msg().state === "failed" ? "border-line-danger" : "border-line-accent"
+              }`}
+              innerHTML={markdownHTML(msg().text)}
+            />
+            <span
+              class={`mt-1 block text-end font-sans text-[11px] font-medium leading-[1.2] ${
+                msg().state === "failed" ? "text-danger" : "text-ink-faint"
+              }`}
+              role="status"
+            >
+              {msg().state === "failed"
+                ? t("desktop.messageSendFailed")
+                : t("desktop.messageSending")}
+            </span>
+          </article>
+        )}
+      </For>
       <OrchestratorActionCards model={props.model} />
       <Show when={props.model.streamedAnswer()}>
         <article
@@ -570,6 +610,7 @@ export function AssistantThread(props: {
       <Show
         when={
           props.model.visibleConversation().length === 0 &&
+          provisionalUsers().length === 0 &&
           !props.model.assistantPending() &&
           !["uncertain", "failed", "stopped"].includes(
             props.model.conversation()?.turn?.state ?? "",

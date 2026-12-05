@@ -32,9 +32,9 @@ import (
 )
 
 var grpcKeepalive = grpc.WithKeepaliveParams(keepalive.ClientParameters{
-	Time:                30 * time.Second,
-	Timeout:             10 * time.Second,
-	PermitWithoutStream: true,
+	Time:                5 * time.Minute,
+	Timeout:             20 * time.Second,
+	PermitWithoutStream: false,
 })
 
 type command struct {
@@ -108,10 +108,10 @@ func (p *connPool) closeAll() {
 	}
 }
 
-var factoryAtespace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-var factoryEditor = regexp.MustCompile(`^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$`)
-var factoryTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
-var factoryDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
+var kabiroAtespace = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var kabiroEditor = regexp.MustCompile(`^user:system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$`)
+var kabiroTemplate = regexp.MustCompile(`^(?:runtime|runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
+var kabiroDeletableTemplate = regexp.MustCompile(`^(?:runtime-[a-f0-9]{32}|browser-[a-f0-9]{32})$`)
 
 func commandContext(parent context.Context, method string) (context.Context, context.CancelFunc) {
 	// Substrate bounds checkpoint/upload and wakeup work. A separate three-minute
@@ -171,8 +171,8 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		if err := decode(r); err != nil {
 			return nil, err
 		}
-		if !factoryAtespace.MatchString(r.GetAtespace().GetMetadata().GetName()) {
-			return nil, errors.New("deterministic Factory atespace name required")
+		if !kabiroAtespace.MatchString(r.GetAtespace().GetMetadata().GetName()) {
+			return nil, errors.New("deterministic Kabiro atespace name required")
 		}
 		return client.CreateAtespace(ctx, r)
 	case "GetAtespaceAccessPolicy":
@@ -187,8 +187,8 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 			return nil, err
 		}
 		p := r.GetAccessPolicy()
-		if !factoryAtespace.MatchString(r.GetAtespace().GetName()) || p.GetMetadata().GetName() != "default" || p.GetMetadata().GetAtespace() != "" || len(p.GetBindings()) != 1 || p.GetBindings()[0].GetRole() != "editor" || len(p.GetBindings()[0].GetMembers()) != 1 || !factoryEditor.MatchString(p.GetBindings()[0].GetMembers()[0]) {
-			return nil, errors.New("one deterministic Factory atespace editor grant required")
+		if !kabiroAtespace.MatchString(r.GetAtespace().GetName()) || p.GetMetadata().GetName() != "default" || p.GetMetadata().GetAtespace() != "" || len(p.GetBindings()) != 1 || p.GetBindings()[0].GetRole() != "editor" || len(p.GetBindings()[0].GetMembers()) != 1 || !kabiroEditor.MatchString(p.GetBindings()[0].GetMembers()[0]) {
+			return nil, errors.New("one deterministic Kabiro atespace editor grant required")
 		}
 		return client.CreateAtespaceAccessPolicy(ctx, r)
 	case "CreateActorTemplate":
@@ -199,8 +199,8 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		t := r.GetActorTemplate()
 		fidelity := t.GetSnapshotConfig().GetPreferredFidelity()
 		goldenMode := t.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode()
-		if !factoryAtespace.MatchString(t.GetMetadata().GetAtespace()) || !factoryTemplate.MatchString(t.GetMetadata().GetName()) || (fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS) || (goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED && goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED) {
-			return nil, errors.New("Factory MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
+		if !kabiroAtespace.MatchString(t.GetMetadata().GetAtespace()) || !kabiroTemplate.MatchString(t.GetMetadata().GetName()) || (fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY && fidelity != ate.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS) || (goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED && goldenMode != ate.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED) {
+			return nil, errors.New("Kabiro MEMORY or ROOTFS runtime template with explicit golden snapshot mode required")
 		}
 		return client.CreateActorTemplate(ctx, r)
 	case "GetAtespace":
@@ -220,7 +220,7 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		if err := decode(r); err != nil {
 			return nil, err
 		}
-		if !factoryAtespace.MatchString(r.GetActorTemplate().GetAtespace()) || !factoryDeletableTemplate.MatchString(r.GetActorTemplate().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
+		if !kabiroAtespace.MatchString(r.GetActorTemplate().GetAtespace()) || !kabiroDeletableTemplate.MatchString(r.GetActorTemplate().GetName()) || r.GetOptions().GetUid() == "" || r.GetOptions().GetVersion() < 1 {
 			return nil, errors.New("owned runtime or Browser template with delete UID and version preconditions required")
 		}
 		return client.DeleteActorTemplate(ctx, r)
@@ -280,7 +280,7 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		}
 		return client.DeleteActor(ctx, r)
 	default:
-		return nil, errors.New("unsupported Factory native operation")
+		return nil, errors.New("unsupported Kabiro native operation")
 	}
 }
 

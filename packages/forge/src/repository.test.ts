@@ -18,18 +18,18 @@ test("Project binding shares one strict public/private and malformed URL matrix"
 test("binding preserves configured HTTP/HTTPS, host casing, default ports and an API-only origin", () => {
   for (const apiURL of ["http://forge.example/api/v1/", "https://forge.example/api/v1/"]) {
     const origin = new URL(apiURL).origin;
-    const binding = { apiURL, owner: "factory" };
+    const binding = { apiURL, owner: "kabiro" };
     for (const url of [
-      `${origin}/factory/repo.git`,
-      `${origin.replace("forge.example", "FORGE.EXAMPLE")}/factory/repo.git`,
-      `${origin}:${apiURL.startsWith("https:") ? 443 : 80}/factory/repo.git`,
+      `${origin}/kabiro/repo.git`,
+      `${origin.replace("forge.example", "FORGE.EXAMPLE")}/kabiro/repo.git`,
+      `${origin}:${apiURL.startsWith("https:") ? 443 : 80}/kabiro/repo.git`,
     ])
       expect(boundForgeRepositoryFromURL(url, binding)).toEqual({
-        owner: "factory",
+        owner: "kabiro",
         name: "repo",
       });
     expect(() =>
-      boundForgeRepositoryFromURL("https://unconfigured.example/factory/repo.git", binding),
+      boundForgeRepositoryFromURL("https://unconfigured.example/kabiro/repo.git", binding),
     ).toThrow("configured forge");
   }
   expect(() =>
@@ -44,12 +44,12 @@ test("binding preserves configured HTTP/HTTPS, host casing, default ports and an
   ] as const)
     for (const origin of [new URL(apiURL).origin, new URL(publicURL).origin])
       expect(
-        boundForgeRepositoryFromURL(`${origin}/factory/repo.git`, {
+        boundForgeRepositoryFromURL(`${origin}/kabiro/repo.git`, {
           apiURL,
           publicURL,
-          owner: "factory",
+          owner: "kabiro",
         }),
-      ).toEqual({ owner: "factory", name: "repo" });
+      ).toEqual({ owner: "kabiro", name: "repo" });
 });
 
 test("reads owner and name and rejects incomplete paths", () => {

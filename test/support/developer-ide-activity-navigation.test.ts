@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
-import { activityNavigationMessage } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-activity-message";
-import { AgentFollowGate } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-agent-follow";
-import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-files";
+import { activityNavigationMessage } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-activity-message";
+import { AgentFollowGate } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-agent-follow";
+import { workspaceResource } from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
 import URI from "../../deploy/theia-ide/node_modules/@theia/core/lib/common/uri";
 
 test("IDE navigation accepts scoped relative source and bounded read-only diff snapshots", () => {
   const message = {
-    type: "factory:open-activity",
+    type: "kabiro:open-activity",
     id: crypto.randomUUID(),
     workspaceID: crypto.randomUUID(),
     path: "src/app #1.ts",
     kind: "file",
   } as const;
   expect(activityNavigationMessage(message)).toEqual(message);
-  const resource = new URI(`factory-workspace://${message.workspaceID}/`).resolve(message.path);
+  const resource = new URI(`kabiro-workspace://${message.workspaceID}/`).resolve(message.path);
   expect(workspaceResource(resource)).toEqual({
     workspaceID: message.workspaceID,
     path: message.path,
@@ -37,7 +37,7 @@ test("IDE navigation accepts scoped relative source and bounded read-only diff s
 
 test("IDE navigation accepts a follow target with a line and rejects a bad line", () => {
   const message = {
-    type: "factory:open-activity",
+    type: "kabiro:open-activity",
     id: crypto.randomUUID(),
     workspaceID: crypto.randomUUID(),
     path: "src/app.ts",

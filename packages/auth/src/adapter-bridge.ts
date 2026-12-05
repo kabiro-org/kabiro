@@ -57,7 +57,7 @@ export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
     },
   });
 
-  const baseAdapterFactory = drizzleAdapter(trackedDB, {
+  const baseAdapterKabiro = drizzleAdapter(trackedDB, {
     provider: "pg",
     schema: { ...betterAuthSchema, accountAccess },
     schemaName: "auth",
@@ -151,8 +151,8 @@ export function createOperationBridgedAdapter(db: AuthDatabase["db"]) {
     },
   });
 
-  const databaseAdapter: typeof baseAdapterFactory = (authOptions) => {
-    const adapter = baseAdapterFactory(authOptions);
+  const databaseAdapter: typeof baseAdapterKabiro = (authOptions) => {
+    const adapter = baseAdapterKabiro(authOptions);
     return {
       ...wrapTransactionAdapter(adapter),
       transaction: (callback) =>

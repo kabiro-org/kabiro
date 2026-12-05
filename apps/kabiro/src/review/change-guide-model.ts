@@ -1,4 +1,4 @@
-import type { CandidateReviewResult } from "#conversation-domain/candidate-review";
+import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
 
 export type ReviewPathCategory = "core" | "test" | "generated";
 

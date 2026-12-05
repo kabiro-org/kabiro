@@ -4,7 +4,7 @@ import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 // Component fixtures compile the same Start functions as the application.
 // Their explicit .html entry still owns the rendered component under test.
 // Builds select that page in the client environment, not Start's document entry.
-export function factoryFixtureStart(entry?: string) {
+export function kabiroFixtureStart(entry?: string) {
   return [
     tailwindcss(),
     tanstackStart({
@@ -14,7 +14,7 @@ export function factoryFixtureStart(entry?: string) {
       vite: { installDevServerMiddleware: false },
     }),
     {
-      name: "factory-owned-component-pages",
+      name: "kabiro-owned-component-pages",
       enforce: "post" as const,
       config() {
         return { appType: "mpa" as const };

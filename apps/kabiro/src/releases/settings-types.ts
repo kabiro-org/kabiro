@@ -1,4 +1,4 @@
-import type { ReleaseSettingsView } from "#project-domain/release";
+import type { ReleaseSettingsView } from "#domain/project/release";
 import { formatDate, type TranslationKey, t } from "../i18n/client";
 
 export type Release = ReleaseSettingsView["releases"][number];

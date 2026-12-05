@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
 
-test("isolated Factory grants stay on its listener and refuse disconnected Apps", async () => {
-  const process = await factoryProcess();
+test("isolated Kabiro grants stay on its listener and refuse disconnected Apps", async () => {
+  const process = await kabiroProcess();
   const database = process.connect();
   let native: Awaited<ReturnType<typeof nativeProcessProtocol>> | undefined;
   try {
@@ -14,7 +14,7 @@ test("isolated Factory grants stay on its listener and refuse disconnected Apps"
     const cookie = await process.signIn();
     const [administrator] = await database.client<{ id: string }[]>`
       SELECT user_id AS id FROM kabiro.administrator`;
-    if (!administrator) throw Error("Owned Factory administrator missing");
+    if (!administrator) throw Error("Owned Kabiro administrator missing");
     const projectID = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${`access-${projectID}`},'Owned runtime access','https://example.invalid/fixture.git','main','.kabiro/actor-template.json',${administrator.id})`;
@@ -70,21 +70,6 @@ test("isolated Factory grants stay on its listener and refuse disconnected Apps"
       });
       expect(disconnected.status).toBe(409);
       expect(disconnected.headers.get("location")).toBeNull();
-      for (const channel of ["ide"] as const) {
-        const path = `/runtime/${owned.attemptID}/${channel}/`;
-        const response = await fetch(
-          `${process.base}/api/runtime-access?${new URLSearchParams({ path })}`,
-          { headers: { cookie }, redirect: "manual" },
-        );
-        expect(response.status).toBe(302);
-        const destination = new URL(response.headers.get("location") ?? "");
-        expect(destination.port).toBe(new URL(process.base).port);
-        expect(destination.hostname).toBe(
-          `${owned.attemptID.replaceAll("-", "")}-${channel}.runtime.localhost`,
-        );
-        expect(destination.pathname).toBe(path);
-        expect(destination.searchParams.has("kabiro-grant")).toBe(true);
-      }
       // The protocol peer reports a RUNNING original Actor, but has no Parent
       // or Child transport. Native observation alone must not issue an App grant.
       const app = await fetch(

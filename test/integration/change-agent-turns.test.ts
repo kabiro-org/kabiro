@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, operation, skillRevision } from "#db/schema";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
@@ -14,7 +14,7 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
 
 test("retained turn projections keep exact context, pinned provider and Skill order without private inputs or inference", async () => {
@@ -107,7 +107,7 @@ test("retained turn projections keep exact context, pinned provider and Skill or
           contextId: undefined,
           changeId: null,
           kind: "project-message",
-          authority: { mode: "investigate", modelId: "owned-research", conversationVersion: 1 },
+          authority: { mode: "plan", modelId: "owned-research", conversationVersion: 1 },
         },
       ].map(({ id, contextId, changeId, kind, authority }) => {
         const commandId = crypto.randomUUID();
@@ -219,7 +219,7 @@ test("Build admission rolls back its typed dispatch intent and writer claim on t
         expect(intent).toMatchObject({
           turn_id: accepted.turn.id,
           change_id: owned.changeID,
-          prompt_id: `msg_factory_${accepted.turn.id.replaceAll("-", "")}`,
+          prompt_id: `msg_kabiro_${accepted.turn.id.replaceAll("-", "")}`,
           bootstrap: true,
         });
         expect(intent?.["skill_manifest"]).not.toBeNull();
@@ -945,7 +945,7 @@ test("controller shutdown joins held work without settling its lost outcome", as
 });
 
 test("owned fixture joins held work and cleans up even when Stop persistence throws", async () => {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const owned = await fixture(undefined, undefined, isolated.connect());
   const checking = isolated.connect();
   await owned
@@ -1454,7 +1454,7 @@ test("successful outcome and exact-turn commit intent settle together", async ()
 test.each([
   "I could not finish the integration and tests within this turn.",
   [
-    "```factory-build-result",
+    "```kabiro-build-result",
     JSON.stringify({
       status: "incomplete",
       summary: "The controller is not integrated.",
@@ -1482,7 +1482,7 @@ test.each([
       await owned.database.client.begin(async (sql) => {
         await sql`SET LOCAL session_replication_role = 'replica'`;
         await sql`UPDATE kabiro.change_agent_turn_intent
-        SET prompt_text=prompt_text || E'\\nFactory Build completion report v1: criteria=1'
+        SET prompt_text=prompt_text || E'\\nKabiro Build completion report v1: criteria=1'
         WHERE turn_id=${accepted.turn.id}`;
         await sql`UPDATE kabiro.agent_turn SET authority=authority-'submissionPolicy'
           WHERE id=${accepted.turn.id}`;
@@ -1611,7 +1611,7 @@ test("recorded pending input recovers through another controller without a dupli
       admitted.turn.id,
     );
     expect(owned.payloads[0]).toMatchObject({
-      id: `msg_factory_${admitted.turn.id.replaceAll("-", "")}`,
+      id: `msg_kabiro_${admitted.turn.id.replaceAll("-", "")}`,
       text: retainedIntent.text,
       delivery: "queue",
     });
@@ -1622,7 +1622,7 @@ test("recorded pending input recovers through another controller without a dupli
     >`SELECT prompt_text AS text FROM kabiro.change_agent_turn_intent WHERE turn_id = ${admitted.turn.id}`;
     expect(intent[0]?.text).toBe(retainedIntent.text);
     expect(retainedIntent.text).toStartWith("Persist this input before process loss\n\n");
-    expect(retainedIntent.text).toContain("factory_browser_browser_open");
+    expect(retainedIntent.text).toContain("kabiro_browser_browser_open");
     expect(retainedIntent.text).not.toContain("browser-client");
     await expect(
       Promise.resolve(

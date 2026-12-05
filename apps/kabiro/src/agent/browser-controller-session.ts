@@ -1,10 +1,10 @@
 import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, buildBrowserSession, changeAgentTurnIntent, runtimeAttempt } from "#db/schema";
-import { runtimeBuildBrowserToken } from "#runtime-domain/identity";
+import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { substrateFactoryURL } from "../runtime/endpoints";
+import { substrateKabiroURL } from "../runtime/endpoints";
 import {
   type BrowserAuthorizationPurpose,
   type BrowserControllerDatabase,
@@ -155,7 +155,7 @@ export async function prepareBrowserSession(
   return {
     sessionID: session.id,
     bearer: sessionCapability(ctx.secret, session.id),
-    runtimeEndpoint: substrateFactoryURL(
+    runtimeEndpoint: substrateKabiroURL(
       `/internal/build-browser/${session.attemptID}/${turnID}`,
       binding?.intent,
     ),

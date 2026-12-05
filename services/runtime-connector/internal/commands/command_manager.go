@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const commandOutputBytes = 32 << 10
@@ -128,7 +128,7 @@ func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandVi
 	}
 	process.Stdout = commandOutputWriter{manager: manager, command: command}
 	process.Stderr = commandOutputWriter{manager: manager, command: command, stderr: true}
-	// Keep the execution key before Start. Factory separately records dispatch intent durably.
+	// Keep the execution key before Start. Kabiro separately records dispatch intent durably.
 	manager.commands[input.ID] = command
 	if err := manager.assignment.StartNativeWriter(process.Start); err != nil {
 		command.view.State = "failed"

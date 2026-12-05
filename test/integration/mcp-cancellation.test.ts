@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { MCPAssignment } from "#conversation-domain/mcp-library";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
   test(`MCP calls propagate cancellation through ${phase} without later dispatch`, async () => {
-    const host = await factoryProcess();
+    const host = await kabiroProcess();
     const database = host.connect();
     const userId = crypto.randomUUID();
     const projectId = crypto.randomUUID();

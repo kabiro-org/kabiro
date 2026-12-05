@@ -40,7 +40,7 @@ export function readableCodePath(path: string) {
     !path.split("/").some(
       (part) =>
         ["..", "node_modules", ".git", "dist", "build", "vendor"].includes(part) ||
-        // This source-controlled App declaration is not Factory runtime data.
+        // This source-controlled App declaration is not Kabiro runtime data.
         // Keep every other .kabiro path private, including nested lookalikes.
         (part === ".kabiro" && path !== ".kabiro/system.json"),
     ) &&

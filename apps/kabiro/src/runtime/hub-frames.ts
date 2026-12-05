@@ -1,4 +1,4 @@
-import { factoryRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import {
   type ConnectorMessage,
   MAX_APP_AUTHORIZATION_BYTES,
@@ -25,7 +25,7 @@ export function browserAppRequestHeaders(input: Headers) {
       /^(?:host|content-length|connection|keep-alive|te|trailer|transfer-encoding|upgrade|forwarded|via|x-real-ip)$/.test(
         name,
       ) ||
-      /^(?:proxy-|x-forwarded-|x-factory-|ate-|sec-websocket-|x-original-|x-rewrite-)/.test(name)
+      /^(?:proxy-|x-forwarded-|x-kabiro-|ate-|sec-websocket-|x-original-|x-rewrite-)/.test(name)
     )
       continue;
     bytes += Buffer.byteLength(name) + Buffer.byteLength(value);
@@ -135,7 +135,7 @@ function isSameAttemptAppOrigin(
 
 export function appRuntimeHeaders(request: Request, path: string, originScoped = false) {
   const headers = safeRuntimeHeaders(request.headers);
-  const url = factoryRequestURL(request, process.env["KABIRO_BASE_URL"]);
+  const url = kabiroRequestURL(request, process.env["KABIRO_BASE_URL"]);
   const prefix = url.pathname.slice(0, url.pathname.length - new URL(path, url).pathname.length);
   // Internal health/browser-tool requests deliberately have no browser proxy
   // context. They never receive cookies or caller-supplied forwarding headers.
@@ -161,7 +161,7 @@ export function appRuntimeHeaders(request: Request, path: string, originScoped =
       const name = value.slice(0, value.indexOf("="));
       return (
         /^[A-Za-z0-9._~-]+$/.test(name) &&
-        !/^(?:__Host-|__Secure-)?(?:kabiro[._-]|factory[._-]|better-auth[._-]|theia-connection-token)/i.test(
+        !/^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i.test(
           name,
         )
       );
@@ -188,9 +188,9 @@ export function theiaConnectionToken(headers: Headers) {
   return token && token.length <= 256 && /^[A-Za-z0-9._~-]+$/.test(token) ? token : undefined;
 }
 
-// An untrusted App cannot set Factory/IDE credentials or cookies for other
+// An untrusted App cannot set Kabiro/IDE credentials or cookies for other
 // runtime paths. Preserve values/expiry, but bind browser state to its runtime
-// path and top-level site so sessions also work in Factory's cross-site iframe.
+// path and top-level site so sessions also work in Kabiro's cross-site iframe.
 export function scopeAppCookies(response: Response, path: string, originScoped = false) {
   if (!/^\/runtime\/[a-f0-9-]{36}\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/.test(path))
     throw new Error("App cookie path is not scoped");
@@ -205,7 +205,7 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
     const name = pair.slice(0, pair.indexOf("="));
     if (
       !/^[A-Za-z0-9._~-]+$/.test(name) ||
-      /^(?:__Host-|(?:__Secure-)?(?:kabiro[._-]|factory[._-]|better-auth[._-]|theia-connection-token))/i.test(
+      /^(?:__Host-|(?:__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token))/i.test(
         name,
       )
     )

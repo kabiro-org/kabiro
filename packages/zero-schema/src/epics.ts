@@ -5,8 +5,8 @@ import {
   createEpicInput,
   epicParentWouldCycle,
   updateEpicInput,
-} from "#ticket-domain/epic";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+} from "#domain/ticket/epic";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { validator } from "./validation";
 
 export const createEpicValidator = validator<ReadonlyJSONObject & z.infer<typeof createEpicInput>>(
@@ -18,7 +18,7 @@ export const updateEpicValidator = validator<ReadonlyJSONObject & z.infer<typeof
 export const assignTicketEpicValidator = validator<
   ReadonlyJSONObject & z.infer<typeof assignTicketEpicInput>
 >((value) => assignTicketEpicInput.parse(value));
-const defineMutator = defineMutatorWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>();
 
 export const epicMutators = {
   create: defineMutator(createEpicValidator, async ({ tx, ctx, args }) => {

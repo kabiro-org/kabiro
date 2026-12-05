@@ -13,7 +13,7 @@ import {
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import {
   ownedPostgresServer,
@@ -393,7 +393,7 @@ async function additionalTicket(f: Fixture, change = false) {
       VALUES(${approvalID},${ticketID},${revisionID},${f.userID})`;
     await f.database
       .client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`factory/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'active',${f.userID})`;
+      VALUES(${changeID},${f.projectID},${ticketID},${approvalID},${`kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'active',${f.userID})`;
   }
   return {
     ticketID,
@@ -440,7 +440,7 @@ async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = 
         'ordinal',1,'supersedesId',NULL::text,'retryCommandId',NULL::text
       ),${f.userID},now())`;
   await f.database
-    .client`UPDATE kabiro.change SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::factory.change_state WHERE id=${f.changeID}`;
+    .client`UPDATE kabiro.change SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::kabiro.change_state WHERE id=${f.changeID}`;
   if (promotion === "succeeded")
     await f.database.client`UPDATE kabiro.ticket SET state='done' WHERE id=${f.ticketID}`;
 }
@@ -812,8 +812,7 @@ test("implementation dispatcher cancels obsolete commands and retains blocked or
       state: "waiting",
       source_sha: "a".repeat(40),
       created_by: f.userID,
-      last_error:
-        "Implementation start is unconfirmed. Factory will reconcile this retained order.",
+      last_error: "Implementation start is unconfirmed. Kabiro will reconcile this retained order.",
     });
     await dispatcher.reconcile();
     expect(await readUnknown()).toEqual(retained);
@@ -1099,7 +1098,7 @@ test("renewing a revoked delegation creates a new approval and merge intent with
   }
 }, 60_000);
 
-test("a second Factory process cannot reconcile through another process's Project Delivery command", async () => {
+test("a second Kabiro process cannot reconcile through another process's Project Delivery command", async () => {
   const f = await candidateReviewFixture(),
     owner = f.database.coordination();
   const key = `delivery-project:${f.projectID}`;

@@ -1,7 +1,7 @@
-import { ticketProgress } from "#interface-domain/ticket-progress";
+import { ticketProgress } from "#domain/interface/ticket-progress";
 import type { TechnicalDesignRevision } from "../change/contracts";
-import { t } from "../i18n/client";
-import { technicalDesignStale } from "./ticket-state-helpers";
+import { type TranslationKey, t } from "../i18n/client";
+import { isActiveTurnState, technicalDesignStale } from "./ticket-state-helpers";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 export type TicketTechnicalBadgeState =
@@ -197,33 +197,36 @@ export function resolveTicketProgressBanner(options: {
   return {
     kind: "progress",
     hasActionReasonId: hasActionReasonId || explainsPlanningReason,
-    message: ticketProgress({
-      ticketState: workspace.current.ticket.state,
-      changeState: workspace.change?.state,
-      turnState: workspace.change?.buildTurnState,
-      turnPurpose: workspace.change?.buildTurnPurpose,
-      implementationState: workspace.change?.implementationState,
-      building: options.implementationBusy,
-      preparing: options.implementationPreparing,
-      verificationState: workspace.delivery?.verificationState,
-      verificationFailureKind: workspace.delivery?.verificationFailureKind,
-      verificationSummary: workspace.delivery?.verificationSummary,
-      verificationPreparationFailure: workspace.delivery?.verificationPreparationFailure,
-      verificationComputeWait: workspace.delivery?.verificationComputeWait,
-      correctionState: workspace.delivery?.correctionState,
-      reviewState: workspace.delivery?.reviewState,
-      checksPaused: Boolean(workspace.delivery?.checksStopId),
-      checksRetryable: Boolean(workspace.delivery?.checksRetryAttemptId),
-      threads: options.openThreads,
-      approved: Boolean(workspace.delivery?.approvedAt),
-      cleanupError: workspace.delivery?.cleanupError,
-      promotionState: workspace.delivery?.promotionState,
-      deliveryBlock: workspace.deliveryBlock,
-      canDevelop: workspace.canDevelop,
-      planning: workspace.planningBusy,
-      awaitingAnswer: workspace.awaitingAnswer,
-      technicalPlanningOutstanding: false,
-    }),
+    message:
+      !workspace.change && workspace.awaitingAnswer
+        ? t("tickets.progressInterviewWaiting")
+        : ticketProgress({
+            ticketState: workspace.current.ticket.state,
+            changeState: workspace.change?.state,
+            turnState: workspace.change?.buildTurnState,
+            turnPurpose: workspace.change?.buildTurnPurpose,
+            implementationState: workspace.change?.implementationState,
+            building: options.implementationBusy,
+            preparing: options.implementationPreparing,
+            verificationState: workspace.delivery?.verificationState,
+            verificationFailureKind: workspace.delivery?.verificationFailureKind,
+            verificationSummary: workspace.delivery?.verificationSummary,
+            verificationPreparationFailure: workspace.delivery?.verificationPreparationFailure,
+            verificationComputeWait: workspace.delivery?.verificationComputeWait,
+            correctionState: workspace.delivery?.correctionState,
+            reviewState: workspace.delivery?.reviewState,
+            checksPaused: Boolean(workspace.delivery?.checksStopId),
+            checksRetryable: Boolean(workspace.delivery?.checksRetryAttemptId),
+            threads: options.openThreads,
+            approved: Boolean(workspace.delivery?.approvedAt),
+            cleanupError: workspace.delivery?.cleanupError,
+            promotionState: workspace.delivery?.promotionState,
+            deliveryBlock: workspace.deliveryBlock,
+            canDevelop: workspace.canDevelop,
+            planning: workspace.planningBusy,
+            awaitingAnswer: workspace.awaitingAnswer,
+            technicalPlanningOutstanding: false,
+          }),
   };
 }
 
@@ -265,4 +268,78 @@ export function resolveTicketChecksFlags(options: {
         workspace.change.implementationState !== "committed") ||
         ["failed", "stopped", "uncertain"].includes(workspace.change.buildTurnState ?? "")),
   };
+}
+
+const PROMOTION_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  pending: "tickets.promotionStatePending",
+  starting: "tickets.promotionStateStarting",
+  switching: "tickets.promotionStateSwitching",
+  succeeded: "tickets.promotionStateSucceeded",
+  failed: "tickets.promotionStateFailed",
+  cancelled: "tickets.promotionStateCancelled",
+  superseded: "tickets.promotionStateSuperseded",
+};
+
+export function localizePromotionState(state: string | undefined): string {
+  const key = state ? PROMOTION_STATE_KEYS[state] : undefined;
+  return t(key ?? "tickets.promotionStateUnknown");
+}
+
+export interface TicketCheckAlertDetails {
+  checksStopId?: string | undefined;
+  checksRetryAttemptId?: string | undefined;
+  verificationState?: string | undefined;
+  verificationPreparationFailure?: string | undefined;
+  verificationComputeWait?: boolean | undefined;
+  correctionState?: string | undefined;
+  reviewState?: string | undefined;
+  reviewCurrent?: boolean | undefined;
+  promotionFailure?: string | undefined;
+  cleanupError?: string | undefined;
+}
+
+export function checksWaitingForCapacity(details: TicketCheckAlertDetails | undefined): boolean {
+  return Boolean(
+    details?.verificationComputeWait &&
+      ["pending", "runner-starting"].includes(details.verificationState ?? "") &&
+      !details.verificationPreparationFailure &&
+      !details.checksStopId &&
+      !details.checksRetryAttemptId &&
+      !details.reviewState &&
+      !isActiveTurnState(details.correctionState),
+  );
+}
+
+export function hasSuppressedTicketCheckAlert(
+  details: TicketCheckAlertDetails | undefined,
+  flags: {
+    building: boolean;
+    paused?: boolean | undefined;
+    unsubmitted?: boolean | undefined;
+    inactive?: boolean | undefined;
+  },
+): boolean {
+  if (!details) return false;
+  const unsubmitted =
+    !details.checksStopId &&
+    Boolean(flags.unsubmitted) &&
+    !details.reviewCurrent &&
+    Boolean(details.verificationState);
+  const waitingForCapacity =
+    !unsubmitted &&
+    !flags.building &&
+    !flags.paused &&
+    !flags.inactive &&
+    checksWaitingForCapacity(details);
+  const prepFailure =
+    !unsubmitted &&
+    ["pending", "runner-starting"].includes(details.verificationState ?? "") &&
+    Boolean(details.verificationPreparationFailure);
+  return Boolean(
+    details.checksStopId ||
+      waitingForCapacity ||
+      prepFailure ||
+      details.promotionFailure ||
+      details.cleanupError,
+  );
 }

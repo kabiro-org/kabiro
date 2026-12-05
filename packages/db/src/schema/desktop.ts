@@ -10,7 +10,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
@@ -22,7 +22,7 @@ export interface PersistedOrchestratorReceipt {
   readonly completedAt: string;
 }
 
-export const userDesktopState = factorySchema.table(
+export const userDesktopState = kabiroSchema.table(
   "user_desktop_state",
   {
     userId: uuid("user_id").notNull(),

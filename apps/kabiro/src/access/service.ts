@@ -50,7 +50,7 @@ export function createAccessService(options: {
         companySignIn: identity.policy.companySignIn && userID !== emergencyAdministratorID,
       };
     },
-    /** Only accounts holding a Factory password are offered a change. Company sign-in accounts are not. */
+    /** Only accounts holding a Kabiro password are offered a change. Company sign-in accounts are not. */
     async passwordChange(userID: string) {
       const [credential] = await database.db
         .select({ id: authAccount.id })
@@ -111,7 +111,7 @@ export function createAccessService(options: {
     async signOutDestination() {
       return {
         forgeLogoutURL: options.forgeOrigin
-          ? new URL("/assets/factory-sign-out.html", options.forgeOrigin).href
+          ? new URL("/assets/kabiro-sign-out.html", options.forgeOrigin).href
           : null,
       };
     },

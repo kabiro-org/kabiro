@@ -4,10 +4,10 @@ import { zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Requirements entry is planning only; explicit Interview and round advancement do not replay inference", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   const question = (
     prompt: string,
@@ -106,7 +106,6 @@ test("Requirements entry is planning only; explicit Interview and round advancem
     await controller.recover();
     expect(requests).toBe(0);
     expect(await controller.get(owned.projectID, ticketID, owned.userID)).toBeNull();
-    await controller.setMode(owned.projectID, ticketID, "plan", owned.userID);
     const interviewCommandID = crypto.randomUUID();
     const interview = () =>
       controller.message(
@@ -208,7 +207,6 @@ test("Requirements entry is planning only; explicit Interview and round advancem
       for (const key of connectionKeys) Bun.env[key] = "";
       await controller.recover();
       expect(await controller.get(owned.projectID, retainedID, owned.userID)).toBeNull();
-      await controller.setMode(owned.projectID, retainedID, "plan", owned.userID);
       await expect(
         controller.message(
           owned.projectID,

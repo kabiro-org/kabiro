@@ -52,7 +52,7 @@ BEGIN
       to_jsonb(((kabiro.operation.payload->>'version')::bigint+1))),
     completed_at=NULL,
     updated_at=now();
-  PERFORM pg_notify('factory_access_revoked', notify_id::text);
+  PERFORM pg_notify('kabiro_access_revoked', notify_id::text);
   RETURN COALESCE(NEW, OLD);
 END $$;
 

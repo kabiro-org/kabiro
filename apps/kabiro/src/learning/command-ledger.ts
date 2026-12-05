@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, ne, type SQL, sql as typedSQL } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
-import { type learningTarget, legacyWikiCallPattern } from "#conversation-domain/learning";
+import { type learningTarget, legacyWikiCallPattern } from "#domain/conversation/learning";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   auditEvent,

@@ -7,7 +7,7 @@ import { fixtureValue } from "../../../test/fixtures/value";
 import { createStaticAssets } from "./static-assets";
 
 test("built public assets negotiate compression and immutable caching without caching the shell", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "factory-static-"));
+  const root = await mkdtemp(resolve(tmpdir(), "kabiro-static-"));
   try {
     await mkdir(`${root}/assets`);
     await mkdir(`${root}/.vite`);
@@ -60,7 +60,7 @@ test("built public assets negotiate compression and immutable caching without ca
 });
 
 test("Start renders resource navigation but never missing assets, source or protocol requests", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "factory-start-pages-"));
+  const root = await mkdtemp(resolve(tmpdir(), "kabiro-start-pages-"));
   const paths: string[] = [];
   try {
     const serve = createStaticAssets(root, async (request) => {
@@ -106,7 +106,7 @@ test("Start renders resource navigation but never missing assets, source or prot
 });
 
 test("bundled artwork revalidates with an ETag instead of reloading on every visit", async () => {
-  const root = await mkdtemp(resolve(tmpdir(), "factory-art-"));
+  const root = await mkdtemp(resolve(tmpdir(), "kabiro-art-"));
   try {
     await mkdir(`${root}/art`);
     await writeFile(`${root}/art/river.jpg`, "painting");

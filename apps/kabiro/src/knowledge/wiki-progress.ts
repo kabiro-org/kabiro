@@ -9,7 +9,7 @@ export function wikiElapsed(milliseconds: number) {
     : t("knowledge.wikiElapsedMinutes", { count: minutes });
 }
 
-// Describes only what Factory has recorded. Elapsed time is measured by the viewer.
+// Describes only what Kabiro has recorded. Elapsed time is measured by the viewer.
 export function wikiGenerationProgress(
   generation: Pick<KnowledgeGeneration, "state" | "pageCount" | "progress">,
   elapsedMilliseconds?: number,

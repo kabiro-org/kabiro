@@ -3,14 +3,14 @@ import type { settingsOpsEn } from "../en/settingsOps";
 
 export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   // Shared ops labels
-  rolePlanning: "Untersuchen & Planen",
+  rolePlanning: "Planung",
   roleBuild: "Build",
   scopeOnlyMe: "Nur ich",
   scopePersonal: "Persönlich",
   scopeProject: "Projekt",
   scopeThisProject: "Dieses Projekt",
   scopeThisProjectLower: "dieses Projekt",
-  scopeFactory: "Kabiro",
+  scopeKabiro: "Kabiro",
   backToLibrary: "Zurück zur Bibliothek",
   resumeDraft: "Entwurf fortsetzen",
   discardDraft: "Entwurf verwerfen",
@@ -23,8 +23,8 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   clearFilters: "Filter zurücksetzen",
   scopeProjectNamed: "Projekt · {{ name }}",
   scopeProjectHint: "Gemeinsame Standards für dieses Projekt",
-  authorityFactoryLabel: "Kabiro-Standards verwalten",
-  authorityFactoryDetail: "Änderungen gelten für alle in Kabiro, sofern nicht überschrieben.",
+  authorityKabiroLabel: "Kabiro-Standards verwalten",
+  authorityKabiroDetail: "Änderungen gelten für alle in Kabiro, sofern nicht überschrieben.",
   authorityProjectLabel: "Projektstandards verwalten",
   authorityProjectDetail: "Gemeinsame Standards für {{ project }}.",
   authorityPersonalLabel: "Persönliche Auswahl",
@@ -32,7 +32,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   availabilityForYou: "Für dich",
   availabilityForYouInProject: "Für dich in {{ project }}",
   availabilityProjectDefaults: "Standards für {{ project }}",
-  availabilityFactoryDefaults: "Standards für alle in Kabiro",
+  availabilityKabiroDefaults: "Standards für alle in Kabiro",
   optionEnable: "Aktivieren",
   optionDisable: "Deaktivieren",
   optionRequired: "Erforderlich",
@@ -323,7 +323,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpMonitoringNextDesc:
     "Diese Verbindung liefert Kontext für eingehende Anfragen und deren Umsetzung. Aufgaben- und Freigabeeinstellungen des Inputs bleiben getrennt.",
   mcpMonitoringRequiresBothRoles:
-    "Diese Quelle muss sowohl für Untersuchen & Planen als auch für Build verfügbar sein.",
+    "Diese Quelle muss sowohl für Planung als auch für Build verfügbar sein.",
   mcpMonitoringGrantFirst: "Gib diesem Projekt oben zuerst Zugriff, bevor du fortfährst.",
   mcpUseForInputBtn: "Für Input verwenden",
   mcpAvailabilityAria: "MCP-Verfügbarkeit",
@@ -376,7 +376,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpEditorAuthNone: "Keine Authentifizierung",
   mcpEditorAvailableFor: "Verfügbar für",
   mcpEditorSaveIn: "Speichern in",
-  mcpEditorFactoryLibrary: "Kabiro-Bibliothek",
+  mcpEditorKabiroLibrary: "Kabiro-Bibliothek",
   mcpEditorMonitoringSharedHelp:
     "Mit {{ project }} zum Ausarbeiten und Bauen geteilt. Andere Arbeit bleibt unverändert.",
   mcpEditorSaveConnection: "Verbindung speichern",
@@ -396,7 +396,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Input für neue Anfragen aktiviert. Frühere Arbeit wird nicht fortgesetzt.",
   monitoringNoticeEnabled: "Input für neue Anfragen aktiviert.",
   monitoringUnavailableSource: "Nicht verfügbare Quelle",
-  monitoringBackToInputs: "Zurück zu den Inputs",
+  monitoringBackToInputs: "Zurück zur Übersicht",
   monitoringSectionAria: "Projekt-Inputs",
   monitoringRetryLoading: "Inputs erneut laden",
   monitoringSaving: "Input wird gespeichert…",
@@ -404,10 +404,20 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Das Ergebnis ist unbestätigt. Wiederhole denselben Befehl in {{ project }}; erstelle keinen Ersatz.",
   monitoringRetrySameCommand: "Befehl wiederholen",
   monitoringLoading: "Inputs werden geladen…",
-  monitoringTitle: "Inputs & Delivery",
-  monitoringActionsAria: "Input-Aktionen",
-  monitoringAddInputBtn: "Input hinzufügen",
-  monitoringSubtitle: "Wandle externe Webhooks in fundierte Tickets für dieses Projekt um.",
+  monitoringTitle: "Signale & Veröffentlichung",
+  monitoringActionsAria: "Endpunkt-Aktionen",
+  monitoringAddInputBtn: "Endpunkt hinzufügen",
+  monitoringSubtitle:
+    "Empfange Webhooks und OpenTelemetry-Traces (/v1/traces) für Fehler-Tickets und Agent-Auswertungen.",
+  monitoringEndpointsCardTitle: "Webhooks & OpenTelemetry",
+  monitoringEndpointsCardDesc:
+    "Jeder Endpunkt akzeptiert sowohl JSON-Webhooks als auch Standard-OTLP/HTTP-Traces unter /v1/traces.",
+  monitoringOtelPayloadsActive: "OTel-Texte aktiv",
+  monitoringProdTracesRecorded:
+    "{{ count }} Produktions-Traces für Agents erfasst (einsehbar unter Agents → Tests & Traces).",
+  monitoringOtelSnippetLabel: "OpenTelemetry-Umgebungsvariable",
+  monitoringCopySnippet: "Variable kopieren",
+  monitoringCopySnippetSuccess: "Umgebungsvariable kopiert.",
   monitoringBadgeManager: "Projektmanager",
   monitoringBadgeReadOnly: "Nur Ansicht",
   monitoringBadgeManagerDetail: "Webhooks konfigurieren und eingehende Anfragen prüfen.",
@@ -477,10 +487,9 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringPayloadHelp1:
     "Sende ein JSON-Objekt per POST an die private URL. Verwende eine stabile ID oder einen Fingerprint für wiederholte Zustellungen. Entferne Secrets und personenbezogene Daten vor dem Senden.",
   monitoringPayloadHelp2:
-    "Natives Alert-JSON wird ebenfalls akzeptiert. Dieser Endpunkt empfängt Anfragen, keinen OpenTelemetry-Stream. URL-Schlüssel autorisieren Arbeit und gehören nicht in Logs oder Repositories.",
+    "Natives Alert-JSON sowie OpenTelemetry-Traces (POST .../v1/traces über OTEL_EXPORTER_OTLP_ENDPOINT) werden ebenfalls akzeptiert. URL-Schlüssel gehören nicht in Logs oder Repositories.",
   monitoringRecentActivityAria: "Letzte Input-Aktivität",
   monitoringRecentRequestsTitle: "Letzte Anfragen",
-  monitoringRecentRequestsEmpty: "Empfangene Anfragen und ihre Ergebnisse erscheinen hier.",
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} Zustellung",
   monitoringDeliveriesOther: "{{ count }} Zustellungen",
@@ -491,7 +500,14 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringSecretReadyTitle: "Dein Input ist bereit für Anfragen",
   monitoringSecretCopyHelp:
     "Kopiere diese private URL in die Webhook-Einstellungen deines Senders. Der Schlüssel wird nur jetzt angezeigt.",
-  monitoringWebhookUrlLabel: "Webhook-URL",
+  monitoringWebhookUrlLabel: "Webhook- / OTLP-Basis-URL",
+  monitoringOtelAria: "OpenTelemetry-Traces",
+  monitoringCaptureOtelPayloads:
+    "Redigierte Prompt- & Antworttexte aus OpenTelemetry-Traces erfassen",
+  monitoringCaptureOtelPayloadsHelp:
+    "Metadaten (Latenz, Tokens, Fehler, Modell, Version, Scores) werden immer erfasst. Aktiviere dies, um zusätzlich PII-redigierte Inhalte 14 Tage zu speichern und Prod-Traces per 1 Klick als Testfall ins Agents Studio zu übernehmen.",
+  monitoringOtelEndpointHint:
+    "OpenTelemetry (OTLP/HTTP JSON): Setze OTEL_EXPORTER_OTLP_ENDPOINT direkt auf diese URL — SDKs und OTel-Collectors senden automatisch an /v1/traces.",
   monitoringHideUrl: "URL verbergen",
   monitoringRevealUrl: "URL anzeigen",
   monitoringCopyUrl: "URL kopieren",

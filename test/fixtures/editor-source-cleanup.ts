@@ -3,7 +3,7 @@ import { removeStoppedEditorSourceNamespace } from "./editor-source-resources";
 
 const target = z
   .object({
-    namespace: z.string().regex(/^factory-(workspace|editor)-[a-f0-9]+$/),
+    namespace: z.string().regex(/^kabiro-(workspace|editor)-[a-f0-9]+$/),
     ownerID: z.uuid(),
     uid: z.string().min(1).optional(),
   })

@@ -7,7 +7,7 @@ const (
 	MaxMessageBytes   = 8 << 20
 	MaxControlBytes   = 12 << 20
 	MaxResponseBytes  = 16 << 20
-	// Match the response-only cookie bounds in Factory's Runtime Hub.
+	// Match the response-only cookie bounds in Kabiro's Runtime Hub.
 	MaxResponseCookies       = 128
 	MaxResponseCookieBytes   = 64 << 10
 	MaxAppAuthorizationBytes = 16 << 10

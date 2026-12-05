@@ -29,7 +29,7 @@ const input = {
 };
 
 const nativeClientID = "spiffe://cluster.local/ns/ate-system/sa/atenet-client";
-const factoryID = "spiffe://cluster.local/ns/factory-proof/sa/portable";
+const kabiroID = "spiffe://cluster.local/ns/kabiro-proof/sa/portable";
 const allowlistFlag = "--ingress-allowed-spiffe-ids";
 
 // Native v1.0.0 Envoy Router args; unrelated fields deliberately survive.
@@ -74,17 +74,17 @@ describe("Substrate exact Router admission plan", () => {
     const before = structuredClone(deployment);
     const originalArgs = before.spec.template.spec.containers[1]?.args;
     if (!originalArgs) throw new Error("Router fixture has no arguments");
-    const plan = planSubstrateRouterAdmission(deployment, "factory-proof", "portable");
+    const plan = planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable");
     const path = "/spec/template/spec/containers/1";
     expect(plan).toEqual({
-      spiffeID: factoryID,
+      spiffeID: kabiroID,
       allowedSPIFFEIDs: [nativeClientID],
       patch: [
         { op: "test", path: "/metadata/uid", value: "original-router-uid" },
         { op: "test", path: "/metadata/resourceVersion", value: "42" },
         { op: "test", path: `${path}/name`, value: "atenet-router" },
         { op: "test", path: `${path}/args`, value: originalArgs },
-        { op: "add", path: `${path}/args/-`, value: `${allowlistFlag}=${factoryID}` },
+        { op: "add", path: `${path}/args/-`, value: `${allowlistFlag}=${kabiroID}` },
       ],
     });
     expect(deployment).toEqual(before);
@@ -92,7 +92,7 @@ describe("Substrate exact Router admission plan", () => {
 
   test("native local JSON patch preserves the object and refuses stale identity/version/argv", () => {
     const deployment = routerFixture();
-    const { patch } = planSubstrateRouterAdmission(deployment, "factory-proof", "portable");
+    const { patch } = planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable");
     // --local and stdin: no kubeconfig, discovery, network or Kubernetes mutation.
     const apply = (value: unknown) =>
       Bun.spawnSync(
@@ -113,10 +113,10 @@ describe("Substrate exact Router admission plan", () => {
     const result = apply(deployment);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const expected = structuredClone(deployment);
-    expected.spec.template.spec.containers[1]?.args.push(`${allowlistFlag}=${factoryID}`);
+    expected.spec.template.spec.containers[1]?.args.push(`${allowlistFlag}=${kabiroID}`);
     const admitted = JSON.parse(result.stdout.toString());
     expect(admitted).toEqual(expected);
-    expect(planSubstrateRouterAdmission(admitted, "factory-proof", "portable").patch).toEqual([]);
+    expect(planSubstrateRouterAdmission(admitted, "kabiro-proof", "portable").patch).toEqual([]);
     for (const metadata of [
       { ...deployment.metadata, uid: "replacement-router" },
       { ...deployment.metadata, resourceVersion: "43" },
@@ -135,14 +135,14 @@ describe("Substrate exact Router admission plan", () => {
     const args = deployment.spec.template.spec.containers[1]?.args;
     if (!args) throw new Error("fixture");
     const other = "spiffe://cluster.local/ns/operations/sa/other.client";
-    args.push(allowlistFlag, `${other},${factoryID}-other`);
+    args.push(allowlistFlag, `${other},${kabiroID}-other`);
     const before = structuredClone(deployment);
-    const plan = planSubstrateRouterAdmission(deployment, "factory-proof", "portable");
-    expect(plan.allowedSPIFFEIDs).toEqual([nativeClientID, other, `${factoryID}-other`]);
-    expect(plan.patch.at(-1)?.value).toBe(`${allowlistFlag}=${factoryID}`);
+    const plan = planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable");
+    expect(plan.allowedSPIFFEIDs).toEqual([nativeClientID, other, `${kabiroID}-other`]);
+    expect(plan.patch.at(-1)?.value).toBe(`${allowlistFlag}=${kabiroID}`);
     expect(deployment).toEqual(before);
-    args.push(`${allowlistFlag}=${factoryID}`);
-    expect(planSubstrateRouterAdmission(deployment, "factory-proof", "portable").patch).toEqual([]);
+    args.push(`${allowlistFlag}=${kabiroID}`);
+    expect(planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable").patch).toEqual([]);
   });
 
   test("handles default deny and installer regeneration without inventing a default identity", () => {
@@ -151,28 +151,28 @@ describe("Substrate exact Router admission plan", () => {
     for (const existing of [[], [`${allowlistFlag}=`]]) {
       const current = structuredClone(deployment);
       current.spec.template.spec.containers[1]?.args.push(...existing);
-      const plan = planSubstrateRouterAdmission(current, "x", "factory.client");
+      const plan = planSubstrateRouterAdmission(current, "x", "kabiro.client");
       expect(plan.allowedSPIFFEIDs).toEqual([]);
       expect(plan.patch.at(-1)?.value).toBe(
-        `${allowlistFlag}=spiffe://cluster.local/ns/x/sa/factory.client`,
+        `${allowlistFlag}=spiffe://cluster.local/ns/x/sa/kabiro.client`,
       );
     }
     expect(
-      planSubstrateRouterAdmission(routerFixture(), "factory-proof", "portable").patch,
+      planSubstrateRouterAdmission(routerFixture(), "kabiro-proof", "portable").patch,
     ).toHaveLength(5);
   });
 
   test.each([
-    ["", "factory"],
-    ["factory", ""],
-    ["*", "factory"],
-    ["factory", "*"],
-    ["factory/ns/other", "factory"],
-    ["factory", "factory?query"],
-    ["Factory", "factory"],
-    ["factory", "../atenet-client"],
-    ["factory", "a".repeat(64)],
-    ["a".repeat(64), "factory"],
+    ["", "kabiro"],
+    ["kabiro", ""],
+    ["*", "kabiro"],
+    ["kabiro", "*"],
+    ["kabiro/ns/other", "kabiro"],
+    ["kabiro", "kabiro?query"],
+    ["Kabiro", "kabiro"],
+    ["kabiro", "../atenet-client"],
+    ["kabiro", "a".repeat(64)],
+    ["a".repeat(64), "kabiro"],
   ])("rejects nonliteral installation identity %s/%s", (namespace, serviceAccount) => {
     expect(() =>
       planSubstrateRouterAdmission(routerFixture(), namespace, serviceAccount),
@@ -190,7 +190,7 @@ describe("Substrate exact Router admission plan", () => {
     expect(() =>
       planSubstrateRouterAdmission(
         { ...deployment, metadata: { ...deployment.metadata, ...change } },
-        "factory-proof",
+        "kabiro-proof",
         "portable",
       ),
     ).toThrow();
@@ -206,7 +206,7 @@ describe("Substrate exact Router admission plan", () => {
     (args: string[]) => [...args, "--envoy-cert-path="],
     (args: string[]) => [...args, `${allowlistFlag}=*`],
     (args: string[]) => [...args, `${allowlistFlag}=spiffe://cluster.local/ns/*/sa/*`],
-    (args: string[]) => [...args, `${allowlistFlag}=${factoryID}/`],
+    (args: string[]) => [...args, `${allowlistFlag}=${kabiroID}/`],
     (args: string[]) => [...args, `${allowlistFlag}=${nativeClientID},`],
     (args: string[]) => [...args, allowlistFlag],
   ])("refuses unsupported argv, weakened trust and ambiguous allowlists %#", (change) => {
@@ -214,20 +214,20 @@ describe("Substrate exact Router admission plan", () => {
     const router = deployment.spec.template.spec.containers[1];
     if (!router) throw new Error("fixture");
     router.args = change(router.args);
-    expect(() => planSubstrateRouterAdmission(deployment, "factory-proof", "portable")).toThrow();
+    expect(() => planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable")).toThrow();
   });
 
   test("requires one named Router container, regardless of its index", () => {
     const deployment = routerFixture();
     deployment.spec.template.spec.containers.pop();
-    expect(() => planSubstrateRouterAdmission(deployment, "factory-proof", "portable")).toThrow(
+    expect(() => planSubstrateRouterAdmission(deployment, "kabiro-proof", "portable")).toThrow(
       "exactly one",
     );
     const duplicate = routerFixture();
     const router = duplicate.spec.template.spec.containers[1];
     if (!router) throw new Error("fixture");
     duplicate.spec.template.spec.containers.push({ ...router });
-    expect(() => planSubstrateRouterAdmission(duplicate, "factory-proof", "portable")).toThrow(
+    expect(() => planSubstrateRouterAdmission(duplicate, "kabiro-proof", "portable")).toThrow(
       "exactly one",
     );
   });
@@ -358,7 +358,7 @@ describe("Substrate bounded manifest aliases", () => {
   });
 
   test("upstream reader resolves bounded aliases and retains source/ConfigMap checks", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "factory-substrate-aliases-"));
+    const directory = await mkdtemp(join(tmpdir(), "kabiro-substrate-aliases-"));
     let head = pins.substrate.commit;
     let dirty = "";
     const spawn = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
@@ -523,7 +523,7 @@ describe("Substrate concrete profile", () => {
   });
 
   test("real render command repeats safely and never overwrites different output", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "factory-substrate-profile-"));
+    const directory = await mkdtemp(join(tmpdir(), "kabiro-substrate-profile-"));
     try {
       const path = join(directory, "input.json");
       await writeFile(path, JSON.stringify(input));
@@ -601,7 +601,7 @@ describe("Substrate concrete profile", () => {
     );
     expect(JSON.stringify(profile)).not.toContain("/var/run/docker.sock");
     expect(JSON.stringify(profile)).not.toContain("hostPath");
-    expect(JSON.stringify(profile)).not.toMatch(/rootless|factory-rootless|HTTP_PROXY|HTTPS_PROXY/);
+    expect(JSON.stringify(profile)).not.toMatch(/rootless|kabiro-rootless|HTTP_PROXY|HTTPS_PROXY/);
     expect(JSON.stringify(profile.actorTemplate)).not.toMatch(
       /podidentity|substrate-control|substrate-provisioner|credential-bundle|atenet-client/,
     );

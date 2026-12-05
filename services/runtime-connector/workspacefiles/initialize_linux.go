@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/repositoryurl"
+	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 	"golang.org/x/sys/unix"
 )
 
@@ -165,7 +165,7 @@ func preparedCheckout(ctx context.Context, directory, projectID string) bool {
 	if err != nil || !info.IsDir() {
 		return false
 	}
-	identity, err := initGit(ctx, directory, "config", "--local", "--get", "factory.repositoryIdentity")
+	identity, err := initGit(ctx, directory, "config", "--local", "--get", "kabiro.repositoryIdentity")
 	return err == nil && identity == projectID
 }
 
@@ -179,7 +179,7 @@ type serviceCloneTransport struct {
 	authorization string
 }
 
-// InitializeService exposes the existing initializer to trusted Factory code
+// InitializeService exposes the existing initializer to trusted Kabiro code
 // running as the development user. The optional Basic credential is clone-only
 // transport, not Source identity or permission to run Project code.
 func InitializeService(ctx context.Context, parent string, input Initialization, gitAuthorization string) error {
@@ -222,7 +222,7 @@ func InitializeActor(ctx context.Context, parent string, input Initialization) e
 	// The existing initializer leaves its private staging identity after atomic
 	// publication. Missing published Source is not permission to clone over a loss.
 	if _, err := os.Lstat(filepath.Join(parent, "project")); os.IsNotExist(err) {
-		staging := filepath.Join(parent, ".factory-source-init-"+input.WorkspaceID)
+		staging := filepath.Join(parent, ".kabiro-source-init-"+input.WorkspaceID)
 		if _, prior := os.Lstat(filepath.Join(staging, "identity.json")); prior == nil {
 			if _, unpublished := os.Lstat(filepath.Join(staging, "checkout")); os.IsNotExist(unpublished) {
 				return errors.New("original Actor Source is missing; reinitialization is refused")
@@ -263,7 +263,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	if err != nil || !parentInfo.IsDir() {
 		return errors.New("source parent is unavailable")
 	}
-	lockFD, err := unix.Open(filepath.Join(parent, ".factory-source-init-lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	lockFD, err := unix.Open(filepath.Join(parent, ".kabiro-source-init-lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {
 		return errors.New("source initialization lock is unavailable")
 	}
@@ -293,7 +293,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 	} else if !os.IsNotExist(err) {
 		return errors.New("source checkout is unavailable")
 	}
-	staging := filepath.Join(parent, ".factory-source-init-"+input.WorkspaceID)
+	staging := filepath.Join(parent, ".kabiro-source-init-"+input.WorkspaceID)
 	identity := initializationIdentity{input.WorkspaceID, input.ProjectID, input.Revision, input.OriginURL, input.Branch}
 	if err := os.Mkdir(staging, 0700); err == nil {
 		encoded, _ := json.Marshal(identity)
@@ -357,7 +357,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		if _, err := initGit(ctx, checkout, "remote", "set-url", "origin", input.OriginURL); err != nil {
 			return errors.New("source origin configuration failed")
 		}
-		if _, err := initGit(ctx, checkout, "config", "--local", "factory.repositoryIdentity", input.ProjectID); err != nil {
+		if _, err := initGit(ctx, checkout, "config", "--local", "kabiro.repositoryIdentity", input.ProjectID); err != nil {
 			return errors.New("source identity configuration failed")
 		}
 	}

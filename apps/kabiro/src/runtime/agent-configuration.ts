@@ -1,12 +1,12 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, modelConnectionVersion } from "#db/schema";
-import { runtimeBuildBrowserToken, runtimeModelToken } from "#runtime-domain/identity";
+import { runtimeBuildBrowserToken, runtimeModelToken } from "#domain/runtime/identity";
 import { modelEnvironment } from "../models/api";
-import { substrateFactoryURL } from "./endpoints";
+import { substrateKabiroURL } from "./endpoints";
 
 type Database = ReturnType<typeof createDatabase>;
-const agentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "factory-coding-model";
+const agentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
 export async function agentConfiguration(
   database: Database,
   changeID: string | null,
@@ -47,14 +47,14 @@ export async function agentConfiguration(
     : [];
   const modelID = admitted?.modelID ?? agentModelID;
   return {
-    modelBaseURL: substrateFactoryURL(`/internal/model/${attemptID}/v1`, binding),
+    modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
     modelToken: runtimeModelToken(secret, attemptID, generation),
     modelID,
     modelIDs: admitted ? [modelID] : modelEnvironment().models,
     provider: admitted?.provider ?? "openai",
     ...(admitted?.reasoningEffort ? { reasoningEffort: admitted.reasoningEffort } : {}),
     ...(validBrowserImage ? { browserToolsImage: validBrowserImage } : { browserToolsImage: "" }),
-    browserURL: substrateFactoryURL(`/internal/build-browser/${attemptID}`, binding),
+    browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
     browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
   };
 }

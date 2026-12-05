@@ -1,4 +1,4 @@
-import type { DeveloperIDEIdentity } from "#workspace-domain/developer-ide";
+import type { DeveloperIDEIdentity } from "#domain/workspace/developer-ide";
 import { runtimeNodeSelector } from "./config";
 
 export interface DeveloperIDEResources {
@@ -13,12 +13,12 @@ export function renderDeveloperIDEResources(input: DeveloperIDEResources) {
     throw new Error("Developer IDE image must be pinned by digest");
   const owner = {
     "app.kubernetes.io/managed-by": "kabiro",
-    "kabiro.org/runtime-owner": input.identity.userID,
+    "kabiro.dev/runtime-owner": input.identity.userID,
   };
   const labels = {
     ...owner,
-    "kabiro.org/editor-service": input.identity.serviceID,
-    "kabiro.org/editor-epoch": String(input.identity.epoch),
+    "kabiro.dev/editor-service": input.identity.serviceID,
+    "kabiro.dev/editor-epoch": String(input.identity.epoch),
   };
   return [
     {

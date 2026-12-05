@@ -1,21 +1,21 @@
 import { expect, test } from "bun:test";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { desktopBackgroundKeys } from "#interface-domain/background";
+import { desktopBackgroundKeys } from "#domain/interface/background";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { createProjectService } from "../../apps/kabiro/src/projects/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 test("new Projects spread persistent backgrounds across the catalogue, including concurrent registrations", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const manager = crypto.randomUUID();
   try {
@@ -25,21 +25,21 @@ test("new Projects spread persistent backgrounds across the catalogue, including
     const service = createProjectService({
       database,
       localRepositoryOrigin: "https://forge.test",
-      forgeOwner: "factory",
+      forgeOwner: "kabiro",
       readDefaultBranch: async () => "main",
       onRegistered: async () => {},
     });
     const origin = "https://kabiro.test";
-    const endpoint = await compiledFactoryEndpoint({
+    const endpoint = await compiledKabiroEndpoint({
       origin,
-      services: { projects: service } as unknown as FactoryServices,
+      services: { projects: service } as unknown as KabiroServices,
       session: async () => ({ user: { id: manager } }),
       maintenance: async () => false,
       requireFresh: async () => {},
     });
     async function native<T>(name: string, args: unknown[]) {
       const result = await decodeResponse<ServerResult<T>>(
-        await endpoint(await factoryFunctionRequest(origin, name, args)),
+        await endpoint(await kabiroFunctionRequest(origin, name, args)),
       );
       if (!result) throw new Error("Owned Project function returned no result");
       return serverCall(Promise.resolve(result));
@@ -49,7 +49,7 @@ test("new Projects spread persistent backgrounds across the catalogue, including
         {
           slug: `background-${index}`,
           name: `Background ${index}`,
-          repositoryUrl: `https://forge.test/factory/background-${index}`,
+          repositoryUrl: `https://forge.test/kabiro/background-${index}`,
           defaultBranch: "main",
           actorTemplatePath: ".kabiro/actor-template.json",
         },
@@ -102,7 +102,7 @@ test("new Projects spread persistent backgrounds across the catalogue, including
 });
 
 test("only active Project managers can change a shared background and unrelated Projects stay unchanged", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const manager = crypto.randomUUID();
   const developer = crypto.randomUUID();
@@ -187,7 +187,7 @@ test("only active Project managers can change a shared background and unrelated 
 });
 
 test("new Projects receive catalogue backgrounds without changing identities or personal preferences", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect(1);
   const creator = crypto.randomUUID();
   const anotherCreator = crypto.randomUUID();

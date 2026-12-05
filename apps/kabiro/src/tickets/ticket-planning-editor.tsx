@@ -1,5 +1,5 @@
 import { For, Show } from "solid-js";
-import type { TechnicalDesignContent } from "#requirement-domain/technical-design";
+import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import { type TranslationKey, t } from "../i18n/client";
 import {
   appendEmptyDiagram,

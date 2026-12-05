@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("Implement atomically freezes requirements and Build before branch create; duplicates and lost outcome never re-admit", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const savedEnvironment = {
     KABIRO_FORGEJO_API_URL: globalThis.process.env["KABIRO_FORGEJO_API_URL"],
@@ -84,7 +84,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
       KABIRO_FORGEJO_TOKEN: "owned-test-token",
       KABIRO_FORGEJO_OWNER: "owned",
     });
-    const admission = createChangeAdmission(database, "factory-coding-model");
+    const admission = createChangeAdmission(database, "kabiro-coding-model");
     const changes = createChangeController(
       database,
       {

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import { ModelExecutionBoundError } from "../../apps/kabiro/src/models/execution-policy";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test.each([false, true])(
   "an explicit Wiki retry reuses only checked partial publication at the same commit: partial=%j",
   async (partial) => {
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const database = owned.connect();
     const userID = crypto.randomUUID(),
       projectID = crypto.randomUUID(),
@@ -61,7 +61,7 @@ test.each([false, true])(
     );
     try {
       await database.client`INSERT INTO auth."user"(id,name,email)
-        VALUES(${userID},'Wiki owner',${`${userID}@factory.invalid`})`;
+        VALUES(${userID},'Wiki owner',${`${userID}@kabiro.invalid`})`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`resume-wiki-${projectID}`},'Resume Wiki fixture','http://127.0.0.1:9/owned/wiki.git','main','.kabiro/actor-template.json',${userID})`;
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
@@ -105,7 +105,7 @@ test.each([false, true])(
 );
 
 test("Wiki shutdown aborts admitted analysis without publishing or changing a manual revision", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -141,7 +141,7 @@ test("Wiki shutdown aborts admitted analysis without publishing or changing a ma
   );
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userID},'Wiki author',${`${userID}@factory.invalid`})`;
+      VALUES(${userID},'Wiki author',${`${userID}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${`shutdown-${projectID}`},'Shutdown Wiki','http://127.0.0.1:9/owned/wiki.git',
         'main','.kabiro/actor-template.json',${userID})`;

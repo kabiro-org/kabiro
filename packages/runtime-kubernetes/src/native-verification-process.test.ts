@@ -41,7 +41,7 @@ async function withVerification(
     observation: () => Promise<RunnerObservation>;
   }) => Promise<void>,
 ) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "factory-native-verification-")));
+  const root = await realpath(await mkdtemp(join(tmpdir(), "kabiro-native-verification-")));
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
     const node = Bun.which("node");
@@ -185,7 +185,7 @@ test.each(["glibc", "musl"] as const)(
         "--handle",
         handle,
         "--config",
-        join(fixture.root, "home/.factory-runner/config.yml"),
+        join(fixture.root, "home/.kabiro-runner/config.yml"),
       ]);
       expect(runner.cwd).toBe(fixture.workspace);
       expect(runner.env).toMatchObject({
@@ -217,7 +217,7 @@ test.each(["glibc", "musl"] as const)(
           KABIRO_RELEASE_REGISTRY_URL: "https://registry.example:444",
         },
       });
-      expect(config.server.connections.factory).toEqual({
+      expect(config.server.connections.kabiro).toEqual({
         url: "https://forge.example",
         uuid: "owned-runner-uuid",
         token: "owned-runner-token",
@@ -230,7 +230,7 @@ test.each(["glibc", "musl"] as const)(
         `${libc === "musl" ? "glibc --version\n" : ""}${libc} --version\n${libc} -e\n`,
       );
       await eventually(async () => {
-        const log = join(fixture.root, "home/.factory-runner/runner.log");
+        const log = join(fixture.root, "home/.kabiro-runner/runner.log");
         expect(await readFile(log, "utf8")).toBe("owned runner stdout\nowned runner stderr\n");
         expect((await stat(log)).mode & 0o777).toBe(0o600);
       });
@@ -240,7 +240,7 @@ test.each(["glibc", "musl"] as const)(
         expect(response.status).toBe(200);
       });
       expect((await fetch(`${health}/not-health`)).status).toBe(404);
-      // A runner verdict is not a Stop: Factory still owns the saved-work handoff.
+      // A runner verdict is not a Stop: Kabiro still owns the saved-work handoff.
       await Bun.sleep(50);
       expect(fixture.child.exitCode).toBeNull();
       expect((await stat(runner.argv.at(-1) as string)).mode & 0o777).toBe(0o600);
@@ -258,7 +258,7 @@ test("native Verification exposes the actual checkout cwd without a handle or pu
       "one-job",
       "--wait",
       "--config",
-      join(fixture.root, "home/.factory-runner/config.yml"),
+      join(fixture.root, "home/.kabiro-runner/config.yml"),
     ]);
     // The Work process cwd is already remapped; spaces and quotes must survive
     // runner YAML serialization without a shell cd or a fixed checkout path.
@@ -297,7 +297,7 @@ test("native Verification refuses unsupported mounted Node ABIs without using Pr
   await withVerification({ libc: "unsupported" }, async (fixture) => {
     expect(await fixture.child.exited).toBe(1);
     expect(await fixture.stderr).toContain(
-      "Factory node requires the read-only tools image and a supported glibc or musl Project runtime.",
+      "Kabiro node requires the read-only tools image and a supported glibc or musl Project runtime.",
     );
     expect(await readFile(join(fixture.root, "runtime-calls"), "utf8")).toBe(
       "glibc --version\nmusl --version\n",

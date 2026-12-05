@@ -1,5 +1,6 @@
 import type { createDatabase } from "#db/client";
 import { createForgejoAccess } from "#forge/access";
+import { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../access/controller";
 import { createForgeAccessReconciliation } from "../access/forge";
 import { createIdentityConfiguration } from "../access/identity-configuration";
@@ -34,19 +35,22 @@ export type PlatformWiringInput = {
  * and learning, running their startup bootstrap and recovery hooks in order.
  */
 export async function wirePlatform({ config, database, runtimeSecret }: PlatformWiringInput) {
-  const { factoryOrigin } = config;
+  const { kabiroOrigin } = config;
   const {
     apiURL: forgeAPIURL,
     owner: forgeOwner,
+    token: forgeToken,
     adminToken: forgeAdminToken,
     transportOrigin: forgeTransportOrigin,
     publicOrigin: forgePublicOrigin,
   } = config.forge;
 
-  const factoryAuth = createIdentityConfiguration(database, runtimeSecret, undefined, [
+  const forgeClient = createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken });
+
+  const kabiroAuth = createIdentityConfiguration(database, runtimeSecret, undefined, [
     ...config.identityAllowedOrigins,
   ]);
-  await factoryAuth.bootstrap();
+  await kabiroAuth.bootstrap();
 
   const accessController = createAccessController(database);
   const forgeAccess = forgeAdminToken
@@ -89,7 +93,7 @@ export async function wirePlatform({ config, database, runtimeSecret }: Platform
     database,
     createMCPSecrets(),
     runtimeSecret,
-    factoryOrigin,
+    kabiroOrigin,
   );
   const mcpOAuthCallback = createMCPOAuthCallback(mcpConnections);
   await Promise.all([
@@ -107,13 +111,14 @@ export async function wirePlatform({ config, database, runtimeSecret }: Platform
   const learningWorker = createLearningWorker(database, { signingKey: runtimeSecret });
 
   async function requireSession(request: Request) {
-    return factoryAuth.session(request);
+    return kabiroAuth.session(request);
   }
 
   return {
-    factoryAuth,
+    kabiroAuth,
     requireSession,
     accessController,
+    forgeClient,
     forgeAccess,
     uiPreferenceController,
     desktopStateController,

@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { runEnvironmentCommand } from "#runtime-kubernetes/command";
@@ -16,7 +16,7 @@ export async function removeRuntimeRepository(attemptID: string) {
 }
 
 export function runtimeSourceCapability(attemptID: string) {
-  return createHmac("sha256", factorySigningSecret())
+  return createHmac("sha256", kabiroSigningSecret())
     .update(`runtime-source:${attemptID}`)
     .digest("hex");
 }
@@ -156,7 +156,7 @@ export async function serveRuntimeRepository(
     const response = await fetch(target, {
       method: request.method,
       headers: {
-        authorization: `Basic ${Buffer.from(`factory:${configured.token}`).toString("base64")}`,
+        authorization: `Basic ${Buffer.from(`kabiro:${configured.token}`).toString("base64")}`,
         "content-type":
           request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
         ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
@@ -190,7 +190,7 @@ export async function serveRuntimeRepository(
       REQUEST_METHOD: request.method,
       CONTENT_TYPE: request.headers.get("content-type") ?? "",
       CONTENT_LENGTH: body ? String(body.byteLength) : "0",
-      REMOTE_USER: "factory-runtime",
+      REMOTE_USER: "kabiro-runtime",
     },
     stdin: body ? new Uint8Array(body) : "ignore",
     stdout: "pipe",
@@ -273,7 +273,7 @@ export async function initializeSourceCheckout(
       },
       ...(repository
         ? {
-            gitAuthorization: `Basic ${Buffer.from(`factory:${repository.token}`).toString("base64")}`,
+            gitAuthorization: `Basic ${Buffer.from(`kabiro:${repository.token}`).toString("base64")}`,
           }
         : {}),
     }),

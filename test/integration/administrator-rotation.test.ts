@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
 import { hashPassword } from "better-auth/crypto";
 import { emergencyAdministratorID } from "#auth/policy";
-import { createFactoryAuth } from "#auth/server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { createKabiroAuth } from "#auth/server";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 const development = "kabiro-local-password";
 const chosen = "a-chosen-administrator-password";
 
 test("a configured administrator password replaces the retained development password", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const previousEmail = process.env["KABIRO_ADMIN_EMAIL"];
   const previous = process.env["KABIRO_ADMIN_PASSWORD"];
   let email = "";
-  const signIn = async (auth: ReturnType<typeof createFactoryAuth>, password: string) =>
+  const signIn = async (auth: ReturnType<typeof createKabiroAuth>, password: string) =>
     (
       await auth.auth.handler(
         new Request(`${fixture.base}/api/auth/sign-in/email`, {
@@ -33,11 +33,11 @@ test("a configured administrator password replaces the retained development pass
     await database.client`UPDATE auth.account SET password = ${await hashPassword(development)}
       WHERE provider_id = 'credential' AND user_id = ${emergencyAdministratorID}`;
     process.env["KABIRO_ADMIN_PASSWORD"] = development;
-    const initial = createFactoryAuth(database);
+    const initial = createKabiroAuth(database);
     await initial.bootstrap();
     expect(await signIn(initial, development)).toBe(200);
     process.env["KABIRO_ADMIN_PASSWORD"] = chosen;
-    const configured = createFactoryAuth(database);
+    const configured = createKabiroAuth(database);
     await configured.bootstrap();
     expect(await signIn(configured, chosen)).toBe(200);
     expect(await signIn(configured, development)).not.toBe(200);

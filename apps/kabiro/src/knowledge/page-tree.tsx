@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import { pageSiblings } from "#knowledge-domain/page-tree";
+import { pageSiblings } from "#domain/knowledge/page-tree";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -33,7 +33,7 @@ export function repositoryFolders(documents: readonly RepositoryDocument[]): Fol
   return root;
 }
 
-const transferType = "application/x-factory-wiki-page";
+const transferType = "application/x-kabiro-wiki-page";
 type DropPosition = "before" | "inside" | "after";
 
 const WIKI_TREE_KEYFRAMES = `

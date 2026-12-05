@@ -9,7 +9,7 @@ func validAssignment() Assignment {
 		Generation:            1,
 		WorkspaceFolder:       "/workspace/outer",
 		RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL:         "file:///factory/source/project.bundle",
+		RepositoryURL:         "file:///kabiro/source/project.bundle",
 		RepositoryIdentity:    "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision:              "main",
 		ActorTemplatePath:     ".devcontainer/devcontainer.json",

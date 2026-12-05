@@ -1,4 +1,4 @@
-# External operator-owned example. Factory does not apply or monitor this object.
+# External operator-owned example. Kabiro does not apply or monitor this object.
 # Replace the source, project, destination and version constraint deliberately.
 apiVersion: argoproj.io/v1alpha1
 kind: Application

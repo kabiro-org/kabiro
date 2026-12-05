@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#runtime-domain/identity";
+import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { renderSubstrateTemplate } from "../../apps/kabiro/src/runtime/substrate-template";
 import { nativeProjectBootstrap } from "./native-project";
@@ -16,7 +16,7 @@ export function nativeAdapterTemplate(input: {
   branch: string;
   connectorURL: string;
   repositoryURL: string;
-  factoryCA: string;
+  kabiroCA: string;
   workloadImage: string;
   workerSelector: Record<string, string>;
   projectTemplateContent: string;
@@ -49,7 +49,7 @@ export function nativeAdapterTemplate(input: {
     },
     parentToken: tokens.parent,
     childToken: tokens.child,
-    factoryCA: input.factoryCA,
+    kabiroCA: input.kabiroCA,
     entryTokens: Object.fromEntries(
       project.containers.map(({ name }) => [
         name,

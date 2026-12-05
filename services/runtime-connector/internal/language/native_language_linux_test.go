@@ -12,8 +12,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 )
 
 // Explicit packaging/component proof: mount the immutable tools image root at
@@ -136,7 +136,7 @@ func TestNativeLanguageMountedTools(t *testing.T) {
 				return true
 			})
 			send(map[string]any{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}})
-			uri := "factory-workspace://workspace-a/" + name
+			uri := "kabiro-workspace://workspace-a/" + name
 			send(map[string]any{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": map[string]any{
 				"textDocument": map[string]any{"uri": uri, "languageId": languageID, "version": 1, "text": broken},
 			}})

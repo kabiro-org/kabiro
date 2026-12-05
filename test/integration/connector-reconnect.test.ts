@@ -2,21 +2,21 @@ import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import upstream from "../../upstream.json";
 import { buildModelID } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { controlledForgeProtection } from "../fixtures/forge-protection";
 import { nativeBuildProcessFixture } from "../fixtures/native-build-process";
 import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { callKabiroFunction } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
 test.each(["Build", "Staging"] as const)(
   "%s reconnects both Connector roles without replacing compute or replaying work",
   async (target) => {
     const forge = controlledForgeProtection();
-    const process = await factoryProcess(undefined, {
+    const process = await kabiroProcess(undefined, {
       KABIRO_FORGEJO_ADMIN_TOKEN: forge.KABIRO_FORGEJO_ADMIN_TOKEN,
       KABIRO_FORGEJO_API_URL: forge.KABIRO_FORGEJO_API_URL,
-      KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.factory.invalid",
+      KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
     });
     const database = process.connect();
     const sockets: WebSocket[] = [];
@@ -174,8 +174,8 @@ test.each(["Build", "Staging"] as const)(
               }
             } else if (
               [
-                "/api/experimental/mcp/factory_browser",
-                "/api/experimental/mcp/factory_sources",
+                "/api/experimental/mcp/kabiro_browser",
+                "/api/experimental/mcp/kabiro_sources",
               ].includes(path) &&
               frame.method === "PUT"
             ) {
@@ -203,7 +203,7 @@ test.each(["Build", "Staging"] as const)(
               }));
             } else if (path.endsWith("/agent")) {
               status = 204;
-            } else if (path === "/api/model") data = [{ providerID: "factory", id: buildModelID }];
+            } else if (path === "/api/model") data = [{ providerID: "kabiro", id: buildModelID }];
             else if (path === `/api/session/${owned.sessionID}`) {
               if (frame.method === "PATCH") {
                 const body = JSON.parse(Buffer.from(frame.data, "base64").toString()) as {
@@ -216,7 +216,7 @@ test.each(["Build", "Staging"] as const)(
                   id: owned.sessionID,
                   ...(permissions ? { permissions: structuredClone(permissions) } : {}),
                   location: { directory: "/workspace/project" },
-                  model: { providerID: "factory", id: buildModelID },
+                  model: { providerID: "kabiro", id: buildModelID },
                 };
             } else if (path.endsWith("/active")) {
               activeReads += 1;
@@ -313,10 +313,10 @@ test.each(["Build", "Staging"] as const)(
       );
       const parentHeaders = await peer.connectorHeaders(attemptID, "parent");
       for (const invalid of [
-        { "x-factory-runtime-actor-uid": crypto.randomUUID() },
-        { "x-factory-runtime-actor-uid": "" },
-        { "x-factory-runtime-generation": "2" },
-        { "x-factory-connector-role": "child" },
+        { "x-kabiro-runtime-actor-uid": crypto.randomUUID() },
+        { "x-kabiro-runtime-actor-uid": "" },
+        { "x-kabiro-runtime-generation": "2" },
+        { "x-kabiro-connector-role": "child" },
       ]) {
         const rejected = await fetch(`${process.base}/internal/runtime-connect`, {
           headers: { ...parentHeaders, ...invalid },
@@ -325,7 +325,7 @@ test.each(["Build", "Staging"] as const)(
       }
       const commandID = crypto.randomUUID();
       if (target === "Build") {
-        const response = await callFactoryFunction(
+        const response = await callKabiroFunction(
           process.base,
           "sendCodingPrompt",
           [owned.changeID, { commandId: commandID, text: "Owned reconnect" }],
@@ -378,7 +378,7 @@ test.each(["Build", "Staging"] as const)(
         "Reconnect grace missing",
       );
       if (target === "Build") {
-        const response = await callFactoryFunction(
+        const response = await callKabiroFunction(
           process.base,
           "getAgentView",
           [owned.changeID],
@@ -405,7 +405,7 @@ test.each(["Build", "Staging"] as const)(
           (reads) => reads > beforeReads,
           "Same Build observer did not resume after reconnect",
         );
-        const response = await callFactoryFunction(
+        const response = await callKabiroFunction(
           process.base,
           "getAgentView",
           [owned.changeID],

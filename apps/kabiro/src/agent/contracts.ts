@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { turnObservationInput } from "#conversation-domain/turn-observation";
+import { turnObservationInput } from "#domain/conversation/turn-observation";
 
 export type ActivityEvent<T> = { type: "snapshot"; view: T } | { type: "heartbeat" };
 

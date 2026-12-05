@@ -1,17 +1,18 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { AgentBlockers } from "../agent/configuration";
 import { buildAgentHint, buildAgentStatus } from "../agent-view-state";
 import { composerKeyDown, resizeComposer } from "../assistant-interaction";
 import { readAttachmentContent } from "../attachments/composer";
 import { TextareaAttachments } from "../attachments/ui";
 import { conversationQuestion } from "../conversation-components";
-import { t } from "../i18n/client";
+import { type TranslationKey, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { ChatSkillPicker } from "../skills/chat-picker";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
 import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./assistant-panel-model";
+import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { activeIDEFile } from "./ide-coding-bridge";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker, insertTicketIntoComposer } from "./orchestrator-objects";
@@ -117,6 +118,23 @@ function createComposerTicketDrop(model: AssistantPanelModel) {
   return { dropTarget, onDragEnter, onDragOver, onDragLeave, onDrop };
 }
 
+const CHANGE_STATE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  starting: "desktop.changeStateStarting",
+  active: "desktop.changeStateActive",
+  cancelling: "desktop.changeStateCancelling",
+  cancelled: "desktop.changeStateCancelled",
+  failed: "desktop.changeStateFailed",
+  delivering: "desktop.changeStateDelivering",
+  delivered: "desktop.changeStateDelivered",
+  working: "desktop.changeStateWorking",
+  verifying: "desktop.changeStateVerifying",
+};
+
+function localizeChangeState(state: string | undefined): string {
+  const key = state ? CHANGE_STATE_KEYS[state] : undefined;
+  return t(key ?? "desktop.stateUnavailable");
+}
+
 function HistoricalCodingNotice(props: { model: AssistantPanelModel }) {
   return (
     <div
@@ -134,16 +152,20 @@ function HistoricalCodingNotice(props: { model: AssistantPanelModel }) {
       </Show>
       <Show when={props.model.retainedCodingDraft()}>
         {(draft) => (
-          <details class="conversation-retained-draft [&>p]:max-h-32 [&>p]:overflow-auto [&>p]:whitespace-pre-wrap [&>p]:[overflow-wrap:anywhere]">
-            <summary>{t("desktop.unsentDraft")}</summary>
-            <p>{draft()}</p>
-            <CopyButton
-              class="quiet-button"
-              value={draft()}
-              scope={props.model.assistantKey()}
-              accessibleLabel={t("desktop.copyRetainedDraft")}
-            />
-          </details>
+          <Collapsible class="conversation-retained-draft [&_p]:max-h-32 [&_p]:overflow-auto [&_p]:whitespace-pre-wrap [&_p]:[overflow-wrap:anywhere]">
+            <CollapsibleTrigger class="text-sm text-ink-muted">
+              {t("desktop.unsentDraft")}
+            </CollapsibleTrigger>
+            <CollapsiblePanel>
+              <p>{draft()}</p>
+              <CopyButton
+                class="quiet-button"
+                value={draft()}
+                scope={props.model.assistantKey()}
+                accessibleLabel={t("desktop.copyRetainedDraft")}
+              />
+            </CollapsiblePanel>
+          </Collapsible>
         )}
       </Show>
       <button
@@ -180,6 +202,19 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
     const next = props.model.nextInboxItem?.();
     return next && next.target === "review" && next.ticketId ? next.ticketId : undefined;
   };
+  const showingStop = () => props.model.agentNeedsResolution() || props.model.agentTurnBusy();
+  const [stopGuardActive, setStopGuardActive] = createSignal(false);
+  let wasShowingStop = untrack(showingStop);
+  createEffect(showingStop, (active) => {
+    if (active && !wasShowingStop) {
+      wasShowingStop = true;
+      setStopGuardActive(true);
+      const timer = setTimeout(() => setStopGuardActive(false), 350);
+      return () => clearTimeout(timer);
+    }
+    wasShowingStop = active;
+    if (!active) setStopGuardActive(false);
+  });
   return (
     <>
       <Show
@@ -206,7 +241,7 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
           {props.model.threadChange()?.state === "branch-pending"
             ? t("desktop.branchPendingNotice")
             : t("desktop.ticketReadOnlyNotice", {
-                state: props.model.threadChange()?.state ?? t("desktop.stateUnavailable"),
+                state: localizeChangeState(props.model.threadChange()?.state),
               })}
         </p>
       </Show>
@@ -336,7 +371,7 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
                 />
               </Show>
               <Show
-                when={props.model.agentNeedsResolution() || props.model.agentTurnBusy()}
+                when={showingStop()}
                 fallback={
                   <button
                     type="submit"
@@ -392,7 +427,11 @@ function BuildComposerSection(props: { model: AssistantPanelModel }) {
                       : t("desktop.stopCoding")
                   }
                   disabled={props.model.pending() || props.model.agent().stopPending}
-                  onClick={() => void props.model.stopAgent()}
+                  data-stop-guard={stopGuardActive() ? "true" : undefined}
+                  onClick={() => {
+                    if (stopGuardActive()) return;
+                    void props.model.stopAgent();
+                  }}
                 >
                   <Icon name="stop" />
                   <span class="sr-only">
@@ -475,20 +514,21 @@ function ConversationComposerForm(props: {
         !props.model.sendProjectMessage
       )
         return;
-      const next = (queuedByThread()[key] ?? [])[0];
-      if (!next) return;
+      const batch = queuedByThread()[key] ?? [];
+      if (batch.length === 0) return;
+      const combinedText = batch.map((item) => item.text).join("\n\n");
       setDispatchingQueue(true);
       setQueuedByThread((previous) => ({
         ...previous,
-        [key]: (previous[key] ?? []).slice(1),
+        [key]: (previous[key] ?? []).slice(batch.length),
       }));
       void props.model
-        .sendProjectMessage(next.text)
+        .sendProjectMessage(combinedText)
         .then((sent) => {
           if (sent === false) {
             setQueuedByThread((previous) => ({
               ...previous,
-              [key]: [next, ...(previous[key] ?? [])],
+              [key]: [...batch, ...(previous[key] ?? [])],
             }));
           }
         })
@@ -496,7 +536,7 @@ function ConversationComposerForm(props: {
           // Restore at front of outbox if dispatch failed before admission.
           setQueuedByThread((previous) => ({
             ...previous,
-            [key]: [next, ...(previous[key] ?? [])],
+            [key]: [...batch, ...(previous[key] ?? [])],
           }));
         })
         .finally(() => {
@@ -513,7 +553,7 @@ function ConversationComposerForm(props: {
   async function handleSubmit(event: SubmitEvent) {
     const target = props.replyTarget;
     if (!target) {
-      if ((!browserOnline() || props.model.assistantPending()) && props.model.sendProjectMessage) {
+      if (!browserOnline() || props.model.assistantPending()) {
         event.preventDefault();
         const form = event.currentTarget as HTMLFormElement;
         const input = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
@@ -663,6 +703,20 @@ function ConversationComposerForm(props: {
                 }
               }}
             />
+            <Show when={props.model.assistantPending() && props.model.stopProjectTurn}>
+              <button
+                type="button"
+                class="agent-control inline-flex items-center justify-center gap-1.5 h-8 px-2 border border-line-subtle rounded-xs text-ink-muted bg-card-hover text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
+                aria-label={t("desktop.stopResponse")}
+                data-tip={t("desktop.stopResponse")}
+                onClick={() => {
+                  void props.model.stopProjectTurn?.();
+                }}
+              >
+                <Icon name="stop" />
+                <span class="sr-only">{t("desktop.stopResponse")}</span>
+              </button>
+            </Show>
             <button
               type="submit"
               class={COMPOSER_PRIMARY_BUTTON_CLASS}
@@ -826,7 +880,7 @@ export function AssistantComposer(props: {
             projectID={props.model.selectedProjectID()}
             mode={props.model.conversationMode()}
             settingsOpen={props.model.workspaceView() === "settings"}
-            onSettings={props.model.openSettings}
+            onSettings={() => props.model.openSettings()}
             turn={
               props.model.preparingImplementation()
                 ? undefined

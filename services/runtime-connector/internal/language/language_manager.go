@@ -17,8 +17,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 const ToolsRoot = "/opt/kabiro/language-tools"
@@ -88,7 +88,7 @@ func (manager *Manager) Attach(message protocol.Message) {
 	command, err := nativeLanguageCommand(manager.ctx, manager.assignment, NativeToolsRoot, parts[0])
 	if err != nil {
 		manager.mutex.Unlock()
-		manager.fail(message.StreamID, "Language tools are unavailable. This Project needs the read-only Factory tools image and a supported glibc or musl runtime.")
+		manager.fail(message.StreamID, "Language tools are unavailable. This Project needs the read-only Kabiro tools image and a supported glibc or musl runtime.")
 		return
 	}
 	input, err := command.StdinPipe()
@@ -203,7 +203,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 		return true, errors.New("invalid language message")
 	}
 	method, _ := value["method"].(string)
-	if method == "factory/readDocument" {
+	if method == "kabiro/readDocument" {
 		return true, manager.readDocument(message.StreamID, session, value)
 	}
 	if !allowedLanguageMethod(method) {
@@ -214,7 +214,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 			return true, errors.New("language connection is already initialized")
 		}
 		session.initialized = true
-		// Factory, not browser input or a repository editor config, owns process
+		// Kabiro, not browser input or a repository editor config, owns process
 		// arguments, roots, server plugins and executable discovery.
 		params, ok := value["params"].(map[string]any)
 		if !ok {
@@ -222,7 +222,7 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 		}
 		params["processId"] = nil
 		params["rootPath"] = session.scope.root
-		params["rootUri"] = (&url.URL{Scheme: "factory-workspace", Host: session.scope.workspaceID, Path: "/"}).String()
+		params["rootUri"] = (&url.URL{Scheme: "kabiro-workspace", Host: session.scope.workspaceID, Path: "/"}).String()
 		params["workspaceFolders"] = []any{map[string]any{"uri": params["rootUri"], "name": "Workspace"}}
 		params["initializationOptions"] = map[string]any{"disableAutomaticTypingAcquisition": true, "tsserver": map[string]any{"useSyntaxServer": "never"}}
 	}
@@ -255,7 +255,7 @@ func (manager *Manager) read(streamID string, session *languageSession, output i
 				if method == "workspace/configuration" {
 					response["result"] = session.configuration(value["params"])
 				} else {
-					response["error"] = map[string]any{"code": -32601, "message": "Factory language operation is unavailable"}
+					response["error"] = map[string]any{"code": -32601, "message": "Kabiro language operation is unavailable"}
 				}
 				if session.write(response) != nil {
 					break
@@ -297,7 +297,7 @@ func (session *languageSession) toEditor(value string) (string, error) {
 	if scoped == nil && !strings.Contains(uri.Path, "/node_modules/") && !strings.Contains(uri.Path, "/.venv/") {
 		return canonical, nil
 	}
-	virtual := (&url.URL{Scheme: "factory-language", Host: session.scope.workspaceID, Path: "/" + session.attemptID + "/" + session.language + filepath.Clean(uri.Path)}).String()
+	virtual := (&url.URL{Scheme: "kabiro-language", Host: session.scope.workspaceID, Path: "/" + session.attemptID + "/" + session.language + filepath.Clean(uri.Path)}).String()
 	session.documentsMu.Lock()
 	defer session.documentsMu.Unlock()
 	if len(session.documents) >= 4096 && session.documents[virtual] == "" {

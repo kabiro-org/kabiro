@@ -69,7 +69,7 @@ for (const recovered of [false, true])
         expect(f.calls.filter((call) => call.method === "CreateActor")).toHaveLength(creates);
         expect(f.calls.filter((call) => call.method === "ResumeActor")).toHaveLength(1);
         expect(
-          await f.database.client`SELECT to_regclass('factory.runtime_artifact_intent') AS legacy`,
+          await f.database.client`SELECT to_regclass('kabiro.runtime_artifact_intent') AS legacy`,
         ).toEqual(expect.arrayContaining([{ legacy: null }]));
       } finally {
         if (previous === undefined) delete process.env["KABIRO_BASE_URL"];

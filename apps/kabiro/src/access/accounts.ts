@@ -11,7 +11,7 @@ export function createAccountCommands(database: ReturnType<typeof createDatabase
     async disable(actorID: string, userID: string, disabled: boolean) {
       await database.client.begin(async (sql) => {
         // Serialize last-manager safeguards with each other. Sessions lock account_access in SQL.
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended('factory-account-policy',0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
         await requireSystemManagerIn(sql, actorID);
         const db = drizzleTransaction(sql);
         const [account] = await db

@@ -10,7 +10,7 @@ const expected: PublicationRun = {
   workflow_id: "kabiro-release.yml",
   status: "running",
   html_url: "https://forge.example/actions/runs/7",
-  trigger_user: { login: "factory" },
+  trigger_user: { login: "kabiro" },
 };
 test("job labels alone cannot authorize publication credentials", async () => {
   let taskRun = 8;
@@ -45,7 +45,7 @@ test("job labels alone cannot authorize publication credentials", async () => {
       });
     }) as typeof fetch,
   });
-  const repo = { owner: "factory", name: "project" };
+  const repo = { owner: "kabiro", name: "project" };
   expect(await adapter.attestTask(repo, "opaque-attempt-handle", expected)).toBe(false);
   taskRun = 7;
   sha = "b".repeat(40);
@@ -65,7 +65,7 @@ test("the pinned native dispatch trigger is normalized without inventing a webho
         trigger_event: "workflow_dispatch",
       })) as unknown as typeof fetch,
   });
-  expect((await client.run({ owner: "factory", name: "project" }, 51))?.event).toBe(
+  expect((await client.run({ owner: "kabiro", name: "project" }, 51))?.event).toBe(
     "workflow_dispatch",
   );
 });

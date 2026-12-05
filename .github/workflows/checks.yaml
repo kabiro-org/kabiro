@@ -1,4 +1,4 @@
-name: Verify Factory
+name: Verify Kabiro
 # Runs for release publication (called from images.yaml) and on demand.
 on:
   workflow_dispatch:
@@ -48,14 +48,14 @@ jobs:
         run: |
           set -euo pipefail
           zeros="$(printf '0%.0s' {1..64})"
-          chart=(deploy/helm/kabiro --namespace factory
+          chart=(deploy/helm/kabiro --namespace kabiro
             --values deploy/helm/kabiro/values.local.yaml
             --set "image=ghcr.io/example/kabiro@sha256:$zeros"
             --set forgejoPublicURL=https://git.kabiro.test
             --set substrate.workspaceConfigurationSecret=native-workspaces
             --set substrate.provisionerTokenSecret=native-provisioner)
           mise exec -- helm lint "${chart[@]}"
-          mise exec -- helm template factory "${chart[@]}" \
+          mise exec -- helm template kabiro "${chart[@]}" \
             | mise exec -- kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.35.0
       # Same policy as the local gate: one retry for a timing flake, none for a repeated failure.
       - name: Check source, Connector and owned controllers
@@ -66,16 +66,16 @@ jobs:
         env:
           KABIRO_BROWSER_RETRIES: "1"
         run: mise exec -- bun run test:browser
-  factory-image:
+  kabiro-image:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ inputs.source_ref || github.ref }}
           persist-credentials: false
-      - name: Build the Factory image without publishing it
+      - name: Build Kabiro image without publishing it
         run: docker build --file deploy/kabiro/Dockerfile --tag kabiro-image-check .
-      - name: Start the Factory image
+      - name: Start Kabiro image
         run: |
           docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
             --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \

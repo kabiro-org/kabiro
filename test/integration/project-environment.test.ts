@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
-import { environmentManifest, environmentMetadata } from "#project-domain/environment";
+import { environmentManifest, environmentMetadata } from "#domain/project/environment";
 import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
 import type {
   EnvironmentSecrets,
   StoredEnvironment,
 } from "../../apps/kabiro/src/environments/openbao";
-import { createEnvironmentService } from "../../apps/kabiro/src/environments/service";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("environment writes persist intent, recover ambiguous outcomes, mask reads and enforce scope", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const projectID = crypto.randomUUID();
   const manager = crypto.randomUUID();
@@ -58,7 +57,6 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
       secrets,
       "owned-environment-signing-key",
     );
-    const service = createEnvironmentService(controller);
     const input = {
       commandID: crypto.randomUUID(),
       version: 0,
@@ -78,13 +76,13 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
     await expect(controller.get(projectID, contributor, "development")).rejects.toThrow(
       "Developer",
     );
-    const result = await service.save(projectID, manager, "development", input);
+    const result = await controller.save(projectID, manager, "development", input);
     expect(result.version).toBe(1);
     expect(result.pending).toBe(false);
     expect(result).not.toHaveProperty("preparation");
     expect(JSON.stringify(result)).not.toContain("secret-");
     expect(writes).toBe(1);
-    expect((await service.save(projectID, manager, "development", input)).version).toBe(1);
+    expect((await controller.save(projectID, manager, "development", input)).version).toBe(1);
     expect(writes).toBe(1);
     expect((await controller.get(projectID, developer, "development")).canManage).toBe(false);
     expect((await controller.get(projectID, manager, "main-preview")).variables).toEqual([]);
@@ -216,7 +214,7 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
 }, 60_000);
 
 test("environment retries preserve exact versions and manifests, and settlement rolls back on the locked transaction", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const projectID = crypto.randomUUID();
   const manager = crypto.randomUUID();
@@ -321,14 +319,14 @@ test("environment retries preserve exact versions and manifests, and settlement 
     ).rejects.toThrow("changed");
     expect(writes).toHaveLength(2);
 
-    await database.client`CREATE FUNCTION factory.reject_environment_commit() RETURNS trigger
+    await database.client`CREATE FUNCTION kabiro.reject_environment_commit() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN
         IF NEW.kind = 'environments.write' AND NEW.state = 'committed' THEN RAISE EXCEPTION 'owned settlement rollback'; END IF;
         RETURN NEW;
       END $$`;
     await database.client`CREATE TRIGGER owned_environment_commit_failure
       BEFORE UPDATE ON kabiro.operation
-      FOR EACH ROW EXECUTE FUNCTION factory.reject_environment_commit()`;
+      FOR EACH ROW EXECUTE FUNCTION kabiro.reject_environment_commit()`;
     unconfirmed = false;
     const replay = {
       variables: next.variables.map(({ name, runtime, verification }) => ({
@@ -361,7 +359,7 @@ test("environment retries preserve exact versions and manifests, and settlement 
       WHERE id=${next.commandID} AND kind='environments.write'`;
     expect(intent).toEqual({ state: "write-intended", committedAt: null });
     await database.client`DROP TRIGGER owned_environment_commit_failure ON kabiro.operation`;
-    await database.client`DROP FUNCTION factory.reject_environment_commit()`;
+    await database.client`DROP FUNCTION kabiro.reject_environment_commit()`;
     await controller.recover();
     const result = await controller.get(projectID, manager, "development");
     expect(result.version).toBe(version + 1);

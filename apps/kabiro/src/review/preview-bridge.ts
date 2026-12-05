@@ -1,13 +1,13 @@
 import { type BridgeDom, createBridgeDom } from "./preview-bridge-dom";
 import { type BridgeSession, createBridgeSession } from "./preview-bridge-state";
 
-// Runs on the isolated App origin, without Factory credentials or decision authority.
+// Runs on the isolated App origin, without Kabiro credentials or decision authority.
 export function previewBridge(origin: string) {
   return `(${installPreviewBridge.toString()})(${JSON.stringify(origin)}, ${createBridgeSession.toString()}, ${createBridgeDom.toString()})`;
 }
 
 function installPreviewBridge(
-  factoryOrigin: string,
+  kabiroOrigin: string,
   createSession: (initialPage: string) => BridgeSession,
   createDom: (scriptSource: string | undefined) => BridgeDom,
 ) {
@@ -20,7 +20,7 @@ function installPreviewBridge(
     const target = new URL(scriptSource);
     if (
       target.origin !== location.origin ||
-      !target.pathname.endsWith("/__factory/review-bridge.js")
+      !target.pathname.endsWith("/__kabiro/review-bridge.js")
     )
       return;
     target.pathname = target.pathname.replace(/review-bridge\.js$/, "activity");
@@ -41,10 +41,10 @@ function installPreviewBridge(
   const reportLocation = () => {
     parent.postMessage(
       {
-        type: "factory-preview-location",
+        type: "kabiro-preview-location",
         path: `${location.pathname}${location.search ?? ""}${location.hash ?? ""}`,
       },
-      factoryOrigin,
+      kabiroOrigin,
     );
   };
 
@@ -65,7 +65,7 @@ function installPreviewBridge(
   const send = (data: Record<string, unknown>) => {
     parent.postMessage(
       { ...data, token: session.token(), documentId: session.documentId() },
-      factoryOrigin,
+      kabiroOrigin,
     );
   };
 
@@ -73,7 +73,7 @@ function installPreviewBridge(
     dom.hideOutline();
     dom.clearPins();
     if (session.invalidate(location.pathname))
-      send({ type: "factory-review-ready", page: session.page() });
+      send({ type: "kabiro-review-ready", page: session.page() });
   }
 
   function drawPins() {
@@ -86,7 +86,7 @@ function installPreviewBridge(
       return;
     }
     dom.drawPins(session.pins(), session.theme(), (feedbackId) =>
-      send({ type: "factory-review-open-feedback", feedbackId }),
+      send({ type: "kabiro-review-open-feedback", feedbackId }),
     );
   }
 
@@ -99,10 +99,10 @@ function installPreviewBridge(
         () => session.isSelectionCurrent(id, requestToken, page),
       );
       if (image !== undefined)
-        send({ type: "factory-review-context-image", selectionId: id, image });
+        send({ type: "kabiro-review-context-image", selectionId: id, image });
     } catch {
       if (session.isSelectionCurrent(id, requestToken))
-        send({ type: "factory-review-context-image", selectionId: id, image: null });
+        send({ type: "kabiro-review-context-image", selectionId: id, image: null });
     }
   }
 
@@ -116,7 +116,7 @@ function installPreviewBridge(
     dom.announce("");
     const page = location.pathname;
     send({
-      type: "factory-review-selection",
+      type: "kabiro-review-selection",
       selectionId,
       page,
       element: dom.label(node),
@@ -135,8 +135,8 @@ function installPreviewBridge(
     if (
       event.isTrusted &&
       event.source === parent &&
-      event.origin === factoryOrigin &&
-      event.data?.type === "factory-runtime-use"
+      event.origin === kabiroOrigin &&
+      event.data?.type === "kabiro-runtime-use"
     ) {
       reportUse();
       reportLocation();
@@ -145,8 +145,8 @@ function installPreviewBridge(
     if (
       event.isTrusted &&
       event.source === parent &&
-      event.origin === factoryOrigin &&
-      event.data?.type === "factory-preview-navigate"
+      event.origin === kabiroOrigin &&
+      event.data?.type === "kabiro-preview-navigate"
     ) {
       const action = event.data.action;
       if (action === "back") history.back();
@@ -164,11 +164,11 @@ function installPreviewBridge(
     }
     if (
       event.source !== parent ||
-      event.origin !== factoryOrigin ||
+      event.origin !== kabiroOrigin ||
       typeof event.data?.token !== "string"
     )
       return;
-    if (event.data.type === "factory-review-focus-feedback") {
+    if (event.data.type === "kabiro-review-focus-feedback") {
       if (!session.matchesParent(event.data.token, event.data.documentId)) return;
       const button = dom.findPinButton(event.data.feedbackId);
       if (button) {
@@ -177,7 +177,7 @@ function installPreviewBridge(
       }
       return;
     }
-    if (event.data.type === "factory-review-pins") {
+    if (event.data.type === "kabiro-review-pins") {
       if (
         !session.matchesParent(event.data.token, event.data.documentId) ||
         !Array.isArray(event.data.pins)
@@ -187,7 +187,7 @@ function installPreviewBridge(
       drawPins();
       return;
     }
-    if (event.data.type !== "factory-review-select") return;
+    if (event.data.type !== "kabiro-review-select") return;
     if (session.applyTheme(event.data.theme)) dom.applyTheme(session.theme());
     dom.hideOutline();
     dom.ensureAttached();
@@ -201,7 +201,7 @@ function installPreviewBridge(
       dom.announce("");
     }
     drawPins();
-    send({ type: "factory-review-ready", page: location.pathname });
+    send({ type: "kabiro-review-ready", page: location.pathname });
   });
 
   window.addEventListener(
@@ -241,7 +241,7 @@ function installPreviewBridge(
         session.cancel();
         dom.hideOutline();
         drawPins();
-        send({ type: "factory-review-cancel" });
+        send({ type: "kabiro-review-cancel" });
       } else if (session.isWaiting() && event.key === "Tab") {
         const nodes = dom.targets();
         const current = session.selectedElement();
@@ -300,17 +300,17 @@ function installPreviewBridge(
     subtree: true,
   });
 
-  // Factory appends this script after the complete HTML document. Show that
+  // Kabiro appends this script after the complete HTML document. Show that
   // delivered content without waiting for deferred App modules to finish.
   // This acknowledges document delivery, not App health or hydration.
-  // The status is the App's own HTTP answer for this document, so Factory can
+  // The status is the App's own HTTP answer for this document, so Kabiro can
   // tell an App error page from a connection it failed to make.
   const documentTiming = performance.getEntriesByType("navigation")[0] as
     | { responseStatus?: number }
     | undefined;
   if (parent !== window)
     parent.postMessage(
-      { type: "factory-preview-document-ready", status: documentTiming?.responseStatus },
-      factoryOrigin,
+      { type: "kabiro-preview-document-ready", status: documentTiming?.responseStatus },
+      kabiroOrigin,
     );
 }

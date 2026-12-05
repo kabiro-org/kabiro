@@ -1,6 +1,8 @@
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { MCPDefinition, MCPRole } from "#conversation-domain/mcp-library";
+import type { MCPDefinition, MCPRole } from "#domain/conversation/mcp-library";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import { Icon } from "../icon";
 import type { MCPDraft, MCPScope } from "./library-shared";
 
@@ -130,21 +132,24 @@ export function MCPLibraryEditor(props: {
                 />
               </label>
               <p class="skill-help mt-4 text-ink-muted">{t("settingsOps.mcpEditorEndpointHelp")}</p>
-              <label>
-                {t("settingsOps.mcpEditorAuthLabel")}
-                <select
+              <div class="grid gap-1">
+                <span class="text-sm font-medium">{t("settingsOps.mcpEditorAuthLabel")}</span>
+                <ChoiceSelect
+                  class="w-full"
+                  aria-label={t("settingsOps.mcpEditorAuthLabel")}
                   value={current().content.authentication}
-                  onChange={(event) =>
+                  options={[
+                    { value: "oauth", label: t("settingsOps.mcpEditorAuthOAuth") },
+                    { value: "bearer", label: t("settingsOps.mcpReadOnlyTokenLabel") },
+                    { value: "none", label: t("settingsOps.mcpEditorAuthNone") },
+                  ]}
+                  onChange={(value) =>
                     props.onUpdateContent({
-                      authentication: event.currentTarget.value as MCPDefinition["authentication"],
+                      authentication: value as MCPDefinition["authentication"],
                     })
                   }
-                >
-                  <option value="oauth">{t("settingsOps.mcpEditorAuthOAuth")}</option>
-                  <option value="bearer">{t("settingsOps.mcpReadOnlyTokenLabel")}</option>
-                  <option value="none">{t("settingsOps.mcpEditorAuthNone")}</option>
-                </select>
-              </label>
+                />
+              </div>
             </div>
             <Show when={!props.monitoringSetup || current().entry}>
               <fieldset>
@@ -152,14 +157,14 @@ export function MCPLibraryEditor(props: {
                 <For each={["planning", "build"] as const}>
                   {(role) => (
                     <label class="mcp-checkbox flex! items-start gap-2 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:items-center">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={current().content.roles.includes(role)}
-                        onChange={(event) =>
+                        onCheckedChange={(checked) =>
                           props.onUpdateContent({
-                            roles: event.currentTarget.checked
-                              ? [...current().content.roles, role]
-                              : current().content.roles.filter((item) => item !== role),
+                            roles:
+                              checked === true
+                                ? [...current().content.roles, role]
+                                : current().content.roles.filter((item) => item !== role),
                           })
                         }
                       />
@@ -170,26 +175,32 @@ export function MCPLibraryEditor(props: {
               </fieldset>
             </Show>
             <Show when={!props.monitoringSetup || !props.draftForMonitoring}>
-              <label>
-                {t("settingsOps.mcpEditorSaveIn")}
-                <select
+              <div class="grid gap-1">
+                <span class="text-sm font-medium">{t("settingsOps.mcpEditorSaveIn")}</span>
+                <ChoiceSelect
+                  class="w-full"
+                  aria-label={t("settingsOps.mcpEditorSaveIn")}
                   value={current().scope}
-                  disabled={Boolean(current().entry) || props.monitoringSetup}
-                  onChange={(event) => props.onChangeScope(event.currentTarget.value as MCPScope)}
-                >
-                  <option value="personal">{t("settingsOps.skillsPersonalLibrary")}</option>
-                  <Show when={props.canManageProject && current().projectId}>
-                    <option value="project">
-                      {t("settingsOps.skillsScopeLibrary", {
-                        scope: current().projectName ?? t("settingsOps.scopeProject"),
-                      })}
-                    </option>
-                  </Show>
-                  <Show when={props.canManageSystem}>
-                    <option value="system">{t("settingsOps.mcpEditorFactoryLibrary")}</option>
-                  </Show>
-                </select>
-              </label>
+                  disabled={Boolean(current().entry) || Boolean(props.monitoringSetup)}
+                  options={[
+                    { value: "personal", label: t("settingsOps.skillsPersonalLibrary") },
+                    ...(props.canManageProject && current().projectId
+                      ? [
+                          {
+                            value: "project",
+                            label: t("settingsOps.skillsScopeLibrary", {
+                              scope: current().projectName ?? t("settingsOps.scopeProject"),
+                            }),
+                          },
+                        ]
+                      : []),
+                    ...(props.canManageSystem
+                      ? [{ value: "system", label: t("settingsOps.mcpEditorKabiroLibrary") }]
+                      : []),
+                  ]}
+                  onChange={(value) => props.onChangeScope(value as MCPScope)}
+                />
+              </div>
             </Show>
             <Show when={props.monitoringSetup && props.draftForMonitoring}>
               <p>

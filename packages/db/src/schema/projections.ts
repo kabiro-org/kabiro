@@ -8,10 +8,10 @@ import {
   text,
   uuid,
 } from "drizzle-orm/pg-core";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const readVersion = factorySchema.table(
+export const readVersion = kabiroSchema.table(
   "read_version",
   {
     projectId: uuid("project_id").notNull(),

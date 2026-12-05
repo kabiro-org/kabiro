@@ -233,7 +233,7 @@ export function createSourceHostManager(
       readOnly: !role.writable,
       token: randomBytes(32).toString("hex"),
     };
-    const directory = await mkdtemp(join(tmpdir(), "factory-source-"));
+    const directory = await mkdtemp(join(tmpdir(), "kabiro-source-"));
     const socket = join(directory, "api.sock");
     const child = Bun.spawn([binary, "source-host"], {
       stdin: new Blob([JSON.stringify({ root: join(base, "project"), socket, access })]),
@@ -263,8 +263,8 @@ export function createSourceHostManager(
               body: '{"path":""}',
               headers: {
                 authorization: `Bearer ${access.token}`,
-                "X-Factory-Source-Service": access.serviceId,
-                "X-Factory-Source-Epoch": String(access.epoch),
+                "X-Kabiro-Source-Service": access.serviceId,
+                "X-Kabiro-Source-Epoch": String(access.epoch),
               },
               signal: AbortSignal.timeout(1000),
             },
@@ -311,9 +311,9 @@ export function createSourceHostManager(
       signal: req.signal,
       headers: {
         authorization: `Bearer ${host.token}`,
-        "X-Factory-Source-Service": `source-${workspaceID.replaceAll("-", "")}`,
-        "X-Factory-Source-Epoch": String(host.epoch),
-        "X-Factory-Writer-Epoch": req.headers.get("X-Factory-Writer-Epoch") ?? "",
+        "X-Kabiro-Source-Service": `source-${workspaceID.replaceAll("-", "")}`,
+        "X-Kabiro-Source-Epoch": String(host.epoch),
+        "X-Kabiro-Writer-Epoch": req.headers.get("X-Kabiro-Writer-Epoch") ?? "",
         "content-type": "application/json",
       },
       ...(req.method === "GET" ? {} : { body: await req.arrayBuffer() }),

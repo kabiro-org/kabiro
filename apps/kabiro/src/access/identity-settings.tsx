@@ -1,9 +1,11 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { z } from "zod";
-import { identityConfiguration } from "#identity-domain/configuration";
+import { identityConfiguration } from "#domain/identity/configuration";
 import { protocolRequest } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import {
   activateIdentityConfiguration,
   getIdentityConfiguration,
@@ -127,17 +129,19 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
               void act(() => save(form));
             }}
           >
-            <label class="control-field">
-              {t("settingsCore.identityMethodLabel")}
-              <select
+            <div class="control-field">
+              <span class="text-sm font-medium">{t("settingsCore.identityMethodLabel")}</span>
+              <ChoiceSelect
+                aria-label={t("settingsCore.identityMethodLabel")}
                 value={mode()}
                 disabled={busy()}
-                onChange={(event) => setMode(event.currentTarget.value)}
-              >
-                <option value="local">{t("settingsCore.identityMethodLocal")}</option>
-                <option value="oidc">{t("settingsCore.identityMethodOidc")}</option>
-              </select>
-            </label>
+                options={[
+                  { value: "local", label: t("settingsCore.identityMethodLocal") },
+                  { value: "oidc", label: t("settingsCore.identityMethodOidc") },
+                ]}
+                onChange={setMode}
+              />
+            </div>
             <Show when={mode() === "oidc"}>
               <label class="control-field">
                 {t("settingsCore.identityIssuerLabel")}
@@ -194,11 +198,10 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                 <code class="wrap-anywhere">{location.origin}/api/auth/sso/callback/company</code>
               </p>
               <label class="control-check">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={showDirectory()}
                   disabled={busy()}
-                  onChange={(event) => setShowDirectory(event.currentTarget.checked)}
+                  onCheckedChange={(checked) => setShowDirectory(checked === true)}
                 />
                 {t("settingsCore.identityScimToggle")}
               </label>

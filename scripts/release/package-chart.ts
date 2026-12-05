@@ -7,7 +7,7 @@ import { runtimeArtifactsSchema, runtimeImageReference } from "../kabiro/artifac
 
 const releaseSchema = z.strictObject({
   version: z.string().regex(/^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$/),
-  factoryImage: runtimeImageReference,
+  kabiroImage: runtimeImageReference,
 });
 
 function replaceOnce(text: string, pattern: RegExp, replacement: string, label: string) {
@@ -26,23 +26,23 @@ export function releaseChartFiles(
   const values = replaceOnce(
     files.values,
     /^image: ""$/m,
-    `image: "${release.factoryImage}"`,
+    `image: "${release.kabiroImage}"`,
     "image",
   );
   return { chart, values };
 }
 
-export async function packageFactoryChart(input: {
+export async function packageKabiroChart(input: {
   version: string;
-  factoryImage: string;
+  kabiroImage: string;
   artifacts: unknown;
   output: string;
 }) {
-  const release = releaseSchema.parse({ version: input.version, factoryImage: input.factoryImage });
+  const release = releaseSchema.parse({ version: input.version, kabiroImage: input.kabiroImage });
   const artifacts = runtimeArtifactsSchema.parse(input.artifacts);
   const root = resolve(import.meta.dir, "../..");
   const output = resolve(input.output);
-  const staging = await mkdtemp(join(tmpdir(), "factory-native-chart-"));
+  const staging = await mkdtemp(join(tmpdir(), "kabiro-native-chart-"));
   const chartDirectory = join(staging, "kabiro");
   try {
     await mkdir(output, { recursive: true });
@@ -76,18 +76,18 @@ if (import.meta.main) {
     args: process.argv.slice(2),
     options: {
       version: { type: "string" },
-      "factory-image": { type: "string" },
+      "kabiro-image": { type: "string" },
       artifacts: { type: "string" },
       output: { type: "string", default: "." },
     },
   });
-  if (!values.version || !values["factory-image"] || !values.artifacts)
+  if (!values.version || !values["kabiro-image"] || !values.artifacts)
     throw new Error(
-      "Usage: package-chart --version VERSION --factory-image REF@sha256:... --artifacts FILE [--output DIR]",
+      "Usage: package-chart --version VERSION --kabiro-image REF@sha256:... --artifacts FILE [--output DIR]",
     );
-  await packageFactoryChart({
+  await packageKabiroChart({
     version: values.version,
-    factoryImage: values["factory-image"],
+    kabiroImage: values["kabiro-image"],
     artifacts: JSON.parse(await readFile(values.artifacts, "utf8")),
     output: values.output,
   });

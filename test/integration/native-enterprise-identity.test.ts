@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { forgeClientID } from "#auth/forge-issuer";
-import { createFactoryAuth } from "#auth/server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { createKabiroAuth } from "#auth/server";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 function cookies(response: Response) {
   return response.headers
@@ -12,7 +12,7 @@ function cookies(response: Response) {
 }
 
 test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/email collisions and disabled accounts", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const codes = new Map<
@@ -71,7 +71,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
       const payload = Buffer.from(
         JSON.stringify({
           iss: url.origin,
-          aud: "factory-controlled",
+          aud: "kabiro-controlled",
           sub: code.sub,
           email: code.email,
           name: "Controlled user",
@@ -99,7 +99,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
   });
   let authServer: ReturnType<typeof Bun.serve> | undefined;
   try {
-    let identity = createFactoryAuth(database, {
+    let identity = createKabiroAuth(database, {
       sessionDays: 7,
       provider: {
         domain: "example.test",
@@ -107,7 +107,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
         oidcConfig: {
           issuer: issuer.url.origin,
           discoveryEndpoint: `${issuer.url.origin}/.well-known/openid-configuration`,
-          clientId: "factory-controlled",
+          clientId: "kabiro-controlled",
           clientSecret: "controlled-client-secret",
           pkce: true,
           scopes: ["openid", "email", "profile"],
@@ -187,7 +187,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
       }),
     });
     expect(adminLogin.status).toBe(200);
-    const forgeCallback = "https://forge.example.test/user/oauth2/Factory/callback";
+    const forgeCallback = "https://forge.example.test/user/oauth2/Kabiro/callback";
     await identity.ensureForgeClient(new Headers({ cookie: cookies(adminLogin) }), forgeCallback);
     const projectID = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},${`sso-forge-${projectID}`},'Owned SSO Forge','https://example.invalid/repo.git','main','.kabiro/actor-template.json',${session.user.id})`;
@@ -253,7 +253,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
     expect(await native.json()).toBeNull();
     const disabled = await login({ sub: "subject-a", email: "a@example.test" });
     expect(disabled.response.headers.get("set-cookie") ?? "").not.toContain("session_token");
-    const local = createFactoryAuth(database);
+    const local = createKabiroAuth(database);
     const passwordUser = await local.createManagedUser({
       name: "Local",
       email: "local@example.test",
@@ -284,7 +284,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
       ).not.toBe(200);
     }
     // The same verified subject must acquire its active native directory link.
-    identity = createFactoryAuth(database, {
+    identity = createKabiroAuth(database, {
       sessionDays: 7,
       provider: {
         domain: "example.test",
@@ -292,7 +292,7 @@ test("native OIDC binds verified issuer/subject, rejects nonce/signature/replay/
         oidcConfig: {
           issuer: issuer.url.origin,
           discoveryEndpoint: `${issuer.url.origin}/.well-known/openid-configuration`,
-          clientId: "factory-controlled",
+          clientId: "kabiro-controlled",
           clientSecret: "controlled-client-secret",
           pkce: true,
           scopes: ["openid", "email", "profile"],

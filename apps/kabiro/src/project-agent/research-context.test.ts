@@ -106,7 +106,7 @@ test.each([
     });
     try {
       const result = await generateProjectResponse({
-        mode: "investigate",
+        mode: "plan",
         modelId,
         connection: {
           baseURL: `http://127.0.0.1:${provider.port}/v1`,
@@ -299,4 +299,63 @@ test("source compaction cannot bypass oversized authored input, latest results o
       prompt: sourceStep("small", "small source"),
     } as Parameters<NonNullable<typeof revoked.processLLMRequest>>[0]),
   ).rejects.toThrow("Execution authority ended");
+});
+
+test("prompt compaction also compacts older readProject results when readCode alone is insufficient", () => {
+  const prompt: Prompt = [
+    { role: "system", content: "Binding read-only authority" },
+    { role: "user", content: [{ type: "text", text: "Summarize the project guides" }] },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: "wiki-old",
+          toolName: "readProject",
+          input: { source: "knowledge", id: "page-1", offset: 0 },
+        },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "wiki-old",
+          toolName: "readProject",
+          output: {
+            type: "json",
+            value: {
+              id: "page-1",
+              version: 2,
+              body: "Long wiki prose\n".repeat(18_000),
+            },
+          },
+        },
+      ],
+    },
+    ...sourceStep("latest", "latest immutable source"),
+  ];
+  const projected = compactResearchPrompt(prompt);
+  expect(nativeInputSize({ messages: projected, systemMessages: [] }).textBytes).toBeLessThan(
+    256 * 1024,
+  );
+  const compacted = projected[3];
+  if (compacted?.role !== "tool") throw new Error("Missing readProject tool result");
+  expect(compacted.content[0]).toMatchObject({
+    toolCallId: "wiki-old",
+    toolName: "readProject",
+    output: {
+      type: "json",
+      value: {
+        id: "page-1",
+        version: 2,
+        sourceTextOmittedFromPrompt: true,
+        reread: {
+          tool: "readProject",
+          arguments: { source: "knowledge", id: "page-1", offset: 0 },
+        },
+      },
+    },
+  });
 });

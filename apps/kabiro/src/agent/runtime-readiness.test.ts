@@ -45,7 +45,7 @@ test("startup never retargets to a replacement runtime generation", async () => 
   ).rejects.toThrow("generation changed");
 });
 
-test("confirmed Stop and Factory shutdown interrupt waiting without claiming a runtime timeout", async () => {
+test("confirmed Stop and Kabiro shutdown interrupt waiting without claiming a runtime timeout", async () => {
   await expect(
     waitForBuildSandbox(
       "owned-attempt",

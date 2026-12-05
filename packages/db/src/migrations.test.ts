@@ -77,7 +77,7 @@ describe("native baseline and forward migrations", () => {
       sql.replace("SELECT 1", "SELECT 2"),
       prefix,
       sql + registration,
-      `${sql}DROP SCHEMA factory CASCADE;\n`,
+      `${sql}DROP SCHEMA kabiro CASCADE;\n`,
       sql.replace(hash, "0".repeat(64)),
       sql.replace("VALUES(1,", "VALUES(2,"),
     ])

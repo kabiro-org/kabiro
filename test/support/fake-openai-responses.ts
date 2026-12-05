@@ -11,7 +11,7 @@ export function fakeResponsesOutput(
       },
 ) {
   const events = [
-    { type: "response.created", response: { id: "resp_factory_controlled" } },
+    { type: "response.created", response: { id: "resp_kabiro_controlled" } },
     {
       type: "response.output_item.added",
       output_index: 0,
@@ -29,7 +29,7 @@ export function fakeResponsesOutput(
     { type: "response.output_item.done", output_index: 0, item },
     {
       type: "response.completed",
-      response: { id: "resp_factory_controlled", output: [item] },
+      response: { id: "resp_kabiro_controlled", output: [item] },
     },
   ];
   return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {

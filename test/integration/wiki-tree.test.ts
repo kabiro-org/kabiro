@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { moveKnowledgePage, setKnowledgePageIcon } from "#zero-schema/knowledge-server";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Wiki organization is authorized, race-safe and separate from text revisions", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const userId = crypto.randomUUID();
   const administrator = userId;

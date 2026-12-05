@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildBrowserResultInput } from "#conversation-domain/browser-tools";
-import { verificationToolCatalogue } from "#conversation-domain/verification";
+import { buildBrowserResultInput } from "#domain/conversation/browser-tools";
+import { verificationToolCatalogue } from "#domain/conversation/verification";
 import {
   browserMcpResult,
   createBuildBrowserEndpoint,
@@ -32,7 +32,7 @@ test("the fixed MCP facade routes Verification reads with server-owned authority
   );
   async function rpc(method: string, params: unknown, bearer = "Bearer owned") {
     return endpoint(
-      new Request("https://factory.invalid/internal/build-browser/owned", {
+      new Request("https://kabiro.invalid/internal/build-browser/owned", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: bearer },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -71,7 +71,7 @@ test("the fixed MCP facade routes Verification reads with server-owned authority
   expect(calls).toHaveLength(1);
 });
 
-test("native MCP metadata does not become tool arguments or Factory authority", () => {
+test("native MCP metadata does not become tool arguments or Kabiro authority", () => {
   const call = { name: "browser_screenshot" as const, arguments: {} };
   expect(
     decodeBuildBrowserCall({
@@ -113,7 +113,7 @@ test("native tool content includes bounded trusted checkout provenance beside th
   if (text?.type !== "text") throw new Error("Missing visible browser context");
   expect(text.text).toContain(JSON.stringify(context));
   expect(text.text.length).toBe(32_768);
-  expect(text.text).toEndWith("[Factory truncated this App observation]");
+  expect(text.text).toEndWith("[Kabiro truncated this App observation]");
   expect(result.content[1]).toEqual(image);
   const laterContext = {
     ...context,
@@ -124,7 +124,7 @@ test("native tool content includes bounded trusted checkout provenance beside th
   expect(buildBrowserResultInput.parse(later).structuredContent).toEqual(laterContext);
   expect(later.content[0]).toEqual({
     type: "text",
-    text: `Factory observation: ${JSON.stringify(laterContext)}`,
+    text: `Kabiro observation: ${JSON.stringify(laterContext)}`,
   });
   expect(later.content[1]).toEqual(image);
   const multilingual = browserMcpResult({

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type UsageRate, usageRate } from "#conversation-domain/usage";
+import { type UsageRate, usageRate } from "#domain/conversation/usage";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, operation } from "#db/schema";
 import { requireSystemManagerIn } from "../access/authority";

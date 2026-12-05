@@ -17,7 +17,7 @@ function loopbackTarget(base: string) {
   return target;
 }
 
-/** Opaque transport only. The real Factory still owns every HTTP/auth decision. */
+/** Opaque transport only. The real Kabiro still owns every HTTP/auth decision. */
 export async function forwardOwnedLoopback(base: string, address: string) {
   const target = loopbackTarget(base);
   if (isIP(address) !== 4 || address === "0.0.0.0")
@@ -71,7 +71,7 @@ export async function ownedContainerCallback(
     target.hostname = "host.docker.internal";
     return { base: target.origin, async dispose() {} };
   }
-  const match = /^factory-test-postgres-([a-f0-9-]{36})$/.exec(network ?? "");
+  const match = /^kabiro-test-postgres-([a-f0-9-]{36})$/.exec(network ?? "");
   const owner = match?.[1];
   if (!owner || !network) throw new Error("Linux callbacks require an owned database network");
   const observed = await runCommand([

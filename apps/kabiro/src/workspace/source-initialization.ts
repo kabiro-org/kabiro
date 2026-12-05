@@ -13,7 +13,7 @@ import {
   substrateSource,
   ticket,
 } from "#db/schema";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";

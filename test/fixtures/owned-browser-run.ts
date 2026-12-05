@@ -85,7 +85,7 @@ if (import.meta.main) {
           environment,
           async (env, signal) => {
             const build = await runProcess(
-              [process.execPath, "--no-env-file", "run", "factory:build"],
+              [process.execPath, "--no-env-file", "run", "kabiro:build"],
               {
                 env,
                 signal,

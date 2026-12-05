@@ -7,9 +7,9 @@ import {
   type LearningEdit,
   type LearningTarget,
   learningEdit,
-} from "#conversation-domain/learning";
-import type { LibraryChoice } from "#conversation-domain/skill-library";
-import { skillContentInput } from "#conversation-domain/skills";
+} from "#domain/conversation/learning";
+import type { LibraryChoice } from "#domain/conversation/skill-library";
+import { skillContentInput } from "#domain/conversation/skills";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   administrator,
@@ -84,7 +84,7 @@ export function createLearningTargets(database: Database) {
         if (!admin)
           throw new CommandError(
             "forbidden",
-            "Factory administrator access is required to change this inherited Skill.",
+            "Kabiro administrator access is required to change this inherited Skill.",
           );
       }
       if (entry.scope === "project") await projectAuthorityIn(sql, userId, projectId, true);

@@ -77,7 +77,7 @@ export function PreviewReview(props: {
   function stop() {
     clearTimeout(readiness);
     setBridgeMode({ kind: "idle" });
-    send({ type: "factory-review-select", mode: "" });
+    send({ type: "kabiro-review-select", mode: "" });
   }
 
   function start() {
@@ -86,7 +86,7 @@ export function PreviewReview(props: {
     setBridgeMode({ kind: "connecting" });
     setError("");
     send({
-      type: "factory-review-select",
+      type: "kabiro-review-select",
       mode: "element",
       theme: readPreviewTheme(toggle ?? document.body),
     });
@@ -116,7 +116,7 @@ export function PreviewReview(props: {
     toggle?.focus({ preventScroll: true });
     if (id && props.active)
       send({
-        type: "factory-review-focus-feedback",
+        type: "kabiro-review-focus-feedback",
         feedbackId: id,
         documentId: doc.kind === "loaded" ? doc.documentID : "",
       });
@@ -188,7 +188,7 @@ export function PreviewReview(props: {
     ({ doc, items, active }) => {
       if (doc.kind !== "loaded") return;
       send({
-        type: "factory-review-pins",
+        type: "kabiro-review-pins",
         documentId: doc.documentID,
         pins: buildPreviewPins(items, props.attemptID, doc, active),
       });

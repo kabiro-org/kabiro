@@ -2,9 +2,9 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
-import { createForgejoClient } from "#forge/forge";
 import { createChangeWriterController } from "../access/writer-controller";
 import { createAgentController } from "../agent/controller";
+import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
 import { createChangeController } from "../change/controller";
 import { createTicketDocumentController } from "../change/document";
 import { createImplementationOrders } from "../change/implementation-orders";
@@ -26,7 +26,6 @@ import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { createImportSecrets } from "../setup/secrets";
-import { seedStarterDemo } from "../setup/starter-demo";
 import type { ServerConfig } from "./config";
 import type { WiringHooks } from "./wiring-hooks";
 import type { PlatformSubsystem } from "./wiring-platform";
@@ -54,15 +53,16 @@ export async function wireProduct({
   runtime,
   hooks,
 }: ProductWiringInput) {
-  const { factoryOrigin } = config;
+  const { kabiroOrigin } = config;
   const {
     apiURL: forgeAPIURL,
     owner: forgeOwner,
-    token: forgeToken,
     transportOrigin: forgeTransportOrigin,
     publicOrigin: forgePublicOrigin,
   } = config.forge;
   const {
+    accessController,
+    forgeClient,
     forgeAccess,
     modelSettingsController,
     modelConnections,
@@ -88,9 +88,10 @@ export async function wireProduct({
     async (changeID) => {
       if (!forgeAccess) throw new CommandError("unavailable", "Forge protection is not configured");
       // Native branch creation itself is a protected write. Only the existing
-      // Factory control identity may create it; developers remain excluded.
+      // Kabiro control identity may create it; developers remain excluded.
       await forgeAccess.protectChange(changeID, [forgeOwner]);
     },
+    forgeClient,
   );
   await Promise.all([changeController.recover(), buildBrowserController.recover()]);
 
@@ -115,6 +116,7 @@ export async function wireProduct({
     buildBrowserController,
     changeWriters,
     (target, signal) => runtimeController.settleRetainedInputStop(target, signal),
+    { settings: modelSettingsController, connections: modelConnections },
   );
   hooks.registerAgent({
     stopCoding: (changeID, handoff) => agentController.stop(changeID, handoff),
@@ -141,7 +143,7 @@ export async function wireProduct({
         throw new CommandError("unavailable", "Forge branch retirement is not configured");
       await forgeAccess.protectChange(changeID, []);
     },
-    undefined,
+    { client: forgeClient, owner: forgeOwner },
     createChangeIntegration(database, runtimeHub, agentController, runtimeController),
   );
   const ticketTrash = createTicketTrashController(
@@ -162,6 +164,16 @@ export async function wireProduct({
     knowledgeController,
     mcpConnections,
     (conversationID, contextID) => agentController.retainedMessages(conversationID, contextID),
+    {
+      access: accessController,
+      modelSettings: modelSettingsController,
+      modelConnections,
+      coordinator: {
+        promptWorker: (changeID, text, userID, commandID) =>
+          agentController.prompt(changeID, text, userID, commandID),
+        stopWorker: (changeID) => agentController.stop(changeID),
+      },
+    },
   );
   hooks.registerAdmitTechnical((sql, input) => projectAgentController.admitTechnicalIn(sql, input));
   await projectAgentController.recover();
@@ -169,7 +181,7 @@ export async function wireProduct({
   const monitoringController = createMonitoringController(
     database,
     runtimeSecret,
-    factoryOrigin,
+    kabiroOrigin,
     (projectID) => hooks.onMonitoringTrigger(projectID),
   );
   const monitoringWorker = createMonitoringWorker(database, {
@@ -186,22 +198,23 @@ export async function wireProduct({
   const monitoringRoutes = createMonitoringRoutes(monitoringController);
   await Promise.all([monitoringWorker.recover(), accessRevocation.start()]);
 
-  const preparationForge = createForgejoClient({
-    apiURL: forgeAPIURL,
-    token: forgeToken,
+  const orchestratorTriggers = createOrchestratorTriggerRouter({
+    database,
+    forgeOwner,
+    promptWorker: (changeID, text, userID, commandID) =>
+      agentController.prompt(changeID, text, userID, commandID),
   });
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,
-    forge: createForgejoClient({
-      apiURL: forgeAPIURL,
-      token: forgeToken,
-    }),
+    forge: forgeClient,
     apiURL: forgeAPIURL,
     publicURL: forgePublicOrigin,
     owner: forgeOwner,
     receiverURL: config.wiki.receiverURL,
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
     reconcile: (projectID) => knowledgeController.reconcile(projectID),
+    hookEvents: ORCHESTRATOR_FORGE_EVENTS,
+    onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
   });
 
   const setupReadiness = createSetupReadiness({
@@ -215,10 +228,10 @@ export async function wireProduct({
         .where(eq(projectTable.id, projectID));
       if (!project) throw new Error("Project not found");
       const repository = { owner: forgeOwner, name: project.slug };
-      const head = await preparationForge.getDefaultBranch(repository);
+      const head = await forgeClient.getDefaultBranch(repository);
       const { readRequiredEnvironmentVariables } = await import("../setup/configuration");
       return readRequiredEnvironmentVariables(project.configuration, (path) =>
-        preparationForge.getFile(repository, path, head.headSha),
+        forgeClient.getFile(repository, path, head.headSha),
       );
     },
     protection: async (projectID) => {
@@ -227,11 +240,11 @@ export async function wireProduct({
         .from(projectTable)
         .where(eq(projectTable.id, projectID));
       if (!project) throw new Error("Project not found");
-      await preparationForge.ensureDefaultBranchProtection(
+      await forgeClient.ensureDefaultBranchProtection(
         { owner: forgeOwner, name: project.slug },
         project.branch,
       );
-      await preparationForge.protectSetupWorkflow(
+      await forgeClient.protectSetupWorkflow(
         { owner: forgeOwner, name: project.slug },
         project.branch,
       );
@@ -260,22 +273,11 @@ export async function wireProduct({
       if (!attempt) throw new Error("Main-Preview was not admitted");
       return attempt.id;
     },
-    demoTickets: async (projectID, userID) => {
-      await seedStarterDemo({
-        database,
-        forge: preparationForge,
-        projectID,
-        userID,
-        onReviewChangeReady: async (changeID) => {
-          await deliveryController.reconcile(changeID);
-        },
-      });
-    },
   });
 
   const setupInspection = createSetupInspection({
     database,
-    forge: preparationForge,
+    forge: forgeClient,
     forgeURL: forgeAPIURL,
     forgePublicURL: forgePublicOrigin,
     forgeOwner: forgeOwner,
@@ -354,7 +356,7 @@ export async function wireProduct({
 
   const projectSetup = createProjectSetupController({
     database,
-    forge: preparationForge,
+    forge: forgeClient,
     forgeOwner: forgeOwner,
     forgeOrigin: forgeTransportOrigin,
     secrets: createImportSecrets(),
@@ -387,8 +389,7 @@ export async function wireProduct({
     database,
     localRepositoryOrigin: forgeTransportOrigin,
     publicRepositoryOrigin: forgePublicOrigin,
-    readDefaultBranch: async (repository) =>
-      (await preparationForge.getDefaultBranch(repository)).name,
+    readDefaultBranch: async (repository) => (await forgeClient.getDefaultBranch(repository)).name,
     onRegistered: (projectID, userID, recovering) =>
       hooks.onProjectRegistered(projectID, userID, recovering),
     forgeOwner: forgeOwner,

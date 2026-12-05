@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { attachmentIDs, attachmentMarkdown } from "#conversation-domain/attachments";
+import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
 import {
   readAttachmentContent,
   restoreAttachmentContent,

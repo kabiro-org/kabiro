@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNotNull, notExists, or, sql } from "drizzle-orm";
-import type { CodingReasoning } from "#conversation-domain/model-settings";
+import type { CodingReasoning } from "#domain/conversation/model-settings";
 import type { createDatabase } from "#db/client";
 import { operation, ticket } from "#db/schema";
 import type { createAgentController } from "../agent/api";

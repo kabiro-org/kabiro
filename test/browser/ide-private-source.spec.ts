@@ -4,7 +4,7 @@ import { test } from "../fixtures/browser-test";
 
 async function privateSourceFixture(secondStatus = 409) {
   const module = resolve(
-    "deploy/theia-ide/kabiro-ide-extension/src/browser/factory-collaboration.ts",
+    "deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-collaboration.ts",
   );
   const built = await Bun.build({
     entrypoints: ["owned-private-source-entry"],
@@ -19,7 +19,7 @@ async function privateSourceFixture(secondStatus = 409) {
             namespace: "owned-source",
           }));
           build.onResolve(
-            { filter: /^(?:@theia\/|y-monaco$|owned-theia-host$)|^\.\/factory-workspace-files$/ },
+            { filter: /^(?:@theia\/|y-monaco$|owned-theia-host$)|^\.\/kabiro-workspace-files$/ },
             () => ({ path: "host", namespace: "owned-source" }),
           );
           build.onLoad({ filter: /.*/, namespace: "owned-source" }, ({ path }) => ({
@@ -34,7 +34,7 @@ export class CommandRegistry {}
 export class EditorManager {}
 export class StatusBar {}
 export const StatusBarAlignment={LEFT:1};
-export const workspaceScheme="factory-workspace";
+export const workspaceScheme="kabiro-workspace";
 export function workspaceResource(uri){const u=new URL(uri.toString());return {workspaceID:u.hostname,path:u.pathname.slice(1)};}
 export class MonacoEditor {
   constructor(control,model,uri){this.control=control;this.uri=uri;this.document={get dirty(){return model.getValue()!=="saved source\\n"}};}
@@ -43,11 +43,11 @@ export class MonacoEditor {
 export class MonacoBinding {constructor(){throw Error("A private Source must not create a shared binding");}}
 `
                 : `
-import {FactoryCollaboration} from ${JSON.stringify(module)};
+import {KabiroCollaboration} from ${JSON.stringify(module)};
 import {MonacoEditor} from "owned-theia-host";
 const field=document.querySelector("textarea");
 const model={getValue:()=>field.value};
-const uri={scheme:"factory-workspace",toString:()=>"factory-workspace://11111111-1111-4111-8111-111111111111/owned.txt"};
+const uri={scheme:"kabiro-workspace",toString:()=>"kabiro-workspace://11111111-1111-4111-8111-111111111111/owned.txt"};
 const callbacks=[];
 function widget(input){
  const control={getModel:()=>model,updateOptions:options=>{input.readOnly=options.readOnly}};
@@ -56,7 +56,7 @@ function widget(input){
 const first=widget(field);
 let created;
 const editors={all:[first],currentEditor:first,onCreated:callback=>{created=callback}};
-const contribution=new FactoryCollaboration();
+const contribution=new KabiroCollaboration();
 Object.assign(contribution,{
  commands:{registerCommand(){}},editors,
  status:{setElement(_id,value){document.querySelector('[role="status"]').textContent=value.text},removeElement(){document.querySelector('[role="status"]').textContent=""}}

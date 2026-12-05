@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func installNativeSkills(context.Context, protocol.Assignment, string) error {

@@ -15,12 +15,12 @@ import (
 
 var nativeProjectActorUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
-// Factory supplies this entrypoint configuration; it is not Project JSON and
+// Kabiro supplies this entrypoint configuration; it is not Project JSON and
 // never contains a Parent/native provisioner capability or registry credentials.
 type nativeProject struct {
 	Container   string     `json:"container"`
 	EntryToken  string     `json:"entryToken"`
-	FactoryCA   string     `json:"factoryCA"`
+	KabiroCA   string     `json:"kabiroCA"`
 	Assignment  Assignment `json:"assignment"`
 	ChildToken  string     `json:"childToken,omitempty"`
 	Preparation *struct {
@@ -100,9 +100,9 @@ func readNativeProjectEnvironment(ctx context.Context, entry nativeProject, acto
 		return runtimeEnvironment{}, err
 	}
 	request.Header.Set("Authorization", "Bearer "+entry.EntryToken)
-	request.Header.Set("X-Factory-Runtime-Generation", fmt.Sprint(entry.Assignment.Generation))
-	request.Header.Set("X-Factory-Runtime-Actor-UID", actorUID)
-	request.Header.Set("X-Factory-Runtime-Container", entry.Container)
+	request.Header.Set("X-Kabiro-Runtime-Generation", fmt.Sprint(entry.Assignment.Generation))
+	request.Header.Set("X-Kabiro-Runtime-Actor-UID", actorUID)
+	request.Header.Set("X-Kabiro-Runtime-Container", entry.Container)
 	delay := 100 * time.Millisecond
 	for {
 		if err := ctx.Err(); err != nil {

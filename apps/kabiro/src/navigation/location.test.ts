@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { type FactoryLocation, factoryLocation, factoryPath } from "./location";
+import { type KabiroLocation, kabiroLocation, kabiroPath } from "./location";
 
 const projectID = "00000000-0000-4000-8000-000000000001";
 const resourceID = "00000000-0000-4000-8000-000000000002";
 
 test("resource URLs round trip without tab state, drafts or runtime capabilities", () => {
-  const destinations: Exclude<FactoryLocation, { view: "unavailable" }>[] = [
+  const destinations: Exclude<KabiroLocation, { view: "unavailable" }>[] = [
     { view: "home" },
     { view: "inbox" },
     { view: "settings" },
@@ -16,9 +16,9 @@ test("resource URLs round trip without tab state, drafts or runtime capabilities
     { view: "knowledge", projectID, pageID: resourceID },
   ];
   for (const destination of destinations) {
-    const path = factoryPath(destination);
-    expect(factoryLocation(path)).toEqual(destination);
-    if (path !== "/") expect(factoryLocation(`${path}/`)).toEqual(destination);
+    const path = kabiroPath(destination);
+    expect(kabiroLocation(path)).toEqual(destination);
+    if (path !== "/") expect(kabiroLocation(`${path}/`)).toEqual(destination);
     expect(path).not.toMatch(/[?#]/);
   }
 });
@@ -35,5 +35,5 @@ test("malformed and unsupported resource URLs never select a different item", ()
     "//",
     "/missing",
   ])
-    expect(factoryLocation(path)).toEqual({ view: "unavailable" });
+    expect(kabiroLocation(path)).toEqual({ view: "unavailable" });
 });

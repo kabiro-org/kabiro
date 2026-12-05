@@ -61,7 +61,7 @@ export function ZeroProvider<
       props.identity
         ? {
             ...props.identity,
-            cacheScope: props.storageKey ?? "factory",
+            cacheScope: props.storageKey ?? "kabiro",
             contextKey,
             ...(currentRotation > 0 ? { rotation: currentRotation } : {}),
           }
@@ -78,7 +78,7 @@ export function ZeroProvider<
             typeof window !== "undefined" &&
             (reason.type === "VersionNotSupported" || reason.type === "SchemaVersionNotSupported")
           ) {
-            const key = `factory:zero-reload:${identity.schemaVersion}`;
+            const key = `kabiro:zero-reload:${identity.schemaVersion}`;
             try {
               if (!window.sessionStorage.getItem(key)) {
                 window.sessionStorage.setItem(key, "1");

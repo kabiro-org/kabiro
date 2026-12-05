@@ -1,16 +1,17 @@
 import { createEffect, createSignal, Show, untrack } from "solid-js";
+import type { WriterView } from "../agent/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { ChangeWriterStatus } from "../writer-status";
 import { AssistantComposer } from "./assistant-composer";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./assistant-panel-model";
+import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { AssistantThread } from "./assistant-thread";
 import { activeIDEContext } from "./ide-coding-bridge";
 import { OrchestratorThreadSwitcher } from "./orchestrator-chrome";
 import { PersonalCodingPanel } from "./personal-coding-panel";
 
-export type { AssistantPanelModel, InterviewReplyTarget } from "./assistant-panel-model";
+export type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 
 /**
  * Radical 3-Zone DeepSeek Super-agent Chat Panel:
@@ -31,6 +32,12 @@ export function AssistantPanel(props: {
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>(undefined);
   const [preferOrchestrator, setPreferOrchestrator] = createSignal(false);
+  const [writerView, setWriterView] = createSignal<WriterView | undefined>(undefined);
+  const showWriterBar = () => {
+    const view = writerView();
+    if (!view) return false;
+    return !view.canWrite || view.requests.length > 0 || view.state === "handoff";
+  };
 
   const personalCodingWorkspaceID = () => {
     if (threadTicketID() || preferOrchestrator()) return undefined;
@@ -254,13 +261,21 @@ export function AssistantPanel(props: {
         />
       </div>
 
-      {/* Background writer status sync without visual banner noise */}
+      {/* Writer status bar: visible when ownership is contested, requested, or in handoff */}
       <Show when={model.canDevelopProject() && ticketImplementationSelected()}>
-        <div class="sr-only" aria-hidden="true">
+        <div
+          class={
+            showWriterBar()
+              ? "px-3.5 pt-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)]"
+              : "sr-only"
+          }
+          aria-hidden={showWriterBar() ? undefined : "true"}
+        >
           <ChangeWriterStatus
             changeID={model.threadChange()?.id}
             active={model.agentOpen()}
             onStatus={(changeID, view) => {
+              setWriterView(view);
               model.setCodingWriter({ changeID, view });
             }}
           />

@@ -14,8 +14,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 type Connection struct {
@@ -45,15 +45,15 @@ func NewConnection(connection *websocket.Conn) *Connection {
 func Dial(ctx context.Context, assignment protocol.Assignment, role string, token string) (*Connection, error) {
 	headers := http.Header{}
 	headers.Set("Authorization", "Bearer "+token)
-	headers.Set("X-Factory-Runtime-Attempt", assignment.RuntimeAttemptID)
-	headers.Set("X-Factory-Runtime-Generation", fmt.Sprint(assignment.Generation))
-	headers.Set("X-Factory-Connector-Role", role)
+	headers.Set("X-Kabiro-Runtime-Attempt", assignment.RuntimeAttemptID)
+	headers.Set("X-Kabiro-Runtime-Generation", fmt.Sprint(assignment.Generation))
+	headers.Set("X-Kabiro-Connector-Role", role)
 	uid := assignment.NativeActorUID()
 	if uid == "" {
 		uid = os.Getenv("KABIRO_SUBSTRATE_ACTOR_UID")
 	}
 	if uid != "" {
-		headers.Set("X-Factory-Runtime-Actor-UID", uid)
+		headers.Set("X-Kabiro-Runtime-Actor-UID", uid)
 	}
 	tlsConfig, err := TLSConfig()
 	if err != nil {
@@ -70,11 +70,11 @@ func Dial(ctx context.Context, assignment protocol.Assignment, role string, toke
 		defer response.Body.Close()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("connect to Factory: %w", err)
+		return nil, fmt.Errorf("connect to Kabiro: %w", err)
 	}
 	if connection.Subprotocol() != protocol.ConnectorProtocol {
 		connection.Close()
-		return nil, fmt.Errorf("Factory did not select %s", protocol.ConnectorProtocol)
+		return nil, fmt.Errorf("Kabiro did not select %s", protocol.ConnectorProtocol)
 	}
 	connection.SetReadLimit(protocol.MaxControlBytes)
 	conn := &Connection{connection: connection, done: make(chan struct{})}
@@ -114,16 +114,16 @@ func TLSConfig() (*tls.Config, error) {
 	if path := os.Getenv("KABIRO_CONNECTOR_CA_FILE"); path != "" {
 		pem, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read Factory trust bundle: %w", err)
+			return nil, fmt.Errorf("read Kabiro trust bundle: %w", err)
 		}
 		if !roots.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("invalid Factory trust bundle")
+			return nil, fmt.Errorf("invalid Kabiro trust bundle")
 		}
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
 }
 
-// Every frame from Factory, including its pong replies to our pings, extends
+// Every frame from Kabiro, including its pong replies to our pings, extends
 // the read deadline. A socket that goes silent for ControlReadTimeout is
 // half-open and its blocked read fails so the caller can reconnect.
 func (control *Connection) ArmReadDeadline(timeout time.Duration) {
@@ -242,7 +242,7 @@ func (control *Connection) Read(message *protocol.Message) error {
 }
 
 // Backoff spaces control reconnect attempts with exponential growth
-// and jitter so a restarting Factory is not hit by every Runtime at once.
+// and jitter so a restarting Kabiro is not hit by every Runtime at once.
 type Backoff struct{ attempt int }
 
 func (backoff *Backoff) Next() time.Duration {

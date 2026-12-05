@@ -129,12 +129,6 @@ export const knowledgeEn = {
   inboxRoleContributor: "Product Contributor",
   inboxNoMatchingMembers: "No matching Project members.",
 
-  // Inbox source navigation
-  inboxQueue: "Inbox queue",
-  inboxBackToInbox: "Back to Inbox",
-  inboxQueueEnd: "No more items in this queue",
-  inboxNextItem: "Next item",
-
   // Inbox ticket people
   inboxUnavailableMember: "Unavailable member",
   inboxResponsibleAria: "Responsible: {{ name }}",
@@ -224,9 +218,9 @@ export const knowledgeEn = {
   learningTargetTests: "Tests",
   learningTargetCi: "Project CI",
   learningTargetInstructions: "Repository instructions",
-  learningTargetFactoryDefect: "Kabiro defect",
-  learningScopeFactoryWide: "Kabiro-wide",
-  learningScopeFactory: "Kabiro",
+  learningTargetKabiroDefect: "Kabiro defect",
+  learningScopeKabiroWide: "Kabiro-wide",
+  learningScopeKabiro: "Kabiro",
   learningScopePersonal: "Personal",
   learningScopeProject: "Project",
   learningScopeExact: "Exact",

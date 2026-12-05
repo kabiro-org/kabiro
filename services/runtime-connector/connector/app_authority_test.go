@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestChildAppPreservesFactoryAuthenticatedBrowserHost(t *testing.T) {
+func TestChildAppPreservesKabiroAuthenticatedBrowserHost(t *testing.T) {
 	for _, kind := range []string{"app", "agent"} {
 		for _, authority := range []struct{ host, protocol string }{
 			{"owned-app.runtime.localhost:58310", "http"},

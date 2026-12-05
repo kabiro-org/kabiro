@@ -7,7 +7,7 @@ import upstream from "../../upstream.json";
 import { planSubstrateRouterAdmission } from "../runtime/substrate-profile";
 
 const chart = "deploy/helm/kabiro";
-const applicationImage = `registry.example/factory@sha256:${"a".repeat(64)}`;
+const applicationImage = `registry.example/kabiro@sha256:${"a".repeat(64)}`;
 const localValues = [
   "--set",
   `image=${applicationImage}`,
@@ -122,7 +122,7 @@ function resources() {
       "portable",
       chart,
       "--namespace",
-      "factory-proof",
+      "kabiro-proof",
       ...localValues,
     ]);
     if (result.exitCode !== 0) throw new Error(result.stderr);
@@ -265,7 +265,7 @@ test.concurrent("native installation configuration and separately rotating crede
   expect(projected).toContain('"expirationSeconds":600');
   expect(projected).toContain('"secretName":"native-provisioner"');
   const role = all.find(
-    (r) => r.kind === "ClusterRole" && r.metadata.name === "factory-proof-portable",
+    (r) => r.kind === "ClusterRole" && r.metadata.name === "kabiro-proof-portable",
   );
   expect(role?.rules?.filter((rule) => rule.apiGroups?.includes("ate.dev"))).toEqual([
     { apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list", "create"] },
@@ -392,11 +392,11 @@ test.concurrent("the chart has native configuration and no legacy worker or exec
   expect(config).toBeDefined();
   expect(
     Object.keys(config ?? {}).some(
-      (name) => name.startsWith("KABIRO_FACTORYBOX") || name === "KABIRO_EXECUTION_RESERVE_TARGET",
+      (name) => name.startsWith("KABIRO_KABIROBOX") || name === "KABIRO_EXECUTION_RESERVE_TARGET",
     ),
   ).toBe(false);
   const values = parse(await readFile(`${chart}/values.yaml`, "utf8"));
-  expect(values).not.toHaveProperty("factorybox");
+  expect(values).not.toHaveProperty("kabirobox");
   expect(values).not.toHaveProperty("executionReserveTarget");
   expect(values.stateSize).toBe("8Gi");
 });
@@ -490,7 +490,7 @@ test.concurrent("the chart provides one private persistent file store without op
   const all = await resources();
   const config = all.find((resource) => resource.metadata.name === "portable-config")?.data;
   expect(config?.["KABIRO_OBJECT_S3_ENDPOINT"]).toBe(
-    "http://portable-objects.factory-proof.svc:3900",
+    "http://portable-objects.kabiro-proof.svc:3900",
   );
   expect(config?.["KABIRO_OBJECT_S3_BUCKET"]).toBe("kabiro");
   expect(config?.["KABIRO_OBJECT_S3_REGION"]).toBe("garage");
@@ -543,10 +543,10 @@ test.concurrent("old external attachment configuration cannot silently switch re
   expect(result.stderr).toContain("Transfer retained external attachments");
 });
 
-test.concurrent("fenced upgrades replace Factory even when image and configuration are unchanged; normal rolling upgrades do not force unnecessary restarts", async () => {
+test.concurrent("fenced upgrades replace Kabiro even when image and configuration are unchanged; normal rolling upgrades do not force unnecessary restarts", async () => {
   const defaultApp = (await resources()).find((resource) => resource.kind === "Deployment");
   expect(
-    defaultApp?.spec?.template?.metadata?.annotations?.["kabiro.org/upgrade-revision"],
+    defaultApp?.spec?.template?.metadata?.annotations?.["kabiro.dev/upgrade-revision"],
   ).toBeUndefined();
   const fenced = await helm([
     "template",
@@ -560,11 +560,11 @@ test.concurrent("fenced upgrades replace Factory even when image and configurati
   const application = parseAllDocuments(fenced.stdout)
     .map((document) => document.toJSON() as Resource)
     .find((resource) => resource.kind === "Deployment");
-  expect(application?.spec?.template?.metadata?.annotations?.["kabiro.org/upgrade-revision"]).toBe(
+  expect(application?.spec?.template?.metadata?.annotations?.["kabiro.dev/upgrade-revision"]).toBe(
     "1",
   );
   expect(await readFile(`${chart}/templates/kabiro.yaml`, "utf8")).toContain(
-    "kabiro.org/upgrade-revision: {{ .Release.Revision | quote }}",
+    "kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}",
   );
 });
 
@@ -583,7 +583,7 @@ test.concurrent("optional external database, object storage, cert-manager, PDB, 
     "--set-string",
     "externalObjectStorage.endpoint=https://s3.example.com",
     "--set-string",
-    "externalObjectStorage.bucket=factory-prod",
+    "externalObjectStorage.bucket=kabiro-prod",
     "--set-string",
     "externalObjectStorage.existingSecret=ext-s3",
     "--set",
@@ -627,7 +627,7 @@ test.concurrent("cold installation progress allows the documented twenty-minute 
   );
 });
 
-test.concurrent("only Factory receives its rotating native Router mTLS identity", async () => {
+test.concurrent("only Kabiro receives its rotating native Router mTLS identity", async () => {
   const all = await resources();
   const application = all.find((resource) => resource.kind === "Deployment");
   expect(application?.spec?.template?.spec.volumes).toContainEqual({
@@ -662,7 +662,7 @@ test.concurrent("only Factory receives its rotating native Router mTLS identity"
   const pod = application?.spec?.template?.spec;
   expect(pod?.serviceAccountName).toBe("portable");
   expect(
-    pod?.containers.find((container) => container.name === "factory")?.volumeMounts,
+    pod?.containers.find((container) => container.name === "kabiro")?.volumeMounts,
   ).toContainEqual({
     name: "substrate-control",
     mountPath: "/run/kabiro/substrate-control",
@@ -672,7 +672,7 @@ test.concurrent("only Factory receives its rotating native Router mTLS identity"
   for (const container of pod?.containers ?? [])
     for (const mount of container.volumeMounts ?? [])
       if (mount.name === "substrate-control") {
-        expect(container.name).toBe("factory");
+        expect(container.name).toBe("kabiro");
         expect(mount.subPath).toBeUndefined();
         expect(mount.readOnly).toBe(true);
       }
@@ -687,9 +687,9 @@ test.concurrent("only Factory receives its rotating native Router mTLS identity"
 });
 
 test.each([
-  ["factory", "factory", "factory"],
-  ["team-native", "factory-prod", "team-native"],
-  [`${"x".repeat(39)}-longer`, "factory-proof", "x".repeat(39)],
+  ["kabiro", "kabiro", "kabiro"],
+  ["team-native", "kabiro-prod", "team-native"],
+  [`${"x".repeat(39)}-longer`, "kabiro-proof", "x".repeat(39)],
 ])(
   "Router commissioning uses rendered installation identity for release %s",
   async (release, namespace, account) => {
@@ -712,7 +712,7 @@ test.each([
           resource.kind === "ServiceAccount" && resource.metadata.name === serviceAccount,
       ),
     ).toBe(true);
-    if (!serviceAccount) throw new Error("Missing rendered Factory ServiceAccount");
+    if (!serviceAccount) throw new Error("Missing rendered Kabiro ServiceAccount");
     const router = {
       apiVersion: "apps/v1",
       kind: "Deployment",
@@ -757,9 +757,9 @@ test.concurrent("PostgreSQL readiness allows its own connection check to finish 
   expect(postgres?.startupProbe?.exec?.command).toEqual([
     "pg_isready",
     "-U",
-    "factory",
+    "kabiro",
     "-d",
-    "factory",
+    "kabiro",
     "-t",
     "3",
   ]);
@@ -819,7 +819,7 @@ test.concurrent("OpenBao liveness does not restart an encrypted store because co
   const config = (await resources()).find(
     (resource) => resource.metadata.name === "portable-config",
   )?.data;
-  expect(config?.["KABIRO_OPENBAO_URL"]).toBe("https://portable-openbao.factory-proof.svc:8200");
+  expect(config?.["KABIRO_OPENBAO_URL"]).toBe("https://portable-openbao.kabiro-proof.svc:8200");
   expect(config?.["KABIRO_OPENBAO_CA_FILE"]).toBe("/run/kabiro/openbao/ca.crt");
 });
 
@@ -829,16 +829,16 @@ test.concurrent("browser origins and internal Kubernetes callbacks remain separa
   expect(config?.["KABIRO_BASE_URL"]).toBe("http://127.0.0.1:58000");
   expect(config?.["KABIRO_FORGEJO_PUBLIC_URL"]).toBe("https://git.example.com");
   expect(config?.["KABIRO_ZERO_CACHE_PUBLIC_URL"]).toBe("http://127.0.0.1:58002/zero");
-  expect(config?.["KABIRO_INTERNAL_URL"]).toBe("http://portable-internal.factory-proof.svc:3000");
+  expect(config?.["KABIRO_INTERNAL_URL"]).toBe("http://portable-internal.kabiro-proof.svc:3000");
   expect(config?.["KABIRO_FORGEJO_API_URL"]).toBe(
-    "http://portable-forgejo.factory-proof.svc:3000/api/v1/",
+    "http://portable-forgejo.kabiro-proof.svc:3000/api/v1/",
   );
   expect(config?.["KUBECONFIG"]).toBe("/tmp/kabiro-kubernetes/config.json");
   expect(config?.["KABIRO_KUBERNETES_CONTEXT"]).toBe("kabiro");
   expect(config?.["KABIRO_AUTH_COOKIE_PREFIX"]).toMatch(/^kabiro-[a-f0-9]{16}$/);
   const internal = all.find((resource) => resource.metadata.name === "portable-internal");
   const publicService = all.find(
-    (resource) => resource.kind === "Service" && resource.metadata.name === "portable-factory",
+    (resource) => resource.kind === "Service" && resource.metadata.name === "portable-kabiro",
   );
   expect(internal?.spec?.publishNotReadyAddresses).toBe(true);
   expect(publicService?.spec?.publishNotReadyAddresses).not.toBe(true);
@@ -859,7 +859,7 @@ test.concurrent("installation permissions do not grant RBAC administration or wi
 test.concurrent("offline upgrades refuse to silently replace retained credentials and TLS identities", async () => {
   const result = await helm(["template", "portable", chart, "--is-upgrade", ...localValues]);
   expect(result.exitCode).not.toBe(0);
-  expect(result.stderr).toContain("retained Factory credentials are missing");
+  expect(result.stderr).toContain("retained Kabiro credentials are missing");
 });
 
 test.concurrent("non-development installations require deliberate HTTPS browser origins", async () => {
@@ -950,19 +950,19 @@ test.concurrent("local planning transport keeps the same cookie hostname on a se
   }
 });
 
-test.concurrent("the local preset keeps Factory/planning on loopback but requires native secrets and Forge HTTPS", async () => {
+test.concurrent("the local preset keeps Kabiro/planning on loopback but requires native secrets and Forge HTTPS", async () => {
   const result = await helm([
     "template",
-    "factory",
+    "kabiro",
     chart,
     "--values",
     `${chart}/values.local.yaml`,
     "--set-string",
-    "image=owned-factory-proof:unit",
+    "image=owned-kabiro-proof:unit",
   ]);
   expect(result.exitCode).toBe(0);
   const all = parseAllDocuments(result.stdout).map((document) => document.toJSON() as Resource);
-  const config = all.find((resource) => resource.metadata.name === "factory-config")?.data;
+  const config = all.find((resource) => resource.metadata.name === "kabiro-config")?.data;
   expect(config?.["NODE_ENV"]).toBe("development");
   expect(config?.["KABIRO_BASE_URL"]).toBe("http://127.0.0.1:58000");
   expect(config?.["KABIRO_FORGEJO_PUBLIC_URL"]).toBe("https://git.kabiro.example");
@@ -1108,7 +1108,7 @@ test.each([
       "--set",
       "backup.remote.existingSecret=backup-remote",
       "--set",
-      "backup.remote.path=offsite:bucket/factory",
+      "backup.remote.path=offsite:bucket/kabiro",
       "--set",
       "backup.openbao.tokenSecret=bao-snapshot",
     ],
@@ -1266,7 +1266,7 @@ test.concurrent("every long-running service has liveness separate from readiness
     ).toBeDefined();
 });
 
-test.concurrent("default-deny ingress is followed by only the flows Factory uses", async () => {
+test.concurrent("default-deny ingress is followed by only the flows Kabiro uses", async () => {
   const { all } = await renderAll();
   const found = policies(all);
   const byName = new Map(found.map((policy) => [policy.metadata.name, policy]));
@@ -1525,10 +1525,10 @@ test.concurrent("preflight authentication and read-only RBAC survive dependency 
   );
 });
 
-test.concurrent("Factory runs as an unprivileged user and fixes retained state ownership once", async () => {
+test.concurrent("Kabiro runs as an unprivileged user and fixes retained state ownership once", async () => {
   const { all } = await renderAll();
-  const factory = workloads(all).find((item) => item.metadata.name === "portable");
-  const pod = factory?.spec.template.spec;
+  const kabiro = workloads(all).find((item) => item.metadata.name === "portable");
+  const pod = kabiro?.spec.template.spec;
   const main = pod?.containers[0];
   expect(main?.securityContext).toMatchObject({
     runAsUser: 1000,
@@ -1553,7 +1553,7 @@ test.concurrent("Factory runs as an unprivileged user and fixes retained state o
   expect(init?.image).toBe(main?.image);
 });
 
-test.concurrent("the release smoke tests start the Factory image as the unprivileged user the chart uses", async () => {
+test.concurrent("the release smoke tests start Kabiro image as the unprivileged user the chart uses", async () => {
   for (const file of [".github/workflows/checks.yaml", ".github/workflows/images.yaml"])
     expect(await readFile(file, "utf8")).toContain("--user 1000:1000");
 });
@@ -1738,7 +1738,7 @@ test.concurrent("backups retry network calls and keep failed steps from hiding b
   expect(scripts["finalize.sh"]).toContain("exit 1");
 });
 
-test.concurrent("a default install backs OpenBao up with the AppRole login Factory stores in a Secret", async () => {
+test.concurrent("a default install backs OpenBao up with the AppRole login Kabiro stores in a Secret", async () => {
   const all = await resources();
   const pod = workloads(all).find((item) => item.kind === "CronJob")?.spec.template.spec;
   const openbao = pod?.containers[0];
@@ -1748,7 +1748,7 @@ test.concurrent("a default install backs OpenBao up with the AppRole login Facto
     readOnly: true,
   });
   expect(openbao?.volumeMounts?.some((mount) => mount.name === "openbao-token")).toBe(false);
-  // Optional, so the first run before Factory's bootstrap writes openbao.skipped instead of failing.
+  // Optional, so the first run before Kabiro's bootstrap writes openbao.skipped instead of failing.
   expect(pod?.volumes as unknown[]).toContainEqual({
     name: "openbao-login",
     secret: {
@@ -1772,7 +1772,7 @@ test.concurrent("a default install backs OpenBao up with the AppRole login Facto
   expect(scripts["openbao.sh"]).toContain("role_id=@/openbao-login/role-id");
   expect(scripts["openbao.sh"]).toContain("secret_id=@/openbao-login/secret-id");
   expect(scripts["openbao.sh"]).toContain("openbao.skipped");
-  // The chart does not render the Secret; Factory creates it, and it carries no placeholder values.
+  // The chart does not render the Secret; Kabiro creates it, and it carries no placeholder values.
   expect(all.some((item) => item.metadata.name === "portable-backup-openbao")).toBe(false);
 });
 
@@ -1789,7 +1789,7 @@ test.concurrent("backups can send sets to an operator remote and carry an OpenBa
     "--set",
     "backup.remote.existingSecret=backup-remote",
     "--set",
-    "backup.remote.path=offsite:bucket/factory",
+    "backup.remote.path=offsite:bucket/kabiro",
     "--set",
     "backup.openbao.tokenSecret=bao-snapshot",
     "--set",
@@ -1797,7 +1797,7 @@ test.concurrent("backups can send sets to an operator remote and carry an OpenBa
   ]);
   const pod = workloads(all).find((item) => item.kind === "CronJob")?.spec.template.spec;
   const finalize = pod?.containers[0];
-  expect(finalize?.env).toContainEqual({ name: "BACKUP_REMOTE", value: "offsite:bucket/factory" });
+  expect(finalize?.env).toContainEqual({ name: "BACKUP_REMOTE", value: "offsite:bucket/kabiro" });
   expect(finalize?.env).toContainEqual({ name: "BACKUP_RETENTION", value: "14" });
   expect(finalize?.volumeMounts).toContainEqual({
     name: "remote",

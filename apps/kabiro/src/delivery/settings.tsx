@@ -1,8 +1,9 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import type { z } from "zod";
-import type { deliverySettingsView } from "#change-domain/delivery";
+import type { deliverySettingsView } from "#domain/change/delivery";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { configureDelivery, getDeliverySettings } from "../server-functions/delivery";
 import { serverCall } from "../server-functions/result";
 import { SettingsCard } from "../ui/settings-controls";
@@ -240,14 +241,13 @@ export function DeliverySettings(props: { projectID: string; active: boolean }) 
               </Show>
               <Show when={confirming()}>
                 <label class="control-check">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={consent()}
                     disabled={busy()}
-                    onChange={(event) =>
+                    onCheckedChange={(checked) =>
                       setState((current) =>
                         current.kind === "confirming"
-                          ? { ...current, consent: event.currentTarget.checked }
+                          ? { ...current, consent: checked === true }
                           : current,
                       )
                     }

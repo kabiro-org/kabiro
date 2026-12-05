@@ -12,10 +12,10 @@ export function requireNativeInstallation(
   expected?: { database?: string; editorPrincipal?: string },
 ) {
   const file = environment["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
-  if (!file) throw new Error("Factory startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
+  if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
   const configuration = substrateInstallationConfiguration(JSON.parse(readFileSync(file, "utf8")));
   if (configuration.deployment !== "fresh-workspaces")
-    throw new Error("Factory installation requires the normal fresh-workspaces Substrate path");
+    throw new Error("Kabiro installation requires the normal fresh-workspaces Substrate path");
   nativeRuntimeArchitecture(configuration.runtime);
   const database =
     expected?.database ??
@@ -23,9 +23,9 @@ export function requireNativeInstallation(
       ? new URL(environment["DATABASE_URL"]).pathname.slice(1)
       : undefined);
   if (database && configuration.database !== database)
-    throw new Error("Substrate installation configuration names a different Factory database");
+    throw new Error("Substrate installation configuration names a different Kabiro database");
   if (expected?.editorPrincipal && configuration.editorPrincipal !== expected.editorPrincipal)
-    throw new Error("Substrate Editor identity differs from this Factory ServiceAccount");
+    throw new Error("Substrate Editor identity differs from this Kabiro ServiceAccount");
   return configuration;
 }
 
@@ -35,7 +35,7 @@ export function requireNativeForgeOrigin(
 ) {
   const origin = environment["KABIRO_FORGEJO_PUBLIC_URL"];
   if (!origin) throw new Error("Native installation requires the Forge HTTPS origin");
-  const repository = new URL("/factory/bootstrap.git", origin);
+  const repository = new URL("/kabiro/bootstrap.git", origin);
   return new URL(substrateRepositoryCloneURL(repository.href, configuration, environment)).origin;
 }
 
@@ -45,7 +45,7 @@ export function requireNativeRuntimeArtifact(
 ) {
   if (configuration.workloadImage !== artifacts["substrate-runtime"])
     throw new Error(
-      "Substrate workloadImage differs from the exact Actor image in this Factory artifact generation",
+      "Substrate workloadImage differs from the exact Actor image in this Kabiro artifact generation",
     );
 }
 

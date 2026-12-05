@@ -1,5 +1,5 @@
 import { and, eq, sql as expression } from "drizzle-orm";
-import { sampleLearningCase } from "#conversation-domain/learning";
+import { sampleLearningCase } from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, skillLibrary, skillRevision } from "#db/schema";
 import { learningEnabledIn } from "./authority";

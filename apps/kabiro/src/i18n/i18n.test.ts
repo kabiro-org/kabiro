@@ -66,7 +66,7 @@ describe("i18n runtime", () => {
 
   test("switches locales live, interpolates placeholders, and formats Intl values", async () => {
     await setLocalePreference("en");
-    expect(t("common.save")).toBe("Save");
+    expect(t("common.cancel")).toBe("Cancel");
     expect(t("voice.contextHintProject", { project: "Billing" })).toContain("Billing");
     expect(formatNumber(1234.5)).toBe("1,234.5");
     expect(formatCurrency(12.5, "USD")).toContain("12.50");
@@ -74,12 +74,12 @@ describe("i18n runtime", () => {
 
     await loadLocaleDictionary("de");
     await setLocalePreference("de");
-    expect(t("common.save")).toBe("Speichern");
+    expect(t("common.cancel")).toBe("Abbrechen");
     expect(t("voice.transcribing")).toBe("Transkribiert…");
     expect(formatNumber(1234.5)).toBe("1.234,5");
     expect(translateErrorCode("voice.stream_busy")).toBe(t("voice.errStreamBusy"));
-    expect(formatPlural(1, { one: "common.open", other: "common.projects" })).toBe("Öffnen");
-    expect(formatPlural(2, { one: "common.open", other: "common.projects" })).toBe("Projekte");
+    expect(formatPlural(1, { one: "common.close", other: "common.projects" })).toBe("Schließen");
+    expect(formatPlural(2, { one: "common.close", other: "common.projects" })).toBe("Projekte");
 
     // Reset back to English so other tests in the process see default locale
     await setLocalePreference("en");

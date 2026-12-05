@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { drizzleTransaction } from "#db/client";
 import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("usage journal serializes replay, freezes attribution/rates and retains twelve calendar months", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const journal = createUsageJournal(database);
   const operation = {

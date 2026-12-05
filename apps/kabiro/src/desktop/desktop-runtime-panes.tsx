@@ -3,6 +3,8 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
+import { PaneBoundary } from "../ui/feedback";
+import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { WorkspaceSharingBar } from "../workspace/workspace-sharing";
 import type { AvailableWorkspace } from "../workspace/workspace-sharing-state";
 import {
@@ -13,7 +15,7 @@ import {
 import { workspaceTabRuntimeURL } from "../workspace-tabs";
 import { browserWarmupEnvironment, scheduleWarmup } from "../workspace-warmup";
 import type { SplitPaneSlot } from "./desktop-space-state";
-import type { DocumentWindowModel } from "./document-window-model";
+import type { DocumentWindowModel } from "./kabiro-view-models";
 import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
@@ -568,74 +570,76 @@ export function DesktopRuntimePanes(props: {
         />
         <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
           <Show when={ideMounted()}>
-            <DeveloperIDEWorkspace
-              userID={doc.bootstrap.session.user.id}
-              projectID={doc.selectedProjectID()}
-              allowed={doc.canDevelopProject()}
-              preparingSelection={doc.projectMenuOpen()}
-              workspaceID={resolvedIDETab()?.workspaceID}
-              preparationFailure={resolvedIDETab()?.preparationFailure}
-              onRetrySelection={() => {
-                const tab = resolvedIDETab();
-                const target = doc.ideTargets().find((item) => `ide:${item.id}` === tab?.id);
-                if (target) {
-                  setPinnedIDETargetID(target.id);
-                  void doc.openIDETarget(target, {
-                    activate: doc.activeWorkspaceTab()?.view === "ide",
-                  });
+            <PaneBoundary>
+              <DeveloperIDEWorkspace
+                userID={doc.bootstrap.session.user.id}
+                projectID={doc.selectedProjectID()}
+                allowed={doc.canDevelopProject()}
+                preparingSelection={doc.projectMenuOpen()}
+                workspaceID={resolvedIDETab()?.workspaceID}
+                preparationFailure={resolvedIDETab()?.preparationFailure}
+                onRetrySelection={() => {
+                  const tab = resolvedIDETab();
+                  const target = doc.ideTargets().find((item) => `ide:${item.id}` === tab?.id);
+                  if (target) {
+                    setPinnedIDETargetID(target.id);
+                    void doc.openIDETarget(target, {
+                      activate: doc.activeWorkspaceTab()?.view === "ide",
+                    });
+                  }
+                }}
+                onStartSelection={async () => {
+                  const target = doc.ideTargets().find((item) => !item.changeId);
+                  if (target) {
+                    setPinnedIDETargetID(target.id);
+                    await doc.openIDETarget(target, {
+                      activate: doc.activeWorkspaceTab()?.view === "ide",
+                    });
+                  }
+                }}
+                active={props.paneVisible("ide")}
+                onDevelopmentPreview={(message) => {
+                  const tabID = doc.openDevelopmentPreview(
+                    message.attemptID,
+                    message.process,
+                    message.label,
+                    { activate: false },
+                  );
+                  if (!tabID) return;
+                  setPinnedPreviewTargetID(tabID);
+                  doc.setSecondaryPane(null);
+                  doc.setPanesSwapped(false);
+                  if (space() === "ticket") {
+                    doc.setTicketChatOpen(false);
+                    doc.setTicketArtifactMode("split-ide-preview");
+                  } else {
+                    doc.setRuntimeSplit("ide-preview");
+                  }
+                }}
+                navigation={doc.ideNavigation()}
+                onNavigationOutcome={(id, error) => {
+                  doc.setIDENavigation((current) => (current?.id === id ? undefined : current));
+                  if (error) doc.setError(plainErrorMessage(error));
+                }}
+                focusServiceLogs={ideFocusLogs()}
+                onFocusServiceLogsHandled={(id) =>
+                  setIDEFocusLogs((current) => (current?.id === id ? undefined : current))
                 }
-              }}
-              onStartSelection={async () => {
-                const target = doc.ideTargets().find((item) => !item.changeId);
-                if (target) {
-                  setPinnedIDETargetID(target.id);
-                  await doc.openIDETarget(target, {
-                    activate: doc.activeWorkspaceTab()?.view === "ide",
-                  });
+                onActiveFile={(workspaceID, path) =>
+                  setActiveIDEFile(path ? { workspaceID, path } : undefined)
                 }
-              }}
-              active={props.paneVisible("ide")}
-              onDevelopmentPreview={(message) => {
-                const tabID = doc.openDevelopmentPreview(
-                  message.attemptID,
-                  message.process,
-                  message.label,
-                  { activate: false },
-                );
-                if (!tabID) return;
-                setPinnedPreviewTargetID(tabID);
-                doc.setSecondaryPane(null);
-                doc.setPanesSwapped(false);
-                if (space() === "ticket") {
-                  doc.setTicketChatOpen(false);
-                  doc.setTicketArtifactMode("split-ide-preview");
-                } else {
-                  doc.setRuntimeSplit("ide-preview");
-                }
-              }}
-              navigation={doc.ideNavigation()}
-              onNavigationOutcome={(id, error) => {
-                doc.setIDENavigation((current) => (current?.id === id ? undefined : current));
-                if (error) doc.setError(plainErrorMessage(error));
-              }}
-              focusServiceLogs={ideFocusLogs()}
-              onFocusServiceLogsHandled={(id) =>
-                setIDEFocusLogs((current) => (current?.id === id ? undefined : current))
-              }
-              onActiveFile={(workspaceID, path) =>
-                setActiveIDEFile(path ? { workspaceID, path } : undefined)
-              }
-              onSubmitTicket={() => {
-                const changeID = resolvedIDETab()?.changeID;
-                const change = changeID
-                  ? doc.changes().find((candidate) => candidate.id === changeID)
-                  : undefined;
-                if (change) {
-                  doc.selectTicket(change.ticketId);
-                  doc.setTicketChatOpen(true);
-                }
-              }}
-            />
+                onSubmitTicket={() => {
+                  const changeID = resolvedIDETab()?.changeID;
+                  const change = changeID
+                    ? doc.changes().find((candidate) => candidate.id === changeID)
+                    : undefined;
+                  if (change) {
+                    doc.selectTicket(change.ticketId);
+                    doc.setTicketChatOpen(true);
+                  }
+                }}
+              />
+            </PaneBoundary>
           </Show>
         </div>
       </section>
@@ -665,42 +669,41 @@ export function DesktopRuntimePanes(props: {
                 />
               </Show>
               <Show when={previewEnvironmentApps().length > 1}>
-                <div
-                  class="runtime-app-switcher flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] p-0.5"
-                  role="tablist"
-                  aria-label={t("desktop.previewAppsAria")}
+                <Tabs
+                  class="min-w-0"
+                  value={selectedPreviewTargetID() || null}
+                  onValueChange={(next) => {
+                    if (next) selectPreviewTarget(next);
+                  }}
                 >
-                  <For each={previewEnvironmentApps()}>
-                    {(app) => {
-                      const active = () => selectedPreviewTargetID() === app.id;
-                      const dotClass = () =>
-                        app.state === "running" || app.state === "ready"
-                          ? "bg-success"
-                          : app.state === "failed" || app.state === "stopped"
-                            ? "bg-danger"
-                            : "bg-warning";
-                      return (
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={active() ? "true" : "false"}
-                          class={`inline-flex h-[22px] flex-none items-center gap-1.5 rounded-pill border-0 px-2 text-[11.5px] font-medium whitespace-nowrap transition-colors ${
-                            active()
-                              ? "bg-segment-active text-ink shadow-segment-active"
-                              : "bg-transparent text-ink-muted hover:text-ink"
-                          }`}
-                          onClick={() => selectPreviewTarget(app.id)}
-                        >
-                          <span
-                            class={`size-1.5 flex-none rounded-pill ${dotClass()}`}
-                            aria-hidden="true"
-                          />
-                          <span>{app.label}</span>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
+                  <TabsList
+                    class="runtime-app-switcher flex min-w-0 overflow-x-auto rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] p-0.5"
+                    aria-label={t("desktop.previewAppsAria")}
+                  >
+                    <For each={previewEnvironmentApps()}>
+                      {(app) => {
+                        const dotClass = () =>
+                          app.state === "running" || app.state === "ready"
+                            ? "bg-success"
+                            : app.state === "failed" || app.state === "stopped"
+                              ? "bg-danger"
+                              : "bg-warning";
+                        return (
+                          <TabsTab
+                            value={app.id}
+                            class="inline-flex h-[22px] flex-none items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-[11.5px] font-medium whitespace-nowrap text-ink-muted transition-colors hover:text-ink aria-selected:bg-segment-active aria-selected:text-ink aria-selected:shadow-segment-active"
+                          >
+                            <span
+                              class={`size-1.5 flex-none rounded-pill ${dotClass()}`}
+                              aria-hidden="true"
+                            />
+                            <span>{app.label}</span>
+                          </TabsTab>
+                        );
+                      }}
+                    </For>
+                  </TabsList>
+                </Tabs>
               </Show>
             </div>
           }
@@ -728,27 +731,29 @@ export function DesktopRuntimePanes(props: {
           onContextMenu={(event) => props.onHeaderContextMenu(event, "preview")}
         />
         <div class="workspace-view-body runtime-pane-body flex min-h-0 min-w-0 flex-1 flex-col [&>.runtime-workspace-tab]:flex [&>.runtime-workspace-tab]:min-h-0 [&>.runtime-workspace-tab]:min-w-0 [&>.runtime-workspace-tab]:flex-1 [&>.runtime-workspace-tab[hidden]]:hidden">
-          <RuntimeWorkspaceTabs
-            projectID={doc.selectedProjectID() ?? ""}
-            tabs={doc.workspaceTabs()}
-            activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
-            attempts={doc.attempts()}
-            previews={doc.appPreviews()}
-            pending={doc.pending()}
-            userID={doc.bootstrap.session.user.id}
-            canDevelop={doc.canDevelopProject()}
-            onRetryMainPreview={doc.retryMainPreview}
-            onViewLogsInIDE={doc.canDevelopProject() ? openLogsInIDE : undefined}
-            onOpenTicket={(changeID) => {
-              const change = doc
-                .changes()
-                .find(
-                  (candidate) =>
-                    candidate.id === changeID && candidate.projectId === doc.selectedProjectID(),
-                );
-              if (change) doc.selectTicket(change.ticketId);
-            }}
-          />
+          <PaneBoundary>
+            <RuntimeWorkspaceTabs
+              projectID={doc.selectedProjectID() ?? ""}
+              tabs={doc.workspaceTabs()}
+              activeTabID={props.paneVisible("preview") ? resolvedPreviewTab()?.id : undefined}
+              attempts={doc.attempts()}
+              previews={doc.appPreviews()}
+              pending={doc.pending()}
+              userID={doc.bootstrap.session.user.id}
+              canDevelop={doc.canDevelopProject()}
+              onRetryMainPreview={doc.retryMainPreview}
+              onViewLogsInIDE={doc.canDevelopProject() ? openLogsInIDE : undefined}
+              onOpenTicket={(changeID) => {
+                const change = doc
+                  .changes()
+                  .find(
+                    (candidate) =>
+                      candidate.id === changeID && candidate.projectId === doc.selectedProjectID(),
+                  );
+                if (change) doc.selectTicket(change.ticketId);
+              }}
+            />
+          </PaneBoundary>
         </div>
       </section>
     </>

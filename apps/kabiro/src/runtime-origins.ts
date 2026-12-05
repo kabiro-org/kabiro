@@ -1,5 +1,5 @@
-export function isolatedRuntimeOrigin(factoryOrigin: string, label: string) {
-  const origin = new URL(factoryOrigin);
+export function isolatedRuntimeOrigin(kabiroOrigin: string, label: string) {
+  const origin = new URL(kabiroOrigin);
   if (
     !["http:", "https:"].includes(origin.protocol) ||
     origin.username ||
@@ -18,7 +18,7 @@ export function isolatedRuntimeOrigin(factoryOrigin: string, label: string) {
   return origin.origin;
 }
 
-export function appRuntimeOrigin(factoryOrigin: string, attemptID: string, channel: string) {
+export function appRuntimeOrigin(kabiroOrigin: string, attemptID: string, channel: string) {
   if (
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(attemptID) ||
     !/^(?:ide|app(?:-[a-z][a-z0-9-]{0,26})?)$/.test(channel)
@@ -28,13 +28,13 @@ export function appRuntimeOrigin(factoryOrigin: string, attemptID: string, chann
   // Named Apps use all 32 UUID digits and their complete channel in one
   // DNS label, including the longest admitted 31-character channel.
   return isolatedRuntimeOrigin(
-    factoryOrigin,
+    kabiroOrigin,
     channel.startsWith("app-") ? `${identity}${channel}` : `${identity}-${channel}`,
   );
 }
 
-export function runtimeAppOriginRoute(factoryOrigin: string, url: URL) {
-  const suffix = new URL(isolatedRuntimeOrigin(factoryOrigin, "request")).hostname.slice(7);
+export function runtimeAppOriginRoute(kabiroOrigin: string, url: URL) {
+  const suffix = new URL(isolatedRuntimeOrigin(kabiroOrigin, "request")).hostname.slice(7);
   if (!url.hostname.endsWith(suffix)) return undefined;
   const label = url.hostname.slice(0, -suffix.length);
   const match = label.match(/^([a-f0-9]{32})(?:-(app)|(app-[a-z][a-z0-9-]{0,26}))$/);
@@ -42,7 +42,7 @@ export function runtimeAppOriginRoute(factoryOrigin: string, url: URL) {
   const hex = match[1];
   const attemptID = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   const channel = match[2] ?? match[3];
-  if (!channel || url.origin !== appRuntimeOrigin(factoryOrigin, attemptID, channel))
+  if (!channel || url.origin !== appRuntimeOrigin(kabiroOrigin, attemptID, channel))
     return undefined;
   return { attemptID, channel };
 }

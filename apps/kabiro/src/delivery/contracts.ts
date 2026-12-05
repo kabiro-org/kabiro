@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { candidateReviewResultInput } from "#conversation-domain/candidate-review";
+import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { optionalEnum, optionalString } from "../optional-values";
 
 export const deliveryViewSchema = z.object({
@@ -18,10 +18,16 @@ export const deliveryViewSchema = z.object({
   reviewSummary: optionalString,
   reviewUi: optionalEnum(["checked", "not-applicable", "unverified"]),
   reviewCriteria: z
-    .preprocess((value) => value ?? [], candidateReviewResultInput.shape.criteria)
+    .preprocess(
+      (value) => (value == null ? undefined : value),
+      candidateReviewResultInput.shape.criteria.optional(),
+    )
     .optional(),
   reviewFindings: z
-    .preprocess((value) => value ?? [], candidateReviewResultInput.shape.findings)
+    .preprocess(
+      (value) => (value == null ? undefined : value),
+      candidateReviewResultInput.shape.findings.optional(),
+    )
     .optional(),
   cleanupError: optionalString,
   pullRequestNumber: z.preprocess(

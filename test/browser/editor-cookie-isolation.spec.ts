@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { developerIDEOrigin } from "../../apps/kabiro/src/workspace/client";
+import { developerIDEOrigin } from "../../apps/kabiro/src/workspace/developer-ide-origin";
 import { developerIDEPath } from "../../apps/kabiro/src/workspace/developer-ide-access";
 import { test } from "../fixtures/browser-test";
 
@@ -11,7 +11,7 @@ test("local installations with the same editor owner and epoch cannot overwrite 
   const first = new URL(developerIDEOrigin("http://127.0.0.1:3000", userID, epoch));
   const second = new URL(developerIDEOrigin("http://127.0.0.1:3100", userID, epoch));
   const path = developerIDEPath(userID, epoch);
-  for (const name of ["factory_editor_access", "theia-connection-token"]) {
+  for (const name of ["kabiro_editor_access", "theia-connection-token"]) {
     await context.addCookies([
       {
         name,

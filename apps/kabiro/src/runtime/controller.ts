@@ -59,9 +59,11 @@ export type RuntimeControllerOptions = {
   sources?: SubstrateSourceHandoff;
   capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "ensure" | "requireReady">;
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
+  forge?: ReturnType<typeof createForgejoClient>;
+  access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime">;
 };
 
-// Factory owns commands, authority and persisted intent. There is exactly one
+// Kabiro owns commands, authority and persisted intent. There is exactly one
 // execution backend: the admitted official Substrate Actor adapter.
 export function createRuntimeController(
   database: Database,
@@ -70,7 +72,7 @@ export function createRuntimeController(
   options: RuntimeControllerOptions = {},
 ) {
   const selected = options.configuration ?? configuredSubstrateInstallation();
-  if (!selected) throw new Error("Factory requires its Substrate installation configuration");
+  if (!selected) throw new Error("Kabiro requires its Substrate installation configuration");
   const installation = substrateInstallationConfiguration(selected);
   const {
     KABIRO_FORGEJO_API_URL,
@@ -85,10 +87,13 @@ export function createRuntimeController(
     publicURL: KABIRO_FORGEJO_PUBLIC_URL,
     owner: KABIRO_FORGEJO_OWNER,
   };
-  const forge = createForgejoClient({
-    apiURL: KABIRO_FORGEJO_API_URL,
-    token: KABIRO_FORGEJO_TOKEN,
-  });
+  const forge =
+    options.forge ??
+    createForgejoClient({
+      apiURL: KABIRO_FORGEJO_API_URL,
+      token: KABIRO_FORGEJO_TOKEN,
+    });
+  const access = options.access ?? createAccessController(database);
   const repository = createProjectRepositoryReader(forge, KABIRO_FORGEJO_OWNER);
   const shutdownCoding = createCodingRuntimeShutdown(database, hub);
   const projects = new Map<
@@ -180,7 +185,7 @@ export function createRuntimeController(
       return (await execution(target.attemptID)).settleInputStop(target, signal);
     },
     async authorizeConnector(request: Request) {
-      const attemptID = request.headers.get("x-factory-runtime-attempt");
+      const attemptID = request.headers.get("x-kabiro-runtime-attempt");
       if (!attemptID) return false;
       try {
         return await (await execution(attemptID)).authorizeConnector(request);
@@ -237,7 +242,7 @@ export function createRuntimeController(
       return this.get(await project(projectID).isolated.stage(userID, promotionID));
     },
     async resumeForApp(attemptID: string, userID: string) {
-      await createAccessController(database).requireRuntime(userID, attemptID, "app");
+      await access.requireRuntime(userID, attemptID, "app");
       await (await execution(attemptID)).resume(userID);
       return this.get(attemptID);
     },

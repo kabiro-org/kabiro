@@ -1,12 +1,14 @@
 import { createPatch } from "diff";
 import { createSignal, For, Show, untrack } from "solid-js";
-import type { SkillLibraryEntry, SkillScope } from "#conversation-domain/skill-library";
-import { type SkillContent, skillContentInput } from "#conversation-domain/skills";
+import type { SkillLibraryEntry, SkillScope } from "#domain/conversation/skill-library";
+import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
 import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t, tRich } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { saveSkill } from "../server-functions/skills";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 
 export function SkillRevisionEditor(props: {
@@ -219,23 +221,24 @@ export function SkillRevisionEditor(props: {
           onInput={(event) => update({ instructions: event.currentTarget.value })}
         />
       </label>
-      <label>
-        {t("settingsOps.skillsAvailableTo")}
-        <select
+      <div class="grid gap-1">
+        <span class="text-sm font-medium">{t("settingsOps.skillsAvailableTo")}</span>
+        <ChoiceSelect
           aria-label={t("settingsOps.skillsAvailableTo")}
           value={scope()}
           disabled={busy() || Boolean(props.entry) || Boolean(pending) || expectedRevision > 0}
-          onChange={(event) => changeScope(event.currentTarget.value as SkillScope)}
-        >
-          <option value="personal">{t("settingsOps.scopeOnlyMe")}</option>
-          <Show when={props.canManageProject && props.projectId}>
-            <option value="project">{t("settingsOps.scopeThisProject")}</option>
-          </Show>
-          <Show when={props.canManageSystem}>
-            <option value="system">{t("settingsOps.skillsScopeEveryone")}</option>
-          </Show>
-        </select>
-      </label>
+          options={[
+            { value: "personal", label: t("settingsOps.scopeOnlyMe") },
+            ...(props.canManageProject && props.projectId
+              ? [{ value: "project", label: t("settingsOps.scopeThisProject") }]
+              : []),
+            ...(props.canManageSystem
+              ? [{ value: "system", label: t("settingsOps.skillsScopeEveryone") }]
+              : []),
+          ]}
+          onChange={(value) => changeScope(value as SkillScope)}
+        />
+      </div>
       <p class="model-settings-note">{t("settingsOps.skillsSaveVersionNote")}</p>
       <section
         class="settings-section skill-editor-options"
@@ -267,15 +270,15 @@ export function SkillRevisionEditor(props: {
           <For each={["planning", "build"] as const}>
             {(role) => (
               <label class="model-checkbox flex! items-center gap-2">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={draft().roles.includes(role)}
                   disabled={busy()}
-                  onChange={(event) =>
+                  onCheckedChange={(checked) =>
                     update({
-                      roles: event.currentTarget.checked
-                        ? [...draft().roles, role]
-                        : draft().roles.filter((value) => value !== role),
+                      roles:
+                        checked === true
+                          ? [...draft().roles, role]
+                          : draft().roles.filter((value) => value !== role),
                     })
                   }
                 />
@@ -285,10 +288,9 @@ export function SkillRevisionEditor(props: {
           </For>
         </fieldset>
         <label class="model-checkbox flex! items-center gap-2">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={draft().manualOnly ?? false}
-            onChange={(event) => update({ manualOnly: event.currentTarget.checked })}
+            onCheckedChange={(checked) => update({ manualOnly: checked === true })}
           />
           {t("settingsOps.skillsManualOnlyCheckbox", { key: draft().key })}
         </label>
@@ -419,10 +421,9 @@ export function SkillRevisionEditor(props: {
         <div class="skill-import-warnings rounded-l-none rounded-r-xs border-0 border-s-2 border-s-river bg-metadata px-3 py-2">
           <For each={props.warnings}>{(warning) => <p>{warning}</p>}</For>
           <label class="model-checkbox flex! items-center gap-2">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={reviewed()}
-              onChange={(event) => setReviewed(event.currentTarget.checked)}
+              onCheckedChange={(checked) => setReviewed(checked === true)}
             />
             {t("settingsOps.skillsConfirmWarnings")}
           </label>

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, lte, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { reviewExecutionArgumentsInput } from "#conversation-domain/candidate-review";
+import type { reviewExecutionArgumentsInput } from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
 import { changeCommitOperation, runtimeAttempt } from "#db/schema";
-import { environmentManifest, environmentMetadata } from "#project-domain/environment";
+import { environmentManifest, environmentMetadata } from "#domain/project/environment";
 import type { EnvironmentSecrets } from "../environments/api";
 import type { RuntimeHub } from "../runtime/transport-api";
 import { createOpenCodeClient, listOpenCodeSessionTree } from "./opencode-adapter";

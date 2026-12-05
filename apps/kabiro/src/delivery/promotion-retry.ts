@@ -21,8 +21,34 @@ export async function retryPromotion(
   promotionID: string,
   defaultHead: (repositoryURL: string) => Promise<string>,
 ) {
+  const [target] = await database.db
+    .select({
+      projectID: changeTable.projectId,
+      repositoryURL: project.repositoryUrl,
+    })
+    .from(changeTable)
+    .innerJoin(project, eq(project.id, changeTable.projectId))
+    .innerJoin(ticket, and(eq(ticket.id, changeTable.ticketId), isNull(ticket.trashedAt)))
+    .where(eq(changeTable.id, changeID));
+  if (!target) throw new CommandError("not-found", "Change not found");
+  const headSHA = await defaultHead(target.repositoryURL);
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
+    // Lock delivery.staging_preview before change, ticket to match promotion.ts lock order.
+    const [staging] = await db
+      .select({
+        attemptID: query<string | null>`${operationTable.payload}->>'runtimeAttemptId'`,
+      })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, "delivery.staging_preview"),
+          eq(operationTable.scopeType, "project"),
+          eq(operationTable.scopeId, target.projectID),
+          eq(operationTable.idempotencyKey, `delivery.staging_preview:${target.projectID}`),
+        ),
+      )
+      .for("update");
     const lockedChange = alias(changeTable, "change");
     const lockedTicket = alias(ticket, "ticket");
     const [change] = await db
@@ -104,26 +130,12 @@ export async function retryPromotion(
         "conflict",
         "Retry Main Preview only after its failed replacement and owned cleanup are confirmed.",
       );
-    const [staging] = await db
-      .select({
-        attemptID: query<string | null>`${operationTable.payload}->>'runtimeAttemptId'`,
-      })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, "delivery.staging_preview"),
-          eq(operationTable.scopeType, "project"),
-          eq(operationTable.scopeId, change.projectID),
-          eq(operationTable.idempotencyKey, `delivery.staging_preview:${change.projectID}`),
-        ),
-      )
-      .for("update");
     if ((staging?.attemptID ?? null) !== previous.previousAttemptID)
       throw new CommandError(
         "conflict",
         "The current Main Preview changed. Its identity was retained.",
       );
-    if ((await defaultHead(change.repositoryURL)) !== previous.commitSHA)
+    if (headSHA !== previous.commitSHA)
       throw new CommandError("conflict", "The default branch changed after this merge.");
     const result = { promotionID: commandID };
     await db.insert(auditEvent).values({

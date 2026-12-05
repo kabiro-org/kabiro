@@ -117,7 +117,7 @@ func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
 	// Linux test containers normally start as root. Exercise ordinary DAC as
 	// the shipped Source service, not CAP_DAC_OVERRIDE's permission bypass.
 	if os.Geteuid() == 0 {
-		directory, err := os.MkdirTemp("", "factory-source-watch-unprivileged-")
+		directory, err := os.MkdirTemp("", "kabiro-source-watch-unprivileged-")
 		if err != nil {
 			t.Fatal(err)
 		}

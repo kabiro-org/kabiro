@@ -4,8 +4,8 @@ import { renderSubstrateProfile } from "../../scripts/runtime/substrate-profile"
 
 export function nativeCapacityFixture(architecture: NativeArchitecture = "amd64") {
   const selector = {
-    "factory.runtime/profile": pins.gvisor.version,
-    "kabiro.org/deployment": "owned-capacity",
+    "kabiro.runtime/profile": pins.gvisor.version,
+    "kabiro.dev/deployment": "owned-capacity",
   };
   const image = pins.substrate.workerImage;
   const rendered = renderSubstrateProfile({

@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { isAbsolute } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import {
   nativeActor,
   nativeSnapshot,

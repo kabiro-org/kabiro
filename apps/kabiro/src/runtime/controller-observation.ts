@@ -9,7 +9,7 @@ import {
 } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
-import { parseSystemContract, SystemContractError } from "#system-contract/system-contract";
+import { parseSystemContract, SystemContractError } from "#domain/system-contract/system-contract";
 import { reportFailure } from "../failure-log";
 import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";

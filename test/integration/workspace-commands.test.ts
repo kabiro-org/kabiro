@@ -4,14 +4,14 @@ import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceCommands } from "../../apps/kabiro/src/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../apps/kabiro/src/workspace/compute-access";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
 async function commandFixture(loseStartReply = false) {
   const fixture = await substrateFixture();
   const { database, userID: owner, projectID: project, workspaceID, attemptID, hub } = fixture;
   const guest = crypto.randomUUID();
-  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Command fixture',${`${guest}@factory.invalid`})`;
+  await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${guest},'Command fixture',${`${guest}@kabiro.invalid`})`;
   await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${project},${guest},'developer',${owner})`;
   const runtime = await startSubstrateFixtureWorkspace(fixture).catch(async (cause) => {
     await fixture.dispose();

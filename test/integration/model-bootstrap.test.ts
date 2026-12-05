@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { createModelConnections } from "../../apps/kabiro/src/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
 import type { StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap } from "../fixtures/server-functions";
 
 test("bootstrap recognizes a managed Coding connection without deployment credentials or another probe", async () => {
-  const host = await factoryProcess(undefined, {
+  const host = await kabiroProcess(undefined, {
     KABIRO_MODEL_BASE_URL: "",
     KABIRO_MODEL_API_KEY: "",
     KABIRO_PLANNING_MODEL_BASE_URL: "",

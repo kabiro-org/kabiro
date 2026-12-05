@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import { createForgeIdentityRoutes } from "../../apps/kabiro/src/access/forge-routes";
 import { createAccessRevocation } from "../../apps/kabiro/src/access/revocation";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("native Forge connection confirms independently while failed account reconciliation stays durable", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const id = crypto.randomUUID();
   const discoveryURL = "https://kabiro.test/api/auth/.well-known/openid-configuration";
-  const redirectURI = "https://forge.test/user/oauth2/Factory/callback";
+  const redirectURI = "https://forge.test/user/oauth2/Kabiro/callback";
   let fresh = true;
   let loseClientReply = true;
   let clientCalls = 0;
@@ -42,7 +42,7 @@ test("native Forge connection confirms independently while failed account reconc
             loseClientReply = false;
             throw new Error("Owned lost client reply");
           }
-          return "factory-forgejo";
+          return "kabiro-forgejo";
         },
       },
       forgeOrigin: "https://forge.test",
@@ -106,7 +106,7 @@ test("native Forge connection confirms independently while failed account reconc
 }, 30_000);
 
 test("failed native reconciliation stays pending without blocking other accounts or server startup", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const failedID = crypto.randomUUID();
   const healthyID = crypto.randomUUID();
@@ -135,7 +135,7 @@ test("failed native reconciliation stays pending without blocking other accounts
 }, 30_000);
 
 test("native directory disablement commits recoverable revocation; response loss and a newer change stay pending", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const userID = crypto.randomUUID();
   let observer: ReturnType<typeof createAccessRevocation> | undefined;
@@ -197,7 +197,7 @@ test("native directory disablement commits recoverable revocation; response loss
 }, 60_000);
 
 test("revocation acknowledgement preserves bigint versions above the safe-integer limit and leaves a newer intent pending", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const userID = crypto.randomUUID();
   let calls = 0;
@@ -239,7 +239,7 @@ test("revocation acknowledgement preserves bigint versions above the safe-intege
 }, 30_000);
 
 test("new Projects commit access reconciliation for existing System Managers and their initial Developer", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const managerID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -248,7 +248,7 @@ test("new Projects commit access reconciliation for existing System Managers and
     await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${managerID})`;
     await database.client.begin(async (sql) => {
       await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`owned-${projectID}`},'Owned new Project','https://forge.test/factory/product','main','.kabiro/actor-template.json',${managerID})`;
+        VALUES(${projectID},${`owned-${projectID}`},'Owned new Project','https://forge.test/kabiro/product','main','.kabiro/actor-template.json',${managerID})`;
       await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
         VALUES(${projectID},${managerID},'developer',true,${managerID})`;
     });

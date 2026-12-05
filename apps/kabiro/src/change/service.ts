@@ -1,8 +1,8 @@
 import { and, desc, eq, exists, gt, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import type { implementationInput } from "#change-domain/implementation";
-import { sourceCitationInput } from "#conversation-domain/conversation";
+import type { implementationInput } from "#domain/change/implementation";
+import { sourceCitationInput } from "#domain/conversation/conversation";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
@@ -16,8 +16,8 @@ import {
   ticketConversation,
   ticketDocumentRevision,
 } from "#db/schema";
-import type { TicketDocumentInput, TicketFollowUpInput } from "#requirement-domain/document";
-import type { saveTechnicalDesignInput } from "#requirement-domain/technical-design";
+import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
+import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
 import type { createAccessController } from "../access/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { createAgentController } from "../agent/api";

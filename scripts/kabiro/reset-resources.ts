@@ -1,13 +1,13 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   createSubstrateControl,
   type SubstrateCall,
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
-import { developerIDEIdentity } from "#workspace-domain/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 
 const kubernetesName = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/);
 export const resetResources = z.strictObject({

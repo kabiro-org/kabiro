@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import type { WikiPageSnapshot } from "#knowledge-domain/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
 import { publishWikiPackage } from "../../apps/kabiro/src/knowledge/publication";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test.each([
   { repeated: false, conflict: false },
@@ -12,7 +12,7 @@ test.each([
 ])(
   "regeneration retains human text, separate generated bases and atomic conflicts: %j",
   async ({ repeated, conflict }) => {
-    const owned = await factoryProcess();
+    const owned = await kabiroProcess();
     const database = owned.connect();
     const userID = crypto.randomUUID();
     const projectID = crypto.randomUUID();
@@ -24,8 +24,8 @@ test.each([
     const base = conflict ? "The color is blue." : "The application is still a starter.";
     const human = conflict ? "The color is green." : `${base}\n\n${note}`;
     try {
-      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},'Wiki owner',${`${userID}@factory.invalid`})`;
-      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${outsiderID},'Unrelated author',${`${outsiderID}@factory.invalid`})`;
+      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${userID},'Wiki owner',${`${userID}@kabiro.invalid`})`;
+      await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${outsiderID},'Unrelated author',${`${outsiderID}@kabiro.invalid`})`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`human-wiki-${projectID}`},'Human Wiki fixture','https://forge.invalid/owned/wiki.git','main','.kabiro/actor-template.json',${userID})`;
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
@@ -123,7 +123,7 @@ test.each([
 );
 
 test("Wiki publication waits on the Project lock and rejects a concurrent manual revision atomically", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -146,7 +146,7 @@ test("Wiki publication waits on the Project lock and rejects a concurrent manual
   Object.assign(process.env, configuration);
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userID},'Wiki author',${`${userID}@factory.invalid`})`;
+      VALUES(${userID},'Wiki author',${`${userID}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${`lock-${projectID}`},'Publication lock','https://forge.invalid/owned/wiki.git',
         'main','.kabiro/actor-template.json',${userID})`;

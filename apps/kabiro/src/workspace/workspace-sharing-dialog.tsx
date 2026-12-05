@@ -1,7 +1,9 @@
 import { type ComponentProps, For, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
 import { SaveFeedback } from "../ui/feedback";
+import { ChoiceSelect } from "../ui/select";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 
 type SaveFeedbackState = ComponentProps<typeof SaveFeedback>["state"];
@@ -36,34 +38,28 @@ export function WorkspaceSharingToolbar(props: {
       <WorkspaceActionBar
         label={t("workspace.sharingBarLabel")}
         leading={
-          <label class="workspace-sharing-choice inline-flex items-center gap-2 min-w-0 text-ink-muted text-xs font-medium max-[600px]:flex-wrap">
-            {t("workspace.sharingWorkspaceLabel")}
-            <select
-              class="max-w-64 min-h-7 px-2 py-0.5 border-line-subtle rounded-xs bg-card text-xs font-medium max-[600px]:max-w-48 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:text-lg"
+          <div class="workspace-sharing-choice inline-flex items-center gap-2 min-w-0 text-ink-muted text-xs font-medium max-[600px]:flex-wrap">
+            <span>{t("workspace.sharingWorkspaceLabel")}</span>
+            <ChoiceSelect
+              class="max-w-64 min-h-7! px-2! py-0.5! border-line-subtle rounded-xs bg-card! text-xs font-medium max-[600px]:max-w-48 pointer-coarse:min-h-[var(--touch-target)]! pointer-coarse:text-lg"
               aria-label={t("workspace.sharingChooseAria")}
               value={props.workspaceID ?? ""}
+              placeholder={t("workspace.sharingChoosePlaceholder")}
               disabled={props.busy}
-              onChange={(event) => props.onSelectWorkspace(event.currentTarget.value)}
-            >
-              <option value="" disabled>
-                {t("workspace.sharingChoosePlaceholder")}
-              </option>
-              <For each={props.available} keyed={(row) => row.workspaceID}>
-                {(row) => (
-                  <option
-                    value={row().workspaceID}
-                    selected={row().workspaceID === props.workspaceID}
-                  >
-                    {row().kind === "ticket"
-                      ? row().name
-                      : row().ownerID === props.userID
+              options={[
+                ...props.available.map((row) => ({
+                  value: row.workspaceID,
+                  label:
+                    row.kind === "ticket"
+                      ? row.name
+                      : row.ownerID === props.userID
                         ? t("workspace.sharingMyWorkspace")
-                        : t("workspace.sharingOwnersWorkspace", { name: row().name })}
-                  </option>
-                )}
-              </For>
-            </select>
-          </label>
+                        : t("workspace.sharingOwnersWorkspace", { name: row.name }),
+                })),
+              ]}
+              onChange={props.onSelectWorkspace}
+            />
+          </div>
         }
         status={
           <span class="workspace-sharing-status inline-flex items-center px-2 py-0.5 border border-line-subtle rounded-pill bg-card text-ink-muted text-xs leading-[var(--leading-label)] empty:hidden">
@@ -159,84 +155,83 @@ export function WorkspaceSharingToolbar(props: {
 }
 
 export function WorkspaceSharingDialog(props: {
+  open: boolean;
   members: SharingMember[];
   busy: boolean;
   saveStatus: SaveFeedbackState;
   alertMessage: string;
-  dialogRef: (element: HTMLDialogElement) => void;
+  dialogRef: (element: HTMLDivElement) => void;
   onClose: () => void;
   onDecide: (member: SharingMember, permission: "observe" | "collaborate" | null) => void;
 }) {
   return (
-    <dialog
-      ref={props.dialogRef}
-      class="workspace-sharing-dialog w-[min(38rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto p-0 text-ink bg-document border border-line-default rounded-control backdrop:bg-black/30"
-      aria-labelledby="workspace-sharing-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        props.onClose();
+    <Dialog
+      open={props.open}
+      onOpenChange={(next) => {
+        if (!next) props.onClose();
       }}
     >
-      <header class="window-heading flex items-start justify-between gap-4 border-b border-line-subtle px-5 pt-4 pb-3">
-        <div class="grid gap-0.5">
-          <p class="eyebrow m-0">{t("workspace.sharingPersonalWorkspaceEyebrow")}</p>
-          <h2
-            id="workspace-sharing-title"
-            class="m-0 font-display text-[length:var(--text-window-title)] leading-[1.15] font-normal italic text-ink"
+      <DialogBackdrop class="bg-black/30" />
+      <DialogContent
+        ref={props.dialogRef}
+        class="workspace-sharing-dialog w-[min(38rem,calc(100vw-2rem))] max-h-[calc(100dvh-2rem)] overflow-auto p-0 text-ink bg-document border border-line-default rounded-control"
+      >
+        <header class="window-heading flex items-start justify-between gap-4 border-b border-line-subtle px-5 pt-4 pb-3">
+          <div class="grid gap-0.5">
+            <p class="eyebrow m-0">{t("workspace.sharingPersonalWorkspaceEyebrow")}</p>
+            <DialogTitle
+              id="workspace-sharing-title"
+              class="m-0 font-display text-[length:var(--text-window-title)] leading-[1.15] font-normal italic text-ink"
+            >
+              {t("workspace.sharingShareWorkspace")}
+            </DialogTitle>
+          </div>
+          <DialogClose
+            class="bare-icon"
+            aria-label={t("workspace.sharingCloseDialogAria")}
+            title={t("workspace.sharingCloseDialogAria")}
           >
-            {t("workspace.sharingShareWorkspace")}
-          </h2>
+            <Icon name="close" />
+          </DialogClose>
+        </header>
+        <div class="workspace-sharing-body grid gap-3 p-4 [&_p]:m-0">
+          <p>{t("workspace.sharingInviteBody")}</p>
+          <p>{t("workspace.sharingRemoveWarning")}</p>
+          <Show when={props.alertMessage}>
+            <p role="alert">{props.alertMessage}</p>
+          </Show>
+          <Show when={props.members.length} fallback={<p>{t("workspace.sharingNoDevelopers")}</p>}>
+            <For each={props.members} keyed={(member) => member.userID}>
+              {(member) => (
+                <div class="control-field workspace-sharing-member grid grid-cols-[minmax(0,1fr)_minmax(8rem,auto)] items-center gap-3">
+                  <span>{member().name}</span>
+                  <ChoiceSelect
+                    aria-label={t("workspace.sharingAccessForMember", { name: member().name })}
+                    data-member-id={member().userID}
+                    value={member().permission ?? "private"}
+                    disabled={props.busy}
+                    options={[
+                      { value: "private", label: t("workspace.sharingPermissionNone") },
+                      { value: "observe", label: t("workspace.sharingPermissionObserve") },
+                      { value: "collaborate", label: t("workspace.sharingPermissionCollaborate") },
+                    ]}
+                    onChange={(value) =>
+                      props.onDecide(
+                        member(),
+                        value === "private" ? null : (value as "observe" | "collaborate"),
+                      )
+                    }
+                  />
+                </div>
+              )}
+            </For>
+          </Show>
+          <div class="control-actions">
+            <SaveFeedback state={props.saveStatus} />
+            <DialogClose class="quiet-button">{t("common.done")}</DialogClose>
+          </div>
         </div>
-        <button
-          type="button"
-          class="bare-icon"
-          aria-label={t("workspace.sharingCloseDialogAria")}
-          title={t("workspace.sharingCloseDialogAria")}
-          onClick={props.onClose}
-        >
-          <Icon name="close" />
-        </button>
-      </header>
-      <div class="workspace-sharing-body grid gap-3 p-4 [&_p]:m-0">
-        <p>{t("workspace.sharingInviteBody")}</p>
-        <p>{t("workspace.sharingRemoveWarning")}</p>
-        <Show when={props.alertMessage}>
-          <p role="alert">{props.alertMessage}</p>
-        </Show>
-        <Show when={props.members.length} fallback={<p>{t("workspace.sharingNoDevelopers")}</p>}>
-          <For each={props.members} keyed={(member) => member.userID}>
-            {(member) => (
-              <label class="control-field workspace-sharing-member grid grid-cols-[minmax(0,1fr)_minmax(8rem,auto)] items-center gap-3">
-                <span>{member().name}</span>
-                <select
-                  aria-label={t("workspace.sharingAccessForMember", { name: member().name })}
-                  data-member-id={member().userID}
-                  value={member().permission ?? "private"}
-                  disabled={props.busy}
-                  onChange={(event) =>
-                    props.onDecide(
-                      member(),
-                      event.currentTarget.value === "private"
-                        ? null
-                        : (event.currentTarget.value as "observe" | "collaborate"),
-                    )
-                  }
-                >
-                  <option value="private">{t("workspace.sharingPermissionNone")}</option>
-                  <option value="observe">{t("workspace.sharingPermissionObserve")}</option>
-                  <option value="collaborate">{t("workspace.sharingPermissionCollaborate")}</option>
-                </select>
-              </label>
-            )}
-          </For>
-        </Show>
-        <div class="control-actions">
-          <SaveFeedback state={props.saveStatus} />
-          <button type="button" class="quiet-button" onClick={props.onClose}>
-            {t("common.done")}
-          </button>
-        </div>
-      </div>
-    </dialog>
+      </DialogContent>
+    </Dialog>
   );
 }

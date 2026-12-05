@@ -30,8 +30,8 @@
     "target": "browser",
     "frontend": {
       "config": {
-        "applicationName": "Factory IDE",
-        "defaultTheme": "factory-light",
+        "applicationName": "Kabiro IDE",
+        "defaultTheme": "kabiro-light",
         "preferences": {
           "window.menuBarVisibility": "hidden",
           "workbench.statusBar.visible": true,

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
-import { runtimeModelToken } from "#runtime-domain/identity";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
+import { runtimeModelToken } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createModelRelay } from "../../apps/kabiro/src/models/relay";
 import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test.each(["retained session", "before session"] as const)(
   "failed capacity admission exposes failure instead of automatic wait without erasing the refusal: %s",
@@ -65,7 +65,7 @@ test.each(["retained session", "before session"] as const)(
 );
 
 test("commissioned Coding finishes its in-flight call, blocks subsequent inference and explicitly resumes exact pending input", async () => {
-  const isolated = await factoryProcess(),
+  const isolated = await kabiroProcess(),
     database = isolated.connect();
   const journal = createUsageJournal(database),
     store = createAgentTurnStore(database);
@@ -103,7 +103,7 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
     if (!actor?.ownerToken) throw new Error("Missing turn lease");
     await owned.writers.prepareAgent(owned.changeID, actor.id);
     const policy = { ...defaultExecutionPolicy(), codingUSD: 1 };
-    await database.client`INSERT INTO factory.execution_policy(scope,version,policy,timezone,updated_by) VALUES('factory',1,${JSON.stringify(policy)}::jsonb,'UTC',${owned.userID})`;
+    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by) VALUES('kabiro',1,${JSON.stringify(policy)}::jsonb,'UTC',${owned.userID})`;
     await journal.begin({
       id: `turn:${actor.id}`,
       projectID: owned.projectID,
@@ -160,7 +160,7 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
     expect(calls).toBe(1);
     gate.resolve();
     expect((await inFlight).status).toBe(200);
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 2 })}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 2 })}::jsonb WHERE scope='kabiro'`;
     expect((await request()).status).toBe(403);
     expect(calls).toBe(1);
     expect(
@@ -185,13 +185,13 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
       resume: true,
     });
     await owned.writers.prepareAgent(owned.changeID, next.turn.id);
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 1 })}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 1 })}::jsonb WHERE scope='kabiro'`;
     const pending = await store.claimPending(next.turn.id);
     if (!pending?.ownerToken) throw new Error("Missing pending lease");
     expect(await store.beginDispatch(pending.id, pending.ownerToken)).toBeNull();
     expect((await store.get(pending.id))?.state).toBe("pending");
     expect(await store.claimPending(pending.id)).toBeNull();
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 2 })}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify({ ...policy, codingUSD: 2 })}::jsonb WHERE scope='kabiro'`;
     expect(await store.claimPending(pending.id)).toBeNull();
     await database.client.begin((sql) => store.resumePendingIn(sql, pending.id));
     const resumed = await store.claimPending(pending.id);
@@ -208,7 +208,7 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
 }, 60000);
 
 test("controller resume preserves pending identity, replays one command and rejects removed authority", async () => {
-  const isolated = await factoryProcess(),
+  const isolated = await kabiroProcess(),
     database = isolated.connect();
   let controller: ReturnType<Awaited<ReturnType<typeof fixture>>["controller"]> | undefined;
   try {
@@ -227,14 +227,14 @@ test("controller resume preserves pending identity, replays one command and reje
     await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
       VALUES(${crypto.randomUUID()},'usage.coding_pause','agent_turn',${accepted.turn.id},${`usage.coding_pause:${accepted.turn.id}`},'paused',
         ${JSON.stringify({ turnId: accepted.turn.id, reason: "finish-reserve-used", resumedByTurnId: null })}::jsonb)`;
-    await database.client`INSERT INTO factory.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('factory',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
+    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
+      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
     controller = owned.controller();
     const commandID = crypto.randomUUID();
     await expect(
       controller.resume(owned.changeID, owned.userID, commandID, accepted.turn.id),
     ).rejects.toMatchObject({ code: "conflict" });
-    await database.client`UPDATE factory.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='factory'`;
+    await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
     expect((await controller.get(owned.changeID)).codingPause?.turnID).toBe(accepted.turn.id);
     await Promise.all([
       controller.resume(owned.changeID, owned.userID, commandID, accepted.turn.id),
@@ -263,13 +263,13 @@ test("controller resume preserves pending identity, replays one command and reje
 }, 60000);
 
 test("automatic repair at an exhausted reserve retains one paused input for explicit resume", async () => {
-  const isolated = await factoryProcess(),
+  const isolated = await kabiroProcess(),
     database = isolated.connect();
   try {
     const owned = await fixture(undefined, undefined, database),
       admission = createChangeAdmission(database, "owned-model");
-    await database.client`INSERT INTO factory.execution_policy(scope,version,policy,timezone,updated_by)
-      VALUES('factory',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
+    await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
+      VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
     const input = {
       kind: "change-repair" as const,
       commandId: crypto.randomUUID(),

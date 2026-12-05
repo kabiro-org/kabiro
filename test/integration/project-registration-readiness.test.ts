@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { createProjectService } from "../../apps/kabiro/src/projects/service";
 import { requireSetupReady } from "../../apps/kabiro/src/setup/execution-gate";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("local repository registration persists configuration intent before preparing a Project", async () => {
-  const factory = await factoryProcess();
-  const database = factory.connect();
+  const kabiro = await kabiroProcess();
+  const database = kabiro.connect();
   const manager = crypto.randomUUID();
   const calls: string[] = [];
   const recoveringCalls: boolean[] = [];
@@ -16,7 +16,7 @@ test("local repository registration persists configuration intent before prepari
     const dependencies = {
       database,
       localRepositoryOrigin: "https://forge.test",
-      forgeOwner: "factory",
+      forgeOwner: "kabiro",
       readDefaultBranch: async () => "main",
       onRegistered: async (projectID: string, userID: string, recovering: boolean) => {
         expect(userID).toBe(manager);
@@ -34,7 +34,7 @@ test("local repository registration persists configuration intent before prepari
     const project = await service.register(manager, {
       name: "Local ACME",
       slug,
-      repositoryUrl: `https://forge.test/factory/${slug}.git`,
+      repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
       defaultBranch: "main",
       actorTemplatePath: ".kabiro/actor-template.json",
     });
@@ -58,6 +58,6 @@ test("local repository registration persists configuration intent before prepari
     expect(recoveringCalls).toEqual([false, true]);
   } finally {
     await database.client.end({ timeout: 2 });
-    await factory.dispose();
+    await kabiro.dispose();
   }
 }, 60_000);

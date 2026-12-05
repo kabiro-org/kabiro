@@ -1,8 +1,8 @@
 import type { z } from "zod";
-import { type attachmentToolCallInput, attachmentURL } from "#conversation-domain/attachments";
 import { drizzleTransaction } from "#db/client";
 import { auditEvent, operation } from "#db/schema";
-import type { technicalPlanningBaseInput } from "#requirement-domain/technical-design";
+import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation/attachments";
+import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { attachmentContextIn } from "../attachments/api";
 import { createAttachmentTools } from "../attachments/tools-api";
@@ -10,9 +10,8 @@ import { CommandError } from "../command-error";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput } from "../knowledge/contracts";
 import type { LearningSourceArtifact } from "../learning/api";
-import { connectFactoryMCP } from "../mcp/api";
+import { connectKabiroMCP, mcpSourceTools } from "../mcp/api";
 import { mcpDigest } from "../mcp/library-api";
-import { mcpSourceTools } from "../mcp/sources-api";
 import { readResearch, searchResearch } from "./research";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-types";
 
@@ -220,13 +219,17 @@ export async function assembleTurnTools(
     return result;
   };
 
-  const factoryMCP = await connectFactoryMCP({
+  const kabiroMCP = await connectKabiroMCP({
     database,
     turn: owner,
     ownerToken: token,
     signal,
     authorize: authorizeExecution,
+    canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
+    requireDevelopment: () => access.requireDevelopment(command.createdBy, command.projectId),
+    ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
     created: (id) => state.projectSources.add(`ticket:${id}`),
+    observedTicket: (id) => state.projectSources.add(`ticket:${id}`),
     search: ({ query, source }) => observedSearch(query, source),
     read: ({ source, id, offset, expectedVersion }) =>
       observedRead(source, id, offset, expectedVersion),
@@ -242,7 +245,7 @@ export async function assembleTurnTools(
     const mcpTools = await resolveMcpTools(deps, owner.id, token, command, signal);
 
     return {
-      factoryTools: factoryMCP.tools,
+      kabiroTools: kabiroMCP.tools,
       attachmentContext,
       attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
         const result = await attachmentTools.call(owner.id, token, call);
@@ -261,10 +264,10 @@ export async function assembleTurnTools(
           ? { code: buildCodeResearch(deps, deps.knowledge, command, technicalPlanning, state) }
           : {}),
       },
-      close: () => factoryMCP.close(),
+      close: () => kabiroMCP.close(),
     };
   } catch (cause) {
-    await factoryMCP.close();
+    await kabiroMCP.close();
     throw cause;
   }
 }

@@ -35,7 +35,7 @@ import {
 import { type CollaborationActor, CollaborationPresenceRoom } from "./collaboration-presence";
 import type { createWorkspaceSourceController } from "./source-controller";
 
-/** Yjs owns document merging and relative cursor positions. Factory owns identity, access and saved source. */
+/** Yjs owns document merging and relative cursor positions. Kabiro owns identity, access and saved source. */
 export function createWorkspaceCollaboration(
   database: ReturnType<typeof createDatabase>,
   sources: Pick<ReturnType<typeof createWorkspaceSourceController>, "forward">,
@@ -74,7 +74,7 @@ export function createWorkspaceCollaboration(
     database.client.begin((sql) => authorizeIn(sql, workspaceID, userID, write));
 
   async function locked<T>(workspaceID: string, path: string, run: () => Promise<T>) {
-    if (closed) throw new CommandError("unavailable", "Factory is stopping");
+    if (closed) throw new CommandError("unavailable", "Kabiro is stopping");
     const task = withAdvisoryLock(database, `shared-document:${workspaceID}:${path}`, () => run());
     pending.add(task);
     try {

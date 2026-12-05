@@ -1,7 +1,7 @@
 import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
-import { wikiGenerationProgress } from "#knowledge-domain/generation";
-import type { FactoryZeroSchema } from "#zero-schema";
+import { wikiGenerationProgress } from "#domain/knowledge/generation";
+import type { KabiroZeroSchema } from "#zero-schema";
 import { optionalNumber, optionalString } from "../optional-values";
 
 export const codeReference = z
@@ -23,7 +23,7 @@ export const codeReadResult = codeReadInput.extend({
 });
 
 export type KnowledgePage = Pick<
-  PullRow<"knowledgePage", FactoryZeroSchema>,
+  PullRow<"knowledgePage", KabiroZeroSchema>,
   | "id"
   | "projectId"
   | "slug"

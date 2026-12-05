@@ -21,8 +21,8 @@ import {
   substrateProvision,
   workspaceShare,
 } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
-import { parseSystemContract } from "#system-contract/system-contract";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
+import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "./hub";
 import type { RuntimeAttemptView } from "./types";
@@ -185,7 +185,7 @@ export async function listRuntimeAttempts(
       ),
     )
     .orderBy(desc(runtimeAttempt.createdAt));
-  // Inventory reports saved Factory state, not current Actor liveness.
+  // Inventory reports saved Kabiro state, not current Actor liveness.
   // Keep it readable while the native API is unavailable. Explicit get()
   // and lifecycle commands still require the original native owner and
   // its live observation; recorded ready never supplies that authority.
@@ -296,7 +296,7 @@ export async function runProcessAction(
         const response = await hub.request(
           attemptID,
           process,
-          new Request(`http://factory-runtime.internal${app.healthPath}`, { signal }),
+          new Request(`http://kabiro-runtime.internal${app.healthPath}`, { signal }),
           app.healthPath,
           options?.beforeSend,
         );

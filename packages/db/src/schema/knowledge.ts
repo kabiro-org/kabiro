@@ -14,11 +14,11 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { knowledgePageState, knowledgeRevisionKind } from "./enums";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { operation } from "./operations";
 import { project } from "./projects";
 
-export const knowledgeRevision = factorySchema.table(
+export const knowledgeRevision = kabiroSchema.table(
   "knowledge_revision",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -76,7 +76,7 @@ export const knowledgeRevision = factorySchema.table(
   ],
 );
 
-export const knowledgePage = factorySchema.table(
+export const knowledgePage = kabiroSchema.table(
   "knowledge_page",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -173,7 +173,7 @@ export const knowledgePage = factorySchema.table(
   ],
 );
 
-export const knowledgePageOutline = factorySchema.table(
+export const knowledgePageOutline = kabiroSchema.table(
   "knowledge_page_outline",
   {
     id: uuid("id").primaryKey().notNull(),

@@ -218,7 +218,7 @@ export function monitoringSignals(value: unknown): MonitoringSignal[] {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Send a JSON object containing the incoming request");
   let input = object(value);
-  // SNS confirmation is not an alert. Factory never follows a callback URL.
+  // SNS confirmation is not an alert. Kabiro never follows a callback URL.
   if (input["Type"] === "SubscriptionConfirmation" || input["Type"] === "UnsubscribeConfirmation")
     return [];
   if (input["Type"] === "Notification" && typeof input["Message"] === "string") {

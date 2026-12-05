@@ -4,7 +4,9 @@ import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import type { InboxItem } from "../inbox/contracts";
 import { ticketReference } from "../projects/ticket-content";
-import type { AssistantPanelModel } from "./assistant-panel-model";
+import { Input } from "../ui/input";
+import { bindSurfaceLayer, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
+import type { AssistantPanelModel } from "./kabiro-view-models";
 
 interface CompletedReceipt {
   readonly id: string;
@@ -64,6 +66,37 @@ const THREAD_META_CLASS =
 
 const THREAD_REF_CLASS =
   "chat-thread-ref flex-none font-mono text-[11px] font-semibold leading-none text-river-deep";
+
+function ThreadRowButton(props: {
+  dotClass: string;
+  rowClass?: string;
+  active: boolean;
+  refCode?: string | undefined;
+  title: string;
+  subtitle?: string | undefined;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class={props.rowClass ? `${THREAD_ROW_CLASS} ${props.rowClass}` : THREAD_ROW_CLASS}
+      data-active={props.active ? "true" : "false"}
+      onClick={props.onClick}
+    >
+      <span
+        class={`chat-thread-dot flex-none size-[7px] rounded-full ${props.dotClass}`}
+        aria-hidden="true"
+      />
+      <span class={THREAD_META_CLASS}>
+        <strong>
+          <Show when={props.refCode}>{(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}</Show>
+          <span>{props.title}</span>
+        </strong>
+        <Show when={props.subtitle}>{(sub) => <small>{sub()}</small>}</Show>
+      </span>
+    </button>
+  );
+}
 
 export function OrchestratorThreadSwitcher(props: {
   model: AssistantPanelModel;
@@ -169,73 +202,50 @@ export function OrchestratorThreadSwitcher(props: {
         return;
       }
       setFrozenTicketOrder(allTicketThreads().map((ticket) => ticket.id));
+      let disposeLayer: (() => void) | undefined;
       queueMicrotask(() => {
+        if (!panelRef?.isConnected) return;
+        const trigger =
+          panelRef.parentElement?.querySelector<HTMLButtonElement>(
+            ".chat-header-switcher-trigger",
+          ) ?? undefined;
+        disposeLayer = bindSurfaceLayer(panelRef, {
+          opener: trigger,
+          contains: (target) =>
+            target instanceof Element && Boolean(target.closest(".chat-header-switcher-anchor")),
+          onDismiss: props.onClose,
+          closeOnFocusOut: false,
+          autoFocus: false,
+        });
         if (showFilter() && filterRef?.isConnected) {
           filterRef.focus({ preventScroll: true });
         } else {
           panelRef
-            ?.querySelector<HTMLButtonElement>(".chat-thread-row")
+            .querySelector<HTMLButtonElement>(".chat-thread-row")
             ?.focus({ preventScroll: true });
         }
       });
-      const onPointerDown = (event: PointerEvent) => {
-        const target = event.target as HTMLElement | null;
-        if (
-          target &&
-          (panelRef?.contains(target) || target.closest(".chat-header-switcher-anchor"))
-        )
-          return;
-        props.onClose();
-      };
       const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          const trigger = panelRef?.parentElement?.querySelector<HTMLButtonElement>(
-            ".chat-header-switcher-trigger",
-          );
-          props.onClose();
-          queueMicrotask(() => trigger?.focus({ preventScroll: true }));
-          return;
-        }
         if (!panelRef) return;
         const rows = [...panelRef.querySelectorAll<HTMLButtonElement>(".chat-thread-row")];
         if (rows.length === 0) return;
         const active = document.activeElement;
         if (active === filterRef) {
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
-            rows[0]?.focus({ preventScroll: true });
-          } else if (event.key === "Enter" && rows.length > 0) {
+          if (event.key === "Enter" && rows.length > 0) {
             event.preventDefault();
             rows[0]?.click();
           }
           return;
         }
         const index = rows.indexOf(active as HTMLButtonElement);
-        if (index < 0) return;
-        if (event.key === "ArrowDown") {
+        if (index === 0 && event.key === "ArrowUp" && filterRef?.isConnected) {
           event.preventDefault();
-          rows[(index + 1) % rows.length]?.focus({ preventScroll: true });
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          if (index === 0 && filterRef?.isConnected) {
-            filterRef.focus({ preventScroll: true });
-          } else {
-            rows[(index - 1 + rows.length) % rows.length]?.focus({ preventScroll: true });
-          }
-        } else if (event.key === "Home") {
-          event.preventDefault();
-          rows[0]?.focus({ preventScroll: true });
-        } else if (event.key === "End") {
-          event.preventDefault();
-          rows.at(-1)?.focus({ preventScroll: true });
+          filterRef.focus({ preventScroll: true });
         }
       };
-      document.addEventListener("pointerdown", onPointerDown, true);
       window.addEventListener("keydown", onKeyDown, true);
       return () => {
-        document.removeEventListener("pointerdown", onPointerDown, true);
+        disposeLayer?.();
         window.removeEventListener("keydown", onKeyDown, true);
       };
     },
@@ -251,14 +261,16 @@ export function OrchestratorThreadSwitcher(props: {
       >
         <Show when={showFilter()}>
           <div class="chat-thread-filter">
-            <input
-              ref={filterRef}
+            <Input
+              ref={(element) => {
+                filterRef = element;
+              }}
               type="search"
               class="w-full h-[30px] min-h-[30px] px-2.5 py-0 border border-line-subtle rounded-sm bg-input text-ink text-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:-outline-offset-1 focus-visible:border-line-accent"
               aria-label={t("desktop.filterThreadsAria")}
               placeholder={t("desktop.filterThreadsPlaceholder")}
               value={filterQuery()}
-              onInput={(event) => setFilterQuery(event.currentTarget.value)}
+              onValueChange={(value) => setFilterQuery(value)}
             />
           </div>
         </Show>
@@ -300,44 +312,24 @@ export function OrchestratorThreadSwitcher(props: {
               {t("desktop.groupReadyToReview", { count: filteredReadyToReview().length })}
             </div>
             <For each={filteredReadyToReview()} keyed={(item) => item.id}>
-              {(item) => {
-                const refCode = () => {
-                  const id = item().ticketId;
-                  return id ? ticketReference(id) : undefined;
-                };
-                const title = () => item().ticketTitle || item().title;
-                return (
-                  <div class="chat-thread-item-wrap flex items-center gap-1">
-                    <button
-                      type="button"
-                      class={`${THREAD_ROW_CLASS} is-ready`}
-                      data-active={
-                        item().ticketId && props.model.assistantTicketID() === item().ticketId
-                          ? "true"
-                          : "false"
-                      }
-                      onClick={() => {
-                        props.onClose();
-                        void props.model.openInboxItem(item(), false);
-                      }}
-                    >
-                      <span
-                        class="chat-thread-dot is-ready flex-none size-[7px] rounded-full bg-success"
-                        aria-hidden="true"
-                      />
-                      <span class={THREAD_META_CLASS}>
-                        <strong>
-                          <Show when={refCode()}>
-                            {(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}
-                          </Show>
-                          <span>{title()}</span>
-                        </strong>
-                        <small>{t("desktop.readyToReview")}</small>
-                      </span>
-                    </button>
-                  </div>
-                );
-              }}
+              {(item) => (
+                <div class="chat-thread-item-wrap flex items-center gap-1">
+                  <ThreadRowButton
+                    rowClass="is-ready"
+                    dotClass="is-ready bg-success"
+                    active={Boolean(
+                      item().ticketId && props.model.assistantTicketID() === item().ticketId,
+                    )}
+                    refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
+                    title={item().ticketTitle || item().title}
+                    subtitle={t("desktop.readyToReview")}
+                    onClick={() => {
+                      props.onClose();
+                      void props.model.openInboxItem(item(), false);
+                    }}
+                  />
+                </div>
+              )}
             </For>
           </div>
         </Show>
@@ -349,21 +341,18 @@ export function OrchestratorThreadSwitcher(props: {
             </div>
             <For each={filteredNeedsYou()} keyed={(item) => item.id}>
               {(item) => {
-                const refCode = () => {
-                  const id = item().ticketId;
-                  return id ? ticketReference(id) : undefined;
-                };
                 const title = () => item().ticketTitle || item().title;
                 return (
                   <div class="chat-thread-item-wrap flex items-center gap-1">
-                    <button
-                      type="button"
-                      class={`${THREAD_ROW_CLASS} is-attention`}
-                      data-active={
-                        item().ticketId && props.model.assistantTicketID() === item().ticketId
-                          ? "true"
-                          : "false"
-                      }
+                    <ThreadRowButton
+                      rowClass="is-attention"
+                      dotClass="is-amber bg-warning"
+                      active={Boolean(
+                        item().ticketId && props.model.assistantTicketID() === item().ticketId,
+                      )}
+                      refCode={item().ticketId ? ticketReference(item().ticketId ?? "") : undefined}
+                      title={title()}
+                      subtitle={inboxKindTag(item())}
                       onClick={() => {
                         props.onClose();
                         if (
@@ -375,21 +364,7 @@ export function OrchestratorThreadSwitcher(props: {
                         }
                         void props.model.openInboxItem(item(), false);
                       }}
-                    >
-                      <span
-                        class="chat-thread-dot is-amber flex-none size-[7px] rounded-full bg-warning"
-                        aria-hidden="true"
-                      />
-                      <span class={THREAD_META_CLASS}>
-                        <strong>
-                          <Show when={refCode()}>
-                            {(ref) => <span class={THREAD_REF_CLASS}>{ref()}</span>}
-                          </Show>
-                          <span>{title()}</span>
-                        </strong>
-                        <small>{inboxKindTag(item())}</small>
-                      </span>
-                    </button>
+                    />
                     <Show when={!item().needsAction}>
                       <button
                         type="button"
@@ -418,31 +393,17 @@ export function OrchestratorThreadSwitcher(props: {
             </div>
             <For each={filteredRunning()} keyed={(entry) => entry.change.id}>
               {(entry) => (
-                <button
-                  type="button"
-                  class={THREAD_ROW_CLASS}
-                  data-active={
-                    props.model.assistantTicketID() === entry().change.ticketId ? "true" : "false"
-                  }
+                <ThreadRowButton
+                  dotClass="is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
+                  active={props.model.assistantTicketID() === entry().change.ticketId}
+                  refCode={ticketReference(entry().change.ticketId)}
+                  title={entry().ticket?.title ?? t("desktop.activeBuild")}
+                  subtitle={buildStatusSummary(entry().change)}
                   onClick={() => {
                     props.model.openTicketThread(entry().change.ticketId);
                     props.onClose();
                   }}
-                >
-                  <span
-                    class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
-                    aria-hidden="true"
-                  />
-                  <span class={THREAD_META_CLASS}>
-                    <strong>
-                      <span class={THREAD_REF_CLASS}>
-                        {ticketReference(entry().change.ticketId)}
-                      </span>
-                      <span>{entry().ticket?.title ?? t("desktop.activeBuild")}</span>
-                    </strong>
-                    <small>{buildStatusSummary(entry().change)}</small>
-                  </span>
-                </button>
+                />
               )}
             </For>
           </div>
@@ -455,26 +416,16 @@ export function OrchestratorThreadSwitcher(props: {
             </div>
             <For each={ticketThreads()} keyed={(ticket) => ticket.id}>
               {(ticket) => (
-                <button
-                  type="button"
-                  class={THREAD_ROW_CLASS}
-                  data-active={props.model.assistantTicketID() === ticket().id ? "true" : "false"}
+                <ThreadRowButton
+                  dotClass="bg-ink-faint"
+                  active={props.model.assistantTicketID() === ticket().id}
+                  refCode={ticketReference(ticket().id)}
+                  title={ticket().title}
                   onClick={() => {
                     props.model.openTicketThread(ticket().id);
                     props.onClose();
                   }}
-                >
-                  <span
-                    class="chat-thread-dot flex-none size-[7px] rounded-full bg-ink-faint"
-                    aria-hidden="true"
-                  />
-                  <span class={THREAD_META_CLASS}>
-                    <strong>
-                      <span class={THREAD_REF_CLASS}>{ticketReference(ticket().id)}</span>
-                      <span>{ticket().title}</span>
-                    </strong>
-                  </span>
-                </button>
+                />
               )}
             </For>
           </div>
@@ -695,7 +646,6 @@ export function RunningTasksFooter(props: {
   onOpenThread: (ticketID: string) => void;
 }) {
   const [expanded, setExpanded] = createSignal(false);
-  let containerRef: HTMLDivElement | undefined;
 
   const runningTasks = createMemo<RunningTaskEntry[]>(() => {
     const projectID = props.projectID;
@@ -716,30 +666,9 @@ export function RunningTasksFooter(props: {
   });
 
   createEffect(
-    () => [expanded(), runningTasks().length] as const,
-    ([isOpen, count]) => {
-      if (count === 0 && isOpen) {
-        setExpanded(false);
-        return;
-      }
-      if (!isOpen) return;
-      const handlePointerDown = (event: PointerEvent) => {
-        if (containerRef && event.target instanceof Node && !containerRef.contains(event.target)) {
-          setExpanded(false);
-        }
-      };
-      const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          setExpanded(false);
-        }
-      };
-      window.addEventListener("pointerdown", handlePointerDown);
-      window.addEventListener("keydown", handleKeyDown, true);
-      return () => {
-        window.removeEventListener("pointerdown", handlePointerDown);
-        window.removeEventListener("keydown", handleKeyDown, true);
-      };
+    () => runningTasks().length,
+    (count) => {
+      if (count === 0) setExpanded(false);
     },
   );
 
@@ -771,9 +700,6 @@ export function RunningTasksFooter(props: {
   return (
     <Show when={runningTasks().length > 0}>
       <div
-        ref={(el) => {
-          containerRef = el;
-        }}
         class={`running-tasks-footer group/tasks relative flex items-center ${
           isHome()
             ? "is-home justify-center mt-1.5 p-0 border-t-0"
@@ -781,13 +707,48 @@ export function RunningTasksFooter(props: {
         }`}
         data-open={expanded() ? "true" : "false"}
       >
-        <Show when={expanded()}>
-          <section
-            class={`running-tasks-popover glass-menu absolute bottom-[calc(100%+var(--space-1-5))] z-20 grid gap-1 motion-reduce:animate-none ${
+        <Popover
+          open={expanded()}
+          onOpenChange={(next) => {
+            if (next) {
+              const tasks = runningTasks();
+              if (tasks.length === 1 && tasks[0]) {
+                props.onOpenThread(tasks[0].ticketId);
+                return;
+              }
+            }
+            setExpanded(next);
+          }}
+        >
+          <PopoverTrigger
+            class={`running-tasks-trigger inline-flex items-center gap-1.5 max-w-full min-h-6 pointer-coarse:min-h-11 py-0.5 px-2 border rounded-pill text-ink-muted font-sans text-xs font-medium leading-[1.2] cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-subtle hover:bg-glass-subtle hover:text-ink ${
               isHome()
-                ? "left-1/2 right-auto -translate-x-1/2 w-[min(380px,90vw)]"
-                : "left-0 right-0"
+                ? "border-glass-border bg-[color-mix(in_srgb,var(--material-chrome)_86%,transparent)] [backdrop-filter:var(--backdrop-chrome)] shadow-control"
+                : "border-transparent bg-transparent"
             }`}
+          >
+            <span
+              class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
+              aria-hidden="true"
+            />
+            <span class="running-tasks-label overflow-hidden text-ellipsis whitespace-nowrap">
+              {label()}
+            </span>
+            <Show when={runningTasks().length > 1}>
+              <span
+                class="running-tasks-chevron inline-grid place-items-center transition-transform duration-[var(--duration-fast)] ease-standard group-data-[open=true]/tasks:rotate-180 [&_svg]:size-3"
+                aria-hidden="true"
+              >
+                <Icon name="chevron" />
+              </span>
+            </Show>
+          </PopoverTrigger>
+
+          <PopoverContent
+            side="top"
+            align={isHome() ? "center" : "start"}
+            sideOffset={6}
+            class="running-tasks-popover glass-menu grid w-[min(380px,90vw)] gap-1"
             aria-label={t("desktop.runningBackgroundTasksAria")}
           >
             <For each={runningTasks()} keyed={(task) => task.id}>
@@ -816,42 +777,8 @@ export function RunningTasksFooter(props: {
                 </button>
               )}
             </For>
-          </section>
-        </Show>
-
-        <button
-          type="button"
-          class={`running-tasks-trigger inline-flex items-center gap-1.5 max-w-full min-h-6 pointer-coarse:min-h-11 py-0.5 px-2 border rounded-pill text-ink-muted font-sans text-xs font-medium leading-[1.2] cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-subtle hover:bg-glass-subtle hover:text-ink ${
-            isHome()
-              ? "border-glass-border bg-[color-mix(in_srgb,var(--material-chrome)_86%,transparent)] [backdrop-filter:var(--backdrop-chrome)] shadow-control"
-              : "border-transparent bg-transparent"
-          }`}
-          aria-expanded={expanded() ? "true" : "false"}
-          onClick={() => {
-            const tasks = runningTasks();
-            if (tasks.length === 1 && tasks[0] && !expanded()) {
-              props.onOpenThread(tasks[0].ticketId);
-              return;
-            }
-            setExpanded((open) => !open);
-          }}
-        >
-          <span
-            class="chat-thread-dot is-running flex-none size-[7px] rounded-full bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]"
-            aria-hidden="true"
-          />
-          <span class="running-tasks-label overflow-hidden text-ellipsis whitespace-nowrap">
-            {label()}
-          </span>
-          <Show when={runningTasks().length > 1}>
-            <span
-              class="running-tasks-chevron inline-grid place-items-center transition-transform duration-[var(--duration-fast)] ease-standard group-data-[open=true]/tasks:rotate-180 [&_svg]:size-3"
-              aria-hidden="true"
-            >
-              <Icon name="chevron" />
-            </span>
-          </Show>
-        </button>
+          </PopoverContent>
+        </Popover>
       </div>
     </Show>
   );

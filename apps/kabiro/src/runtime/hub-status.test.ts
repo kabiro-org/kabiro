@@ -19,7 +19,7 @@ function socket(role: "parent" | "child") {
 }
 
 test.each(["throw", "reject"])(
-  "a %s from a status observer cannot terminate the Factory process",
+  "a %s from a status observer cannot terminate Kabiro process",
   async (failure) => {
     const child = Bun.spawn(
       [

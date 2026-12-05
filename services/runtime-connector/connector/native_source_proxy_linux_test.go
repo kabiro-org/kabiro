@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func TestNativeSourceProxyAllowsCompleteCheckpointPastOrdinaryHeaderDeadline(t *testing.T) {
@@ -20,7 +20,7 @@ func TestNativeSourceProxyAllowsCompleteCheckpointPastOrdinaryHeaderDeadline(t *
 		t.Fatal(err)
 	}
 	service := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/workspaces/owned/checkpoint" || r.Header.Get("X-Factory-Writer-Epoch") != "7" ||
+		if r.URL.Path != "/v1/workspaces/owned/checkpoint" || r.Header.Get("X-Kabiro-Writer-Epoch") != "7" ||
 			r.Header.Get("Authorization") != "Bearer owned-source-capability" {
 			http.Error(w, "wrong Source authority", http.StatusForbidden)
 			return
@@ -42,7 +42,7 @@ func TestNativeSourceProxyAllowsCompleteCheckpointPastOrdinaryHeaderDeadline(t *
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/workspaces/owned/checkpoint", nil)
-	request.Header.Set("X-Factory-Writer-Epoch", "7")
+	request.Header.Set("X-Kabiro-Writer-Epoch", "7")
 	response := httptest.NewRecorder()
 	proxy.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || response.Body.String() != `{"complete":true}` {

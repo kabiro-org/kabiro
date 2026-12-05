@@ -12,9 +12,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Deine Dateien und ungespeicherten Änderungen sind sicher. Beim Öffnen einer Datei wird der Workspace aufgeweckt, ohne den Coding-Agent zu starten.",
   ideFileAccessCheck: "Dateizugriffsprüfung",
   ideStartingWorkspace: "Workspace wird gestartet…",
-  ideReconnectingEditor: "Editor wird neu verbunden…",
   ideReconnectingFiles: "Workspace-Dateien werden neu verbunden…",
-  ideRestartingEditor: "Editor wird neu gestartet…",
   idePreparingEditor: "Editor wird vorbereitet…",
   ideEditorStillOpening: "Der Editor öffnet noch. Du kannst kurz warten oder neu verbinden.",
   ideOpeningEditor: "Editor wird geöffnet…",
@@ -46,6 +44,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   sharingCouldNotOpen: "Freigabe konnte nicht geöffnet werden",
   sharingOutcomeUnconfirmed:
     "Das Ergebnis der Freigabe konnte nicht bestätigt werden. Öffne den Dialog erneut, um den aktuellen Stand zu sehen.",
+  sharingSubmitConfirmTitle: "Gespeicherten Stand einreichen?",
   sharingSubmitConfirm:
     "Gespeicherten Stand mit {{ count }} geänderten Dateien zur Prüfung und zum Auto-Review einreichen? Ungespeicherte Änderungen im Editor bleiben lokal und es wird noch nichts veröffentlicht.",
   sharingSubmittedSuccess: "Gespeicherter Stand wurde zur Prüfung und zum Auto-Review eingereicht.",
@@ -150,7 +149,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeViewportTabletTitle: "Tablet (768 px)",
   runtimeViewportMobileAria: "Mobil-Ansicht",
   runtimeViewportMobileTitle: "Mobil (390 px)",
-  runtimeFactoryPreview: "Vorschau",
+  runtimeKabiroPreview: "Vorschau",
   runtimeViewLogs: "Logs ansehen",
   runtimePreviewConnectionAria: "Vorschau-Verbindung",
   runtimePreviewUnreachable: "Vorschau ist nicht erreichbar. Verbindung wird wiederhergestellt…",

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, exists, sql as expression, notExists } from "drizzle-orm";
 import type { z } from "zod";
-import type { sourceCitationInput } from "#conversation-domain/conversation";
+import type { sourceCitationInput } from "#domain/conversation/conversation";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -11,13 +11,13 @@ import {
   ticket,
   ticketDocumentRevision,
 } from "#db/schema";
-import { requirementContentInput } from "#requirement-domain/content";
+import { requirementContentInput } from "#domain/requirement/content";
 import {
   type TechnicalDesignContent,
   type TechnicalPlanningBase,
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
-} from "#requirement-domain/technical-design";
+} from "#domain/requirement/technical-design";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { diagramRendererVersion } from "./diagrams";

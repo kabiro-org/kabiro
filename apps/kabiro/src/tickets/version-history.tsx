@@ -1,3 +1,4 @@
+import { bindLayer } from "@ui-sdk/core";
 import { For, onCleanup } from "solid-js";
 import { formatDateTime, t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -26,22 +27,29 @@ export function VersionHistory(props: {
     if (origin instanceof HTMLElement && origin.isConnected)
       queueMicrotask(() => origin.focus({ preventScroll: true }));
   };
-  const handleEscape = (event: KeyboardEvent) => {
-    const workspace = panel?.closest(".workspace-window");
-    if (event.key !== "Escape" || !workspace?.contains(document.activeElement)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    close();
-  };
-  document.addEventListener("keydown", handleEscape);
+  let unbindLayer: (() => void) | undefined;
+  let disposed = false;
   onCleanup(() => {
-    document.removeEventListener("keydown", handleEscape);
+    disposed = true;
+    unbindLayer?.();
   });
   return (
     <aside
       ref={(element) => {
         panel = element;
-        queueMicrotask(() => element.isConnected && element.focus({ preventScroll: true }));
+        queueMicrotask(() => {
+          if (disposed || !element.isConnected) return;
+          unbindLayer?.();
+          unbindLayer = bindLayer(element, {
+            contains: () => true,
+            onDismiss: (reason) => {
+              if (reason !== "escape-key") return;
+              const workspace = panel?.closest(".workspace-window");
+              if (workspace?.contains(document.activeElement)) close();
+            },
+          });
+          element.focus({ preventScroll: true });
+        });
       }}
       tabindex="-1"
       class="version-history flex min-h-0 flex-col border-l border-line-subtle bg-panel"

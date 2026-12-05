@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ServerWebSocket } from "bun";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
@@ -86,7 +86,7 @@ test("push rejects a destination outside the exact Project before sending a pare
     const push = {
       ...scope.operation,
       action: "git-push" as const,
-      branch: `factory/change-${scope.owned.projectID.replaceAll("-", "").slice(0, 12)}`,
+      branch: `kabiro/change-${scope.owned.projectID.replaceAll("-", "").slice(0, 12)}`,
       commitSha: sha,
       repositoryURL: "https://other.invalid/foreign.git",
     };

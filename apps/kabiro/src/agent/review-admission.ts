@@ -1,13 +1,13 @@
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
-import { agentTurnAuthorityInput } from "#conversation-domain/agent-turn";
-import { buildBrowserInstructions } from "#conversation-domain/browser-tools";
+import { agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
+import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
 import {
   candidateReviewInstructions,
   candidateReviewResultInput,
   correctionReviewInstructions,
   findingCheckInstructions,
-} from "#conversation-domain/candidate-review";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
+} from "#domain/conversation/candidate-review";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -278,8 +278,8 @@ export function createReviewAdmission(
           await db.insert(changeAgentTurnIntent).values({
             turnId: record.id,
             changeId: changeID,
-            sessionId: `ses_factory_review_${reviewID.replaceAll("-", "")}`,
-            promptId: `msg_factory_${record.id.replaceAll("-", "")}`,
+            sessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
+            promptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
             promptText: `${policy}\n\n${buildBrowserInstructions(record.id)}`,
             bootstrap: true,
             sessionTitle: `Review: ${change.title}`.slice(0, 200),

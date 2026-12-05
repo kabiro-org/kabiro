@@ -5,7 +5,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { type Browser, expect as visible } from "@playwright/test";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import {
   nativeActor,
   nativeSnapshot,
@@ -15,14 +15,14 @@ import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-pro
 import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import type { RuntimeArtifacts } from "../../scripts/kabiro/artifacts";
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 import { readNativeWorkspaceObservation } from "./native-workspace-observation";
 import {
   ownedRuntimeTerminal,
   ownedRuntimeTerminalURL,
   runtimeAccessCookie,
 } from "./runtime-access";
-import { callFactoryFunction } from "./server-functions";
+import { callKabiroFunction } from "./server-functions";
 import { starterDelivery } from "./starter-delivery";
 import {
   connectStarterNativeLifecycle,
@@ -37,11 +37,11 @@ import {
 import { starterSetupDesktop } from "./starter-setup-desktop";
 
 // The caller confirms the original installation/resource ownership, supplies
-// its authenticated session and matching compiled Factory function manifest,
+// its authenticated session and matching compiled Kabiro function manifest,
 // and owns retention/cleanup. Updated identities survive a failed journey so
 // that the caller can retain or clean up only this fixture's Project/setup.
 export type StarterRuntimeJourneyOwnership = {
-  factoryID: string;
+  kabiroID: string;
   databaseName: string;
   slug: string;
   projectID: string;
@@ -90,7 +90,7 @@ export function starterSnapshotPreference(
 }
 
 const requestScope = z.object({
-  factoryID: z.string().min(1),
+  kabiroID: z.string().min(1),
   databaseName: z.string().min(1),
   projectID: z.uuid(),
   workspaceID: z.uuid(),
@@ -488,7 +488,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
   const restoreFidelity = z
     .enum(["SNAPSHOT_FIDELITY_MEMORY", "SNAPSHOT_FIDELITY_ROOTFS"])
     .parse(input.restoreFidelity ?? "SNAPSHOT_FIDELITY_MEMORY");
-  z.string().min(1).parse(ownership.factoryID);
+  z.string().min(1).parse(ownership.kabiroID);
   z.string().min(1).parse(ownership.databaseName);
   z.string()
     .regex(/^owned-starter-[a-f0-9]{8}$/)
@@ -531,11 +531,11 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     await mkdir(evidenceDirectory, { recursive: true });
     const started = performance.now();
     if (!retained) {
-      const draft = await serverCall(callFactoryFunction(base, "beginSetupDraft", [], { cookie }));
+      const draft = await serverCall(callKabiroFunction(base, "beginSetupDraft", [], { cookie }));
       if (!draft) throw new Error("Owned Starter setup draft missing");
       setupID = ownership.setupID = draft.id;
       const saved = await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           base,
           "saveSetupDraft",
           [
@@ -552,7 +552,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
         ),
       );
       const created = await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           base,
           "createSetupProject",
           [
@@ -596,7 +596,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
       ).toHaveLength(0);
       // Isolated Main Preview cleanup is not the retained Workspace halt path.
       await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           base,
           "stopRuntimeAttempt",
           [preview.id],
@@ -611,7 +611,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
         150_000,
       );
       await serverCall(
-        callFactoryFunction(base, "retrySetupTask", [projectID, "main-preview"], {
+        callKabiroFunction(base, "retrySetupTask", [projectID, "main-preview"], {
           cookie,
         }),
       );
@@ -621,7 +621,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     }
     if (input.delivery === "only") {
       await eventually(
-        () => serverCall(callFactoryFunction(base, "getSetupReadiness", [projectID], { cookie })),
+        () => serverCall(callKabiroFunction(base, "getSetupReadiness", [projectID], { cookie })),
         (rows) =>
           ["protection", "development-secrets"].every((task) =>
             rows.some(
@@ -650,7 +650,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
       return {
         journey: "Starter native",
         scope: "explicit-delivery-only",
-        factoryID: ownership.factoryID,
+        kabiroID: ownership.kabiroID,
         base,
         databaseName: ownership.databaseName,
         projectID,
@@ -662,12 +662,12 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     // must be usable without waiting for that App or starting personal compute.
     const sourceStarted = performance.now();
     const source = await serverCall(
-      callFactoryFunction(base, "ensurePersonalSource", [projectID], { cookie }),
+      callKabiroFunction(base, "ensurePersonalSource", [projectID], { cookie }),
     );
     await eventually(
       () =>
         serverCall(
-          callFactoryFunction(base, "getWorkspaceSource", [source.workspaceID], {
+          callKabiroFunction(base, "getWorkspaceSource", [source.workspaceID], {
             cookie,
           }),
         ),
@@ -722,7 +722,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     expect((await lifecycle.workspace(source.workspaceID)).runtime).toEqual(sourceOnly.runtime);
     timings["savedSourceMS"] = Math.round(performance.now() - sourceStarted);
     const readinessAtSource = await serverCall(
-      callFactoryFunction(base, "getSetupReadiness", [projectID], { cookie }),
+      callKabiroFunction(base, "getSetupReadiness", [projectID], { cookie }),
     );
     const mainPreviewStateAtSource = readinessAtSource.find(
       (row) => row.task === "main-preview",
@@ -730,7 +730,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     await writeFile(
       join(evidenceDirectory, "source-first.json"),
       JSON.stringify({
-        factoryID: ownership.factoryID,
+        kabiroID: ownership.kabiroID,
         base,
         databaseName: ownership.databaseName,
         projectID,
@@ -745,7 +745,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
       }),
     );
     await eventually(
-      () => serverCall(callFactoryFunction(base, "getSetupReadiness", [projectID], { cookie })),
+      () => serverCall(callKabiroFunction(base, "getSetupReadiness", [projectID], { cookie })),
       (rows) =>
         rows.some(
           (row: { task: string; state: string }) =>
@@ -774,7 +774,7 @@ export async function starterRuntimeJourney(input: StarterRuntimeJourneyInput) {
     const runtimeStarted = performance.now();
     const request = (phase: z.infer<typeof requestScope>["phase"], action: "start" | "pause") =>
       starterLifecycleRequest(evidenceDirectory, {
-        factoryID: ownership.factoryID,
+        kabiroID: ownership.kabiroID,
         databaseName: ownership.databaseName,
         projectID,
         workspaceID: source.workspaceID,
@@ -966,7 +966,7 @@ cp.execFileSync("git",["add","--",${JSON.stringify(probe.stagedPath)}]);`),
     const receipt = {
       journey: "Starter native",
       scope: "authenticated-starter-product-live",
-      factoryID: ownership.factoryID,
+      kabiroID: ownership.kabiroID,
       base,
       databaseName: ownership.databaseName,
       projectID,

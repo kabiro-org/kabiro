@@ -4,7 +4,7 @@ import {
   type AttachmentSummary,
   attachmentIDs,
   attachmentMarkdown,
-} from "#conversation-domain/attachments";
+} from "#domain/conversation/attachments";
 import { formatPlural, t } from "../i18n/client";
 import { getAttachmentMetadata, getAttachmentUsage } from "../server-functions/attachments";
 import { serverCall } from "../server-functions/result";

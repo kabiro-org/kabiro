@@ -1,18 +1,18 @@
 import { expect, type Page } from "@playwright/test";
-import { projectSetupView, setupInspectionView, setupReadiness } from "#project-domain/setup";
+import { projectSetupView, setupInspectionView, setupReadiness } from "#domain/project/setup";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test as base } from "../fixtures/browser-test";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { mockFactoryFunctions } from "../fixtures/server-functions";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
 
 type SignIn = (page: Page) => Promise<void>;
 const test = base.extend<
   { signIn: SignIn },
   {
     postgres: Awaited<ReturnType<typeof ownedPostgresServer>>;
-    factory: Awaited<ReturnType<typeof factoryProcess>>;
+    kabiro: Awaited<ReturnType<typeof kabiroProcess>>;
   }
 >({
   postgres: [
@@ -29,23 +29,23 @@ const test = base.extend<
     // TCP. This bounds fixture setup, not an application or inference deadline.
     { scope: "worker", timeout: 120_000 },
   ],
-  factory: [
+  kabiro: [
     async ({ postgres }, use) => {
       const previous = process.env["KABIRO_TEST_POSTGRES"];
-      let factory: Awaited<ReturnType<typeof factoryProcess>>;
+      let kabiro: Awaited<ReturnType<typeof kabiroProcess>>;
       try {
         process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
-        factory = await factoryProcess();
+        kabiro = await kabiroProcess();
       } finally {
         if (previous === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
         else process.env["KABIRO_TEST_POSTGRES"] = previous;
       }
       try {
-        await factory.startPlanningCache();
-        await factory.start();
-        await use(factory);
+        await kabiro.startPlanningCache();
+        await kabiro.start();
+        await use(kabiro);
       } finally {
-        await factory.dispose();
+        await kabiro.dispose();
       }
     },
     // The setup commands are mocked; each test owns a fresh browser context.
@@ -53,10 +53,10 @@ const test = base.extend<
     // Its cache and application readiness already allow 120s and 30s respectively.
     { scope: "worker", timeout: 180_000 },
   ],
-  signIn: async ({ factory }, use) => {
+  signIn: async ({ kabiro }, use) => {
     await use(async (page) => {
-      await page.goto(factory.base);
-      await page.getByLabel("Email", { exact: true }).fill(`owned-${factory.id}@kabiro.local`);
+      await page.goto(kabiro.base);
+      await page.getByLabel("Email", { exact: true }).fill(`owned-${kabiro.id}@kabiro.local`);
       await page
         .getByLabel("Password", { exact: true })
         .fill("owned-process-password-not-a-secret");
@@ -92,12 +92,12 @@ for (const device of [
         projectID: null,
         commandID: crypto.randomUUID(),
         failure:
-          "Repository setup is unconfirmed. Factory is checking without repeating creation or import.",
+          "Repository setup is unconfirmed. Kabiro is checking without repeating creation or import.",
       });
       const previousID = draft.id;
       let starts = 0,
         imports = 0;
-      await mockFactoryFunctions(page, {
+      await mockKabiroFunctions(page, {
         setup: {
           draft: async () => draft,
           begin: async () => draft,
@@ -124,14 +124,6 @@ for (const device of [
         },
       });
       await signIn(page);
-      await openProjectMenu(page);
-      await page.getByRole("button", { name: "Continue setup", exact: true }).click();
-      const setup = page.getByRole("region", { name: "Project setup", exact: true });
-      await expect(
-        setup.getByText(
-          "Your previous repository and setup are retained. Use a different repository name for the new setup.",
-        ),
-      ).toBeVisible();
       const emptyBoard = page.getByRole("region", { name: "Empty project board", exact: true });
       await expect(emptyBoard.locator(".lane")).toHaveCount(4);
       for (const lane of await emptyBoard.locator(".lane").all()) {
@@ -139,6 +131,14 @@ for (const device of [
         await expect(lane).toHaveCSS("border-top-width", "0px");
         await expect(lane).toHaveCSS("border-radius", "0px");
       }
+      await openProjectMenu(page);
+      await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
+      const setup = page.getByRole("region", { name: "Project setup", exact: true });
+      await expect(
+        setup.getByText(
+          "Your previous repository and setup are retained. Use a different repository name for the new setup.",
+        ),
+      ).toBeVisible();
       await page.screenshot({ path: `.kabiro/test-results/setup-new-attempt-${device.name}.png` });
       await setup.getByRole("button", { name: "Start another setup", exact: true }).click();
       await expect(setup.getByRole("textbox", { name: "Project name", exact: true })).toHaveValue(
@@ -168,7 +168,7 @@ async function openImportedSetup(page: Page, signIn: SignIn) {
     commandID: crypto.randomUUID(),
     failure: null,
   };
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       draft: async () => projectSetupView.parse(draft),
       begin: async () => projectSetupView.parse(draft),
@@ -229,7 +229,7 @@ for (const device of [
           failure: "Project preparation failed. Check the saved commands, then retry Main Preview.",
         },
       ]);
-      await mockFactoryFunctions(page, {
+      await mockKabiroFunctions(page, {
         setup: {
           readiness: async () => rows,
           inspection: async () => null,
@@ -293,7 +293,7 @@ for (const device of [
       const release = Promise.withResolvers<void>();
       const commandID = crypto.randomUUID();
       const operationID = crypto.randomUUID();
-      await mockFactoryFunctions(page, {
+      await mockKabiroFunctions(page, {
         setup: {
           readiness: async () => {
             reads++;
@@ -370,7 +370,7 @@ test("an initial inspection read failure offers a read-only retry without starti
   const fixture = await openImportedSetup(page, signIn);
   let reads = 0,
     writes = 0;
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       inspection: async () => {
         if (++reads === 1) throw new CommandError("unavailable", "Controlled read failure");
@@ -415,7 +415,7 @@ test("an unconfirmed setup submission keeps its answers immutable and retries th
   };
   const submissions: unknown[] = [];
   const childID = crypto.randomUUID();
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       inspection: async () =>
         setupInspectionView.parse(
@@ -486,7 +486,7 @@ test("a definite setup rejection refreshes state and allows an explicitly correc
     },
   };
   const submissions: Array<{ id: string; answers: { port: string } }> = [];
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       inspection: async () => setupInspectionView.parse(inspection),
       inspect: async (_actor, _project, id, continuation) => {
@@ -532,7 +532,7 @@ test("opening a created Project leaves setup without reading its disposed condit
     commandID: "6daa4e4a-9f20-4327-b76a-f1e7f403ba36",
     failure: null,
   };
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       draft: async () => projectSetupView.parse(draft),
       begin: async () => projectSetupView.parse(draft),
@@ -543,7 +543,7 @@ test("opening a created Project leaves setup without reading its disposed condit
   await openProjectMenu(page);
   await page.getByRole("button", { name: "Create project", exact: true }).click();
   const setup = page.getByRole("region", { name: "Project setup", exact: true });
-  await expect(setup.getByRole("heading", { name: draft.name })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: draft.name })).toBeVisible();
   await setup.getByRole("button", { name: "Open project", exact: true }).click();
   expect(errors).toEqual([]);
   await expect(setup).toHaveCount(0, { timeout: 2000 });

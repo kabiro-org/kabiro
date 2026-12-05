@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { unknownCounters } from "#conversation-domain/usage";
+import { unknownCounters } from "#domain/conversation/usage";
 import type { createDatabase } from "#db/client";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import {
@@ -8,10 +8,10 @@ import {
   installationInMaintenance,
 } from "../../apps/kabiro/src/installation/maintenance";
 import { createUsageJournal } from "../../apps/kabiro/src/usage/journal";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("upgrade admission serializes against real inference intent and never discards pending work", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -125,7 +125,7 @@ async function dispatchedProject(database: ReturnType<typeof createDatabase>) {
 
 for (const observed of [false, true]) {
   test(`upgrade reconciles expired Project dispatch without replay or lost usage (${observed ? "interrupted" : "unobserved"})`, async () => {
-    const host = await factoryProcess();
+    const host = await kabiroProcess();
     const database = host.connect();
     try {
       const { store, turn, owner, userID, projectID } = await dispatchedProject(database);
@@ -183,7 +183,7 @@ for (const observed of [false, true]) {
 }
 
 test("upgrade never quarantines a live Project owner to pass its admission guard", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const { store, turn, owner } = await dispatchedProject(database);

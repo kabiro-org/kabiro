@@ -1,6 +1,6 @@
 import type { ComponentProps } from "solid-js";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
-import { plainErrorMessage } from "../command-error";
+import { plainErrorFor, plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getRuntimeAttempts } from "../server-functions/runtime";
@@ -16,6 +16,7 @@ import {
 } from "../server-functions/workspaces";
 import { getChangeWriterStatus } from "../server-functions/writer";
 import type { SaveFeedback } from "../ui/feedback";
+import { SettingsDialog } from "../ui/settings-dialog";
 
 type SaveFeedbackState = ComponentProps<typeof SaveFeedback>["state"];
 
@@ -23,6 +24,7 @@ import { WorkspaceSharingDialog, WorkspaceSharingToolbar } from "./workspace-sha
 import {
   type AvailableWorkspace,
   accessErrorFromAccess,
+  actionUnavailableReason,
   beginClosedDialogAction,
   beginMemberDecision,
   closeSharingDialog,
@@ -38,85 +40,10 @@ import {
   type SharingMember,
   settleDialogIdle,
   sharingMembers,
+  submissionUnavailableReason,
   type WorkspaceAccessSnapshot,
+  workspaceStatusText,
 } from "./workspace-sharing-state";
-
-function localizedAgentWriterStatus(
-  writer: NonNullable<Extract<WorkspaceAccessSnapshot, { kind: "ticket" }>["writer"]>,
-): string {
-  const work = writer.actor?.workState;
-  const label =
-    work === "uncertain"
-      ? t("workspace.writerAgentOutcomeUnconfirmed")
-      : work === "failed"
-        ? t("workspace.writerAgentWorkFailed")
-        : ["completed", "stopped"].includes(work ?? "")
-          ? t("workspace.writerAgentWorkSettled")
-          : writer.state === "agent-preparing"
-            ? t("workspace.writerAgentPreparing")
-            : t("workspace.writerAgentWorking");
-  if (!writer.actor?.user) return label;
-  return writer.actor.delegated
-    ? t("workspace.writerAgentDelegatedBy", { label, name: writer.actor.user.name })
-    : t("workspace.writerAgentRequestedBy", { label, name: writer.actor.user.name });
-}
-
-function localizedActionUnavailableReason(
-  workspaceID: string | undefined,
-  snap: WorkspaceAccessSnapshot,
-): string {
-  if (!workspaceID) return t("workspace.sharingReasonChooseWorkspace");
-  if (snap.kind === "loading") return t("workspace.sharingReasonAccessUnconfirmed");
-  if (snap.kind === "error") {
-    if (!snap.collaboration) return t("workspace.sharingReasonAccessUnconfirmed");
-    if (snap.collaboration.kind !== "ticket") return "";
-    return t("workspace.writerStatusUnavailable");
-  }
-  if (snap.kind === "personal") return "";
-  const current = snap.writer;
-  if (!current) return t("workspace.writerStatusUnavailable");
-  if (current.stopPending) return t("workspace.sharingReasonStopPending");
-  if (current.state === "agent" || current.state === "agent-preparing")
-    return t("workspace.sharingReasonNeedsHumanWriter", {
-      status: localizedAgentWriterStatus(current),
-    });
-  if (current.state === "handoff") return t("workspace.sharingReasonHandoffUnconfirmed");
-  if (current.state !== "human" || !current.canWrite)
-    return t("workspace.sharingReasonTakeOverFirst");
-  if (!snap.source) return t("workspace.sharingReasonFileAccessUnavailable");
-  if (snap.source.state === "paused") return t("workspace.sharingReasonPausedCompute");
-  if (snap.source.state !== "ready" || snap.source.failure)
-    return snap.computeState === "starting" || snap.computeState === "resuming"
-      ? t("workspace.sharingReasonComputeStarting")
-      : t("workspace.sharingReasonFileAccessNotReady");
-  return "";
-}
-
-function localizedSubmissionUnavailableReason(
-  workspaceID: string | undefined,
-  snap: WorkspaceAccessSnapshot,
-): string {
-  const unavailable = localizedActionUnavailableReason(workspaceID, snap);
-  if (unavailable) return unavailable;
-  return snap.kind === "ticket" && snap.computeState !== "ready"
-    ? t("workspace.sharingReasonWorkspaceMustRun")
-    : "";
-}
-
-function localizedWorkspaceStatusText(snap: WorkspaceAccessSnapshot): string {
-  if (snap.kind === "loading" || (snap.kind === "error" && !snap.collaboration))
-    return t("workspace.sharingCheckingAccess");
-  if (
-    (snap.kind === "ticket" && !snap.writer) ||
-    (snap.kind === "error" && snap.collaboration?.kind === "ticket")
-  )
-    return t("workspace.sharingEditingStatusUnavailable");
-  const current = snap.collaboration;
-  return current?.collaborative
-    ? current.participants.map((peer) => peer.name).join(", ") ||
-        t("workspace.sharingSharedEditingEnabled")
-    : t("workspace.sharingPrivateEditing");
-}
 
 export function WorkspaceSharingBar(props: {
   projectID: string | undefined;
@@ -133,11 +60,17 @@ export function WorkspaceSharingBar(props: {
   );
   const [saveStatus, setSaveStatus] = createSignal<SaveFeedbackState>("idle");
   const [listingError, setListingError] = createSignal("");
+  const [pendingSubmitConfirm, setPendingSubmitConfirm] = createSignal<{
+    workspaceID: string;
+    fileCount: number;
+    head: string;
+    remoteHead: string;
+  }>();
   let accessGeneration = 0;
   let accessRead = 0;
   let actionGeneration = 0;
   let submission: PendingWorkspaceSubmission | undefined;
-  let dialog: HTMLDialogElement | undefined;
+  let dialog: HTMLDivElement | undefined;
   let opener: HTMLButtonElement | undefined;
 
   const collaboration = () => collaborationFromAccess(access());
@@ -145,10 +78,9 @@ export function WorkspaceSharingBar(props: {
   const busy = () => isSharingBusy(dialogState());
   const open = () => isSharingOpen(dialogState());
   const alertMessage = () => dialogState().error || listingError();
-  const actionUnavailable = () => localizedActionUnavailableReason(props.workspaceID, access());
-  const submissionUnavailable = () =>
-    localizedSubmissionUnavailableReason(props.workspaceID, access());
-  const statusText = () => localizedWorkspaceStatusText(access());
+  const actionUnavailable = () => actionUnavailableReason(props.workspaceID, access());
+  const submissionUnavailable = () => submissionUnavailableReason(props.workspaceID, access());
+  const statusText = () => workspaceStatusText(access());
   const isCurrentAction = (token: number, workspaceID: string) =>
     token === actionGeneration && untrack(() => props.workspaceID === workspaceID);
 
@@ -181,7 +113,7 @@ export function WorkspaceSharingBar(props: {
         setAvailable(rows);
         props.onAvailableWorkspaces?.(rows);
       },
-      onListingError: setListingError,
+      onListingError: (message) => setListingError(message ? plainErrorMessage(message) : ""),
       onAccess: setAccess,
     });
   }
@@ -196,42 +128,39 @@ export function WorkspaceSharingBar(props: {
       setSaveStatus("idle");
       setAccess({ kind: "loading" });
       setListingError("");
+      setPendingSubmitConfirm(undefined);
       let active = true;
       const read = () => {
-        if (active)
-          void refresh().catch((cause) => {
-            if (active)
-              setDialogState((state) =>
-                settleDialogIdle(state, {
-                  error:
-                    cause instanceof Error
-                      ? plainErrorMessage(cause.message)
-                      : t("workspace.sharingAccessUnavailable"),
-                }),
-              );
-          });
+        if (!active || document.hidden) return;
+        void refresh().catch((cause) => {
+          if (active)
+            setDialogState((state) =>
+              settleDialogIdle(state, {
+                error:
+                  cause instanceof Error
+                    ? plainErrorMessage(cause.message)
+                    : t("workspace.sharingAccessUnavailable"),
+              }),
+            );
+        });
+      };
+      const onVisibilityChange = () => {
+        if (!document.hidden) read();
       };
       read();
       const timer = setInterval(read, 5000);
+      document.addEventListener("visibilitychange", onVisibilityChange);
       return () => {
         active = false;
         accessGeneration++;
         actionGeneration++;
         clearInterval(timer);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
       };
     },
   );
 
-  createEffect(
-    () => open(),
-    (value) => {
-      if (value) dialog?.showModal();
-      else dialog?.close();
-    },
-  );
-
   function close() {
-    dialog?.close();
     setSaveStatus("idle");
     setDialogState((state) => closeSharingDialog(state));
     opener?.focus();
@@ -287,9 +216,7 @@ export function WorkspaceSharingBar(props: {
       setSaveStatus("saved");
       requestAnimationFrame(() => {
         if (isCurrentAction(token, workspaceID) && focused && !focused.isConnected)
-          dialog
-            ?.querySelector<HTMLSelectElement>(`select[data-member-id="${member.userID}"]`)
-            ?.focus();
+          dialog?.querySelector<HTMLElement>(`[data-member-id="${member.userID}"]`)?.focus();
       });
       await refresh();
     } catch (cause) {
@@ -320,34 +247,18 @@ export function WorkspaceSharingBar(props: {
       }
     } catch (cause) {
       if (isCurrentAction(token, id))
-        setDialogState((state) => settleDialogIdle(state, { error: String(cause) }));
+        setDialogState((state) => settleDialogIdle(state, { error: plainErrorFor(cause) }));
     }
   }
 
-  async function submitCheckout() {
-    const id = props.workspaceID;
-    if (!id || busy() || submissionUnavailable()) return;
-    const token = ++actionGeneration;
-    setDialogState((state) => beginClosedDialogAction(state, "submitting"));
+  async function executeSubmit(
+    id: string,
+    token: number,
+    nextSubmission: PendingWorkspaceSubmission,
+  ) {
+    submission = nextSubmission;
     try {
-      if (!submission || submission.workspaceID !== id) {
-        const observed = await serverCall(inspectWorkspaceSubmission({ data: [id] }));
-        if (!isCurrentAction(token, id)) return;
-        if (
-          !window.confirm(t("workspace.sharingSubmitConfirm", { count: observed.files.length }))
-        ) {
-          setDialogState((state) => settleDialogIdle(state));
-          return;
-        }
-        submission = {
-          requestID: crypto.randomUUID(),
-          workspaceID: id,
-          expectedHead: observed.head,
-          expectedRemoteHead: observed.remoteHead,
-          message: "Submit shared Ticket Workspace",
-        };
-      }
-      const result = await serverCall(submitWorkspace({ data: [submission] }));
+      const result = await serverCall(submitWorkspace({ data: [nextSubmission] }));
       if (result.state === "succeeded" || result.state === "failed") submission = undefined;
       if (!isCurrentAction(token, id)) return;
       setDialogState((state) =>
@@ -369,6 +280,53 @@ export function WorkspaceSharingBar(props: {
           }),
         );
     }
+  }
+
+  async function submitCheckout() {
+    const id = props.workspaceID;
+    if (!id || busy() || submissionUnavailable()) return;
+    const token = ++actionGeneration;
+    setDialogState((state) => beginClosedDialogAction(state, "submitting"));
+    if (submission && submission.workspaceID === id) {
+      await executeSubmit(id, token, submission);
+      return;
+    }
+    try {
+      const observed = await serverCall(inspectWorkspaceSubmission({ data: [id] }));
+      if (!isCurrentAction(token, id)) return;
+      setDialogState((state) => settleDialogIdle(state));
+      setPendingSubmitConfirm({
+        workspaceID: id,
+        fileCount: observed.files.length,
+        head: observed.head,
+        remoteHead: observed.remoteHead,
+      });
+    } catch (cause) {
+      if (isCurrentAction(token, id))
+        setDialogState((state) =>
+          settleDialogIdle(state, {
+            error:
+              cause instanceof Error
+                ? plainErrorMessage(cause.message)
+                : t("workspace.sharingSubmissionUnconfirmed"),
+          }),
+        );
+    }
+  }
+
+  function confirmSubmitCheckout() {
+    const pending = pendingSubmitConfirm();
+    setPendingSubmitConfirm(undefined);
+    if (!pending || props.workspaceID !== pending.workspaceID || busy()) return;
+    const token = ++actionGeneration;
+    setDialogState((state) => beginClosedDialogAction(state, "submitting"));
+    void executeSubmit(pending.workspaceID, token, {
+      requestID: crypto.randomUUID(),
+      workspaceID: pending.workspaceID,
+      expectedHead: pending.head,
+      expectedRemoteHead: pending.remoteHead,
+      message: "Submit shared Ticket Workspace",
+    });
   }
 
   return (
@@ -404,7 +362,9 @@ export function WorkspaceSharingBar(props: {
                 void props
                   .onOpen(selected)
                   .catch((cause) =>
-                    setDialogState((state) => settleDialogIdle(state, { error: String(cause) })),
+                    setDialogState((state) =>
+                      settleDialogIdle(state, { error: plainErrorFor(cause) }),
+                    ),
                   );
             }}
             onManage={() => void manage()}
@@ -464,6 +424,7 @@ export function WorkspaceSharingBar(props: {
         </Show>
       </Show>
       <WorkspaceSharingDialog
+        open={open()}
         members={sharingMembers(dialogState())}
         busy={busy()}
         saveStatus={saveStatus()}
@@ -474,6 +435,38 @@ export function WorkspaceSharingBar(props: {
         onClose={close}
         onDecide={(member, permission) => void decide(member, permission)}
       />
+      <SettingsDialog
+        open={Boolean(pendingSubmitConfirm())}
+        title={t("workspace.sharingSubmitConfirmTitle")}
+        closeDisabled={busy()}
+        onClose={() => setPendingSubmitConfirm(undefined)}
+        footer={
+          <>
+            <button
+              type="button"
+              class="quiet-button"
+              disabled={busy()}
+              onClick={() => setPendingSubmitConfirm(undefined)}
+            >
+              {t("common.cancel")}
+            </button>
+            <button
+              type="button"
+              class="primary-button"
+              disabled={busy()}
+              onClick={confirmSubmitCheckout}
+            >
+              {t("workspace.sharingSubmitCheckoutShort")}
+            </button>
+          </>
+        }
+      >
+        <p class="m-0 text-sm text-ink-muted">
+          {t("workspace.sharingSubmitConfirm", {
+            count: pendingSubmitConfirm()?.fileCount ?? 0,
+          })}
+        </p>
+      </SettingsDialog>
     </div>
   );
 }

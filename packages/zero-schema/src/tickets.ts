@@ -6,7 +6,7 @@ import {
   type ReadonlyJSONObject,
 } from "@rocicorp/zero";
 import { z } from "zod";
-import { canPlanTicket } from "#ticket-domain/ticket";
+import { canPlanTicket } from "#domain/ticket/ticket";
 import { dependencyMutators } from "./dependencies";
 import { assignTicketEpicMutator, epicMutators } from "./epics";
 import { knowledgeMutators } from "./knowledge";
@@ -22,7 +22,7 @@ import {
 } from "./offline-queries";
 import { projectMutators } from "./projects";
 import { readVersionQueries } from "./reads";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { integer, record, text, uuid, validator } from "./validation";
 
 type Json<T> = ReadonlyJSONObject & T;
@@ -105,8 +105,8 @@ export const moveTicketValidator = validator<MoveArgs>((value) => {
   return { ...versioned(value), state: state as MoveArgs["state"] };
 });
 
-const defineMutator = defineMutatorWithType<FactoryZeroSchema, FactoryZeroContext>();
-const defineMutators = defineMutatorsWithType<FactoryZeroSchema>();
+const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>();
+const defineMutators = defineMutatorsWithType<KabiroZeroSchema>();
 
 async function ticketFor(
   tx: Parameters<Parameters<typeof defineMutator>[1]>[0]["tx"],
@@ -176,8 +176,8 @@ export const zeroMutators = defineMutators({
   },
 });
 
-const defineQuery = defineQueryWithType<FactoryZeroSchema, FactoryZeroContext>();
-const defineQueries = defineQueriesWithType<FactoryZeroSchema>();
+const defineQuery = defineQueryWithType<KabiroZeroSchema, KabiroZeroContext>();
+const defineQueries = defineQueriesWithType<KabiroZeroSchema>();
 const projectIdValidator = validator<Json<{ projectId: string }>>((value) => {
   const input = record(value);
   return { projectId: uuid(field(input, "projectId"), "projectId") };

@@ -139,7 +139,7 @@ export async function readModelRequest(
   if (!reader) throw new ModelRequestError(400, "Model request is required");
   let directory: string;
   try {
-    directory = await mkdtemp(join(options.temporaryRoot ?? tmpdir(), "factory-model-"));
+    directory = await mkdtemp(join(options.temporaryRoot ?? tmpdir(), "kabiro-model-"));
   } catch {
     await reader.cancel().catch(() => {});
     reader.releaseLock();

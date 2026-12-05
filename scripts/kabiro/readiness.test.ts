@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { waitForFactory } from "./readiness";
+import { waitForKabiro } from "./readiness";
 
-test("public Factory start commands keep managed bootstrap instead of launching a bare server", async () => {
+test("public Kabiro start commands keep managed bootstrap instead of launching a bare server", async () => {
   const { scripts } = await Bun.file(new URL("../../package.json", import.meta.url)).json();
-  expect(scripts["factory:connect"]).toBe("bun scripts/kubernetes/connect.ts");
+  expect(scripts["kabiro:connect"]).toBe("bun scripts/kubernetes/connect.ts");
   for (const [name, command] of Object.entries(scripts)) {
-    if (name.startsWith("factory:"))
+    if (name.startsWith("kabiro:"))
       expect(String(command)).not.toContain("apps/kabiro/src/server.ts");
   }
 });
@@ -17,12 +17,12 @@ function child() {
   });
 }
 
-test("rejects immediately when its child exits, even while another Factory answers", async () => {
+test("rejects immediately when its child exits, even while another Kabiro answers", async () => {
   const listener = Bun.serve({
     port: 0,
     fetch: () =>
       new Response(null, {
-        headers: { "x-open-factory": "ready", "x-open-factory-startup": "expected" },
+        headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "expected" },
       }),
   });
   const server = child();
@@ -30,13 +30,13 @@ test("rejects immediately when its child exits, even while another Factory answe
     server.kill("SIGKILL");
     await server.exited;
     await expect(
-      waitForFactory({
+      waitForKabiro({
         server,
         baseURL: listener.url.origin,
         startupID: "expected",
         timeoutMS: 200,
       }),
-    ).rejects.toThrow("Factory server exited before readiness");
+    ).rejects.toThrow("Kabiro server exited before readiness");
   } finally {
     await listener.stop(true);
   }
@@ -47,20 +47,20 @@ test("does not accept another live listener's readiness", async () => {
     port: 0,
     fetch: () =>
       new Response(null, {
-        headers: { "x-open-factory": "ready", "x-open-factory-startup": "other" },
+        headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "other" },
       }),
   });
   const server = child();
   try {
     await expect(
-      waitForFactory({
+      waitForKabiro({
         server,
         baseURL: listener.url.origin,
         startupID: "expected",
         timeoutMS: 100,
         intervalMS: 10,
       }),
-    ).rejects.toThrow("Factory server did not become ready");
+    ).rejects.toThrow("Kabiro server did not become ready");
   } finally {
     server.kill("SIGKILL");
     await server.exited;
@@ -73,12 +73,12 @@ test("accepts only the exact started process and current readiness marker", asyn
     port: 0,
     fetch: () =>
       new Response(null, {
-        headers: { "x-open-factory": "ready", "x-open-factory-startup": "expected" },
+        headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "expected" },
       }),
   });
   const server = child();
   try {
-    await waitForFactory({
+    await waitForKabiro({
       server,
       baseURL: listener.url.origin,
       startupID: "expected",
@@ -97,7 +97,7 @@ test("bounds a stalled HTTP response", async () => {
   const listener = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
   const server = child();
   try {
-    const pending = waitForFactory({
+    const pending = waitForKabiro({
       server,
       baseURL: listener.url.origin,
       startupID: "expected",
@@ -121,7 +121,7 @@ test("child exit interrupts an in-flight readiness request", async () => {
   const listener = Bun.serve({ port: 0, fetch: () => new Promise<Response>(() => {}) });
   const server = child();
   try {
-    const pending = waitForFactory({
+    const pending = waitForKabiro({
       server,
       baseURL: listener.url.origin,
       startupID: "expected",

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { hashConnectorToken, runtimeConnectorTokens } from "#runtime-domain/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   type NativeActor,
   nativeActor,
@@ -40,7 +40,7 @@ test("native Source forwarding uses current personal grants and the Source owner
   f.hub.sourceConnected = () => true;
   f.hub.request = async (attemptID, channel, request, path) => {
     expect(channel).toBe("source");
-    forwarded.push({ attemptID, path, epoch: request.headers.get("X-Factory-Writer-Epoch") });
+    forwarded.push({ attemptID, path, epoch: request.headers.get("X-Kabiro-Writer-Epoch") });
     return Response.json({ confirmed: true });
   };
   const nativeSource = createSubstrateSources(f.database, f.hub);
@@ -72,7 +72,7 @@ test("native Source forwarding uses current personal grants and the Source owner
     const request = () =>
       new Request("https://kabiro.test/source/write", {
         method: "POST",
-        headers: { "X-Factory-Writer-Epoch": "999" },
+        headers: { "X-Kabiro-Writer-Epoch": "999" },
         body: JSON.stringify({ path: "private.txt", content: "b3duZWQ=" }),
       });
     expect((await source.forward(f.workspaceID, f.userID, "write", request())).status).toBe(200);
@@ -112,7 +112,7 @@ test("native Source forwarding uses current personal grants and the Source owner
     expect(calls).toEqual(before);
     expect(forwarded).toHaveLength(2);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
     ]).toEqual([{ source: null }]);
     expect("stop" in source).toBe(false);
   } finally {
@@ -123,7 +123,7 @@ test("native Source forwarding uses current personal grants and the Source owner
   }
 }, 60_000);
 
-test("Factory Start retains native binding before gRPC; lost Create and Delete replies never allocate a second Actor", async () => {
+test("Kabiro Start retains native binding before gRPC; lost Create and Delete replies never allocate a second Actor", async () => {
   const f = await substrateFixture();
   let actor: ReturnType<typeof f.actor> | null = null,
     creates = 0,
@@ -168,7 +168,7 @@ test("Factory Start retains native binding before gRPC; lost Create and Delete r
   try {
     expect(creates).toBe(0);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     const sources = createWorkspaceSourceController(
       f.database,
@@ -181,7 +181,7 @@ test("Factory Start retains native binding before gRPC; lost Create and Delete r
       await sources.close();
     }
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
     ]).toEqual([{ source: null }]);
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost Create reply");
     const started = await c.start(f.projectID, f.userID);
@@ -193,15 +193,15 @@ test("Factory Start retains native binding before gRPC; lost Create and Delete r
     ).toBe("pending");
     expect(creates).toBe(1);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     const tokens = runtimeConnectorTokens("owned-native-secret", f.attemptID, 1);
     const headers = {
       authorization: `Bearer ${tokens.parent}`,
-      "x-factory-runtime-attempt": f.attemptID,
-      "x-factory-runtime-generation": "1",
-      "x-factory-connector-role": "parent",
-      "x-factory-runtime-actor-uid": started?.native?.actorUID ?? "",
+      "x-kabiro-runtime-attempt": f.attemptID,
+      "x-kabiro-runtime-generation": "1",
+      "x-kabiro-connector-role": "parent",
+      "x-kabiro-runtime-actor-uid": started?.native?.actorUID ?? "",
     };
     const request = () => new Request("https://kabiro.test/internal/runtime-connect", { headers });
     expect(f.hub.authorize(request(), hashConnectorToken)).not.toBeNull();
@@ -209,10 +209,10 @@ test("Factory Start retains native binding before gRPC; lost Create and Delete r
     setNativeState("ACTOR_STATE_CRASHED");
     expect(await c.authorizeConnector(request())).toBe(false);
     setNativeState("ACTOR_STATE_RUNNING");
-    headers["x-factory-runtime-actor-uid"] = crypto.randomUUID();
+    headers["x-kabiro-runtime-actor-uid"] = crypto.randomUUID();
     expect(f.hub.authorize(request(), hashConnectorToken)).toBeNull();
     expect(await c.authorizeConnector(request())).toBe(false);
-    headers["x-factory-runtime-actor-uid"] = started?.native?.actorUID ?? "";
+    headers["x-kabiro-runtime-actor-uid"] = started?.native?.actorUID ?? "";
     await f.database
       .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID}`;
     expect(await c.authorizeConnector(request())).toBe(false);
@@ -234,7 +234,7 @@ test("Factory Start retains native binding before gRPC; lost Create and Delete r
   }
 }, 60_000);
 
-test("Factory Suspend rejects local-only/async snapshots, independently checks generation, and retains the last good ROOTFS checkpoint", async () => {
+test("Kabiro Suspend rejects local-only/async snapshots, independently checks generation, and retains the last good ROOTFS checkpoint", async () => {
   const f = await substrateFixture();
   let actor: NativeActor | null = null,
     durable = true,
@@ -438,7 +438,7 @@ test("native observation rejects stale version and recreated UID; AlreadyExists 
   }
 }, 60_000);
 
-test("Factory refuses preexisting Actors, unauthorized users and changed template identity without Create", async () => {
+test("Kabiro refuses preexisting Actors, unauthorized users and changed template identity without Create", async () => {
   const f = await substrateFixture();
   let calls = 0,
     foreign = true;

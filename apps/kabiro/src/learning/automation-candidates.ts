@@ -11,7 +11,6 @@ import {
   sql as typedSQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { LearningEdit } from "#conversation-domain/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   type LearningTrialStepRecord,
@@ -19,8 +18,9 @@ import {
   operation,
   learningProposal as proposalTable,
 } from "#db/schema";
+import type { LearningEdit } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import {
   type Candidate,
@@ -59,7 +59,7 @@ export async function loadedIn(
   edit: LearningEdit,
   choiceVersion?: number,
 ) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext('factory-skills'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-skills'))`;
   const db = drizzleTransaction(sql);
   const target = currentTarget(row, edit);
   const loaded = await targets.current(sql, target, row.actorId, row.projectId);

@@ -23,7 +23,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // ProxyFromEnvironment caches the process environment. Each control exercises
@@ -89,12 +89,12 @@ func TestControlProxyTLSAndRotation(t *testing.T) {
 	var registrations atomic.Int32
 	upgrader := websocket.Upgrader{Subprotocols: []string{protocol.ConnectorProtocol}}
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer scoped-connector-capability" || r.Header.Get("X-Factory-Runtime-Actor-UID") != "owned-actor-uid" {
+		if r.Header.Get("Authorization") != "Bearer scoped-connector-capability" || r.Header.Get("X-Kabiro-Runtime-Actor-UID") != "owned-actor-uid" {
 			t.Error("lost connector authority")
 			w.WriteHeader(401)
 			return
 		}
-		if role := r.Header.Get("X-Factory-Connector-Role"); role != "parent" && role != "child" {
+		if role := r.Header.Get("X-Kabiro-Connector-Role"); role != "parent" && role != "child" {
 			t.Error("invalid role")
 			return
 		}
@@ -160,7 +160,7 @@ func TestControlProxyTLSAndRotation(t *testing.T) {
 		{"wrong-serving-name", "not-in-certificate.invalid", proxy.URL, "failure", true, false},
 		{"missing-ca", "example.com", proxy.URL, "failure", false, false},
 		{"proxy-denied", "example.com", denied.URL, "failure", true, false},
-		{"no-proxy-no-direct-route", "unresolvable.factory.invalid", "", "failure", true, false},
+		{"no-proxy-no-direct-route", "unresolvable.kabiro.invalid", "", "failure", true, false},
 		{"ca-rotation", "example.com", proxy.URL, "failure", false, true},
 		{"profile-ca-removal", "example.com", proxy.URL, "success", true, false},
 	} {

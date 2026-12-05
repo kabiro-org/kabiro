@@ -12,7 +12,7 @@ import {
   environmentWrite,
   type ProjectEnvironment,
   replaceEnvironment,
-} from "#project-domain/environment";
+} from "#domain/project/environment";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { type EnvironmentSecrets, emptyEnvironment, type StoredEnvironment } from "./openbao";

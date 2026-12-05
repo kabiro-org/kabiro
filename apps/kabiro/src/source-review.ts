@@ -20,8 +20,8 @@ export function sourceReviewURL(pullRequestURL: string | undefined) {
 }
 
 /**
- * Wraps a Forgejo web URL in the Factory OIDC sign-in trampoline so clicking a
- * Git/PR/CI link from Factory authenticates seamlessly without ever hitting a
+ * Wraps a Forgejo web URL in Kabiro OIDC sign-in trampoline so clicking a
+ * Git/PR/CI link from Kabiro authenticates seamlessly without ever hitting a
  * private-repo 404.
  */
 export function forgejoSsoURL(rawURL: string | undefined): string | undefined {
@@ -33,7 +33,7 @@ export function forgejoSsoURL(rawURL: string | undefined): string | undefined {
     }
     if (url.pathname.startsWith("/user/oauth2/")) return url.href;
     const targetPath = `${url.pathname}${url.search}${url.hash}` || "/";
-    return `${url.origin}/user/oauth2/Factory?redirect_to=${encodeURIComponent(targetPath)}`;
+    return `${url.origin}/user/oauth2/Kabiro?redirect_to=${encodeURIComponent(targetPath)}`;
   } catch {
     return undefined;
   }

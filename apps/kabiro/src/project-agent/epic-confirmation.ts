@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { confirmEpicProposalInput, epicProposalInput } from "#conversation-domain/epic-proposal";
+import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation/epic-proposal";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -15,8 +15,8 @@ import {
   ticketDependency,
   ticketDocumentRevision,
 } from "#db/schema";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { insertInitialTicketIn } from "#ticket-authoring/authoring";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockConversation } from "../conversations/api";

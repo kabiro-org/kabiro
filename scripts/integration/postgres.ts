@@ -56,7 +56,7 @@ try {
     throw new Error("PostgreSQL clean baseline is not applied exactly once");
   }
   await client`INSERT INTO auth."user"(id, name, email, email_verified)
-    VALUES (${userID}, 'Owned database probe', ${`probe-${suffix}@factory.invalid`}, true)`;
+    VALUES (${userID}, 'Owned database probe', ${`probe-${suffix}@kabiro.invalid`}, true)`;
   await client.begin(async (transaction) => {
     await transaction`
       INSERT INTO auth."user"(id, name, email, email_verified)
@@ -194,7 +194,7 @@ try {
         transaction,
         async (savepoint) => {
           await savepoint`UPDATE kabiro.runtime_attempt
-            SET state=${state}::factory.runtime_attempt_state WHERE id=${firstAttempt}`;
+            SET state=${state}::kabiro.runtime_attempt_state WHERE id=${firstAttempt}`;
         },
         (cause) =>
           cause.message.includes("Final Stop intent cannot be cleared or reopen execution"),
@@ -263,7 +263,7 @@ try {
       .update(mismatchedCanonicalContent)
       .digest("hex");
     const baseSHA = "e".repeat(40);
-    const branchName = `factory/change-${suffix.padEnd(12, "0")}`;
+    const branchName = `kabiro/change-${suffix.padEnd(12, "0")}`;
 
     await transaction`
       INSERT INTO kabiro.project(
@@ -339,7 +339,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${secondProjectID}, ${ticketID}, ${approvalID},
-            'factory/change-111111111111', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-111111111111', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;
       },
@@ -355,7 +355,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${otherApprovalID},
-            'factory/change-222222222222', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-222222222222', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;
       },
@@ -403,7 +403,7 @@ try {
             state, created_by
           ) VALUES (
             ${crypto.randomUUID()}, ${projectID}, ${ticketID}, ${approvalID},
-            'factory/change-333333333333', ${baseSHA}, 'branch-pending', ${userID}
+            'kabiro/change-333333333333', ${baseSHA}, 'branch-pending', ${userID}
           )
         `;
       },
@@ -419,7 +419,7 @@ try {
         ${`delivery.branch_create:change:${changeID}:create-branch`},
         ${`delivery.branch_create:${changeID}`}, 'executing',
         jsonb_build_object(
-          'changeId', ${changeID}::text, 'repositoryOwner', 'factory', 'repositoryName', 'fixture',
+          'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
           'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
           'attemptCount', 1, 'leaseGeneration', 1, 'reconcileAfter', NULL
         ),
@@ -437,7 +437,7 @@ try {
             ${`delivery.branch_create:change:${changeID}:duplicate-active`},
             ${`delivery.branch_create:${changeID}`}, 'pending',
             jsonb_build_object(
-              'changeId', ${changeID}::text, 'repositoryOwner', 'factory', 'repositoryName', 'fixture',
+              'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
               'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
               'attemptCount', 0, 'leaseGeneration', 0, 'reconcileAfter', NULL
             ),
@@ -481,7 +481,7 @@ try {
             ${crypto.randomUUID()}, 'delivery.branch_create', 'change', ${changeID},
             ${`delivery.branch_create:change:${changeID}:create-branch`}, 'pending',
             jsonb_build_object(
-              'changeId', ${changeID}::text, 'repositoryOwner', 'factory', 'repositoryName', 'fixture',
+              'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
               'branchName', ${branchName}::text, 'startSha', ${baseSHA}::text,
               'attemptCount', 0, 'leaseGeneration', 0, 'reconcileAfter', NULL
             ),
@@ -565,7 +565,7 @@ try {
         ${crypto.randomUUID()}, 'delivery.pull_request', 'change', ${changeID},
         ${`delivery.pull_request:change:${changeID}:pull-request`}, NULL, 'succeeded',
         jsonb_build_object(
-          'changeId', ${changeID}::text, 'repositoryOwner', 'factory', 'repositoryName', 'fixture',
+          'changeId', ${changeID}::text, 'repositoryOwner', 'kabiro', 'repositoryName', 'fixture',
           'baseBranch', 'main', 'headBranch', ${branchName}::text, 'commitSha', ${candidateSHA}::text,
           'firstHeadSha', ${candidateSHA}::text, 'title', 'Integration Ticket', 'body', ''
         ),

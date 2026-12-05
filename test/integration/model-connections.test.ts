@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { ModelProbeResult } from "#conversation-domain/model-connection";
+import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import { createModelConnections } from "../../apps/kabiro/src/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/models/controller";
 import type { ModelSecrets, StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("role probes are admitted once, replay without inference and fence delayed settings writes", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = crypto.randomUUID();
   const connectionID = crypto.randomUUID();
@@ -111,7 +111,7 @@ test("role probes are admitted once, replay without inference and fence delayed 
 }, 60_000);
 
 test("provider saves persist intent before OpenBao, recover response loss, mask reads and retain exact versions", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = "01994a7d-0000-7000-8000-000000000001";
   const outsider = crypto.randomUUID();
@@ -213,7 +213,7 @@ test("provider saves persist intent before OpenBao, recover response loss, mask 
 }, 60_000);
 
 test("restart recovers stored provider write without resubmitting or losing active credentials", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = "01994a7d-0000-7000-8000-000000000001";
   const connectionID = crypto.randomUUID();
@@ -259,7 +259,7 @@ test("restart recovers stored provider write without resubmitting or losing acti
 }, 60_000);
 
 test("probe recovery retains exact model attribution, settles only expired usage and never infers on replay", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const manager = crypto.randomUUID();
   const connectionID = crypto.randomUUID();
@@ -379,7 +379,7 @@ test("probe recovery retains exact model attribution, settles only expired usage
 }, 15_000);
 
 test("Coding model and reasoning adopt atomically after the exact probe and fence changed replays", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = crypto.randomUUID();
   const stored = new Map<string, StoredModelConnection>();

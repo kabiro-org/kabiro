@@ -1,4 +1,4 @@
-import type { MCPRole } from "#conversation-domain/mcp-library";
+import type { MCPRole } from "#domain/conversation/mcp-library";
 import type { DatabaseTransaction } from "#db/client";
 import {
   admitMCPTurnIn,

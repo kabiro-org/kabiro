@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { MCPLibraryView } from "#conversation-domain/mcp-library";
+import type { MCPLibraryView } from "#domain/conversation/mcp-library";
 import { monitoringSourceAvailable } from "./sources";
 
 const source = {
@@ -61,7 +61,7 @@ test("monitoring setup and webhooks require the same reviewed shared Project sou
   ).toBe(false);
 });
 
-test("Factory sources require a grant for this Project", () => {
+test("Kabiro sources require a grant for this Project", () => {
   const shared = { ...source, scope: "system" as const, projectId: null };
   expect(monitoringSourceAvailable(shared, "project")).toBe(false);
   expect(

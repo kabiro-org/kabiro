@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
-import type { ReviewFeedback, VisualReview } from "#conversation-domain/visual-review";
+import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { resolvedLocale, t } from "../i18n/client";
 import {
   initialMediaState,

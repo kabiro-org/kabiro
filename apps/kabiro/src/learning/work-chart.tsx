@@ -1,6 +1,7 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { LearningDay } from "#conversation-domain/learning";
+import type { LearningDay } from "#domain/conversation/learning";
 import { formatCurrency, formatDate, formatDateTime, formatNumber, t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 
 export const money = (nano: string | number) =>
@@ -183,19 +184,18 @@ export function WorkChart(props: { days: LearningDay[] }) {
       aria-label={t("knowledge.learningWorkTrends")}
     >
       <div class="work-chart-toolbar flex flex-wrap items-start justify-between gap-3 max-[760px]:grid max-[760px]:justify-stretch">
-        <label class="settings-scope-picker">
-          {t("knowledge.learningMetric")}
-          <select
+        <div class="settings-scope-picker">
+          <span class="text-sm font-medium">{t("knowledge.learningMetric")}</span>
+          <ChoiceSelect
             aria-label={t("knowledge.learningChartMetric")}
             value={metric()}
-            onChange={(event) => {
-              setMetric(event.currentTarget.value as Metric);
+            options={METRICS.map((key) => ({ value: key, label: metricLabel(key) }))}
+            onChange={(value) => {
+              setMetric(value as Metric);
               setSelected(undefined);
             }}
-          >
-            <For each={METRICS}>{(key) => <option value={key}>{metricLabel(key)}</option>}</For>
-          </select>
-        </label>
+          />
+        </div>
         <div class="settings-section-actions">
           <span class="work-period py-2 text-xs text-ink-muted">
             {t("knowledge.learningPeriod28Days")}

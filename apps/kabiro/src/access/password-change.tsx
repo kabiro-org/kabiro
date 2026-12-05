@@ -3,7 +3,7 @@ import {
   checkPasswordChange,
   passwordChangeMessage,
   passwordPolicy,
-} from "#identity-domain/password-policy";
+} from "#domain/identity/password-policy";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { changeOwnPassword } from "../server-functions/access";

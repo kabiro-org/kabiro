@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { LibraryChoice, SkillLibraryEntry } from "#conversation-domain/skill-library";
+import type { LibraryChoice, SkillLibraryEntry } from "#domain/conversation/skill-library";
 import { matchesSkill, type SkillFilters, skillAvailability } from "./gallery-state";
 
 const revision = (id: string, number: number, roles: Array<"planning" | "build">) => ({

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { attachmentMarkdown } from "#conversation-domain/attachments";
+import { attachmentMarkdown } from "#domain/conversation/attachments";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
@@ -16,15 +16,15 @@ import {
 } from "../../apps/kabiro/src/attachments/store";
 import { createAttachmentTools } from "../../apps/kabiro/src/attachments/tools";
 import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { ownedBrowserJPEG } from "../fixtures/browser-image";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
@@ -58,9 +58,9 @@ test("native Attachment functions preserve private upload identity, draft sequen
     previews: [],
   }));
   const origin = "https://owned-attachments.test";
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
-    services: { attachments: store } as unknown as FactoryServices,
+    services: { attachments: store } as unknown as KabiroServices,
     session: async (request) => {
       const actor = request.headers.get("x-owned-actor");
       return actor === other || actor === f.userID ? { user: { id: actor } } : null;
@@ -70,7 +70,7 @@ test("native Attachment functions preserve private upload identity, draft sequen
   });
   async function native(name: string, args: unknown[], actor = f.userID) {
     const response = await endpoint(
-      await factoryFunctionRequest(origin, name, args, { "x-owned-actor": actor }),
+      await kabiroFunctionRequest(origin, name, args, { "x-owned-actor": actor }),
     );
     const result = await decodeResponse<ServerResult<unknown>>(response);
     if (!result) throw new Error("Owned Attachment function returned no result");

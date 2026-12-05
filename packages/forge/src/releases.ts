@@ -115,7 +115,7 @@ export function createForgejoReleases(options: {
         {
           ref: sha,
           return_run_info: true,
-          inputs: { factory_release_id: id, version, package_owner: owner },
+          inputs: { kabiro_release_id: id, version, package_owner: owner },
         },
       );
       if (response.status !== 201) throw new Error("Forgejo did not confirm the publication run");
@@ -169,7 +169,7 @@ export function createForgejoReleases(options: {
           {
             username,
             password,
-            email: `${username}@factory.invalid`,
+            email: `${username}@kabiro.invalid`,
             restricted: true,
             must_change_password: false,
             send_notify: false,
@@ -182,12 +182,12 @@ export function createForgejoReleases(options: {
       const account = user.parse(await response.json());
       if (
         account.login !== username ||
-        account.email !== `${username}@factory.invalid` ||
+        account.email !== `${username}@kabiro.invalid` ||
         account.is_admin ||
         account.source_id !== 0 ||
         !account.restricted
       )
-        throw new Error("Existing native identity is not the intended restricted Factory machine");
+        throw new Error("Existing native identity is not the intended restricted Kabiro machine");
       const observed = await request(
         `admin/users/${segment(username)}`,
         "PATCH",
@@ -379,7 +379,7 @@ export function createForgejoReleases(options: {
         (JSON.stringify(rule.whitelist_usernames) !== JSON.stringify([repo.owner]) ||
           (rule.whitelist_teams?.length ?? 0) !== 0)
       )
-        throw new Error("Release tag protection differs from Factory ownership");
+        throw new Error("Release tag protection differs from Kabiro ownership");
       if (!rule) {
         const protectedTag = await request(`${path(repo)}/tag_protections`, "POST", {
           name_pattern: "v*",

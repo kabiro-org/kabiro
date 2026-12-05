@@ -1,20 +1,20 @@
 import { expect } from "bun:test";
 import { createHash } from "node:crypto";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
-import { runtimeIdentity } from "#runtime-domain/identity";
-import { ticketWorkspaceIdentity } from "#workspace-domain/workspace";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
+import { runtimeIdentity } from "#domain/runtime/identity";
+import { ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import upstream from "../../upstream.json";
-import { factoryProcess } from "./factory-process";
+import { kabiroProcess } from "./kabiro-process";
 import { fixtureValue } from "./value";
 
 const { KABIRO_AGENT_MODEL_ID } = process.env;
-export const buildModelID = KABIRO_AGENT_MODEL_ID ?? "factory-coding-model";
+export const buildModelID = KABIRO_AGENT_MODEL_ID ?? "kabiro-coding-model";
 
 // Owned transport fixtures opt out of starter defaults through canonical Project choices.
 export async function disableStarterSkillsIn(
@@ -56,7 +56,7 @@ export async function fixture(
     context: { userID: string; projectID: string },
   ) => Promise<void>,
 ) {
-  const host = externalDatabase ? undefined : await factoryProcess();
+  const host = externalDatabase ? undefined : await kabiroProcess();
   const database = externalDatabase ?? fixtureValue(host, "host").connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -69,7 +69,7 @@ export async function fixture(
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
   const deferredRuntime = typeof connector === "object";
   const sessionID = deferredRuntime
-    ? `ses_factory_${changeID.replaceAll("-", "")}`
+    ? `ses_kabiro_${changeID.replaceAll("-", "")}`
     : `ses_owned_${suffix}`;
   const connectorHash =
     typeof connector === "string"
@@ -77,8 +77,8 @@ export async function fixture(
       : undefined;
   const previous = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries({
-    KABIRO_FORGEJO_API_URL: "https://owned-build.factory.invalid/api/v1/",
-    KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.factory.invalid",
+    KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
+    KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
   })) {
     previous.set(key, process.env[key]);
     process.env[key] = value;
@@ -99,7 +99,7 @@ export async function fixture(
       VALUES (${userID}, 'Owned Build Admission', ${`build-turn-${suffix}@kabiro.local`}, true)`;
       await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by)
       VALUES (${projectID}, ${`build-turn-${suffix}`}, 'Owned Build Admission',
-        'https://owned-build.factory.invalid/owned/owned-build.git', 'main', '.kabiro/actor-template.json', ${userID})`;
+        'https://owned-build.kabiro.invalid/owned/owned-build.git', 'main', '.kabiro/actor-template.json', ${userID})`;
       await sql`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
         VALUES (${projectID}, ${userID}, 'developer', ${userID})`;
       if (host) await disableStarterSkillsIn(sql, userID, projectID, database);
@@ -113,10 +113,10 @@ export async function fixture(
         monitoring_incident_id,monitoring_policy_id)
       VALUES (${approvalID}, ${ticketID}, ${revisionID}, ${userID},${basis?.incidentID ?? null},${basis?.policyID ?? null})`;
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
-        VALUES (${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${`factory/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
+        VALUES (${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id,
       source_branch, source_revision, created_by)
-      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`factory/change-${suffix}`},
+      VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${`kabiro/change-${suffix}`},
         ${baseSHA}, ${userID})`;
       if (deferredRuntime) {
         await sql`INSERT INTO kabiro.operation(
@@ -127,7 +127,7 @@ export async function fixture(
               changeId: changeID,
               repositoryOwner: "owned",
               repositoryName: "owned-build",
-              branchName: `factory/change-${suffix}`,
+              branchName: `kabiro/change-${suffix}`,
               startSha: baseSHA,
               attemptCount: 1,
               leaseGeneration: 1,
@@ -138,7 +138,7 @@ export async function fixture(
       }
       // Controlled ready state only. No native Create has been dispatched.
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, parent_connector_token_hash, create_intended_at, created_by, atespace, actor_name, binding_intent)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${connectorHash ?? "b".repeat(64)}, now(), ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.factory.invalid/internal/runtime-connect","egressHosts":[]}')`;
+        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'create-intended', ${connectorHash ?? "b".repeat(64)}, now(), ${userID}, ${`fa-${attemptID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}')`;
       await freezeRuntimeEnvironment(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id = ${attemptID} WHERE id = ${changeID}`;
@@ -162,7 +162,7 @@ export async function fixture(
   let statusReads = 0;
   let finished = false;
   let completionText = [
-    "```factory-build-result",
+    "```kabiro-build-result",
     JSON.stringify({
       status: "ready",
       summary: "Owned fixture implementation and checks completed.",
@@ -198,6 +198,7 @@ export async function fixture(
     for (const stream of activityStreams) stream.enqueue(frame);
   };
   hub.connected = () => true;
+  hub.use = () => true;
   hub.request = async (_attempt, _channel, request) => {
     const path = new URL(request.url).pathname;
     if (path.includes("/instructions/entries")) {
@@ -213,7 +214,7 @@ export async function fixture(
       return new Response(null, { status: 204 });
     }
     if (
-      ["/api/experimental/mcp/factory_browser", "/api/experimental/mcp/factory_sources"].includes(
+      ["/api/experimental/mcp/kabiro_browser", "/api/experimental/mcp/kabiro_sources"].includes(
         path,
       ) &&
       request.method === "PUT"
@@ -221,7 +222,7 @@ export async function fixture(
       nativeMCPServers.add(path.slice(path.lastIndexOf("/") + 1));
       return new Response(null, { status: 204 });
     }
-    // OpenCode's native discovery protocol, not Factory's retired UI API.
+    // OpenCode's native discovery protocol, not Kabiro's retired UI API.
     if (path === "/api/mcp")
       return Response.json({
         data: [...nativeMCPServers].map((name) => ({
@@ -343,7 +344,7 @@ export async function fixture(
       return Response.json({
         data: [
           {
-            providerID: "factory",
+            providerID: "kabiro",
             id: buildModelID,
           },
         ],
@@ -363,7 +364,7 @@ export async function fixture(
             : {}),
           location: { directory: "/workspace/project" },
           model: {
-            providerID: "factory",
+            providerID: "kabiro",
             id: buildModelID,
           },
         },
@@ -463,7 +464,7 @@ export async function fixture(
   return {
     database,
     connect(max: number) {
-      if (!host) throw new Error("This fixture does not own a database connection factory");
+      if (!host) throw new Error("This fixture does not own a database connection kabiro");
       return host.connect(max);
     },
     userID,

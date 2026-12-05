@@ -30,7 +30,7 @@ async function cleanupDeadline(work: Promise<unknown>, stage: string) {
   }
 }
 
-// Actual Factory HTTP/WebSocket forwarding and the source-built Go child, with
+// Actual Kabiro HTTP/WebSocket forwarding and the source-built Go child, with
 // a held local HTTP hop before the unmodified pinned OpenCode process admits input.
 export async function connectorBoundary(
   process: Awaited<ReturnType<typeof pinnedOpenCode>>,

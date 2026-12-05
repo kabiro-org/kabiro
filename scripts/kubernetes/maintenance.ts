@@ -1,4 +1,4 @@
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { waitForDatabase } from "#db/wait";
 import { createSubstrateControl, type SubstrateCall } from "#runtime-kubernetes/substrate-control";
@@ -52,7 +52,7 @@ try {
         const owner = createSubstrateWorkspaces(
           database,
           hub,
-          factorySigningSecret(),
+          kabiroSigningSecret(),
           { ...configuration, projectID: target.projectID },
           readNative,
           async () => {

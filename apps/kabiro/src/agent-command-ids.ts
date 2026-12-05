@@ -12,7 +12,7 @@ type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type PendingCommand = z.infer<typeof pendingCommandSchema>;
 
 export function createAgentCommandIds(options: { userId: string; storage: RecoveryStorage }) {
-  const key = `factory:agent-commands:${encodeURIComponent(options.userId)}`;
+  const key = `kabiro:agent-commands:${encodeURIComponent(options.userId)}`;
   function read(): PendingCommand[] {
     let value: string | null;
     try {

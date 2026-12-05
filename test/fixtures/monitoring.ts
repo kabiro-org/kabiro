@@ -6,7 +6,7 @@ import { mcpDigest } from "../../apps/kabiro/src/mcp/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { monitoringDigest } from "../../apps/kabiro/src/monitoring/payload";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
-import { factoryProcess } from "./factory-process";
+import { kabiroProcess } from "./kabiro-process";
 
 // Exact synthetic authorization state for the existing native Build/reviewer
 // fixture. Transport/authentication itself uses monitoringFixture below.
@@ -67,7 +67,7 @@ export async function seedMonitoringDelegation(
 }
 
 export async function monitoringFixture(options: { readIssue?: (id: string) => string } = {}) {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userId = crypto.randomUUID();
   const projectId = crypto.randomUUID();

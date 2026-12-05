@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { workspaceTransferInput } from "#workspace-domain/files";
-import { UTF8TextPageError, utf8TextPage } from "#workspace-domain/text-page";
+import { workspaceTransferInput } from "#domain/workspace/files";
+import { UTF8TextPageError, utf8TextPage } from "#domain/workspace/text-page";
 import { CommandError } from "../command-error";
 import { type ExternalToolContext, fileInput, workspaceInput } from "./external-schemas";
 
@@ -14,7 +14,7 @@ function sourceErrorCode(status: number) {
 }
 
 export function registerFileTools({ services, actor, request, tool }: ExternalToolContext) {
-  const { factoryAuth, factoryOrigin, workspaceSources, workspaceFiles } = services;
+  const { kabiroAuth, kabiroOrigin, workspaceSources, workspaceFiles } = services;
   const userID = actor.userID;
 
   async function source(workspaceID: string, operation: string, body: unknown) {
@@ -22,7 +22,7 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
       workspaceID,
       userID,
       operation,
-      new Request("http://factory.internal/source", { method: "POST", body: JSON.stringify(body) }),
+      new Request("http://kabiro.internal/source", { method: "POST", body: JSON.stringify(body) }),
     );
     if (!response.ok)
       throw new CommandError(
@@ -33,9 +33,9 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
   }
 
   async function containerAccess() {
-    const current = await factoryAuth.mcpSession(request);
+    const current = await kabiroAuth.mcpSession(request);
     if (!current.scopes.includes("kabiro:work"))
-      throw new CommandError("forbidden", "Work container files require Factory development scope");
+      throw new CommandError("forbidden", "Work container files require Kabiro development scope");
   }
 
   async function requireContainerRequestID(requestID: string | undefined, message: string) {
@@ -47,7 +47,7 @@ export function registerFileTools({ services, actor, request, tool }: ExternalTo
   function transferLink(value: Awaited<ReturnType<typeof workspaceFiles.begin>>) {
     return {
       ...value,
-      url: `${factoryOrigin}/api/workspace-transfers/${value.transferID}`,
+      url: `${kabiroOrigin}/api/workspace-transfers/${value.transferID}`,
       authentication:
         "Use your MCP OAuth Bearer token in the Authorization header. This URL grants no access by itself.",
       transport:

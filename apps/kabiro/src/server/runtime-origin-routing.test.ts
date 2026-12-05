@@ -3,17 +3,17 @@ import type { ServerWebSocket } from "bun";
 import { RuntimeHub, type RuntimeSocketData } from "../runtime/hub";
 import { createApiProtocol } from "./protocols/api";
 import { createRuntimeProtocol } from "./protocols/runtime";
-import { startFactoryTransport } from "./transport";
+import { startKabiroTransport } from "./transport";
 
 const id = "01994a7d-0000-7000-8000-000000000001";
 const hex = id.replaceAll("-", "");
 const origin = "https://kabiro.example";
 
-test("App grants open customer paths at the isolated origin root without a Factory router prefix", async () => {
+test("App grants open customer paths at the isolated origin root without a Kabiro router prefix", async () => {
   const authorized: unknown[] = [];
   const grants: unknown[] = [];
   const services = {
-    factoryOrigin: origin,
+    kabiroOrigin: origin,
     requireSession: async () => ({ user: { id: "actor" }, session: { id: "session" } }),
     accessController: {
       authorizeAPI: async () => {},
@@ -40,7 +40,6 @@ test("App grants open customer paths at the isolated origin root without a Facto
     ["app", "/", "app"],
     ["preview/app", "/", "app"],
     ["preview/app-forms", "/drafts/owned?revision=1&route=%2Fforms%2F", "app-forms"],
-    ["ide", "/", "ide"],
   ]) {
     const path = `/runtime/${id}/${route}${suffix}`;
     const response = await api(
@@ -51,15 +50,13 @@ test("App grants open customer paths at the isolated origin root without a Facto
     expect(destination.hostname).toBe(
       `${hex}${channel === "app-forms" ? "app-forms" : `-${channel}`}.runtime.kabiro.example`,
     );
-    expect(destination.pathname).toBe(
-      channel === "ide" ? `/runtime/${id}/ide/` : new URL(suffix ?? "/", origin).pathname,
-    );
+    expect(destination.pathname).toBe(new URL(suffix ?? "/", origin).pathname);
     expect(destination.searchParams.get("kabiro-grant")).toBe("owned");
     if (channel === "app-forms") {
       expect(destination.searchParams.get("revision")).toBe("1");
       expect(destination.searchParams.get("route")).toBe("/forms/");
     }
-    expect(authorized.at(-1)).toEqual(["actor", id, channel === "ide" ? "ide" : "app"]);
+    expect(authorized.at(-1)).toEqual(["actor", id, "app"]);
     expect(grants.at(-1)).toMatchObject({
       attemptID: id,
       userID: "actor",
@@ -67,11 +64,17 @@ test("App grants open customer paths at the isolated origin root without a Facto
       mode: "embedded",
     });
   }
+  const rejectedIDE = await api(
+    new Request(
+      `${origin}/api/runtime-access?${new URLSearchParams({ path: `/runtime/${id}/ide/` })}`,
+    ),
+  );
+  expect(rejectedIDE.status).toBe(400);
 });
 
-test("a failed Preview navigation reports attachment failure instead of displaying Factory JSON", async () => {
+test("a failed Preview navigation reports attachment failure instead of displaying Kabiro JSON", async () => {
   const services = {
-    factoryOrigin: origin,
+    kabiroOrigin: origin,
     runtimeReady: async () => true,
     demandRuntime: async () => true,
     runtimeAccess: {
@@ -94,13 +97,13 @@ test("a failed Preview navigation reports attachment failure instead of displayi
   expect(response.headers.get("content-type")).toContain("text/html");
   expect(response.headers.get("content-security-policy")).toContain("script-src 'sha256-");
   const body = await response.text();
-  expect(body).toContain("factory-preview-document-failed");
-  expect(body).not.toContain("Factory command failed");
+  expect(body).toContain("kabiro-preview-document-failed");
+  expect(body).not.toContain("Kabiro command failed");
   expect(body).not.toContain("channel request failed");
 });
 
-test("isolated App origins serve root pages, assets, APIs and sockets without entering Factory", async () => {
-  let factoryCalls = 0;
+test("isolated App origins serve root pages, assets, APIs and sockets without entering Kabiro", async () => {
+  let kabiroCalls = 0;
   const hub = new RuntimeHub(async () => {});
   const child = {
     data: { kind: "connector", role: "child", attemptID: id, generation: 1 },
@@ -151,8 +154,8 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
     }),
   );
   const services = {
-    factoryHost: "127.0.0.1",
-    factoryOrigin: origin,
+    kabiroHost: "127.0.0.1",
+    kabiroOrigin: origin,
     developerIDEEdge: { matches: () => false },
     runtimeReady: async () => true,
     demandRuntime: async () => true,
@@ -185,20 +188,20 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
       message: () => {},
     },
     staticAssets: () => {
-      factoryCalls++;
-      return new Response("Factory document", { status: 403 });
+      kabiroCalls++;
+      return new Response("Kabiro document", { status: 403 });
     },
     serverFunctionEndpoint: () => {
-      factoryCalls++;
-      return new Response("Factory command", { status: 403 });
+      kabiroCalls++;
+      return new Response("Kabiro command", { status: 403 });
     },
     startFetch: (request: Request) => createRuntimeProtocol(services)(request),
-  } as unknown as Parameters<typeof startFactoryTransport>[0];
+  } as unknown as Parameters<typeof startKabiroTransport>[0];
   const previous = process.env["KABIRO_PORT"];
   const previousBaseURL = process.env["KABIRO_BASE_URL"];
   process.env["KABIRO_PORT"] = "0";
   process.env["KABIRO_BASE_URL"] = origin;
-  const servers = startFactoryTransport(services);
+  const servers = startKabiroTransport(services);
   if (previous === undefined) delete process.env["KABIRO_PORT"];
   else process.env["KABIRO_PORT"] = previous;
   try {
@@ -220,7 +223,7 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
             host,
             origin: `https://${host}`,
             cookie: `kabiro_runtime_access=${app}; starter.session_token=owned`,
-            authorization: "Bearer factory-secret",
+            authorization: "Bearer kabiro-secret",
             forwarded: "host=spoofed.test;proto=http",
             "x-forwarded-host": "spoofed.test",
             "x-forwarded-proto": "http",
@@ -355,7 +358,7 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
       },
       redirect: "manual",
     });
-    expect(ide.status).toBe(401);
+    expect(ide.status).toBe(404);
     expect(ide.headers.get("location")).toBeNull();
     const socket = new (
       WebSocket as typeof WebSocket & {
@@ -419,7 +422,7 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
           host,
           cookie: `kabiro_runtime_access=${channel}; starter.session_token=app`,
           origin: `https://${host}`,
-          authorization: "Bearer factory-secret",
+          authorization: "Bearer kabiro-secret",
           forwarded: "host=spoofed.test;proto=https",
           "x-forwarded-host": `${hex}-app.runtime.kabiro.example`,
           "x-forwarded-proto": "https",
@@ -452,9 +455,9 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
         mountedSocket.close();
       }
     }
-    expect(factoryCalls).toBe(0);
+    expect(kabiroCalls).toBe(0);
     expect((await fetch(`${base}/`, { headers: { host: "kabiro.example" } })).status).toBe(403);
-    expect(factoryCalls).toBe(1);
+    expect(kabiroCalls).toBe(1);
   } finally {
     hub.revoke(id);
     for (const server of servers) await server.stop(true);

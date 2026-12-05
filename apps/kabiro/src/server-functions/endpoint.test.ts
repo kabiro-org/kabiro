@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { z } from "zod";
 import { fixtureValue } from "../../../../test/fixtures/value";
 import { CommandError } from "../command-error";
-import type { FactoryFunctionContext, FactoryServices } from "./context";
+import type { KabiroFunctionContext, KabiroServices } from "./context";
 import { createServerFunctionEndpoint } from "./endpoint";
 
 const origin = "https://kabiro.test";
-const usage = {} as FactoryFunctionContext["usage"];
-const services = { usage } as FactoryServices;
+const usage = {} as KabiroFunctionContext["usage"];
+const services = { usage } as KabiroServices;
 function request(actor = "one", ownOrigin = origin, method = "POST") {
   return new Request("http://kabiro.test/_server/data/getUsage-fixture", {
     method,
@@ -33,11 +33,11 @@ test("server functions bind authenticated request actors and canonical origins w
     requireFresh: async () => {},
     async handle(request, { context }) {
       handled++;
-      if (context.factory.actorID === "one") await Bun.sleep(5);
+      if (context.kabiro.actorID === "one") await Bun.sleep(5);
       expect(request.url.startsWith(origin)).toBe(true);
-      expect(context.factory.usage).toBe(usage);
-      expect(context.factory.signal).toBeInstanceOf(AbortSignal);
-      return Response.json({ actorID: context.factory.actorID });
+      expect(context.kabiro.usage).toBe(usage);
+      expect(context.kabiro.signal).toBeInstanceOf(AbortSignal);
+      return Response.json({ actorID: context.kabiro.actorID });
     },
   });
   const values = await Promise.all([endpoint(request("one")), endpoint(request("two"))]);
@@ -65,7 +65,7 @@ test("writes retain maintenance and fresh-authentication gates and host error id
     requireFresh: async () => {
       if (!fresh) throw new Error("stale session");
     },
-    async handle(_request, { context: { factory: context } }) {
+    async handle(_request, { context: { kabiro: context } }) {
       return Response.json(
         await context.run(async () => {
           await context.beforeWrite(true);
@@ -98,7 +98,7 @@ test("server-side schema rejection stays a safe invalid-command result", async (
     maintenance: async () => false,
     requireFresh: async () => {},
     async handle(_request, { context }) {
-      return Response.json(await context.factory.run(async () => z.uuid().parse("bad")));
+      return Response.json(await context.kabiro.run(async () => z.uuid().parse("bad")));
     },
   });
   expect(await (await endpoint(request())).json()).toEqual({
@@ -111,7 +111,7 @@ test("server-side schema rejection stays a safe invalid-command result", async (
 test("long-lived observations revalidate the same request session rather than retaining its first actor", async () => {
   let actor: string | null = "one";
   let assertSession: (() => Promise<void>) | undefined;
-  let classify: FactoryFunctionContext["run"] | undefined;
+  let classify: KabiroFunctionContext["run"] | undefined;
   const endpoint = createServerFunctionEndpoint({
     origin,
     services,
@@ -119,9 +119,9 @@ test("long-lived observations revalidate the same request session rather than re
     maintenance: async () => false,
     requireFresh: async () => {},
     async handle(_request, { context }) {
-      assertSession = context.factory.assertSession;
-      classify = context.factory.run;
-      return Response.json({ actor: context.factory.actorID });
+      assertSession = context.kabiro.assertSession;
+      classify = context.kabiro.run;
+      return Response.json({ actor: context.kabiro.actorID });
     },
   });
   await endpoint(request("one"));
@@ -144,7 +144,7 @@ test("anonymous dispatch is limited to exact compiled public IDs and has neither
     requireFresh: async () => {
       throw new Error("Anonymous requests cannot confirm identity");
     },
-    async handle(input, { context: { factory: context } }) {
+    async handle(input, { context: { kabiro: context } }) {
       attempted++;
       return Response.json(
         await context.run(async () => {
@@ -188,11 +188,11 @@ test("active authenticated HTTP handlers outlast the socket idle interval withou
     maintenance: async () => false,
     requireFresh: async () => {},
     functionIDs: new Set([lifecycleID, readID]),
-    async handle(input, { context: { factory } }) {
+    async handle(input, { context: { kabiro } }) {
       const lifecycle = new URL(input.url).pathname.endsWith(lifecycleID);
       if (lifecycle) {
         z.uuid().parse((await input.json()).attemptID);
-        await factory.beforeWrite(false);
+        await kabiro.beforeWrite(false);
         effects++;
       }
       await Bun.sleep(2100);

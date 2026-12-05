@@ -8,7 +8,7 @@ export function runtimeVolumeClaimSpec(
     (storageClass.length > 253 ||
       !storageClass.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part)))
   )
-    throw new Error("Invalid Factory runtime StorageClass");
+    throw new Error("Invalid Kabiro runtime StorageClass");
   return {
     accessModes: ["ReadWriteOnce"],
     ...(storageClass ? { storageClassName: storageClass } : {}),

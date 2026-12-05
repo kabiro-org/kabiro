@@ -4,11 +4,11 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import type { MCPSecret } from "../../apps/kabiro/src/mcp/secrets";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without replay, and rejects scope widening", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const manager = crypto.randomUUID();
   const other = crypto.randomUUID();

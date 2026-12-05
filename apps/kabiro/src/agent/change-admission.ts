@@ -1,16 +1,14 @@
-import type { AgentTurnCommand } from "#conversation-domain/agent-turn";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
 import type { DatabaseTransaction } from "#db/client";
+import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { createSkillController } from "../skills/api";
 import {
   type AdmissionDatabase,
-  type AdmissionPhase,
   type ChangeAgentInput,
   type DefaultModelResolver,
   loadLockedChangeContextIn,
   parseChangeAgentInput,
   replayExistingCommandIn,
-  transitionAdmissionPhase,
 } from "./change-admission-context";
 import {
   readTerminalObservation,
@@ -38,16 +36,11 @@ export function createChangeAdmission(
     userID: string,
     input: ChangeAgentInput,
   ) {
-    let phase: AdmissionPhase = "validating";
     parseChangeAgentInput(input);
     await sql`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${input.commandId}`}))`;
     const replayed = await replayExistingCommandIn(sql, turns, changeID, userID, input);
-    if (replayed) {
-      phase = transitionAdmissionPhase(phase, "replayed");
-      return replayed;
-    }
+    if (replayed) return replayed;
     const current = await loadLockedChangeContextIn(sql, changeID, userID);
-    phase = transitionAdmissionPhase(phase, "context-locked");
     const policy = await resolveAdmissionPolicyIn({
       database,
       sql,
@@ -59,7 +52,6 @@ export function createChangeAdmission(
       input,
       current,
     });
-    phase = transitionAdmissionPhase(phase, "policy-checked");
     const { resume: _resume, ...commandInput } = input as ChangeAgentInput & { resume?: boolean };
     const command = {
       ...commandInput,
@@ -70,7 +62,7 @@ export function createChangeAdmission(
       createdBy: userID,
       ...(current.contextID ? { contextId: current.contextID } : {}),
     } satisfies AgentTurnCommand;
-    const admitted = await turns.admitIn(
+    return turns.admitIn(
       sql,
       command,
       {
@@ -99,11 +91,8 @@ export function createChangeAdmission(
           budget: policy.budget,
           admittedSkills: policy.admittedSkills,
           requiredSkillRevisionIds: policy.assignedSkills.requiredRevisionIds,
-          nativeSkills: policy.nativeSkills,
         }),
     );
-    phase = transitionAdmissionPhase(phase, "admitted");
-    return admitted;
   }
 
   return {

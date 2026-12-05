@@ -13,7 +13,7 @@ test("chunked Source requests are bounded before dispatch without trusting Conte
   });
   await expect(
     boundedSourceBody(
-      new Request("http://factory.invalid/write", {
+      new Request("http://kabiro.invalid/write", {
         method: "POST",
         body,
         headers: { "Content-Length": "1" },
@@ -24,7 +24,7 @@ test("chunked Source requests are bounded before dispatch without trusting Conte
   const content = '{"path":"app.ts"}';
   expect(
     await boundedSourceBody(
-      new Request("http://factory.invalid/read", {
+      new Request("http://kabiro.invalid/read", {
         method: "POST",
         body: content,
       }),
@@ -41,7 +41,7 @@ test("Source upload cancellation releases a stalled body before dispatch", async
     },
   });
   const content = boundedSourceBody(
-    new Request("http://factory.invalid/write", { method: "POST", body }),
+    new Request("http://kabiro.invalid/write", { method: "POST", body }),
     controller.signal,
   );
   controller.abort(new Error("Source upload canceled"));

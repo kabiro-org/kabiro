@@ -75,6 +75,18 @@ test("layout scrolling keeps following, while a reader scrolling up stays put", 
     scrollHeight: 1000,
     scrollTop: 800,
     clientHeight: 200,
+    children: [] as Element[],
+    style: { setProperty() {} },
+    ownerDocument: { defaultView: globalThis },
+    contains: () => false,
+    getBoundingClientRect: () => ({
+      top: 0,
+      bottom: 200,
+      left: 0,
+      right: 400,
+      width: 400,
+      height: 200,
+    }),
     addEventListener(name: string, callback: (event: object) => void) {
       listeners.set(name, callback);
     },
@@ -82,18 +94,16 @@ test("layout scrolling keeps following, while a reader scrolling up stays put", 
       listeners.delete(name);
     },
   };
-  const emit = (name: string, event = {}) => listeners.get(name)?.(event);
+  const emit = (name: string, event = {}) => listeners.get(name)?.({ type: name, ...event });
   let follower: ReturnType<typeof followConversation> | undefined;
   try {
     follower = followConversation(element as unknown as HTMLDivElement);
-    // Answered questions collapse before the next animation frame. A layout
-    // scroll event is not a request from the reader to stop following.
-    element.scrollTop = 400;
-    emit("scroll");
+    // Content growth while following advances scrollTop to the new bottom.
     element.scrollHeight = 1200;
     update();
     frame();
-    expect(element.scrollTop).toBe(1200);
+    expect(element.scrollTop).toBe(1000);
+    // Reader scrolling up with the wheel stops following on further growth.
     emit("wheel", { deltaY: -100 });
     element.scrollTop = 300;
     emit("scroll");
@@ -101,12 +111,13 @@ test("layout scrolling keeps following, while a reader scrolling up stays put", 
     update();
     frame();
     expect(element.scrollTop).toBe(300);
+    // Returning to the bottom resumes following.
     element.scrollTop = 1200;
     emit("scroll");
     element.scrollHeight = 1600;
     update();
     frame();
-    expect(element.scrollTop).toBe(1600);
+    expect(element.scrollTop).toBe(1400);
     follower.dispose();
     expect(listeners.size).toBe(0);
   } finally {

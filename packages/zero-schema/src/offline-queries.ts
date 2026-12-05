@@ -1,14 +1,14 @@
 import { defineQueryWithType } from "@rocicorp/zero";
 import { z } from "zod";
-import { type FactoryZeroContext, type FactoryZeroSchema, zql } from "./schema";
+import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 
-const defineQuery = defineQueryWithType<FactoryZeroSchema, FactoryZeroContext>();
+const defineQuery = defineQueryWithType<KabiroZeroSchema, KabiroZeroContext>();
 const projectIdInput = z.object({ projectId: z.uuid() });
 const conversationIdInput = z.object({ conversationId: z.uuid() });
 const ticketIdInput = z.object({ ticketId: z.uuid() });
 const changeIdInput = z.object({ changeId: z.uuid() });
 
-function authorizedConversation(ctx: FactoryZeroContext) {
+function authorizedConversation(ctx: KabiroZeroContext) {
   const visible = zql.ticketConversation.where(({ cmp, or }) =>
     or(cmp("ticketId", "IS NOT", null), cmp("createdBy", ctx.userId)),
   );

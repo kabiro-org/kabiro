@@ -4,10 +4,12 @@ import {
   type MCPDefinition,
   type MCPLibraryView,
   recommendedMCPs,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
+import { ChoiceSelect } from "../ui/select";
 import {
+  LibraryFilterPopover,
   SettingsAuthorityBadge,
   SettingsGallerySkeleton,
   type SettingsScopeOption,
@@ -21,7 +23,7 @@ function localizedMCPScope(scope: MCPScope) {
     ? t("settingsOps.scopePersonal")
     : scope === "project"
       ? t("settingsOps.scopeProject")
-      : t("settingsOps.scopeFactory");
+      : t("settingsOps.scopeKabiro");
 }
 
 function localizedMCPState(state: string | undefined) {
@@ -55,16 +57,12 @@ export function MCPLibraryHeader(props: {
   workType: string;
   filtersOpen: boolean;
   activeFilters: number;
-  filterID: string;
   onAddButtonRef: (element: HTMLButtonElement) => void;
-  onFilterRootRef: (element: HTMLDivElement) => void;
-  onFilterButtonRef: (element: HTMLButtonElement) => void;
   onAdd: () => void;
   onQueryInput: (value: string) => void;
   onOwnerChange: (value: string) => void;
   onWorkTypeChange: (value: string) => void;
-  onToggleFilters: () => void;
-  onDismissFilters: (event: KeyboardEvent) => void;
+  onFiltersOpenChange: (open: boolean) => void;
   onClearFilters: () => void;
 }) {
   return (
@@ -123,64 +121,52 @@ export function MCPLibraryHeader(props: {
             onInput={(event) => props.onQueryInput(event.currentTarget.value)}
           />
         </label>
-        <div class="skill-filter-control" ref={props.onFilterRootRef}>
-          <button
-            ref={props.onFilterButtonRef}
-            type="button"
-            class="workspace-action skill-filter-toggle whitespace-nowrap"
-            aria-expanded={props.filtersOpen ? "true" : "false"}
-            aria-controls={props.filterID}
-            onKeyDown={props.onDismissFilters}
-            onClick={props.onToggleFilters}
-          >
-            {props.activeFilters
+        <LibraryFilterPopover
+          open={props.filtersOpen}
+          onOpenChange={props.onFiltersOpenChange}
+          label={
+            props.activeFilters
               ? t("settingsOps.filterWithCount", { count: props.activeFilters })
-              : t("settingsOps.filter")}
-          </button>
-          <div
-            class="skill-filter-options glass-document-popover absolute top-[calc(100%+var(--space-2))] right-0 z-[var(--layer-panel)] grid w-[min(280px,100cqw)] gap-3 rounded-sm p-3 shadow-float [&[hidden]]:hidden! [&_select]:w-full"
-            id={props.filterID}
-            hidden={!props.filtersOpen}
-          >
-            <label>
-              {t("settingsOps.filterOwnership")}
-              <select
-                value={props.owner}
-                onChange={(event) => props.onOwnerChange(event.currentTarget.value)}
-                onKeyDown={props.onDismissFilters}
-              >
-                <option value="all">{t("settingsOps.filterAllOwners")}</option>
-                <Show when={!props.monitoringSetup}>
-                  <option value="personal">{t("settingsOps.scopeOnlyMe")}</option>
-                </Show>
-                <option value="project">{t("settingsOps.scopeProject")}</option>
-                <option value="system">{t("settingsOps.scopeFactory")}</option>
-              </select>
-            </label>
-            <label>
-              {t("settingsOps.filterWorkType")}
-              <select
-                value={props.workType}
-                onChange={(event) => props.onWorkTypeChange(event.currentTarget.value)}
-                onKeyDown={props.onDismissFilters}
-              >
-                <option value="all">{t("settingsOps.filterAllWorkTypes")}</option>
-                <option value="planning">{t("settingsOps.rolePlanning")}</option>
-                <option value="build">{t("settingsOps.roleBuild")}</option>
-              </select>
-            </label>
-            <Show when={props.query || props.activeFilters}>
-              <button
-                type="button"
-                class="quiet-button"
-                onKeyDown={props.onDismissFilters}
-                onClick={props.onClearFilters}
-              >
-                {t("settingsOps.clearFilters")}
-              </button>
-            </Show>
+              : t("settingsOps.filter")
+          }
+        >
+          <div class="grid gap-1">
+            <span class="text-sm font-medium">{t("settingsOps.filterOwnership")}</span>
+            <ChoiceSelect
+              class="w-full"
+              aria-label={t("settingsOps.filterOwnership")}
+              value={props.owner}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllOwners") },
+                ...(!props.monitoringSetup
+                  ? [{ value: "personal", label: t("settingsOps.scopeOnlyMe") }]
+                  : []),
+                { value: "project", label: t("settingsOps.scopeProject") },
+                { value: "system", label: t("settingsOps.scopeKabiro") },
+              ]}
+              onChange={props.onOwnerChange}
+            />
           </div>
-        </div>
+          <div class="grid gap-1">
+            <span class="text-sm font-medium">{t("settingsOps.filterWorkType")}</span>
+            <ChoiceSelect
+              class="w-full"
+              aria-label={t("settingsOps.filterWorkType")}
+              value={props.workType}
+              options={[
+                { value: "all", label: t("settingsOps.filterAllWorkTypes") },
+                { value: "planning", label: t("settingsOps.rolePlanning") },
+                { value: "build", label: t("settingsOps.roleBuild") },
+              ]}
+              onChange={props.onWorkTypeChange}
+            />
+          </div>
+          <Show when={props.query || props.activeFilters}>
+            <button type="button" class="quiet-button" onClick={props.onClearFilters}>
+              {t("settingsOps.clearFilters")}
+            </button>
+          </Show>
+        </LibraryFilterPopover>
       </div>
     </header>
   );
@@ -213,7 +199,7 @@ export function MCPLibraryScopeContext(props: {
     if (props.canManageSystem) {
       items.push({
         id: "system",
-        label: t("settingsOps.scopeFactory"),
+        label: t("settingsOps.scopeKabiro"),
         hint: t("settingsOps.mcpScopeSystemHint"),
       });
     }
@@ -222,9 +208,9 @@ export function MCPLibraryScopeContext(props: {
   const authority = () =>
     props.scope === "system"
       ? {
-          label: t("settingsOps.authorityFactoryLabel"),
+          label: t("settingsOps.authorityKabiroLabel"),
           tone: "system" as const,
-          detail: t("settingsOps.authorityFactoryDetail"),
+          detail: t("settingsOps.authorityKabiroDetail"),
         }
       : props.scope === "project"
         ? {

@@ -1,4 +1,4 @@
-export function serveFactory<T>(
+export function serveKabiro<T>(
   hostname: string,
   options: Parameters<typeof Bun.serve<T>>[0] & { unix?: never },
 ) {
@@ -7,7 +7,7 @@ export function serveFactory<T>(
   const port = primary.port;
   if (port === undefined) {
     primary.stop(true);
-    throw new Error("Factory requires a TCP listener");
+    throw new Error("Kabiro requires a TCP listener");
   }
   const companionHost =
     primaryHost === "127.0.0.1" || primaryHost === "0.0.0.0"

@@ -9,10 +9,10 @@ import (
 )
 
 // A qualified Service name uses the Pod resolver's cluster search suffix, so
-// Factory need not hardcode the installation's cluster DNS domain.
+// Kabiro need not hardcode the installation's cluster DNS domain.
 var serviceName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
 
-// Valid checks transport for a repository endpoint supplied by a trusted Factory
+// Valid checks transport for a repository endpoint supplied by a trusted Kabiro
 // assignment. Resource ownership and checkout identity are checked separately.
 func Valid(value string) bool {
 	parsed, err := url.Parse(value)
@@ -32,7 +32,7 @@ func Valid(value string) bool {
 }
 
 // PrivateHost reports whether a host is the local machine, an installation
-// Service or a private address, the only places Factory permits plain HTTP.
+// Service or a private address, the only places Kabiro permits plain HTTP.
 func PrivateHost(host string) bool {
 	if host == "host.orb.internal" || host == "localhost" || serviceName.MatchString(host) {
 		return true

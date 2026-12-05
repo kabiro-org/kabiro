@@ -36,7 +36,7 @@ export function createForgeIdentityRoutes(options: {
       const callback = new URL(input.redirectURI);
       if (
         callback.origin !== options.forgeOrigin ||
-        callback.pathname !== "/user/oauth2/Factory/callback" ||
+        callback.pathname !== "/user/oauth2/Kabiro/callback" ||
         callback.username ||
         callback.password ||
         callback.search ||
@@ -59,7 +59,7 @@ export function createForgeIdentityRoutes(options: {
           state: "create-intended",
           createdBy: userID,
           payload: {
-            sourceName: "Factory",
+            sourceName: "Kabiro",
             discoveryUrl: input.discoveryURL,
             redirectUri: input.redirectURI,
             sourceId: null,

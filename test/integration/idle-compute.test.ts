@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import {
   createIdleCompute,
@@ -8,10 +8,10 @@ import {
   executionReviewMS,
 } from "../../apps/kabiro/src/runtime/idle";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("idle compute records Pause before execution and leaves Workspace source/approval intact", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   let idle: ReturnType<typeof createIdleCompute> | undefined;
   try {
@@ -102,7 +102,7 @@ test("idle compute records Pause before execution and leaves Workspace source/ap
 }, 60_000);
 
 test("idle Pause waits for Build admission and retains pending, working and uncertain work", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   const admitted = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -174,13 +174,13 @@ test("idle Pause waits for Build admission and retains pending, working and unce
 }, 30_000);
 
 test("failed idle intent rolls back and releases its ephemeral dispatch gate", async () => {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   let idle: ReturnType<typeof createIdleCompute> | undefined;
   try {
     const owned = await fixture(undefined, undefined, database);
     await database.client.unsafe(
-      "CREATE FUNCTION factory.owned_idle_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned idle intent failure'; END $$; CREATE TRIGGER owned_idle_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION factory.owned_idle_failure()",
+      "CREATE FUNCTION kabiro.owned_idle_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned idle intent failure'; END $$; CREATE TRIGGER owned_idle_failure BEFORE UPDATE OF state ON kabiro.runtime_attempt FOR EACH ROW EXECUTE FUNCTION kabiro.owned_idle_failure()",
     );
     let released = 0;
     idle = createIdleCompute(
@@ -223,7 +223,7 @@ test.each([
 ] as const)(
   "idle review demand preserves active/recent Verification without starving capacity: %s",
   async (kind) => {
-    const host = await factoryProcess();
+    const host = await kabiroProcess();
     const database = host.connect();
     let idle: ReturnType<typeof createIdleCompute> | undefined;
     try {

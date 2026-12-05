@@ -26,7 +26,7 @@ export function createPrivateObjects(): PrivateObjects {
     if (!bucket || !endpoint)
       throw new CommandError(
         "unavailable",
-        "Factory file storage is unavailable. Check the installation's object storage service.",
+        "Kabiro file storage is unavailable. Check the installation's object storage service.",
       );
     client ??= new Bun.S3Client({
       bucket,

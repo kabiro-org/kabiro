@@ -313,7 +313,19 @@ export async function approveDelivery(
       JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
       WHERE review.id=${verification.reviewID} AND review.change_id=${changeID}
         AND review.commit_sha=${verification.commitSHA} AND review.base_sha=${change.baseSHA}
-        AND review.state='passed' AND turn.state='completed' AND verification.state='succeeded'
+        AND (
+          review.state='passed'
+          OR (
+            ${allowHumanIncomplete}::boolean
+            AND review.state='incomplete'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
+              WHERE finding->>'severity' = 'blocking'
+            )
+          )
+        )
+        AND turn.state='completed' AND verification.state='succeeded'
         AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
       FOR SHARE OF review,verification,turn`;
     if (

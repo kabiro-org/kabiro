@@ -4,12 +4,12 @@ import ts from "typescript";
 import {
   workspaceResource,
   workspaceScheme,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-files";
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-files";
 import {
   requestedWorkspace,
   selectedWorkspaceLocation,
-} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-location";
-import { authorizedFactoryOrigin } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-parent-context";
+} from "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-location";
+import { authorizedKabiroOrigin } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-parent-context";
 import {
   Disposable,
   DisposableCollection,
@@ -67,15 +67,15 @@ const pinnedStorage = sourceModule<
   {},
 );
 const startupSelection = sourceModule<
-  typeof import("../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-selection")
->("../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-workspace-selection.ts", {
+  typeof import("../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-selection")
+>("../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-selection.ts", {
   "@theia/core/lib/common/promise-util": { Deferred },
   "@theia/core/lib/common/uri": URI,
   "@theia/workspace/lib/browser/workspace-service": pinnedWorkspace,
-  "./factory-parent-context": { authorizedFactoryOrigin },
-  "./factory-runtime-context": { factoryRuntimeContext: { select() {} } },
-  "./factory-workspace-files": { workspaceScheme, workspaceResource },
-  "./factory-workspace-location": { requestedWorkspace, selectedWorkspaceLocation },
+  "./kabiro-parent-context": { authorizedKabiroOrigin },
+  "./kabiro-runtime-context": { kabiroRuntimeContext: { select() {} } },
+  "./kabiro-workspace-files": { workspaceScheme, workspaceResource },
+  "./kabiro-workspace-location": { requestedWorkspace, selectedWorkspaceLocation },
 });
 
 function startup(href: string) {
@@ -109,13 +109,13 @@ function startup(href: string) {
     value: { referrer: "" },
   });
   globalThis.fetch = mock(async () =>
-    Response.json({ factoryOrigin: "https://kabiro.example" }),
+    Response.json({ kabiroOrigin: "https://kabiro.example" }),
   ) as unknown as typeof fetch;
   const reads: string[] = [];
   const watches: string[] = [];
   const errors: string[] = [];
   const unavailable = new Set<string>();
-  const source = new startupSelection.FactoryWorkspaceSelection();
+  const source = new startupSelection.KabiroWorkspaceSelection();
   Object.assign(source, {
     fileService: {
       resolve: async (resource: URI) => {
@@ -133,7 +133,7 @@ function startup(href: string) {
     messageService: { error: (message: string) => errors.push(message) },
     server: {
       getMostRecentlyUsedWorkspace: async () => {
-        throw new Error("Factory startup must not read the previous default Workspace");
+        throw new Error("Kabiro startup must not read the previous default Workspace");
       },
       setMostRecentlyUsedWorkspace: async () => {},
     },
@@ -174,7 +174,7 @@ function startup(href: string) {
         Object.assign(new Event("message"), {
           origin,
           source: sender,
-          data: { type: "factory:select-workspace", workspaceID },
+          data: { type: "kabiro:select-workspace", workspaceID },
         }),
       );
     },
@@ -195,7 +195,7 @@ test("embedded startup cannot restore a previous global layout before trusted in
   // the edge initially supplies no Workspace. CDP sees ?workspace=... only
   // later, after setURLFragment's replaceState has recorded parent selection.
   const current = "971fe4a0-e4ee-568f-b50e-c951b3ff71b5";
-  const old = "factory-workspace://22222222-2222-4222-8222-222222222222/old.ts";
+  const old = "kabiro-workspace://22222222-2222-4222-8222-222222222222/old.ts";
   const editor = startup("https://editor.example/editor/01994a7d-0000-7000-8000-000000000001/2/");
   editor.saved.set("_global_:layout", [old]);
   // ShellLayoutRestorer obtains its layout through WorkspaceStorageService.
@@ -205,7 +205,7 @@ test("embedded startup cannot restore a previous global layout before trusted in
   });
   try {
     await Bun.sleep(0);
-    expect(editor.posted).toContainEqual({ type: "factory:ide-ready" });
+    expect(editor.posted).toContainEqual({ type: "kabiro:ide-ready" });
     expect(editor.reads).toEqual([]);
     expect(editor.keys).toEqual([]);
     editor.select(current, "https://untrusted.example");
@@ -219,13 +219,13 @@ test("embedded startup cannot restore a previous global layout before trusted in
     });
     editor.select(current);
     await Bun.sleep(0);
-    expect(editor.reads).toEqual([`factory-workspace://${current}/`]);
+    expect(editor.reads).toEqual([`kabiro-workspace://${current}/`]);
     expect(editor.keys).toEqual([]);
     presentation.resolve();
     await Promise.all([editor.initialized, restoration, editor.source.ready]);
-    expect(editor.keys).toEqual([`factory-workspace://${current}/:layout`]);
-    expect(editor.reads).toEqual([`factory-workspace://${current}/`]);
-    expect(editor.watches).toEqual([`factory-workspace://${current}/`]);
+    expect(editor.keys).toEqual([`kabiro-workspace://${current}/:layout`]);
+    expect(editor.reads).toEqual([`kabiro-workspace://${current}/`]);
+    expect(editor.watches).toEqual([`kabiro-workspace://${current}/`]);
     expect((await editor.source.roots).map((root) => root.resource.authority)).toEqual([current]);
   } finally {
     editor.dispose();
@@ -249,13 +249,13 @@ test("failed initial selection stays gated until an explicit successful selectio
     expect(ready).toBe(false);
     expect(editor.keys).toEqual([]);
     expect(editor.errors).toHaveLength(1);
-    expect(editor.posted).toContainEqual({ type: "factory:ide-ready" });
+    expect(editor.posted).toContainEqual({ type: "kabiro:ide-ready" });
     editor.unavailable.delete(current);
     editor.select(current);
     await restoration;
     expect(ready).toBe(true);
-    expect(editor.keys).toEqual([`factory-workspace://${current}/:layout`]);
-    expect(editor.watches).toEqual([`factory-workspace://${current}/`]);
+    expect(editor.keys).toEqual([`kabiro-workspace://${current}/:layout`]);
+    expect(editor.watches).toEqual([`kabiro-workspace://${current}/`]);
   } finally {
     editor.dispose();
   }
@@ -266,11 +266,11 @@ test("an explicit initial query selects its roots before any saved-layout read",
   const editor = startup(
     `https://editor.example/editor/01994a7d-0000-7000-8000-000000000001/2/?workspace=${current}`,
   );
-  const key = `factory-workspace://${current}/:layout`;
+  const key = `kabiro-workspace://${current}/:layout`;
   // An intentional cross-Workspace buffer in this Workspace's own layout stays
   // restorable. Selection is an ordering boundary, not a file-access allowlist.
   const buffer = {
-    uri: "factory-workspace://22222222-2222-4222-8222-222222222222/old.ts",
+    uri: "kabiro-workspace://22222222-2222-4222-8222-222222222222/old.ts",
     unsaved: "keep my edits",
   };
   const layout = { buffers: [buffer], focused: buffer.uri, collapsed: true };
@@ -279,7 +279,7 @@ test("an explicit initial query selects its roots before any saved-layout read",
     const restored = await editor.storage.getData("layout");
     await editor.initialized;
     expect(editor.keys).toEqual([key]);
-    expect(editor.reads).toEqual([`factory-workspace://${current}/`]);
+    expect(editor.reads).toEqual([`kabiro-workspace://${current}/`]);
     expect(editor.source.workspace?.resource.authority).toBe(current);
     expect(restored).toBe(layout);
     expect(layout.buffers[0]).toBe(buffer);
@@ -321,18 +321,18 @@ mock.module(
   }),
 );
 
-const { FactoryWorkspaceSelection } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-selection"
+const { KabiroWorkspaceSelection } = await import(
+  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-selection"
 );
-const { FactoryWorkspaceNavigator } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-navigator"
+const { KabiroWorkspaceNavigator } = await import(
+  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-navigator"
 );
-const { FactoryWorkspaceTree } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-workspace-tree"
+const { KabiroWorkspaceTree } = await import(
+  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-workspace-tree"
 );
 
 test("Explorer installation consumes the selected root snapshot without reading it twice", async () => {
-  const resource = new URI("factory-workspace://11111111-1111-4111-8111-111111111111/");
+  const resource = new URI("kabiro-workspace://11111111-1111-4111-8111-111111111111/");
   const folder = { ...FileStat.dir(resource), children: [FileStat.dir(resource.resolve("src"))] };
   const workspace: WorkspaceNode = {
     id: "WorkspaceNodeId",
@@ -344,7 +344,7 @@ test("Explorer installation consumes the selected root snapshot without reading 
   const children = [{ id: resource.resolve("src").toString(), parent: workspace }];
   const converted: unknown[] = [];
   let reads = 0;
-  const tree = new FactoryWorkspaceTree();
+  const tree = new KabiroWorkspaceTree();
   Object.assign(tree, {
     toNodes: async (snapshot: unknown) => {
       converted.push(snapshot);
@@ -379,9 +379,9 @@ test("Workspace selection acknowledges the new Explorer only after its root is i
       parent: { postMessage: (message: unknown) => posted.push(message) },
     },
   });
-  const source = new FactoryWorkspaceSelection();
+  const source = new KabiroWorkspaceSelection();
   Object.assign(source, {
-    factoryOrigin: "http://kabiro.localhost",
+    kabiroOrigin: "http://kabiro.localhost",
     workspaceLabels: { async prepare() {} },
   });
   try {
@@ -405,15 +405,15 @@ test("Workspace selection acknowledges the new Explorer only after its root is i
 });
 
 test("a delayed former Explorer cannot replace or acknowledge the current Workspace", async () => {
-  const a = new URI("factory-workspace://11111111-1111-4111-8111-111111111111/");
-  const b = new URI("factory-workspace://22222222-2222-4222-8222-222222222222/");
+  const a = new URI("kabiro-workspace://11111111-1111-4111-8111-111111111111/");
+  const b = new URI("kabiro-workspace://22222222-2222-4222-8222-222222222222/");
   const first = Promise.withResolvers<unknown>();
   const installed: string[] = [];
   const workspaceService = {
     workspace: { resource: a },
     navigatorReady: (workspaceID: string) => installed.push(workspaceID),
   };
-  const navigator = new FactoryWorkspaceNavigator();
+  const navigator = new KabiroWorkspaceNavigator();
   Object.assign(navigator, {
     workspaceService,
     createRoot: () => first.promise,

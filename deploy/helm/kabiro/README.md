@@ -10,16 +10,16 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 - **Official Substrate v1.0.0** installed on a dedicated runtime worker pool matching your target worker architecture (`linux/arm64` or `linux/amd64`), plus durable snapshot storage — see [deploy/substrate/README.md](../../substrate/README.md) and [deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml).
 - **Projected identities & Router trust**:
   - Cluster support for `servicedns.podcert.ate.dev/identity` ClusterTrustBundle, 600s audience-bound tokens, and `podidentity.podcert.ate.dev/identity`.
-  - Allow the Factory Pod's exact SPIFFE identity (`spiffe://cluster.local/ns/<ns>/sa/<sa>`) on the native Router ([commissioning steps](../../substrate/README.md#commission-the-factory-router-identity)).
+  - Allow Kabiro Pod's exact SPIFFE identity (`spiffe://cluster.local/ns/<ns>/sa/<sa>`) on the native Router ([commissioning steps](../../substrate/README.md#commission-kabiro-router-identity)).
   - Supply Substrate's workspace configuration Secret (`substrate.workspaceConfigurationSecret`) and short-lived provisioner Secret (`substrate.provisionerTokenSecret`).
-- **Digest-pinned images**: Supply an immutable `@sha256` Factory image and ensure worker nodes can pull the pinned native runtime/starter images ([native image contract](../../substrate/README.md#project-images-and-native-preparation)). For private registries, supply `registryCASecret` with public `ca.crt`.
-- **DNS & TLS**: Public HTTPS hostnames for Factory, Forgejo (`:443`), and isolated runtime previews (`*.runtime.<factory-hostname>`). The chart issues managed TLS certificates by default unless `ingress.tlsSecret` (or `ingress.certManagerIssuer`) is supplied.
+- **Digest-pinned images**: Supply an immutable `@sha256` Kabiro image and ensure worker nodes can pull the pinned native runtime/starter images ([native image contract](../../substrate/README.md#project-images-and-native-preparation)). For private registries, supply `registryCASecret` with public `ca.crt`.
+- **DNS & TLS**: Public HTTPS hostnames for Kabiro, Forgejo (`:443`), and isolated runtime previews (`*.runtime.<kabiro-hostname>`). The chart issues managed TLS certificates by default unless `ingress.tlsSecret` (or `ingress.certManagerIssuer`) is supplied.
 
 ## Security & Hardening
 
 - All workloads run non-root with read-only root filesystems, dropped capabilities, no privilege escalation, and `RuntimeDefault` seccomp. Short `own-state`/`own-data` init containers fix initial PVC ownership once on fresh claims.
-- `networkPolicy.enabled` (default `true`) applies default-deny ingress and allows only required internal/controller flows. Native Actors never receive the Factory ServiceAccount, OpenBao root credentials, or a host Docker socket.
-- Factory's Router client certificate/key bundle (`/run/kabiro/substrate-control/credential-bundle.pem`) is mounted read-only into the Factory Pod only and rotated automatically by kubelet.
+- `networkPolicy.enabled` (default `true`) applies default-deny ingress and allows only required internal/controller flows. Native Actors never receive Kabiro ServiceAccount, OpenBao root credentials, or a host Docker socket.
+- Kabiro's Router client certificate/key bundle (`/run/kabiro/substrate-control/credential-bundle.pem`) is mounted read-only into Kabiro Pod only and rotated automatically by kubelet.
 - Secrets for Project Environments, Model connections, and SSO are encrypted in OpenBao.
 
 ## Install
@@ -27,20 +27,20 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 Create the namespace, label it for Substrate API access, and install with your `private-values.yaml`:
 
 ```sh
-mise exec -- kubectl create namespace factory
-mise exec -- kubectl label namespace factory ate.dev/api-access=true
-mise exec -- helm install factory ./deploy/helm/kabiro \
-  --namespace factory --values private-values.yaml \
+mise exec -- kubectl create namespace kabiro
+mise exec -- kubectl label namespace kabiro ate.dev/api-access=true
+mise exec -- helm install kabiro ./deploy/helm/kabiro \
+  --namespace kabiro --values private-values.yaml \
   --wait --timeout 10m
-mise exec -- helm test factory --namespace factory
+mise exec -- helm test kabiro --namespace kabiro
 ```
 
 ### Key Helm values
 
 | Value | Default / Purpose |
 | --- | --- |
-| `image` | Required immutable `@sha256` Factory application image. |
-| `publicURL` / `forgejoPublicURL` | Public HTTPS origins for Factory and Forgejo. |
+| `image` | Required immutable `@sha256` Kabiro application image. |
+| `publicURL` / `forgejoPublicURL` | Public HTTPS origins for Kabiro and Forgejo. |
 | `substrate.workspaceConfigurationSecret` | Secret holding Substrate API/Atespace configuration. |
 | `substrate.provisionerTokenSecret` | Secret holding the separately rotated global Owner token. |
 | `starterImages.{platform,development,postgres}` | Optional digest-pinned starter image overrides (`linux/arm64` or `linux/amd64`). |
@@ -77,7 +77,7 @@ mise exec -- bun run connect  # Loopback port-forwards for Ingress-less local He
 Trigger an on-demand backup:
 
 ```sh
-kubectl -n factory create job "manual-backup-$(date +%s)" --from=cronjob/kabiro-backup
+kubectl -n kabiro create job "manual-backup-$(date +%s)" --from=cronjob/kabiro-backup
 ```
 
 Each run holds a nonblocking lock at `/backup/.lock` and captures all five components in order before writing `COMPLETE` and running optional offsite `rclone` sync:
@@ -88,13 +88,13 @@ Each run holds a nonblocking lock at `/backup/.lock` and captures all five compo
 | Forgejo | `forgejo.tar.gz` | Staged static SQLite Online Backup (`forgejo.sqlite3`, integrity + FK checked) + repos/config |
 | Objects | `objects/` | `rclone sync` of Garage bucket (`objects-changed/<timestamp>/` for prior versions) |
 | OpenBao | `openbao.snap` | `bao operator raft snapshot save` via `kabiro-backup` AppRole |
-| State | `state.tar.gz` | Read-only tar of the Factory state claim |
+| State | `state.tar.gz` | Read-only tar of Kabiro state claim |
 
 - Failed steps write `<step>.failed`; `COMPLETE`, pruning, and offsite copy run only when every step succeeds.
 - `backup.execTimeoutSeconds` (default `1800`) bounds each `kubectl exec` attempt so stalled streams cannot hang or forge completion.
 - Validate a backup archive with `mise exec -- bun scripts/kubernetes/restore-check.ts <backup-dir>`.
 
-## Operating Factory
+## Operating Kabiro
 
 - **Workspace persistence**: After first Source admission, the native Actor owns canonical files. Pause uses synchronous durable Suspend (`MEMORY` preferred, `ROOTFS` cold fallback); Resume wakes the original Actor without copying Source or starting AI inference.
 - **Coding Stop & Delivery**: Stopping active Coding confirms cancellation across the session tree before snapshotting. Verification and independent review bind to the exact commit before human Delivery approval or eligible explicit delegation.

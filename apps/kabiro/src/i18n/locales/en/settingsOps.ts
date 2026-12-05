@@ -1,13 +1,13 @@
 export const settingsOpsEn = {
   // Shared ops labels
-  rolePlanning: "Investigate & Plan",
+  rolePlanning: "Planning",
   roleBuild: "Build",
   scopeOnlyMe: "Only me",
   scopePersonal: "Personal",
   scopeProject: "Project",
   scopeThisProject: "This Project",
   scopeThisProjectLower: "this Project",
-  scopeFactory: "Kabiro",
+  scopeKabiro: "Kabiro",
   backToLibrary: "Back to library",
   resumeDraft: "Resume draft",
   discardDraft: "Discard draft",
@@ -20,8 +20,8 @@ export const settingsOpsEn = {
   clearFilters: "Clear filters",
   scopeProjectNamed: "Project · {{ name }}",
   scopeProjectHint: "Shared defaults for this Project",
-  authorityFactoryLabel: "Managing Kabiro defaults",
-  authorityFactoryDetail: "Changes apply to everyone in Kabiro unless overridden.",
+  authorityKabiroLabel: "Managing Kabiro defaults",
+  authorityKabiroDetail: "Changes apply to everyone in Kabiro unless overridden.",
   authorityProjectLabel: "Managing Project defaults",
   authorityProjectDetail: "Shared defaults for {{ project }}.",
   authorityPersonalLabel: "Personal choices",
@@ -29,7 +29,7 @@ export const settingsOpsEn = {
   availabilityForYou: "For you",
   availabilityForYouInProject: "For you in {{ project }}",
   availabilityProjectDefaults: "Defaults for {{ project }}",
-  availabilityFactoryDefaults: "Defaults for everyone in Kabiro",
+  availabilityKabiroDefaults: "Defaults for everyone in Kabiro",
   optionEnable: "Enable",
   optionDisable: "Disable",
   optionRequired: "Required",
@@ -310,8 +310,7 @@ export const settingsOpsEn = {
   mcpReadOnlyApproved: "Read-only access approved.",
   mcpMonitoringNextDesc:
     "This connection supplies context for incoming requests and their implementation. The Input's task and approval settings remain separate.",
-  mcpMonitoringRequiresBothRoles:
-    "This source must be available for both Investigate & Plan and Build.",
+  mcpMonitoringRequiresBothRoles: "This source must be available for both Planning and Build.",
   mcpMonitoringGrantFirst: "Grant this Project access above before continuing.",
   mcpUseForInputBtn: "Use for Input",
   mcpAvailabilityAria: "MCP availability",
@@ -361,7 +360,7 @@ export const settingsOpsEn = {
   mcpEditorAuthNone: "No authentication",
   mcpEditorAvailableFor: "Available for",
   mcpEditorSaveIn: "Save in",
-  mcpEditorFactoryLibrary: "Kabiro library",
+  mcpEditorKabiroLibrary: "Kabiro library",
   mcpEditorMonitoringSharedHelp:
     "Shared with {{ project }} for planning and building. Other work stays unchanged.",
   mcpEditorSaveConnection: "Save connection",
@@ -380,7 +379,7 @@ export const settingsOpsEn = {
   monitoringNoticeReenabled: "Input enabled for new requests. Earlier work is not resumed.",
   monitoringNoticeEnabled: "Input enabled for new requests.",
   monitoringUnavailableSource: "Unavailable source",
-  monitoringBackToInputs: "Back to inputs",
+  monitoringBackToInputs: "Back to overview",
   monitoringSectionAria: "Project inputs",
   monitoringRetryLoading: "Retry loading inputs",
   monitoringSaving: "Saving Input…",
@@ -388,10 +387,20 @@ export const settingsOpsEn = {
     "The result is unconfirmed. Retry the same command in {{ project }}; do not create a replacement.",
   monitoringRetrySameCommand: "Retry same command",
   monitoringLoading: "Loading inputs…",
-  monitoringTitle: "Inputs & delivery",
-  monitoringActionsAria: "Input actions",
-  monitoringAddInputBtn: "Add input",
-  monitoringSubtitle: "Turn external webhooks into grounded Tickets scoped to this Project.",
+  monitoringTitle: "Inputs & publishing",
+  monitoringActionsAria: "Endpoint actions",
+  monitoringAddInputBtn: "Add endpoint",
+  monitoringSubtitle:
+    "Receive webhooks and OpenTelemetry traces (/v1/traces) for issue tickets and agent insights.",
+  monitoringEndpointsCardTitle: "Webhooks & OpenTelemetry",
+  monitoringEndpointsCardDesc:
+    "Each endpoint accepts both JSON webhooks and standard OTLP/HTTP traces at /v1/traces.",
+  monitoringOtelPayloadsActive: "OTel texts active",
+  monitoringProdTracesRecorded:
+    "{{ count }} production agent traces recorded (view in Agents → Tests & Traces).",
+  monitoringOtelSnippetLabel: "OpenTelemetry environment variable",
+  monitoringCopySnippet: "Copy export",
+  monitoringCopySnippetSuccess: "Environment variable copied.",
   monitoringBadgeManager: "Project manager",
   monitoringBadgeReadOnly: "View only",
   monitoringBadgeManagerDetail: "Configure webhooks and review incoming requests.",
@@ -460,10 +469,9 @@ export const settingsOpsEn = {
   monitoringPayloadHelp1:
     "POST a JSON object to the private URL. Use a stable id or fingerprint for repeated deliveries. Remove secrets and personal data before sending.",
   monitoringPayloadHelp2:
-    "Native alert JSON is also accepted. This receives requests, not an OpenTelemetry stream. URL keys authorize work and must stay out of logs and repositories.",
+    "Native alert JSON and OpenTelemetry traces (POST .../v1/traces via OTEL_EXPORTER_OTLP_ENDPOINT) are also accepted. Keep URL keys out of logs and repositories.",
   monitoringRecentActivityAria: "Recent input activity",
   monitoringRecentRequestsTitle: "Recent requests",
-  monitoringRecentRequestsEmpty: "Received requests and their outcomes will appear here.",
   monitoringInputFallbackName: "Input",
   monitoringDeliveriesOne: "{{ count }} delivery",
   monitoringDeliveriesOther: "{{ count }} deliveries",
@@ -474,7 +482,14 @@ export const settingsOpsEn = {
   monitoringSecretReadyTitle: "Your Input is ready to receive requests",
   monitoringSecretCopyHelp:
     "Copy this private URL into your sender's webhook settings. Its key is shown only now.",
-  monitoringWebhookUrlLabel: "Webhook URL",
+  monitoringWebhookUrlLabel: "Webhook / OTLP base URL",
+  monitoringOtelAria: "OpenTelemetry traces",
+  monitoringCaptureOtelPayloads:
+    "Capture redacted prompt & response text from OpenTelemetry traces",
+  monitoringCaptureOtelPayloadsHelp:
+    "Metadata (latency, tokens, errors, model, version, scores) is always recorded. Enable this to also keep PII-redacted prompts/outputs for 14 days so you can turn production traces into Agent Studio tests.",
+  monitoringOtelEndpointHint:
+    "OpenTelemetry (OTLP/HTTP JSON): set OTEL_EXPORTER_OTLP_ENDPOINT to this exact URL — SDKs and OTel Collectors automatically post traces to /v1/traces.",
   monitoringHideUrl: "Hide URL",
   monitoringRevealUrl: "Reveal URL",
   monitoringCopyUrl: "Copy URL",

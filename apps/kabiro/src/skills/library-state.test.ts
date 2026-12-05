@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { SkillLibraryEntry, SkillLibraryView } from "#conversation-domain/skill-library";
-import type { SkillRevision } from "#conversation-domain/skills";
+import type { SkillLibraryEntry, SkillLibraryView } from "#domain/conversation/skill-library";
+import type { SkillRevision } from "#domain/conversation/skills";
 import {
   activeSkillDraft,
   applySkillImportPreview,

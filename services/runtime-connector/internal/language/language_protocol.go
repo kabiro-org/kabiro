@@ -69,7 +69,7 @@ type languageURIs struct {
 
 func (scope languageURIs) toRuntime(value string) (string, error) {
 	uri, err := url.Parse(value)
-	if err != nil || uri.Scheme != "factory-workspace" || uri.Host != scope.workspaceID || uri.User != nil || uri.RawQuery != "" || uri.Fragment != "" || !filepath.IsAbs(uri.Path) || filepath.Clean(uri.Path) != uri.Path {
+	if err != nil || uri.Scheme != "kabiro-workspace" || uri.Host != scope.workspaceID || uri.User != nil || uri.RawQuery != "" || uri.Fragment != "" || !filepath.IsAbs(uri.Path) || filepath.Clean(uri.Path) != uri.Path {
 		return "", errors.New("language document belongs to another Workspace")
 	}
 	return (&url.URL{Scheme: "file", Path: filepath.Join(scope.root, uri.Path)}).String(), nil
@@ -87,7 +87,7 @@ func (scope languageURIs) toEditor(value string) (string, error) {
 	if relative == "." {
 		relative = ""
 	}
-	return (&url.URL{Scheme: "factory-workspace", Host: scope.workspaceID, Path: "/" + filepath.ToSlash(relative)}).String(), nil
+	return (&url.URL{Scheme: "kabiro-workspace", Host: scope.workspaceID, Path: "/" + filepath.ToSlash(relative)}).String(), nil
 }
 
 func mapLanguageURIs(value any, convert func(string) (string, error), filterExternal bool) (any, error) {

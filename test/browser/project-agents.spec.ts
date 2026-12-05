@@ -1,0 +1,471 @@
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { expect } from "@playwright/test";
+import { createDatabase } from "#db/client";
+import { test } from "../fixtures/browser-test";
+import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+
+test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+test.setTimeout(120_000);
+
+let database: ReturnType<typeof createDatabase>;
+let userID = "";
+const projects: string[] = [];
+
+async function addProject(name: string, slug: string) {
+  const id = crypto.randomUUID();
+  projects.push(id);
+  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
+    VALUES(${id},${`${slug}-${id.slice(0, 8)}`},${name},'https://example.invalid/agents.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
+  return id;
+}
+
+test.beforeEach(async ({ page }) => {
+  await signIn(page);
+  userID = (await browserBootstrap(page)).session.user.id;
+  database = createDatabase(1);
+});
+
+test.afterEach(async () => {
+  for (const projectID of projects.splice(0)) {
+    await deleteKabiroProject(projectID, database);
+  }
+  await database?.client.end();
+});
+
+test("Agents Studio provides streamlined tree nav, 2-column flat document editor, autosave, and coding-agent integration", async ({
+  page,
+}) => {
+  const screenshotDir = resolve(process.cwd(), ".kabiro/test-results/project-agents");
+  await mkdir(screenshotDir, { recursive: true });
+  const projectID = await addProject("Agent Studio Project", "agent-studio");
+
+  await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
+
+  // 1. Verify slim IDE-style project tree sidebar
+  await expect(page.getByRole("button", { name: "Agents", exact: true }).first()).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: /Build your first project agent/i }),
+  ).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Agents Studio" });
+  await expect(nav.getByRole("button", { name: "Workflows", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /Tools & MCPs/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /Tests & Traces/ })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "studio-empty-desktop.png") });
+
+  // 2. Create an agent via starter preset -> enters full-width 2-column focus editor
+  await page.getByRole("button", { name: /Customer Support Agent/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Chat", exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "studio-agent-detail-desktop.png") });
+
+  // 3. Knowledge upload & Skills are directly visible in the flat left document (no hidden tabs!)
+  await page.locator('.agents-workspace input[type="file"]').setInputFiles({
+    name: "faq.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from("# FAQ\n\nShipping takes 2 business days.\n"),
+  });
+  await expect(page.getByText("faq.md")).toBeVisible();
+
+  await page.getByRole("button", { name: "Add skill" }).click();
+  await page.getByPlaceholder(/Skill name/i).fill("Polite Handoff");
+  await page.getByPlaceholder(/Markdown guidelines/i).fill("Always summarize before escalating.");
+  await page.getByRole("button", { name: "Add skill" }).last().click();
+  await expect(page.getByText("Polite Handoff")).toBeVisible();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+
+  // 4. Since no Mastra folder exists yet, "Integrate in repo" opens the simple 2-option dialog
+  await page.getByRole("button", { name: /Integrate in repo/i }).click();
+  await expect(
+    page.getByRole("heading", { name: /Integrate agent into repository/i }),
+  ).toBeVisible();
+  await expect(page.getByText(/Automatic \(Recommended\)/i)).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  // 5. Add an Eval test case on the right workbench
+  await page.getByRole("button", { name: /^Tests \(0\)/ }).click();
+  await page.getByPlaceholder(/Test name/i).fill("Shipping duration");
+  await page.getByPlaceholder(/User message/i).fill("How long does shipping take?");
+  await page.getByPlaceholder(/What must a good answer/i).fill("Mentions 2 business days");
+  await page.getByRole("button", { name: "Add test" }).click();
+  await expect(page.getByText("Shipping duration")).toBeVisible();
+
+  // 6. Navigate back to Studio overview & verify Workflows, Tools & MCPs, Tests & Traces
+  await page.getByRole("button", { name: "← Studio" }).click();
+  await nav
+    .getByRole("button", { name: /Workflows/ })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: /No workflows in repository yet/i }),
+  ).toBeVisible();
+
+  await nav.getByRole("button", { name: /Tools & MCPs/ }).click();
+  await expect(page.getByRole("heading", { name: "Tools & MCPs" })).toBeVisible();
+
+  await nav.getByRole("button", { name: /Tests & Traces/ }).click();
+  await expect(page.getByText("Shipping duration")).toBeVisible();
+});
+
+test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobile viewport", async ({
+  page,
+}) => {
+  const screenshotDir = resolve(process.cwd(), ".kabiro/test-results/project-agents");
+  await mkdir(screenshotDir, { recursive: true });
+  const projectID = await addProject("Mobile Studio Project", "mobile-studio");
+
+  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("button", { name: /Mobile Studio Project/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Agents", exact: true })).toBeVisible();
+
+  // Keyboard chord G,A jumps straight to Agents Studio
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("g");
+  await page.waitForTimeout(80);
+  await page.keyboard.press("a");
+  await expect(
+    page.getByRole("heading", { name: /Build your first project agent/i }),
+  ).toBeVisible();
+
+  // Verify 390px mobile layout has zero horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("heading", { name: /Build your first project agent/i }),
+  ).toBeVisible();
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(2);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-mobile-390.png") });
+});
+
+test("Signals & delivery OTel setup card and Agents Studio Version Comparison Traces work end-to-end without polluting Studio chat", async ({
+  page,
+}) => {
+  const screenshotDir = resolve(process.cwd(), ".kabiro/test-results/project-agents");
+  await mkdir(screenshotDir, { recursive: true });
+  const projectID = await addProject("OTel Polish Project", "otel-polish");
+  await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
+    VALUES(${projectID},${userID},'developer',true,${userID})`;
+
+  // 1. Create an agent first so OTel traces map directly to it
+  await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /Customer Support Agent/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
+  ).toBeVisible();
+
+  // 2. Open Settings -> Inputs & publishing and create an OTel-enabled endpoint
+  await page.goto(`/projects/${projectID}/settings`, { waitUntil: "domcontentloaded" });
+  const nav = page.getByRole("navigation", { name: "Settings navigation" });
+  await nav.getByRole("button", { name: /Inputs & publishing/i }).click();
+  await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
+  await page.getByRole("button", { name: "Add endpoint" }).click();
+  await page.locator("form.input-editor input[required]").fill("Prod OTel");
+  await page.locator('section[aria-label="OpenTelemetry traces"] [role="checkbox"]').click();
+  await page.locator('form.input-editor button[type="submit"]').click();
+
+  // Verify polished SettingsCard secret view + OTel snippet
+  const urlInput = page.locator("section.input-setup-result input[readonly]");
+  await expect(urlInput).toBeVisible();
+  await expect(page.getByText("OpenTelemetry environment variable")).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "settings-secret-desktop.png") });
+  const otlpBaseUrl = await urlInput.inputValue();
+
+  // 3. Post real OTLP/HTTP JSON traces (prompt-v1 error + prompt-v2 pass + PII email)
+  const otlpRes = await page.request.post(`${otlpBaseUrl}/v1/traces`, {
+    headers: { "content-type": "application/json" },
+    data: {
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "support-api" } },
+              { key: "deployment.environment.name", value: { stringValue: "production" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "polish-v1-a",
+                  spanId: "s1",
+                  name: "agent.customer-support-agent",
+                  startTimeUnixNano: "1764900000000000000",
+                  endTimeUnixNano: "1764900001820000000",
+                  status: { code: 2, message: "Escalation policy missed for >500 EUR" },
+                  attributes: [
+                    { key: "gen_ai.agent.name", value: { stringValue: "customer-support-agent" } },
+                    { key: "gen_ai.request.model", value: { stringValue: "gpt-6.1-sol" } },
+                    { key: "gen_ai.prompt.version", value: { stringValue: "prompt-v1" } },
+                    { key: "gen_ai.usage.input_tokens", value: { intValue: "210" } },
+                    { key: "gen_ai.usage.output_tokens", value: { intValue: "95" } },
+                    { key: "feedback.score", value: { doubleValue: 0.35 } },
+                    {
+                      key: "gen_ai.prompt",
+                      value: { stringValue: "Refund 780 EUR for max@example.com." },
+                    },
+                    {
+                      key: "gen_ai.completion",
+                      value: { stringValue: "Sure, refunding 780 EUR right away." },
+                    },
+                  ],
+                },
+                {
+                  traceId: "polish-v2-a",
+                  spanId: "s2",
+                  name: "agent.customer-support-agent",
+                  startTimeUnixNano: "1764900100000000000",
+                  endTimeUnixNano: "1764900100790000000",
+                  attributes: [
+                    { key: "gen_ai.agent.name", value: { stringValue: "customer-support-agent" } },
+                    { key: "gen_ai.request.model", value: { stringValue: "gpt-6.1-sol" } },
+                    { key: "gen_ai.prompt.version", value: { stringValue: "prompt-v2" } },
+                    { key: "gen_ai.usage.input_tokens", value: { intValue: "155" } },
+                    { key: "gen_ai.usage.output_tokens", value: { intValue: "62" } },
+                    { key: "feedback.score", value: { doubleValue: 0.96 } },
+                    { key: "gen_ai.prompt", value: { stringValue: "I need a 780 EUR refund." } },
+                    {
+                      key: "gen_ai.completion",
+                      value: {
+                        stringValue: "Refunds over 500 EUR are escalated to our Billing Team.",
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  expect(otlpRes.status()).toBe(200);
+
+  // Return to overview -> verify hook shows "Last received" and prod trace summary!
+  await page.getByRole("button", { name: "Back to overview" }).click();
+  await expect(page.getByText(/Last received/i)).toBeVisible();
+  await expect(page.getByText(/2 production agent traces recorded/i)).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "settings-signals-desktop.png") });
+
+  // 4. Open Agents Studio -> Overview, Agent Detail (Studio Chat MUST stay empty!), Tests & Traces
+  await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
+  const studioNav = page.getByRole("navigation", { name: "Agents Studio" });
+  await expect(studioNav.getByRole("button", { name: /Customer Support Agent/i })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "studio-agents-list-desktop.png") });
+
+  await studioNav.getByRole("button", { name: /Customer Support Agent/i }).click();
+  await expect(page.getByText(/Test Customer Support Agent live/i)).toBeVisible();
+  await expect(page.getByText(/Refund 780 EUR/i)).toHaveCount(0);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-agent-detail-clean.png") });
+
+  await page.getByRole("button", { name: "← Studio" }).click();
+  await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
+  await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
+  await expect(page.getByText("Version comparison")).toBeVisible();
+  await expect(page.getByText("Rating 96%")).toBeVisible();
+  await expect(page.getByText(/\[redacted-email\]/)).toBeVisible();
+  await page.getByRole("button", { name: "Turn into test" }).first().click();
+  await expect(page.getByRole("button", { name: /Test added/ })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "studio-traces-desktop.png") });
+
+  const testsTab = page.getByRole("button", { name: /^Tests \(1\)/ });
+  await testsTab.click();
+  await expect(testsTab).toHaveAttribute("data-active", "true");
+  await expect(page.getByRole("button", { name: "Run" })).toBeVisible();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-tests-desktop.png") });
+});
+
+test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({
+  page,
+}) => {
+  const screenshotDir = resolve(process.cwd(), ".kabiro/test-results/project-agents");
+  await mkdir(screenshotDir, { recursive: true });
+  const projectID = await addProject("Workflow Visual Project", "wf-visual");
+
+  await mockKabiroFunctions(page, {
+    projectAgents: {
+      snapshot: async () => ({
+        projectId: projectID,
+        agents: [],
+        evals: [],
+        runs: [],
+        mcpConnections: [],
+        mastraRoots: ["src/mastra"],
+        repoTargetFolders: [],
+        repoAgents: [],
+        repoTools: [
+          {
+            id: "lookup-policy",
+            name: "lookup-policy",
+            description: "Look up return & refund rules",
+            path: "src/mastra/tools/lookup-policy.ts",
+            mastraRoot: "src/mastra",
+            sourceCode:
+              'import { createTool } from "@mastra/core/tools";\nexport const lookupPolicy = createTool({ id: "lookup-policy" });\n',
+          },
+        ],
+        repoWorkflows: [
+          {
+            id: "customer-support",
+            name: "Customer Support Triage & Escalation",
+            path: "src/mastra/workflows/customer-support.ts",
+            mastraRoot: "src/mastra",
+            sourceCode: [
+              'import { createStep, createWorkflow } from "@mastra/core/workflows";',
+              'import { z } from "zod";',
+              "",
+              "const classifyTicket = createStep({",
+              '  id: "classify-ticket",',
+              '  description: "Classify intent and urgency",',
+              "  inputSchema: z.object({ message: z.string() }),",
+              "  outputSchema: z.object({ category: z.string(), amountEur: z.number() }),",
+              "  execute: async ({ inputData }) => ({ category: 'refund', amountEur: 780, inputData }),",
+              "});",
+              "",
+              "const draftReply = createStep({",
+              '  id: "draft-reply",',
+              '  description: "Draft grounded answer via Support Assistant",',
+              "  inputSchema: z.object({ category: z.string() }),",
+              "  outputSchema: z.object({ reply: z.string() }),",
+              "  execute: async ({ mastra }) => {",
+              '    const agent = mastra.getAgent("support-assistant");',
+              '    const res = await agent.generate("Draft reply");',
+              "    return { reply: res.text };",
+              "  },",
+              "});",
+              "",
+              "export const customerSupportWorkflow = createWorkflow({",
+              '  id: "customer-support",',
+              '  description: "Triage incoming tickets and escalate high-value refunds",',
+              "})",
+              "  .then(classifyTicket)",
+              "  .parallel([fetchOrder, policyLookup])",
+              "  .branch([[async ({ inputData }) => inputData.amountEur > 500, billingApproval], [async () => true, draftReply]])",
+              "  .commit();",
+            ].join("\n"),
+            nodes: [
+              {
+                id: "start",
+                kind: "start",
+                label: "Manual run",
+                description: "Starts on manual run",
+                nextIds: ["classify-ticket"],
+              },
+              {
+                id: "classify-ticket",
+                kind: "tool",
+                label: "classify-ticket",
+                description: "Classify intent & urgency",
+                line: 4,
+                codeSnippet:
+                  'const classifyTicket = createStep({\n  id: "classify-ticket",\n  description: "Classify intent and urgency",\n});',
+                nextIds: ["fetch-order", "policy-lookup"],
+              },
+              {
+                id: "fetch-order",
+                kind: "tool",
+                label: "fetch-order",
+                description: "Read Stripe + ERP order",
+                line: 8,
+                nextIds: ["refund-branch"],
+              },
+              {
+                id: "policy-lookup",
+                kind: "agent",
+                label: "policy-advisor",
+                description: "Verify refund window",
+                referencedAgentId: "policy-advisor",
+                line: 9,
+                nextIds: ["refund-branch"],
+              },
+              {
+                id: "refund-branch",
+                kind: "branch",
+                label: "Refund amount?",
+                description: "amountEur > 500",
+                line: 30,
+                nextIds: ["approval-gate", "draft-reply"],
+                edgeLabels: {
+                  "approval-gate": "> 500 EUR",
+                  "draft-reply": "Auto-resolve",
+                },
+              },
+              {
+                id: "approval-gate",
+                kind: "suspend",
+                label: "Billing approval",
+                description: "Wait for finance sign-off",
+                line: 24,
+                nextIds: ["end"],
+              },
+              {
+                id: "draft-reply",
+                kind: "agent",
+                label: "draft-reply",
+                description: "Support Assistant response",
+                referencedAgentId: "support-assistant",
+                line: 12,
+                codeSnippet:
+                  'const draftReply = createStep({\n  id: "draft-reply",\n  description: "Draft grounded answer via Support Assistant",\n});',
+                nextIds: ["end"],
+              },
+              {
+                id: "end",
+                kind: "end",
+                label: "Resolved output",
+                description: "Send verified reply",
+                nextIds: [],
+              },
+            ],
+          },
+        ],
+        defaultModelId: "gpt-6.1-sol",
+        availableModels: ["gpt-6.1-sol"],
+        canPublishToRepo: true,
+        hasMonitoringHook: true,
+      }),
+    },
+  });
+
+  await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
+  const nav = page.getByRole("navigation", { name: "Agents Studio" });
+  await nav.getByRole("button", { name: /Customer Support Triage/i }).click();
+  const draftNode = page.getByRole("button", { name: /^draft-reply · Agent/i });
+  await expect(draftNode).toBeVisible();
+  await draftNode.click();
+  await expect(page.getByText(/Calls agent: support-assistant/i)).toBeVisible();
+  await expect(draftNode).toHaveAttribute("data-selected", "true");
+  await expect(page.getByRole("button", { name: /^classify-ticket · Function/i })).toHaveAttribute(
+    "data-selected",
+    "false",
+  );
+  await expect(page.locator('[data-line="12"]')).toHaveAttribute("data-highlighted", "true");
+  await expect(page.locator('[data-line="4"]')).toHaveAttribute("data-highlighted", "false");
+  await expect(page.getByText("> 500 EUR")).toBeVisible();
+  // Wait for smooth scrollIntoView + selection ring transition to settle before capturing screenshot
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-desktop.png") });
+
+  // Open Wonderful-style 2-column "+" step insertion menu on an edge + full-width canvas mode
+  await page.getByRole("button", { name: /^Code$/i }).click();
+  await page
+    .getByRole("button", { name: /Insert step between Manual run and classify-ticket/i })
+    .click();
+  await expect(page.getByText(/Insert between Manual run → classify-ticket/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /Trigger an agent/i })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-wide-desktop.png") });
+
+  // Verify keyboard ArrowRight navigation across connected workflow nodes
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("button", { name: /^Resolved output · Output/i })).toHaveAttribute(
+    "data-selected",
+    "true",
+  );
+});

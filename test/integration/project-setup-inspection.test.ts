@@ -2,18 +2,18 @@ import { expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
-import { setupFeedbackKey } from "#project-domain/setup";
+import { setupFeedbackKey } from "#domain/project/setup";
 import { configurationPath } from "../../apps/kabiro/src/setup/configuration";
 import { requireSetupReady } from "../../apps/kabiro/src/setup/execution-gate";
 import { createSetupInspection } from "../../apps/kabiro/src/setup/inspection";
 import { starterFiles } from "../../apps/kabiro/src/setup/starter";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMonitoringForge } from "../fixtures/monitoring-native";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { controlledStarterInput } from "../fixtures/starter";
 
 test("an explicit retry retains confirmed setup answers after a failed continuation", async () => {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const database = isolated.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -125,7 +125,7 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
         purpose: "Owned retry application",
         services: [],
         uncertainty: [],
-        questions: calls === 1 ? [{ id: "port", question: "Which port should Factory use?" }] : [],
+        questions: calls === 1 ? [{ id: "port", question: "Which port should Kabiro use?" }] : [],
         files:
           calls === 1
             ? []
@@ -168,7 +168,7 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     await controller.settle();
     expect((await controller.view(projectID, userID))?.state).toBe("proposal");
     expect(contexts.at(-1)).toContainEqual({
-      question: "Which port should Factory use?",
+      question: "Which port should Kabiro use?",
       answer: "4321",
     });
     await controller.start(projectID, userID, retryID, { parentID: failedID });
@@ -240,7 +240,7 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
     expect((await controller.view(projectID, userID))?.state).toBe("proposal");
     expect(contexts.at(-1)).toEqual([
       {
-        question: "Which port should Factory use?",
+        question: "Which port should Kabiro use?",
         answer: "4321",
       },
     ]);
@@ -251,7 +251,7 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
       purpose: "Owned bounded question history",
       services: [],
       uncertainty: [],
-      questions: [{ id: "port", question: "Which port should Factory use?" }],
+      questions: [{ id: "port", question: "Which port should Kabiro use?" }],
       files: [],
     };
     let questionParent = initialID;
@@ -423,7 +423,7 @@ test("an explicit retry retains confirmed setup answers after a failed continuat
 });
 
 test("setup inference does not retain the application's only pooled database connection", async () => {
-  const isolated = await factoryProcess();
+  const isolated = await kabiroProcess();
   const database = isolated.connect(1);
   const userID = crypto.randomUUID(),
     projectID = crypto.randomUUID();
@@ -647,7 +647,7 @@ test("actual Forgejo atomically applies only confirmed missing setup files and r
   const directory = resolve(".kabiro/test-results/setup-inspection", id);
   await mkdir(directory, { recursive: true });
   const forgeHost = await ownedMonitoringForge(directory, id);
-  const process = await factoryProcess().catch(async (cause) => {
+  const process = await kabiroProcess().catch(async (cause) => {
     await forgeHost.dispose();
     throw cause;
   });

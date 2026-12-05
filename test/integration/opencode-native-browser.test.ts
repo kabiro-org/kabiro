@@ -8,7 +8,7 @@ import { z } from "zod";
 import {
   buildBrowserCallInput,
   buildBrowserToolCatalogue,
-} from "#conversation-domain/browser-tools";
+} from "#domain/conversation/browser-tools";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
 import {
   confirmSettledOpenCodeInput,
@@ -37,7 +37,7 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
   expect(serverPackage.version).toBe(upstream.openCode.version);
   expect(clientPackage.version).toBe(upstream.openCode.version);
   expect(corePackage.version).toBe(upstream.openCode.version);
-  const scratch = await mkdtemp(resolve(tmpdir(), "factory-owned-mcp-readiness-"));
+  const scratch = await mkdtemp(resolve(tmpdir(), "kabiro-owned-mcp-readiness-"));
   const project = resolve(scratch, "project");
   await mkdir(resolve(project, ".git"), { recursive: true });
   const catalogues: string[][] = [];
@@ -106,9 +106,9 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
     resolve("deploy/opencode-server/node_modules/effect/dist/index.js"),
   ).href;
   const config = {
-    model: `factory/${buildModelID}`,
+    model: `kabiro/${buildModelID}`,
     providers: {
-      factory: {
+      kabiro: {
         package: "@opencode/ai/providers/openai/chat",
         canonical: "openai",
         env: [],
@@ -137,7 +137,7 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
         const { Effect } = await import(${JSON.stringify(effectModule)});
         await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
           const server = yield* start(${JSON.stringify({
-            app: { name: "factory", version: serverPackage.version },
+            app: { name: "kabiro", version: serverPackage.version },
             hostname: "127.0.0.1",
             port: 0,
             password: "owned-readiness-password",
@@ -190,7 +190,7 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
   const originalSleep = Bun.sleep;
   const sleep = spyOn(Bun, "sleep").mockImplementation((duration) => {
     if (duration === 150)
-      throw new Error("Factory must not substitute a fixed wait for native readiness");
+      throw new Error("Kabiro must not substitute a fixed wait for native readiness");
     return originalSleep(duration);
   });
   try {
@@ -231,7 +231,7 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
       id: sessionID,
       title: "Owned native readiness",
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
       permissions: [{ action: "*", resource: "*", effect: "allow" }],
     });
     const prompt = async () => {
@@ -246,8 +246,8 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
     await prompt();
     expect(catalogues.length).toBeGreaterThan(0);
     for (const [name, connect] of [
-      ["factory_browser", connectOpenCodeBrowser],
-      ["factory_sources", connectOpenCodeSources],
+      ["kabiro_browser", connectOpenCodeBrowser],
+      ["kabiro_sources", connectOpenCodeSources],
     ] as const) {
       const requestsBefore = catalogues.length;
       catalogRequested = Promise.withResolvers<void>();
@@ -286,7 +286,7 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
         ).toBe("connected");
         expect(calls).not.toContain("tools/call");
         expect(catalogues).toHaveLength(requestsBefore);
-        // No Factory delay or paid prompt. Native SessionContext.select flushes
+        // No Kabiro delay or paid prompt. Native SessionContext.select flushes
         // MCP tools before taking the permission-filtered registry snapshot.
         await prompt();
         expect(catalogues[requestsBefore]).toContain(`${name}_read_owned`);
@@ -296,12 +296,12 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
       }
     }
     await client.experimental.mcp.disconnect({
-      server: "factory_browser",
+      server: "kabiro_browser",
       location: { directory: "/workspace/project" },
     });
     expect(
       (await client.mcp.list({ location: { directory: "/workspace/project" } })).data.find(
-        (server) => server.name === "factory_browser",
+        (server) => server.name === "kabiro_browser",
       )?.status.status,
     ).toBe("disabled");
     const requestsBeforeDisconnect = catalogues.length;
@@ -314,13 +314,13 @@ test("local pinned OpenCode flushes a warm registry after explicitly observed de
       await prompt();
     };
     await expect(disconnectedDispatch()).rejects.toThrow(
-      "The native Factory browser tools did not connect before Build dispatch",
+      "The native Kabiro browser tools did not connect before Build dispatch",
     );
     expect(catalogues).toHaveLength(requestsBeforeDisconnect);
     expect(calls).not.toContain("tools/call");
     console.log("Owned local MCP readiness", {
       version: info.version,
-      catalogues: catalogues.map((tools) => tools.filter((name) => name.startsWith("factory_"))),
+      catalogues: catalogues.map((tools) => tools.filter((name) => name.startsWith("kabiro_"))),
       toolCalls: calls.filter((method) => method === "tools/call").length,
       disconnectedDispatch: "refused",
     });
@@ -402,13 +402,13 @@ test("pinned native MCP registration delivers browser images without a shell/rea
       id: sessionID,
       title: "Native restricted browser",
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
       permissions: [{ action: "*", resource: "*", effect: "allow" }],
     });
     await ensureOpenCodeMessageBoundary(target.client, sessionID);
     await target.control("/release", "POST");
     // Match retained Build sessions: the native tool registry has already been
-    // used before Factory registers the browser immediately before a new turn.
+    // used before Kabiro registers the browser immediately before a new turn.
     const warmPromptID = `msg_warm_${crypto.randomUUID().replaceAll("-", "")}`;
     await target.client.session.prompt({
       sessionID,
@@ -470,9 +470,7 @@ test("pinned native MCP registration delivers browser images without a shell/rea
     expect(await readdir(resolve(target.scratch, "project"))).toEqual(filesBefore);
     // No Project config is created, including hidden config subdirectories.
     expect(await Bun.file(resolve(target.scratch, "project/opencode.json")).exists()).toBe(false);
-    expect(
-      await readFile(resolve(target.scratch, "project/.git/factory-opencode.db")),
-    ).toBeTruthy();
+    expect(await readFile(resolve(target.scratch, "project/.git/kabiro-opencode.db"))).toBeTruthy();
     authorized = false;
     const rejected = await fetch(`http://127.0.0.1:${endpoint.port}/fixed`, {
       method: "POST",
@@ -490,7 +488,7 @@ test("pinned native MCP registration delivers browser images without a shell/rea
     expect(rejected.status).toBe(403);
     expect(protectedCalls).toBe(1);
     await target.client.mcp.remove({
-      server: "factory_browser",
+      server: "kabiro_browser",
       location: { directory: "/workspace/project" },
     });
     expect(

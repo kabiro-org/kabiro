@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError, ForgeConflictError } from "./forge";
 
-const repository = { owner: "factory", name: "fixture" };
+const repository = { owner: "kabiro", name: "fixture" };
 const sha = "a".repeat(40);
 const response = (value: unknown, status = 200) => Response.json(value, { status });
 const branch = (name: string, headSha = sha) => ({ name, commit: { id: headSha } });
@@ -29,7 +29,7 @@ test("confirmed setup file admission follows the native Project contract before 
     });
     const result = client.applySetupFiles({
       repository,
-      branch: "factory/setup-native",
+      branch: "kabiro/setup-native",
       baseCommit: sha,
       files: [{ path, content: "{}" }],
       proposalID: "owned-native-proposal",
@@ -109,7 +109,7 @@ test("finds synchronized pull-request runs without trusting Forgejo's event filt
       expect(url.searchParams.get("limit")).toBe("20");
       const run = (id: number, event: string, commitSha = sha) => ({
         id,
-        html_url: `http://forge/factory/fixture/actions/runs/${id}`,
+        html_url: `http://forge/kabiro/fixture/actions/runs/${id}`,
         commit_sha: commitSha,
         workflow_id: "kabiro-verification.yml",
         event,
@@ -125,7 +125,7 @@ test("finds synchronized pull-request runs without trusting Forgejo's event filt
   expect(await client.listActionRuns(repository, sha)).toEqual([
     {
       id: 2,
-      url: "http://forge/factory/fixture/actions/runs/2",
+      url: "http://forge/kabiro/fixture/actions/runs/2",
       commitSha: sha,
       workflowID: "kabiro-verification.yml",
       event: "pull_request",
@@ -139,18 +139,18 @@ describe("Forgejo branch creation", () => {
     const exact = createForgejoClient({
       apiURL: "http://forge/api/v1/",
       token: "secret",
-      fetch: async () => response(branch("factory/change-a")),
+      fetch: async () => response(branch("kabiro/change-a")),
     });
-    expect(await exact.ensureBranch(repository, "factory/change-a", sha)).toEqual({
-      name: "factory/change-a",
+    expect(await exact.ensureBranch(repository, "kabiro/change-a", sha)).toEqual({
+      name: "kabiro/change-a",
       headSha: sha,
     });
     const conflict = createForgejoClient({
       apiURL: "http://forge/api/v1/",
       token: "secret",
-      fetch: async () => response(branch("factory/change-a", "b".repeat(40))),
+      fetch: async () => response(branch("kabiro/change-a", "b".repeat(40))),
     });
-    await expect(conflict.ensureBranch(repository, "factory/change-a", sha)).rejects.toBeInstanceOf(
+    await expect(conflict.ensureBranch(repository, "kabiro/change-a", sha)).rejects.toBeInstanceOf(
       ForgeConflictError,
     );
   });
@@ -164,11 +164,11 @@ describe("Forgejo branch creation", () => {
         call += 1;
         if (call === 1) return new Response(null, { status: 404 });
         if (init?.method === "POST") return new Response(null, { status: 409 });
-        return response(branch("factory/change-a"));
+        return response(branch("kabiro/change-a"));
       },
     });
-    expect(await client.ensureBranch(repository, "factory/change-a", sha)).toEqual({
-      name: "factory/change-a",
+    expect(await client.ensureBranch(repository, "kabiro/change-a", sha)).toEqual({
+      name: "kabiro/change-a",
       headSha: sha,
     });
   });
@@ -184,7 +184,7 @@ describe("Forgejo branch creation", () => {
         return new Response(null, { status: 404 });
       },
     });
-    await expect(client.ensureBranch(repository, "factory/change-a", sha)).rejects.toBeInstanceOf(
+    await expect(client.ensureBranch(repository, "kabiro/change-a", sha)).rejects.toBeInstanceOf(
       ForgeAmbiguousWriteError,
     );
   });
@@ -204,7 +204,7 @@ describe("Forgejo transport rejection", () => {
           calls.push(`${init?.method ?? "GET"} ${url.pathname}`);
           if (init?.method === "POST") {
             expect(JSON.parse(String(init.body))).toEqual({
-              new_branch_name: "factory/change-a",
+              new_branch_name: "kabiro/change-a",
               old_ref_name: sha,
             });
             created = true;
@@ -212,18 +212,18 @@ describe("Forgejo transport rejection", () => {
           }
           if (!created || readback === "absent") return response({}, 404);
           if (readback === "unavailable") return response({}, 503);
-          return response(branch("factory/change-a"));
+          return response(branch("kabiro/change-a"));
         },
       });
-      const result = client.ensureBranch(repository, "factory/change-a", sha);
+      const result = client.ensureBranch(repository, "kabiro/change-a", sha);
       if (readback === "exact")
-        expect(await result).toEqual({ name: "factory/change-a", headSha: sha });
+        expect(await result).toEqual({ name: "kabiro/change-a", headSha: sha });
       else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
       expect(created).toBe(true);
       expect(calls).toEqual([
-        "GET /api/v1/repos/factory/fixture/branches/factory%2Fchange-a",
-        "POST /api/v1/repos/factory/fixture/branches",
-        "GET /api/v1/repos/factory/fixture/branches/factory%2Fchange-a",
+        "GET /api/v1/repos/kabiro/fixture/branches/kabiro%2Fchange-a",
+        "POST /api/v1/repos/kabiro/fixture/branches",
+        "GET /api/v1/repos/kabiro/fixture/branches/kabiro%2Fchange-a",
       ]);
     },
   );
@@ -332,13 +332,13 @@ describe("Forgejo transport rejection", () => {
               ? new TypeError("fetch failed after setup commit")
               : new DOMException("reply timed out", "TimeoutError");
           }
-          return applied ? response({}, 503) : response(branch("factory/setup-a"));
+          return applied ? response({}, 503) : response(branch("kabiro/setup-a"));
         },
       });
       await expect(
         client.applySetupFiles({
           repository,
-          branch: "factory/setup-a",
+          branch: "kabiro/setup-a",
           baseCommit: sha,
           files: [{ path: ".kabiro/system.json", content: "{}" }],
           proposalID: "owned-proposal",
@@ -391,18 +391,18 @@ describe("Forgejo transport rejection", () => {
             if (readback === "unavailable") return response({}, 503);
             return response({
               number: 1,
-              html_url: "http://forge/factory/fixture/pulls/1",
+              html_url: "http://forge/kabiro/fixture/pulls/1",
               state: "open",
               merged: false,
               base: { ref: "main", sha },
-              head: { ref: "factory/change-a", sha },
+              head: { ref: "kabiro/change-a", sha },
             });
           },
         });
         const result = client.ensurePullRequest({
           repository,
           baseBranch: "main",
-          headBranch: "factory/change-a",
+          headBranch: "kabiro/change-a",
           expectedHeadSha: sha,
           title: "Owned change",
           body: "Owned proposal",
@@ -410,57 +410,12 @@ describe("Forgejo transport rejection", () => {
         if (readback === "exact")
           expect(await result).toMatchObject({
             baseBranch: "main",
-            headBranch: "factory/change-a",
+            headBranch: "kabiro/change-a",
             headSha: sha,
           });
         else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
         expect(writes).toBe(1);
         expect(reads).toBe(2);
-      },
-    );
-
-    test.each(["exact", "unchanged", "unavailable"])(
-      `${rejection} rejection checks the Document with %s readback`,
-      async (readback) => {
-        let applied = false;
-        let writes = 0;
-        const commit = "b".repeat(40);
-        const blob = "c".repeat(40);
-        const content = "owned revised Document";
-        const client = createForgejoClient({
-          apiURL: "http://forge/api/v1/",
-          token: "owned-user",
-          fetch: async (input, init) => {
-            if (init?.method === "PUT") {
-              writes += 1;
-              applied = true;
-              throw rejection === "fetch"
-                ? new TypeError("fetch failed after Document update")
-                : new DOMException("reply timed out", "TimeoutError");
-            }
-            if (applied && readback === "unavailable") return response({}, 503);
-            if (new URL(String(input)).pathname.includes("/branches/"))
-              return response(branch("main", applied && readback === "exact" ? commit : sha));
-            return response({
-              content: Buffer.from(readback === "exact" ? content : "previous").toString("base64"),
-              encoding: "base64",
-              sha: blob,
-            });
-          },
-        });
-        const result = client.updateFile({
-          repository,
-          branch: "main",
-          expectedBranchSha: sha,
-          expectedBlobSha: sha,
-          path: "README.md",
-          content,
-          message: "Revise owned Document",
-        });
-        if (readback === "exact")
-          expect(await result).toEqual({ commitSha: commit, blobSha: blob });
-        else await expect(result).rejects.toBeInstanceOf(ForgeAmbiguousWriteError);
-        expect(writes).toBe(1);
       },
     );
 
@@ -526,7 +481,7 @@ describe("Forgejo transport rejection", () => {
       token: "owned-runner-token-for-test",
     });
     expect(registrations).toBe(2);
-    expect(deleted).toEqual(["/api/v1/repos/factory/fixture/actions/runners/2"]);
+    expect(deleted).toEqual(["/api/v1/repos/kabiro/fixture/actions/runners/2"]);
   });
 });
 

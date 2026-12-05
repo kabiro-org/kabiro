@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { workspacePresence } from "#interface-domain/workspace-presence";
+import { workspacePresence } from "#domain/interface/workspace-presence";
 import { plainErrorMessage } from "./command-error";
 import { t } from "./i18n/client";
 import { Icon } from "./icon";
@@ -238,6 +238,19 @@ export function RuntimeWorkspace(props: {
             <Show when={props.loadingDetail}>{(detail) => <p aria-live="off">{detail()}</p>}</Show>
             <Show when={props.failure}>{(failure) => <p role="note">{failure()}</p>}</Show>
             <Show when={retryError()}>{(error) => <p role="alert">{error()}</p>}</Show>
+            <Show when={props.onRetry && (props.failure || retryError())}>
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={retrying()}
+                onClick={() => {
+                  autoRetries = 0;
+                  void retry();
+                }}
+              >
+                {t("common.retry")}
+              </button>
+            </Show>
           </div>
         }
       >
@@ -330,7 +343,7 @@ function AttachedRuntimeFrame(props: {
   function usePreview(attemptID: string | undefined) {
     if (!attemptID) return;
     frame?.contentWindow?.postMessage(
-      { type: "factory-runtime-use" },
+      { type: "kabiro-runtime-use" },
       appRuntimeOrigin(location.origin, attemptID, props.appChannel ?? "app"),
     );
   }
@@ -401,7 +414,7 @@ function AttachedRuntimeFrame(props: {
     (current) => {
       if (!current.retryable || !current.active || current.reconnecting) return;
       if (autoFrameRetries >= 12) return;
-      // Only Factory-confirmed initial document unavailability can retry.
+      // Only Kabiro-confirmed initial document unavailability can retry.
       // Reconnect the same GET attachment, never Start, App writes or an
       // already attached document that may contain unsaved human input.
       const timer = setTimeout(() => {
@@ -433,7 +446,7 @@ function AttachedRuntimeFrame(props: {
         )
           return;
         if (
-          event.data.type === "factory-preview-location" &&
+          event.data.type === "kabiro-preview-location" &&
           typeof event.data.path === "string" &&
           event.data.path.startsWith("/")
         ) {
@@ -442,12 +455,12 @@ function AttachedRuntimeFrame(props: {
           return;
         }
         if (
-          !["factory-preview-document-ready", "factory-preview-document-failed"].includes(
+          !["kabiro-preview-document-ready", "kabiro-preview-document-failed"].includes(
             event.data.type,
           )
         )
           return;
-        if (event.data.type === "factory-preview-document-failed") {
+        if (event.data.type === "kabiro-preview-document-failed") {
           setFrameState((previous) => ({
             kind: "failed",
             retryable: !attached && event.data.retryable === true,
@@ -480,7 +493,7 @@ function AttachedRuntimeFrame(props: {
       props.appChannel ?? "app",
     );
     frame.contentWindow.postMessage(
-      { type: "factory-preview-navigate", action, ...(path ? { path } : {}) },
+      { type: "kabiro-preview-navigate", action, ...(path ? { path } : {}) },
       targetOrigin,
     );
   }
@@ -511,8 +524,24 @@ function AttachedRuntimeFrame(props: {
   }
 
   const processState = () => props.app?.process?.state;
+  const startingProcess = () => processState() === "starting";
   const unhealthyProcess = () =>
-    processState() === "failed" || processState() === "stopped" || processState() === "starting";
+    processState() === "failed" || processState() === "stopped" || startingProcess();
+  const restoreUnknown = () =>
+    props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
+  const overlayActive = () => frameState().kind !== "loaded" || Boolean(props.reconnecting);
+  const [overlayMounted, setOverlayMounted] = createSignal(untrack(overlayActive));
+  createEffect(overlayActive, (active) => {
+    if (active) {
+      setOverlayMounted(true);
+      return;
+    }
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = setTimeout(() => setOverlayMounted(false), reducedMotion ? 1 : 140);
+    return () => clearTimeout(timer);
+  });
 
   return (
     <div class="runtime-preview-shell flex flex-1 min-w-0 min-h-0 flex-col">
@@ -601,13 +630,20 @@ function AttachedRuntimeFrame(props: {
         <Show when={unhealthyProcess() && props.onViewLogsInIDE}>
           <button
             type="button"
-            class="inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border border-line-danger bg-danger-soft px-2 py-0 text-[11px] font-medium text-danger hover:opacity-90"
+            class={`inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border px-2 py-0 text-[11px] font-medium hover:opacity-90 ${
+              startingProcess()
+                ? "border-line-subtle bg-chrome text-ink-muted hover:text-ink"
+                : "border-line-danger bg-danger-soft text-danger"
+            }`}
             onClick={() => props.onViewLogsInIDE?.(props.appChannel ?? "app")}
             title={t("workspace.runtimeOpenIdeLogsTitle")}
           >
-            <span class="size-1.5 rounded-pill bg-danger" aria-hidden="true" />
+            <span
+              class={`size-1.5 rounded-pill ${startingProcess() ? "bg-ink-faint" : "bg-danger"}`}
+              aria-hidden="true"
+            />
             <span>
-              {processState() === "starting"
+              {startingProcess()
                 ? t("workspace.runtimeStartingShort")
                 : t("workspace.runtimeLogsShort")}
             </span>
@@ -710,7 +746,7 @@ function AttachedRuntimeFrame(props: {
                 ? "w-[768px] max-w-full rounded-md border border-line-default shadow-card"
                 : "w-[390px] max-w-full rounded-md border border-line-default shadow-card"
           }`}
-          title={t("workspace.runtimeFactoryPreview")}
+          title={t("workspace.runtimeKabiroPreview")}
           data-runtime-attempt-id={props.attemptID}
           src={props.url}
           inert={frameState().kind !== "loaded" || props.reconnecting}
@@ -721,7 +757,7 @@ function AttachedRuntimeFrame(props: {
             // not application health or readiness of an App's JavaScript.
             const document = event.currentTarget.contentDocument;
             if (document?.URL === "about:blank") return;
-            // Access rejection returns Factory JSON rather than redirecting to the runtime.
+            // Access rejection returns Kabiro JSON rather than redirecting to the runtime.
             // Browsers still fire load for that HTTP error. Do not expose it as an attached Preview.
             const accessRejected =
               document?.contentType === "application/json" &&
@@ -803,9 +839,11 @@ function AttachedRuntimeFrame(props: {
             </div>
           )}
         </Show>
-        <Show when={frameState().kind !== "loaded" || props.reconnecting}>
+        <Show when={overlayMounted()}>
           <div
             class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
+            data-settled={!overlayActive() ? "true" : undefined}
+            aria-hidden={!overlayActive() ? "true" : undefined}
             role="status"
             aria-label={t("workspace.runtimePreviewConnectionAria")}
           >
@@ -831,15 +869,23 @@ function AttachedRuntimeFrame(props: {
                 </p>
               </Show>
             </Show>
-            <Show when={!props.reconnecting && (frameState().kind === "failed" || isDelayed())}>
+            <Show
+              when={
+                !props.reconnecting &&
+                (frameState().kind === "failed" || isDelayed()) &&
+                (!restoreUnknown() || props.onViewLogsInIDE)
+              }
+            >
               <div class="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  class={frameState().kind === "failed" ? "primary-button" : "quiet-button"}
-                  onClick={() => reload()}
-                >
-                  {t("workspace.runtimeReloadView")}
-                </button>
+                <Show when={!restoreUnknown()}>
+                  <button
+                    type="button"
+                    class={frameState().kind === "failed" ? "primary-button" : "quiet-button"}
+                    onClick={() => reload()}
+                  >
+                    {t("workspace.runtimeReloadView")}
+                  </button>
+                </Show>
                 <Show when={props.onViewLogsInIDE}>
                   <button
                     type="button"

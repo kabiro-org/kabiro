@@ -1,4 +1,4 @@
-import type { InterviewAnswer, InterviewQuestion } from "#conversation-domain/conversation";
+import type { InterviewAnswer, InterviewQuestion } from "#domain/conversation/conversation";
 
 // Declared independent choices are safe to advance without inference. A custom
 // choice leaves that declaration; explicit corrections of free text also replan.

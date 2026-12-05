@@ -65,9 +65,6 @@ func TestBundleDirectoryReadPreservesItsOwnAtimeAndRejectsForeignMetadata(t *tes
 }
 
 func TestBundleExportSerializesOtherSourceDirectoryReaders(t *testing.T) {
-	if os.Geteuid() != 0 && (os.Geteuid() != 1000 || os.Getegid() != 1000) {
-		t.Skip("Source export qualification requires UID/GID 1000 or owned root fixture")
-	}
 	root := t.TempDir()
 	if os.Geteuid() == 0 {
 		if err := os.Chown(root, 1000, 1000); err != nil {

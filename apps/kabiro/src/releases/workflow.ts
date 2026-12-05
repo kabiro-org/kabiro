@@ -33,10 +33,10 @@ export function validatePublicationWorkflow(source: string) {
   const inputs = dispatch.inputs;
   if (
     Object.keys(inputs).sort().join() !==
-    ["factory_release_id", "version", "package_owner"].sort().join()
+    ["kabiro_release_id", "version", "package_owner"].sort().join()
   )
     throw new Error("Release workflow may declare only the three frozen publication inputs");
-  for (const name of ["factory_release_id", "version", "package_owner"])
+  for (const name of ["kabiro_release_id", "version", "package_owner"])
     if (inputs?.[name]?.required !== true)
       throw new Error(`Release workflow must declare required ${name} input`);
   if (Object.keys(value.jobs).join() !== "publish")
@@ -47,7 +47,7 @@ export function validatePublicationWorkflow(source: string) {
     throw new Error("Release matrix, dependent jobs and reusable jobs are not supported");
   if (
     JSON.stringify(job["runs-on"]) !==
-    JSON.stringify([publicationLabel, `kabiro-release-\${{ inputs.factory_release_id }}`])
+    JSON.stringify([publicationLabel, `kabiro-release-\${{ inputs.kabiro_release_id }}`])
   )
-    throw new Error("Release workflow must use the isolated Factory publication labels");
+    throw new Error("Release workflow must use the isolated Kabiro publication labels");
 }

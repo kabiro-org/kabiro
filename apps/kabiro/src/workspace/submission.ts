@@ -29,8 +29,9 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/candidate-api";
+import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
+import { reportFailure } from "../failure-log";
 import { substrateRepositoryCloneURL } from "../runtime/endpoints";
 import type { RuntimeHub } from "../runtime/transport-api";
 import type { createWorkspaceCollaboration } from "./collaboration";
@@ -331,7 +332,7 @@ export function createWorkspaceSubmission(
       };
     },
     async submit(userID: string, raw: z.infer<typeof workspaceSubmissionInput>) {
-      if (closing) throw new CommandError("unavailable", "Factory is stopping");
+      if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
         const [recorded] = await database.db
@@ -463,7 +464,7 @@ export function createWorkspaceSubmission(
           expectedHead: op.expectedHead,
           expectedRemoteHead: op.remoteHead,
           message: op.message,
-        }).catch(() => undefined);
+        }).catch(reportFailure("Workspace submission recovery failed"));
       }
     },
     async close() {

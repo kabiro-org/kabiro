@@ -4,9 +4,9 @@ import { createDatabase } from "#db/client";
 import { repositoryDocumentsSchema } from "../../apps/kabiro/src/knowledge/contracts";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { factoryFunctionMatcher, mockFactoryFunctions } from "../fixtures/server-functions";
+import { kabiroFunctionMatcher, mockKabiroFunctions } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/responsive-workspaces";
 const commit = "a".repeat(40);
@@ -80,7 +80,7 @@ for (const touch of [false, true]) {
           "startTicketWorkspace",
           "ensureStaging",
           "generateKnowledge",
-        ].map(factoryFunctionMatcher),
+        ].map(kabiroFunctionMatcher),
       );
       page.on("pageerror", (error) => errors.push(error.message));
       page.on("request", (request) => {
@@ -114,7 +114,7 @@ for (const touch of [false, true]) {
           VALUES(${generationId},'knowledge.generation','project',${projectId},${`knowledge.generation:${generationId}`},NULL,'succeeded',${admin.id},now(),
             ${JSON.stringify({ id: generationId, projectId, sourceCommitSha: commit, pageCount: null, conflictCount: null, failure: null, createdBy: admin.id, modelId: null, attemptId: null, modelConnectionId: null, modelConnectionVersion: null, progress: null })}::jsonb)
         `;
-        await mockFactoryFunctions(page, {
+        await mockKabiroFunctions(page, {
           knowledge: {
             documents: async () =>
               repositoryDocumentsSchema.parse({ commitSha: commit, documents: [] }),
@@ -127,8 +127,8 @@ for (const touch of [false, true]) {
           .locator("#profile-popover")
           .getByRole("button", { name: /Settings/ })
           .click();
-        await chooseSettingsPage(page, "Inputs & delivery");
-        const settings = page.getByRole("region", { name: "Settings", exact: true });
+        await chooseSettingsPage(page, "Inputs & publishing");
+        const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
         const navigation = settings.getByRole("navigation", { name: "Settings navigation" });
         const chooser = settings.getByRole("button", { name: /choose settings page$/i });
         await expect(navigation).toBeVisible();
@@ -137,7 +137,7 @@ for (const touch of [false, true]) {
         const suffix = touch ? "touch" : "pointer";
         await page.screenshot({ path: `${evidence}/settings-wide-${suffix}.png` });
 
-        await resize(page, { width: 760, height: 900 });
+        await resize(page, { width: 759, height: 900 });
         await expect(chooser).toBeVisible();
         await expect(navigation).toBeHidden();
         await resize(page, { width: 761, height: 900 });
@@ -175,8 +175,8 @@ for (const touch of [false, true]) {
         await withinViewport(page);
         await page.screenshot({ path: `${evidence}/wiki-390-${suffix}.png` });
 
-        // Open Factory Assistant on 390px via Top Dock
-        await page.getByRole("button", { name: /^Factory Assistant/ }).click();
+        // Open Kabiro Assistant on 390px via Top Dock
+        await page.getByRole("button", { name: /^Kabiro Assistant/ }).click();
         await expect(page.getByRole("region", { name: "Orchestrator chat" })).toBeVisible();
         await withinViewport(page);
         await page.screenshot({ path: `${evidence}/assistant-390-${suffix}.png` });
@@ -188,7 +188,7 @@ for (const touch of [false, true]) {
         });
         throw cause;
       } finally {
-        await deleteFactoryProject(projectId);
+        await deleteKabiroProject(projectId);
         await database.client.end();
       }
     });

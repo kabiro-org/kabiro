@@ -1,11 +1,11 @@
 import type { z } from "zod";
-import type { MCPLibraryView } from "#conversation-domain/mcp-library";
+import type { MCPLibraryView } from "#domain/conversation/mcp-library";
 import {
   defaultInputInstructions,
   type monitoringChange,
   type monitoringSave,
   type monitoringView,
-} from "#conversation-domain/monitoring";
+} from "#domain/conversation/monitoring";
 import { formatDateTime, type TranslationKey, t } from "../i18n/client";
 
 export type MonitoringView = z.infer<typeof monitoringView>;
@@ -98,6 +98,7 @@ export function createMonitoringDraft(
         ...new Set([...(hook?.connectionIds ?? []), ...(connectionId ? [connectionId] : [])]),
       ],
       enabled: true,
+      captureOtelPayloads: hook?.captureOtelPayloads ?? false,
       delegation: hook?.delegation ?? "prepare-ticket",
     },
   };

@@ -14,8 +14,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func validAssignment() protocol.Assignment {
@@ -25,7 +25,7 @@ func validAssignment() protocol.Assignment {
 		Generation:            1,
 		WorkspaceFolder:       "/workspace/outer",
 		RemoteWorkspaceFolder: "/workspace/project",
-		RepositoryURL:         "file:///factory/source/project.bundle",
+		RepositoryURL:         "file:///kabiro/source/project.bundle",
 		RepositoryIdentity:    "20e65e28-8bad-4c05-a063-3b629808d549",
 		Revision:              "main",
 		ActorTemplatePath:     ".devcontainer/devcontainer.json",

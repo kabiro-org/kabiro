@@ -1,6 +1,5 @@
 import { and, asc, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { unknownCounters } from "#conversation-domain/usage";
 import type { createDatabase } from "#db/client";
 import {
   agentTurn,
@@ -9,7 +8,8 @@ import {
   operation as operationTable,
   usageOperation,
 } from "#db/schema";
-import { type createOpenCodeClient, listOpenCodeSessionTree } from "../agent/opencode-api";
+import { unknownCounters } from "#domain/conversation/usage";
+import { type createOpenCodeClient, listOpenCodeSessionTree } from "../agent/api";
 import { createContractRates } from "./contract-rates";
 import { createUsageJournal, usageReplayCursorKey } from "./journal";
 import { drainOpenCodeUsage } from "./opencode";

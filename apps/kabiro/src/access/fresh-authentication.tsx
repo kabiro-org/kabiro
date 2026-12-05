@@ -1,5 +1,5 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import { factoryIdentityClient } from "../auth-client";
+import { kabiroIdentityClient } from "../auth-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { getAuthenticationState } from "../server-functions/access";
@@ -63,11 +63,11 @@ export function FreshAuthentication(props: {
     try {
       if (current.companySignIn) props.beforeCompanySignIn?.();
       const result = current.companySignIn
-        ? await factoryIdentityClient.signIn.sso({
+        ? await kabiroIdentityClient.signIn.sso({
             providerId: "company",
             callbackURL: location.href,
           })
-        : await factoryIdentityClient.signIn.email({
+        : await kabiroIdentityClient.signIn.email({
             email: current.email,
             password: password ?? "",
           });

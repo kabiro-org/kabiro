@@ -4,8 +4,8 @@ import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { mockFactoryFunctions } from "../fixtures/server-functions";
-import { deleteFactoryProject } from "../support/factory-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject } from "../support/kabiro-fixture";
 import { luminance } from "../support/visual-contrast";
 
 const email = process.env["KABIRO_ADMIN_EMAIL"] ?? "admin@kabiro.local";
@@ -36,10 +36,10 @@ async function selectBackground(page: Page, key: string, label: string) {
     await page.getByRole("button", { name: "Show all 6 backgrounds" }).click();
   }
   await page.getByRole("button").filter({ hasText: label }).click();
-  await expect(page.locator("main.factory-desktop")).toHaveAttribute("data-background", key);
+  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute("data-background", key);
   await expect.poll(async () => (await readProjectBackground())?.key).toBe(key);
   await expect(page.locator(".background-picker")).toHaveAttribute("aria-busy", "false");
-  const colors = await page.locator("main.factory-desktop").evaluate((element) => {
+  const colors = await page.locator("main.kabiro-desktop").evaluate((element) => {
     const style = getComputedStyle(element);
     return {
       accent: style.getPropertyValue("--color-river-deep").trim(),
@@ -80,7 +80,7 @@ test.beforeEach(async ({ page }) => {
   database = createDatabase(1);
   projectID = crypto.randomUUID();
   projectSlug = `visual-${projectID.slice(0, 8)}`;
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Planning-only visual fixture");
@@ -109,7 +109,7 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async () => {
   try {
-    if (projectID) await deleteFactoryProject(projectID);
+    if (projectID) await deleteKabiroProject(projectID);
   } finally {
     await database?.client.end();
     database = undefined;
@@ -193,12 +193,13 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
   });
   await selectBackground(page, "vesuvius-from-portici", "Eruption of Vesuvius");
   await page.reload();
-  await expect(page.locator("main.factory-desktop")).toHaveAttribute(
+  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
     "data-background",
     "vesuvius-from-portici",
   );
   await selectBackground(page, "seaport-at-sunrise", "A Seaport at Sunrise");
-  await page.locator(".popover-backdrop").click({ position: { x: 20, y: 200 } });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".wallpaper-menu")).toHaveCount(0);
 
   // Left Orchestrator Chat Side Panel via top-left sparkle button
   await page.locator(".dock-orchestrator-button").click();
@@ -285,7 +286,7 @@ test("switches Liquid Glass appearance between System, Light, and Dark across To
 
   await openProjectMenu(page);
   await page.getByRole("button").filter({ hasText: projectSlug }).click();
-  await expect(page.locator("main.factory-desktop")).toHaveAttribute(
+  await expect(page.locator("main.kabiro-desktop")).toHaveAttribute(
     "data-background",
     "seaport-at-sunrise",
   );

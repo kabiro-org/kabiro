@@ -1,10 +1,22 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Ticket } from "../change/contracts";
 import { type LocalePreference, localePreference, setLocalePreference, t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
 import { setThemePreference, type ThemePreference, themePreference } from "../theme";
 import { localizeBoardStatus } from "../tickets/ticket-board";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandItemIcon,
+  CommandList,
+} from "../ui/command";
+import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "../ui/dialog";
 
 export type CommandPaletteEntry = {
   id: string;
@@ -34,6 +46,7 @@ export interface CommandPaletteProps {
   onSelectTicket: (ticketID: string) => void;
   onSelectProject: (projectID: string) => void;
   onOpenBoard: () => void;
+  onOpenAgents: () => void;
   onOpenWiki: () => void;
   onOpenLiveApp: () => void;
   onOpenIDE: () => void;
@@ -46,17 +59,10 @@ export interface CommandPaletteProps {
   onOpenShortcuts?: (() => void) | undefined;
 }
 
-const isMac = () =>
-  typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform ?? "");
-
 export function CommandPalette(props: CommandPaletteProps) {
-  let dialog: HTMLDialogElement | undefined;
-  let searchInput: HTMLInputElement | undefined;
-  let opener: HTMLElement | null = null;
   const [query, setQuery] = createSignal("");
-  const [activeIndex, setActiveIndex] = createSignal(0);
 
-  const modKey = () => (isMac() ? "⌘" : `${t("desktop.keyCtrl")}+`);
+  const modKey = () => formatShortcut("mod+k").replace(/k$/i, "");
 
   function groupLabel(group: CommandPaletteEntry["group"]): string {
     switch (group) {
@@ -137,7 +143,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         {
           id: "action:new-chat",
           group: "Actions",
-          label: t("desktop.factoryAssistant"),
+          label: t("desktop.kabiroAssistant"),
           meta: project.name,
           shortcut: `${modKey()}J`,
           icon: "agent",
@@ -213,6 +219,15 @@ export function CommandPalette(props: CommandPaletteProps) {
           icon: "home",
           keywords: t("desktop.paletteKeywordsHome"),
           run: props.onOpenBoard,
+        },
+        {
+          id: "space:agents",
+          group: "Spaces",
+          label: t("desktop.agents"),
+          meta: project.name,
+          icon: "agents",
+          keywords: t("desktop.paletteKeywordsAgents"),
+          run: props.onOpenAgents,
         },
         {
           id: "space:wiki",
@@ -307,166 +322,124 @@ export function CommandPalette(props: CommandPaletteProps) {
     });
   });
 
-  createEffect(
-    () => filtered().length,
-    () => {
-      setActiveIndex(0);
-    },
-  );
+  const grouped = createMemo(() => {
+    const groups: { group: CommandPaletteEntry["group"]; items: CommandPaletteEntry[] }[] = [];
+    for (const entry of filtered()) {
+      const last = groups.at(-1);
+      if (last && last.group === entry.group) last.items.push(entry);
+      else groups.push({ group: entry.group, items: [entry] });
+    }
+    return groups;
+  });
+
+  const entryById = createMemo(() => new Map(filtered().map((entry) => [entry.id, entry])));
 
   createEffect(props.open, (isOpen) => {
-    const el = dialog;
-    if (!el) return;
-    if (isOpen) {
-      opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      setQuery("");
-      setActiveIndex(0);
-      if (!el.open) el.showModal();
-      queueMicrotask(() => searchInput?.focus({ preventScroll: true }));
-    } else if (el.open) {
-      el.close();
-      opener?.focus({ preventScroll: true });
-      opener = null;
-    }
+    if (isOpen) setQuery("");
   });
 
-  onCleanup(() => {
-    if (dialog?.open) dialog.close();
-  });
-
-  function activate(entry: CommandPaletteEntry) {
+  function activateById(id: string) {
+    const entry = entryById().get(id);
+    if (!entry) return;
     props.onClose();
     entry.run();
   }
 
-  function handleKeyDown(event: KeyboardEvent) {
-    const list = filtered();
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      if (list.length > 0) setActiveIndex((i) => (i + 1) % list.length);
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      if (list.length > 0) setActiveIndex((i) => (i - 1 + list.length) % list.length);
-    } else if (event.key === "Enter") {
-      const selected = list[activeIndex()];
-      if (selected) {
-        event.preventDefault();
-        activate(selected);
-      }
-    }
-  }
-
   return (
-    <dialog
-      ref={dialog}
-      class="command-palette glass-dialog mx-auto mt-[var(--palette-top-offset)] mb-auto max-h-[min(520px,calc(100dvh-120px))] w-[min(560px,calc(100vw-24px))] overflow-hidden p-0 animate-[dialog-in_var(--duration-fast)_var(--ease-enter)] backdrop:bg-[color-mix(in_srgb,var(--color-ink)_22%,transparent)] backdrop:[backdrop-filter:blur(2px)]"
-      aria-label={t("desktop.paletteAria")}
-      onCancel={(event) => {
-        event.preventDefault();
-        props.onClose();
-      }}
-      onKeyDown={handleKeyDown}
-      onClick={(event) => {
-        if (event.target === dialog) props.onClose();
+    <Dialog
+      open={props.open()}
+      onOpenChange={(next) => {
+        if (!next) props.onClose();
       }}
     >
-      <div class="command-palette-surface flex max-h-[inherit] flex-col">
-        <label class="command-palette-search flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-3 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted">
-          <Icon name="search" />
-          <input
-            ref={searchInput}
-            type="search"
-            class="min-w-0 flex-1 border-0 bg-transparent p-0 font-sans text-md leading-[1.4] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint"
-            value={query()}
-            placeholder={t("desktop.paletteSearchPlaceholder")}
-            aria-label={t("desktop.paletteSearchAria")}
-            autocomplete="off"
-            spellcheck={false}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-          />
-          <kbd class="command-palette-esc flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
-            Esc
-          </kbd>
-        </label>
-
-        <div
-          class="command-palette-results min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
-          role="listbox"
-          aria-label={t("desktop.paletteResultsAria")}
+      <DialogBackdrop class="bg-[color-mix(in_srgb,var(--color-ink)_22%,transparent)] [backdrop-filter:blur(2px)]" />
+      <DialogContent
+        class="command-palette mx-auto mt-[var(--palette-top-offset)] mb-auto max-h-[min(520px,calc(100dvh-120px))] w-[min(560px,calc(100vw-24px))] overflow-hidden p-0"
+        initialFocus="input"
+      >
+        <DialogTitle class="sr-only">{t("desktop.paletteAria")}</DialogTitle>
+        <Command
+          class="command-palette-surface flex max-h-[inherit] flex-col"
+          filter={false}
+          query={query()}
+          onQueryChange={setQuery}
+          onAction={activateById}
         >
-          <Show
-            when={filtered().length > 0}
-            fallback={
-              <p
-                class="command-palette-empty m-0 px-4 py-6 text-center text-sm text-ink-muted"
-                role="status"
-              >
-                {t("desktop.paletteNoMatches", { query: query().trim() })}
-              </p>
-            }
+          <div class="command-palette-search flex items-center gap-2.5 border-b border-line-subtle px-3.5 py-3 [&_svg]:size-4 [&_svg]:flex-none [&_svg]:text-ink-muted">
+            <Icon name="search" />
+            <CommandInput
+              type="search"
+              class="min-w-0 flex-1 border-0 bg-transparent p-0 font-sans text-md leading-[1.4] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint"
+              placeholder={t("desktop.paletteSearchPlaceholder")}
+              aria-label={t("desktop.paletteSearchAria")}
+              autocomplete="off"
+              spellcheck={false}
+            />
+            <kbd class="command-palette-esc flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
+              Esc
+            </kbd>
+          </div>
+
+          <CommandEmpty class="command-palette-empty m-0 px-4 py-6 text-center text-sm text-ink-muted">
+            {t("desktop.paletteNoMatches", { query: query().trim() })}
+          </CommandEmpty>
+
+          <CommandList
+            class="command-palette-results min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+            aria-label={t("desktop.paletteResultsAria")}
           >
-            <For each={filtered()} keyed={(entry) => entry.id}>
-              {(entry, index) => {
-                const isFirstInGroup = () =>
-                  index() === 0 || filtered()[index() - 1]?.group !== entry().group;
-                const isActive = () => index() === activeIndex();
-                return (
-                  <>
-                    <Show when={isFirstInGroup()}>
-                      <div class="command-palette-group px-2.5 pt-2 pb-1 first:pt-1 font-mono text-[10px] font-semibold leading-[1.2] tracking-[0.08em] text-ink-faint uppercase">
-                        {groupLabel(entry().group)}
-                      </div>
-                    </Show>
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={isActive() ? "true" : "false"}
-                      class="command-palette-option group flex min-h-9 w-full cursor-pointer items-center gap-2.5 rounded-sm border-0 bg-transparent px-2.5 py-1.5 text-left font-sans text-sm font-medium leading-[1.3] text-ink shadow-none data-[selected=true]:bg-accent data-[selected=true]:text-river-deep"
-                      data-selected={isActive() ? "true" : "false"}
-                      onMouseEnter={() => setActiveIndex(index())}
-                      onClick={() => activate(entry())}
-                    >
-                      <span
-                        class="command-palette-option-icon inline-grid size-4 flex-none place-items-center text-ink-muted group-data-[selected=true]:text-river-deep [&_svg]:size-[15px]"
-                        aria-hidden="true"
+            <For each={grouped()} keyed={(section) => section.group}>
+              {(section) => (
+                <CommandGroup>
+                  <CommandGroupLabel class="command-palette-group">
+                    {groupLabel(section().group)}
+                  </CommandGroupLabel>
+                  <For each={section().items} keyed={(entry) => entry.id}>
+                    {(entry) => (
+                      <CommandItem
+                        value={entry().id}
+                        label={entry().label}
+                        class="command-palette-option"
                       >
-                        <Icon name={entry().icon} />
-                      </span>
-                      <span class="command-palette-option-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {entry().label}
-                      </span>
-                      <Show when={entry().meta}>
-                        {(meta) => (
-                          <span class="command-palette-option-meta max-w-[40%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-faint group-data-[selected=true]:text-river-deep group-data-[selected=true]:opacity-85">
-                            {meta()}
-                          </span>
-                        )}
-                      </Show>
-                      <Show when={entry().shortcut}>
-                        {(shortcut) => (
-                          <kbd class="command-palette-kbd flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
-                            {shortcut()}
-                          </kbd>
-                        )}
-                      </Show>
-                    </button>
-                  </>
-                );
-              }}
+                        <CommandItemIcon class="command-palette-option-icon inline-grid size-4 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-river-deep [&_svg]:size-[15px]">
+                          <Icon name={entry().icon} />
+                        </CommandItemIcon>
+                        <span class="command-palette-option-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                          {entry().label}
+                        </span>
+                        <Show when={entry().meta}>
+                          {(meta) => (
+                            <span class="command-palette-option-meta max-w-[40%] flex-none overflow-hidden text-ellipsis whitespace-nowrap text-xs font-normal text-ink-faint group-data-[highlighted]:text-river-deep group-data-[highlighted]:opacity-85">
+                              {meta()}
+                            </span>
+                          )}
+                        </Show>
+                        <Show when={entry().shortcut}>
+                          {(shortcut) => (
+                            <kbd class="command-palette-kbd flex-none rounded-xs border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] px-1.5 py-0.5 font-mono text-[11px] font-medium leading-[1.2] text-ink-muted">
+                              {shortcut()}
+                            </kbd>
+                          )}
+                        </Show>
+                      </CommandItem>
+                    )}
+                  </For>
+                </CommandGroup>
+              )}
             </For>
-          </Show>
-        </div>
+          </CommandList>
 
-        <footer
-          class="command-palette-footer flex flex-wrap items-center gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] px-3.5 py-2 text-[11px] text-ink-faint"
-          aria-hidden="true"
-        >
-          <span>{t("desktop.paletteFooterNavigate")}</span>
-          <span>{t("desktop.paletteFooterOpen")}</span>
-          <span>{t("desktop.paletteFooterQuickJump", { modKey: modKey() })}</span>
-          <span>{t("desktop.paletteFooterAssistant", { modKey: modKey() })}</span>
-        </footer>
-      </div>
-    </dialog>
+          <footer
+            class="command-palette-footer flex flex-wrap items-center gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] px-3.5 py-2 text-[11px] text-ink-faint"
+            aria-hidden="true"
+          >
+            <span>{t("desktop.paletteFooterNavigate")}</span>
+            <span>{t("desktop.paletteFooterOpen")}</span>
+            <span>{t("desktop.paletteFooterQuickJump", { modKey: modKey() })}</span>
+            <span>{t("desktop.paletteFooterAssistant", { modKey: modKey() })}</span>
+          </footer>
+        </Command>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Icon } from "../icon";
 import type { KnowledgeGeneration } from "./contracts";
 import { wikiGenerationProgress } from "./wiki-progress";
@@ -82,12 +83,16 @@ export function WorkspaceGenerationBanner(props: {
                     ? t("knowledge.wikiUpdateFailedRetained")
                     : t("knowledge.wikiCreationFailed")}
               </p>
-              <details class="mt-2 text-xs text-ink-muted">
-                <summary>{t("knowledge.wikiUpdateDetails")}</summary>
-                <pre class="m-0 mt-2 font-mono text-xs leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]">
-                  {failure()}
-                </pre>
-              </details>
+              <Collapsible class="mt-2 text-xs text-ink-muted">
+                <CollapsibleTrigger class="text-xs text-ink-muted">
+                  {t("knowledge.wikiUpdateDetails")}
+                </CollapsibleTrigger>
+                <CollapsiblePanel>
+                  <pre class="m-0 mt-2 font-mono text-xs leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]">
+                    {failure()}
+                  </pre>
+                </CollapsiblePanel>
+              </Collapsible>
             </div>
           )}
         </Show>

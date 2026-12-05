@@ -20,14 +20,14 @@ import {
 } from "../../apps/kabiro/src/project-agent/controller";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
-import { authenticatedBootstrap, callFactoryFunction } from "../fixtures/server-functions";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";
 
 test("project authority retains share locks through concurrent account, directory, member and administrator revocation", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   let revocation: Promise<void> | undefined;
   try {
@@ -138,7 +138,7 @@ test("project authority retains share locks through concurrent account, director
 }, 60_000);
 
 test("managed developers sign in, see only member Projects and cannot manage global settings", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   try {
     await process.start();
@@ -155,7 +155,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
     const email = `developer-${crypto.randomUUID()}@kabiro.local`;
     const password = "owned-developer-password-not-a-secret";
     const userBody = await serverCall(
-      callFactoryFunction(
+      callKabiroFunction(
         process.base,
         "createAccount",
         [{ name: "Managed developer", email, password }],
@@ -164,7 +164,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
     );
     const user = z.object({ id: z.uuid() }).parse(userBody);
     expect(JSON.stringify(userBody)).not.toContain(password);
-    const membership = await callFactoryFunction(
+    const membership = await callKabiroFunction(
       process.base,
       "saveProjectMember",
       [projectID, { email, role: "developer" }],
@@ -195,16 +195,17 @@ test("managed developers sign in, see only member Projects and cannot manage glo
     expect(session.session?.systemManager).toBe(false);
     const list = z
       .object({ projects: z.array(z.object({ id: z.uuid() })) })
-      .parse(await serverCall(callFactoryFunction(process.base, "getProjects", [], memberHeaders)));
+      .parse(await serverCall(callKabiroFunction(process.base, "getProjects", [], memberHeaders)));
     expect(list.projects.map((project) => project.id)).toEqual([projectID]);
-    expect(await callFactoryFunction(process.base, "getAccounts", [], memberHeaders)).toMatchObject(
-      { ok: false, status: 403 },
-    );
+    expect(await callKabiroFunction(process.base, "getAccounts", [], memberHeaders)).toMatchObject({
+      ok: false,
+      status: 403,
+    });
     expect(
-      await callFactoryFunction(process.base, "getModelSettings", [], memberHeaders),
+      await callKabiroFunction(process.base, "getModelSettings", [], memberHeaders),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "registerProject",
         [
@@ -220,7 +221,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [projectID, { email, role: "developer", manageProject: true }],
@@ -228,7 +229,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       ),
     ).toMatchObject({ ok: false, status: 403 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [projectID, { email, role: "developer", manageProject: true }],
@@ -236,10 +237,10 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       ),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [projectID], memberHeaders),
+      await callKabiroFunction(process.base, "getProjectMembers", [projectID], memberHeaders),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [projectID, { email, role: "developer", manageProject: false }],
@@ -247,10 +248,10 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       ),
     ).toMatchObject({ ok: false, status: 409 });
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [projectID], memberHeaders),
+      await callKabiroFunction(process.base, "getProjectMembers", [projectID], memberHeaders),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "getRepositoryDocuments",
         [otherProjectID],
@@ -258,33 +259,29 @@ test("managed developers sign in, see only member Projects and cannot manage glo
       ),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "getConversation", [otherProjectID], memberHeaders),
+      await callKabiroFunction(process.base, "getConversation", [otherProjectID], memberHeaders),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "getChanges", [otherProjectID], memberHeaders),
+      await callKabiroFunction(process.base, "getChanges", [otherProjectID], memberHeaders),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(
-        process.base,
-        "getRuntimeAttempts",
-        [otherProjectID],
-        memberHeaders,
-      ),
+      await callKabiroFunction(process.base, "getRuntimeAttempts", [otherProjectID], memberHeaders),
     ).toMatchObject({ ok: false, status: 404 });
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${projectID},${administrator},'developer',true,${administrator})`;
-    const revoked = await callFactoryFunction(
+    const revoked = await callKabiroFunction(
       process.base,
       "removeProjectMember",
       [projectID, user.id],
       headers,
     );
     expect(revoked.ok).toBe(true);
-    expect(await callFactoryFunction(process.base, "getProjects", [], memberHeaders)).toMatchObject(
-      { ok: true, value: { projects: [] } },
-    );
+    expect(await callKabiroFunction(process.base, "getProjects", [], memberHeaders)).toMatchObject({
+      ok: true,
+      value: { projects: [] },
+    });
     expect(
-      await callFactoryFunction(process.base, "getConversation", [projectID], memberHeaders),
+      await callKabiroFunction(process.base, "getConversation", [projectID], memberHeaders),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
       (
@@ -302,7 +299,7 @@ test("managed developers sign in, see only member Projects and cannot manage glo
 }, 60_000);
 
 test("membership scopes Zero, entity commands and runtime grants including revocation and personal ownership", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const fixtureDatabases: Array<ReturnType<typeof process.connect>> = [];
   const fixtures: Array<Awaited<ReturnType<typeof fixture>>> = [];
@@ -328,7 +325,7 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
     const password = "owned-manager-password-not-a-secret";
     const user = z.object({ id: z.uuid() }).parse(
       await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           process.base,
           "createAccount",
           [
@@ -343,7 +340,7 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       ),
     );
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveProjectMember",
         [
@@ -364,16 +361,16 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       .map((item) => item.split(";")[0])
       .join("; ");
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [first.projectID], { cookie }),
+      await callKabiroFunction(process.base, "getProjectMembers", [first.projectID], { cookie }),
     ).toMatchObject({ ok: true });
     expect(
-      await callFactoryFunction(process.base, "getProjectMembers", [second.projectID], { cookie }),
+      await callKabiroFunction(process.base, "getProjectMembers", [second.projectID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "getTicketDetail", [second.ticketID], { cookie }),
+      await callKabiroFunction(process.base, "getTicketDetail", [second.ticketID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "getTicketDetail",
         [second.ticketID.replaceAll("-", "")],
@@ -381,16 +378,16 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       ),
     ).toMatchObject({ ok: false, status: 400 });
     expect(
-      await callFactoryFunction(process.base, "getDelivery", [second.changeID], { cookie }),
+      await callKabiroFunction(process.base, "getDelivery", [second.changeID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "approveDelivery", [second.changeID], { cookie }),
+      await callKabiroFunction(process.base, "approveDelivery", [second.changeID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "getAgentView", [second.changeID], { cookie }),
+      await callKabiroFunction(process.base, "getAgentView", [second.changeID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "saveTicketDocument",
         [
@@ -413,7 +410,7 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       ),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "implementTicket",
         [second.ticketID, { commandId: crypto.randomUUID(), revisionId: second.revisionID }],
@@ -421,10 +418,10 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       ),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "cancelChange", [second.changeID], { cookie }),
+      await callKabiroFunction(process.base, "cancelChange", [second.changeID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(
+      await callKabiroFunction(
         process.base,
         "startCoding",
         [second.changeID, { commandId: crypto.randomUUID() }],
@@ -432,13 +429,13 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       ),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      await callFactoryFunction(process.base, "stopRuntimeAttempt", [second.attemptID], { cookie }),
+      await callKabiroFunction(process.base, "stopRuntimeAttempt", [second.attemptID], { cookie }),
     ).toMatchObject({ ok: false, status: 404 });
     expect(
-      (await command(`/api/runtime-access?path=/runtime/${second.attemptID}/ide/`, cookie)).status,
+      (await command(`/api/runtime-access?path=/runtime/${second.attemptID}/app/`, cookie)).status,
     ).toBe(404);
-    expect((await command(`/runtime/${first.attemptID}/ide/`, "")).status).toBe(401);
-    expect((await command(`/runtime/${crypto.randomUUID()}/ide/`, "")).status).toBe(401);
+    expect((await command(`/runtime/${first.attemptID}/app/`, "")).status).toBe(401);
+    expect((await command(`/runtime/${crypto.randomUUID()}/app/`, "")).status).toBe(401);
     const context = { userId: user.id, systemManager: false };
     const zero = zeroDrizzle(zeroSchema, database.db);
     const projectsQuery = zeroQueries.projects.list.fn({ args: undefined, ctx: context });
@@ -541,21 +538,6 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
         ),
       ).rejects.toThrow("Project not found");
     }
-    const granted = await command(
-      `/api/runtime-access?path=/runtime/${first.attemptID}/ide/`,
-      cookie,
-    );
-    expect(granted.status).toBe(302);
-    const destination = granted.headers.get("location");
-    if (!destination) throw new Error("Runtime grant missing");
-    const grantURL = new URL(destination);
-    const redeemed = await command(`${grantURL.pathname}${grantURL.search}`, "");
-    expect(redeemed.status).toBe(302);
-    const runtimeCookie = redeemed.headers
-      .getSetCookie()
-      .map((item) => item.split(";")[0])
-      .join("; ");
-    expect((await command(`/runtime/${first.attemptID}/ide/`, runtimeCookie)).status).toBe(503);
     const personalWorkspaceID = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.development_workspace(id, project_id, kind, owner_user_id,
       source_branch, source_revision, created_by)
@@ -566,16 +548,16 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
       createdBy: administrator,
       parentHash: "b".repeat(64),
       childHash: "c".repeat(64),
-      connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
     });
     expect(
-      (await command(`/api/runtime-access?path=/runtime/${personalAttemptID}/ide/`, cookie)).status,
+      (await command(`/api/runtime-access?path=/runtime/${personalAttemptID}/app/`, cookie)).status,
     ).toBe(404);
     const attempts = z
       .object({ attempts: z.array(z.object({ id: z.string() })) })
       .parse(
         await serverCall(
-          callFactoryFunction(process.base, "getRuntimeAttempts", [first.projectID], { cookie }),
+          callKabiroFunction(process.base, "getRuntimeAttempts", [first.projectID], { cookie }),
         ),
       );
     expect(attempts.attempts.map((attempt) => attempt.id)).toContain(first.attemptID);
@@ -583,19 +565,20 @@ test("membership scopes Zero, entity commands and runtime grants including revoc
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${first.projectID},${administrator},'developer',true,${administrator})`;
     expect(
-      await callFactoryFunction(process.base, "removeProjectMember", [first.projectID, user.id], {
+      await callKabiroFunction(process.base, "removeProjectMember", [first.projectID, user.id], {
         cookie: adminCookie,
       }),
     ).toMatchObject({ ok: true });
-    expect((await command(`/runtime/${first.attemptID}/ide/`, runtimeCookie)).status).toBe(401);
+    expect(
+      (await command(`/api/runtime-access?path=/runtime/${first.attemptID}/app/`, cookie)).status,
+    ).toBe(404);
+    expect((await command(`/runtime/${first.attemptID}/app/`, "")).status).toBe(401);
     for (const path of [
-      `/runtime/${first.attemptID}/ide/socket`,
-      `/runtime/${first.attemptID}/ide/__factory/terminal/owned-terminal`,
+      `/runtime/${first.attemptID}/app/socket`,
       `/runtime/${first.attemptID}/preview/app/socket`,
     ]) {
       const deniedSocket = await fetch(`${process.base}${path}`, {
         headers: {
-          cookie: runtimeCookie,
           connection: "upgrade",
           upgrade: "websocket",
           "sec-websocket-version": "13",

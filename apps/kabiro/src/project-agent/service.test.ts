@@ -53,7 +53,8 @@ function serviceFor(value: unknown) {
       get: result,
       newConversation: result,
       message: result,
-      setMode: result,
+      observe: result,
+      stop: result,
       answer: result,
       confirmEpic: async () => {
         throw new Error("This proof confirms no Epic");
@@ -65,7 +66,6 @@ function serviceFor(value: unknown) {
 function commands(service: Service) {
   return [
     () => service.newConversation(userID, projectID, { commandId: crypto.randomUUID() }),
-    () => service.mode(userID, projectID, { mode: "plan" }),
     () =>
       service.answer(userID, projectID, {
         commandId: crypto.randomUUID(),

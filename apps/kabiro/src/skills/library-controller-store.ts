@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, exists, sql as expression, isNotNull, or } from "drizzle-orm";
-import { skillScopeInput } from "#conversation-domain/skill-library";
-import { type SkillContent, skillContentInput } from "#conversation-domain/skills";
+import { skillScopeInput } from "#domain/conversation/skill-library";
+import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { administrator, agentTurn, operation, skillLibrary, skillRevision } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
@@ -36,7 +36,7 @@ export function hashSkillContent(content: SkillContent) {
 }
 
 export async function lockSkillsIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext('factory-skills'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-skills'))`;
 }
 
 export async function skillCapabilitiesIn(
@@ -64,7 +64,7 @@ export async function authorizeSkillScopeIn(
 ) {
   const access = await skillCapabilitiesIn(sql, userId, projectId);
   if (scope === "system" && !access.canManageSystem)
-    throw new CommandError("forbidden", "Factory administrator access required");
+    throw new CommandError("forbidden", "Kabiro administrator access required");
   if (scope === "project" && (!projectId || !access.canManageProject))
     throw new CommandError("forbidden", "Project manager access required");
 }

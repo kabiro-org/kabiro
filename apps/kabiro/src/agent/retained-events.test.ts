@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { migrateRetainedEvents } from "../../../../deploy/opencode-server/retained-events.mjs";
 
 function fixture(run) {
-  const directory = mkdtempSync(join(tmpdir(), "factory-retained-events-"));
+  const directory = mkdtempSync(join(tmpdir(), "kabiro-retained-events-"));
   const path = join(directory, "opencode.db");
   const db = new Database(path);
   db.exec(
@@ -16,7 +16,7 @@ function fixture(run) {
   const started = {
     sessionID: "ses_owned",
     assistantMessageID: "msg_owned",
-    model: { id: "owned", providerID: "factory" },
+    model: { id: "owned", providerID: "kabiro" },
     agent: "build",
   };
   db.query("INSERT INTO event VALUES (?, ?, ?, ?, ?, ?)").run(

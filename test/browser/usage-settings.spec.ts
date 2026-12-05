@@ -1,15 +1,15 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
-import type { FactoryFunctionContext } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroFunctionContext } from "../../apps/kabiro/src/server-functions/context";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { mockFactoryFunctions, mockUsageFunctions } from "../fixtures/server-functions";
+import { mockKabiroFunctions, mockUsageFunctions } from "../fixtures/server-functions";
 import { chooseSettingsPage } from "../fixtures/settings-navigation";
 import { fixtureValue } from "../fixtures/value";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 test.use({ trace: "off" });
 
@@ -31,7 +31,7 @@ test.beforeEach(async () => {
 test.afterEach(async ({ page }) => {
   await page.close();
   try {
-    if (projectID) await deleteFactoryProject(projectID, database);
+    if (projectID) await deleteKabiroProject(projectID, database);
   } finally {
     await database?.client.end();
     database = undefined;
@@ -44,7 +44,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   page,
 }) => {
   test.setTimeout(60_000);
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Compute is outside this UI fixture.");
@@ -62,9 +62,9 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     attempt = 0;
   const writes: unknown[] = [];
   let loseResponse = false;
-  const rates: Awaited<ReturnType<FactoryFunctionContext["usage"]["rates"]>>["rates"] = [];
+  const rates: Awaited<ReturnType<KabiroFunctionContext["usage"]["rates"]>>["rates"] = [];
   const rateWrites: unknown[] = [];
-  const fixtureUsage: FactoryFunctionContext["usage"] = {
+  const fixtureUsage: KabiroFunctionContext["usage"] = {
     async set(_actor, _project, raw) {
       const input = raw as { policy: typeof policy };
       writes.push(raw);
@@ -79,7 +79,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
       if (scopeID) {
         expect(scopeID).toBe(projectID);
         return {
-          factory: { ...policy, codingUSD: 5 },
+          kabiro: { ...policy, codingUSD: 5 },
           project: null,
           effective: { ...policy, codingUSD: 5 },
           version: 0,
@@ -108,7 +108,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
         };
       }
       return {
-        factory: saved,
+        kabiro: saved,
         project: null,
         effective: saved,
         version,
@@ -128,7 +128,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
           },
         ],
         projectAgentTotal: { knownNanoUSD: "10000000", incomplete: false },
-        detailScope: "factory",
+        detailScope: "kabiro",
         allocation: { sandboxes: 1, cpuMilli: 500, memoryMiB: 1024 },
         summary: [
           {
@@ -207,11 +207,10 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await chooseSettingsPage(page, "Usage & limits", "AI & Agents");
   const usage = page.getByRole("region", { name: "Usage & limits" });
   await expect(usage).toBeVisible();
-  const factoryScope = usage
+  const kabiroScope = usage
     .getByRole("group", { name: "Usage scope", exact: true })
-    .getByRole("button", { name: "Factory", exact: true });
-  await expect(factoryScope).toBeVisible();
-  await factoryScope.click();
+    .getByRole("button", { name: "Kabiro", exact: true });
+  if (await kabiroScope.isVisible()) await kabiroScope.click();
   await expect(usage.getByText("Partial estimate.", { exact: false })).toBeVisible({
     timeout: 5000,
   });

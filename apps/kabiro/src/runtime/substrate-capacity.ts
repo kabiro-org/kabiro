@@ -144,12 +144,12 @@ export function createSubstrateCapacity(
       // sweeps skip when busy; active starts wait for the lock instead of falsely
       // failing with empty capacity during concurrent starts.
       if (waitForLock) {
-        await sql`SELECT pg_advisory_lock(hashtext('factory-substrate-capacity'))`;
+        await sql`SELECT pg_advisory_lock(hashtext('kabiro-substrate-capacity'))`;
         locked = true;
       } else {
         const [lock] = await sql<
           { acquired: boolean }[]
-        >`SELECT pg_try_advisory_lock(hashtext('factory-substrate-capacity')) AS acquired`;
+        >`SELECT pg_try_advisory_lock(hashtext('kabiro-substrate-capacity')) AS acquired`;
         if (!lock?.acquired) return { ready: [], refused: [] };
         locked = true;
       }
@@ -187,7 +187,7 @@ export function createSubstrateCapacity(
       if (operatorManagedMultiNode) {
         // Official multi-node Substrate topology: an operator-managed multi-replica
         // WorkerPool (scheduled across nodes by Kubernetes / Cluster Autoscaler) does
-        // not need cluster-wide Pod scraping or Factory-created per-node WorkerPools.
+        // not need cluster-wide Pod scraping or Kabiro-created per-node WorkerPools.
         const baseResources = nativeCapacityReservedPoolResources(base);
         if (baseResources && baseReadyReplicas >= 1) {
           for (let slot = 0; slot < baseReadyReplicas; slot++) ready.push(baseResources);
@@ -512,7 +512,7 @@ export function createSubstrateCapacity(
       throw cause;
     } finally {
       try {
-        if (locked) await sql`SELECT pg_advisory_unlock(hashtext('factory-substrate-capacity'))`;
+        if (locked) await sql`SELECT pg_advisory_unlock(hashtext('kabiro-substrate-capacity'))`;
       } finally {
         await sql.end({ timeout: 1 });
       }

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 
 test.each(["same Workspace", "Stop"])(
   "replacement checkout observation is read-only and scoped: %s",
@@ -56,7 +56,7 @@ test.each(["same Workspace", "Stop"])(
       await owned.database
         .client`UPDATE kabiro.change SET runtime_attempt_id = ${replacementID} WHERE id = ${owned.changeID}`;
       await owned.database
-        .client`UPDATE kabiro.change_agent_session SET state = ${boundary === "Stop" ? "stopped" : "waiting"}::factory.change_agent_state, stop_pending = ${boundary === "Stop"},
+        .client`UPDATE kabiro.change_agent_session SET state = ${boundary === "Stop" ? "stopped" : "waiting"}::kabiro.change_agent_state, stop_pending = ${boundary === "Stop"},
         stop_id = ${boundary === "Stop" ? crypto.randomUUID() : null}::uuid
       WHERE change_id = ${owned.changeID}`;
       const hub = new RuntimeHub(async () => {});
@@ -89,8 +89,8 @@ test.each(["same Workspace", "Stop"])(
             action: "git-observe-commit",
             expectedSha: original.sha,
             commitMessage: "Owned Build regression",
-            authorName: "Factory",
-            authorEmail: "factory@localhost",
+            authorName: "Kabiro",
+            authorEmail: "kabiro@localhost",
           }),
         ).rejects.toThrow();
         expect(actions).toEqual(boundary === "same Workspace" ? ["git-observe-commit"] : []);

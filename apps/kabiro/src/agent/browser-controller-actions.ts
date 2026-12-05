@@ -1,12 +1,12 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { buildBrowserSession, candidateReview } from "#db/schema";
 import {
   type BuildBrowserResult,
   buildBrowserCallInput,
   buildBrowserResultInput,
-} from "#conversation-domain/browser-tools";
-import { buildBrowserSession, candidateReview } from "#db/schema";
+} from "#domain/conversation/browser-tools";
 import { CommandError } from "../command-error";
-import type { BrowserExecutionAuthority } from "../runtime/browser-api";
+import type { BrowserExecutionAuthority } from "../runtime/api";
 import { confirmBrowserSessionActive } from "./browser-controller-cleanup";
 import { beginBrowserRecording } from "./browser-controller-media";
 import {

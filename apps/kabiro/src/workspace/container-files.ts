@@ -8,8 +8,8 @@ import {
   containerFileMutation,
   containerFilePath,
   type WorkspaceTransferInput,
-} from "#workspace-domain/files";
-import { decodeUTF8Text, UTF8TextPageError } from "#workspace-domain/text-page";
+} from "#domain/workspace/files";
+import { decodeUTF8Text, UTF8TextPageError } from "#domain/workspace/text-page";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
@@ -35,7 +35,7 @@ export function createWorkspaceContainerFiles(
     createHmac("sha256", signingKey).update(JSON.stringify(value)).digest("hex");
 
   async function track<T>(run: () => Promise<T>) {
-    if (closing) throw new CommandError("unavailable", "Factory is stopping");
+    if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
     const promise = run();
     pending.add(promise);
     try {
@@ -64,7 +64,7 @@ export function createWorkspaceContainerFiles(
       { operationId: crypto.randomUUID(), action, data: JSON.stringify(data) },
       async (send) => {
         await database.client.begin(async (sql) => {
-          if (closing) throw new CommandError("unavailable", "Factory is stopping");
+          if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
           if (write) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
           else await workspaceAuthorityIn(sql, workspaceID, userID, true);
           send();

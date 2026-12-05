@@ -3,7 +3,7 @@ import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
-import { factoryBuildDirectory } from "../../apps/kabiro/src/build-directory";
+import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 
 if (process.env["KABIRO_SKIP_PRECOMPRESS"] === "1") {
   console.log("Skipping asset precompression (KABIRO_SKIP_PRECOMPRESS=1)");
@@ -13,7 +13,7 @@ if (process.env["KABIRO_SKIP_PRECOMPRESS"] === "1") {
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
-const directory = resolve(factoryBuildDirectory(), "client");
+const directory = resolve(kabiroBuildDirectory(), "client");
 const files: string[] = [];
 for await (const path of new Bun.Glob("**/*.{js,css,html,svg,json}").scan(directory)) {
   if (path.split("/").some((part) => part.startsWith("."))) continue;

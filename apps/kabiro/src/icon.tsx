@@ -3,6 +3,7 @@ import { Match, Switch } from "solid-js";
 export type IconName =
   | "agent"
   | "agent-panel"
+  | "agents"
   | "attachment"
   | "file"
   | "folder"
@@ -27,7 +28,6 @@ export type IconName =
   | "refresh"
   | "knowledge"
   | "mic"
-  | "minimize"
   | "more"
   | "play"
   | "pause"
@@ -88,6 +88,12 @@ export function Icon(props: { name: IconName }) {
           <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
           <path d="M9 4v16m7-11-3 3 3 3" />
         </Match>
+        <Match when={props.name === "agents"}>
+          <circle cx="12" cy="6" r="2.5" />
+          <circle cx="6" cy="18" r="2.5" />
+          <circle cx="18" cy="18" r="2.5" />
+          <path d="M10.7 8.2 7.3 15.8m6-7.6 3.4 7.6M8.5 18h7" />
+        </Match>
         <Match when={props.name === "chevron"}>
           <path d="m8 10 4 4 4-4" />
         </Match>
@@ -130,9 +136,6 @@ export function Icon(props: { name: IconName }) {
         <Match when={props.name === "mic"}>
           <rect x="9" y="3" width="6" height="11" rx="3" />
           <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6" />
-        </Match>
-        <Match when={props.name === "minimize"}>
-          <path d="M7 12h10" />
         </Match>
         <Match when={props.name === "more"}>
           <circle cx="5" cy="12" r="1" />

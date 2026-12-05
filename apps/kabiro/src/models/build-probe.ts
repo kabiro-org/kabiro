@@ -3,16 +3,16 @@ import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
 import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
-import type { ModelProbeResult } from "#conversation-domain/model-connection";
-import { codingReasoningInput } from "#conversation-domain/model-settings";
-import { unknownCounters, usageCounters } from "#conversation-domain/usage";
+import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import { codingReasoningInput } from "#domain/conversation/model-settings";
+import { unknownCounters, usageCounters } from "#domain/conversation/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/opencode-model";
 import type { ModelProbeInput } from "./probe-contracts";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const probeOutput = z.object({
   verified: z.literal(true),
-  value: z.literal("factory-connection-ok"),
+  value: z.literal("kabiro-connection-ok"),
 });
 
 // The exact native provider modules used by OpenCode 2, without starting compute
@@ -42,7 +42,7 @@ export async function probeBuildModel(
           ? deepseekModel(input.modelId, settings)
           : openaiModel(input.modelId, settings);
     const probeTool = tool({
-      name: "factory_connection_probe",
+      name: "kabiro_connection_probe",
       description: "Confirm native model access by returning this exact structured value.",
       input: z.toJSONSchema(probeOutput),
     });
@@ -53,11 +53,11 @@ export async function probeBuildModel(
       {
         model,
         system:
-          "Call factory_connection_probe once with verified:true and value:factory-connection-ok. Do nothing else.",
+          "Call kabiro_connection_probe once with verified:true and value:kabiro-connection-ok. Do nothing else.",
         prompt: "Check native Build transport.",
         maxTokens: 4_096,
         tools: [probeTool],
-        toolChoice: ToolChoice.named("factory_connection_probe"),
+        toolChoice: ToolChoice.named("kabiro_connection_probe"),
         // Official per-request fetch override keeps the native executor's status,
         // transport and cancellation handling. Observe headers without reading,
         // cloning or replacing the body, including on definite provider refusals.
@@ -72,7 +72,7 @@ export async function probeBuildModel(
       },
       { signal },
     );
-    const calls = response.toolCalls.filter((call) => call.name === "factory_connection_probe");
+    const calls = response.toolCalls.filter((call) => call.name === "kabiro_connection_probe");
     const native = response.usage;
     const counters = native
       ? usageCounters.parse({

@@ -1,12 +1,12 @@
 import { type Accessor, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { z } from "zod";
-import type { MCPLibraryView } from "#conversation-domain/mcp-library";
-import type { monitoringView } from "#conversation-domain/monitoring";
+import type { MCPLibraryView } from "#domain/conversation/mcp-library";
+import type { monitoringView } from "#domain/conversation/monitoring";
 import { plainErrorMessage } from "../command-error";
 import { getProjectInputs } from "../server-functions/inputs";
 import { getMCPLibrary } from "../server-functions/mcp";
 import { serverCall } from "../server-functions/result";
-import { observeFactoryRead } from "../zero/reads";
+import { observeKabiroRead } from "../zero/reads";
 
 type View = z.infer<typeof monitoringView>;
 
@@ -96,11 +96,11 @@ export function createInputReads(
     };
   });
 
-  observed = observeFactoryRead(source("inputs"), async (signal) => {
+  observed = observeKabiroRead(source("inputs"), async (signal) => {
     const id = untrack(scope);
     if (id) await inputs.read(id, signal);
   });
-  observeFactoryRead(source("sources"), async (signal) => {
+  observeKabiroRead(source("sources"), async (signal) => {
     const id = untrack(scope);
     if (id) await sources.read(id, signal);
   });

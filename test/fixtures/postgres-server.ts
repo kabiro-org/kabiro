@@ -16,7 +16,7 @@ async function docker(args: string[]) {
 async function verify(identity: PostgresIdentity) {
   if (
     !/^[a-f0-9-]{36}$/.test(identity.owner) ||
-    !/^postgresql:\/\/factory:owned-test-password@127\.0\.0\.1:\d+\/factory$/.test(identity.url)
+    !/^postgresql:\/\/kabiro:owned-test-password@127\.0\.0\.1:\d+\/kabiro$/.test(identity.url)
   )
     throw new Error("Invalid owned test PostgreSQL identity");
   if (
@@ -24,13 +24,13 @@ async function verify(identity: PostgresIdentity) {
       "inspect",
       "--format",
       `{{index .Config.Labels "${label}"}}`,
-      `factory-test-postgres-${identity.owner}`,
+      `kabiro-test-postgres-${identity.owner}`,
     ])) !== identity.owner
   )
     throw new Error("Test PostgreSQL ownership mismatch");
 }
 export async function startOwnedPostgres(owner: string, command = docker, network?: string) {
-  const name = `factory-test-postgres-${owner}`;
+  const name = `kabiro-test-postgres-${owner}`;
   // Keep the exact intended identity observable even if Docker accepts the
   // create but its acknowledgement times out. Never infer cleanup ownership.
   console.info(`Owned test PostgreSQL intended: ${name}`);
@@ -43,11 +43,11 @@ export async function startOwnedPostgres(owner: string, command = docker, networ
     `${label}=${owner}`,
     ...(network ? ["--network", network] : []),
     "--env",
-    "POSTGRES_USER=factory",
+    "POSTGRES_USER=kabiro",
     "--env",
     "POSTGRES_PASSWORD=owned-test-password",
     "--env",
-    "POSTGRES_DB=factory",
+    "POSTGRES_DB=kabiro",
     "--tmpfs",
     "/var/lib/postgresql/data",
     "--publish",
@@ -82,7 +82,7 @@ export async function startOwnedPostgres(owner: string, command = docker, networ
 }
 export async function ownedPostgresServer() {
   const owner = crypto.randomUUID();
-  const name = `factory-test-postgres-${owner}`;
+  const name = `kabiro-test-postgres-${owner}`;
   // A fixture owns its network too. Never depend on, repair or reset docker0.
   await docker(["network", "create", "--label", `${label}=${owner}`, name]);
   async function removeNetwork() {
@@ -123,7 +123,7 @@ export async function ownedPostgresServer() {
 }
 export async function closeOwnedPostgresServer(identity: PostgresIdentity) {
   await verify(identity);
-  const name = `factory-test-postgres-${identity.owner}`;
+  const name = `kabiro-test-postgres-${identity.owner}`;
   if (
     (await docker(["network", "inspect", "--format", `{{index .Labels "${label}"}}`, name])) !==
     identity.owner
@@ -136,13 +136,13 @@ export async function ownedTestDatabase(
   identity: PostgresIdentity,
   id: string,
   retained = false,
-  template: "factory" | "template0" = "factory",
+  template: "kabiro" | "template0" = "kabiro",
 ) {
   await verify(identity);
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid test database identity");
   const name = `owned_${id.replaceAll("-", "")}`;
   // Do not connect to the template itself while cloning it.
-  const admin = postgres(identity.url.replace(/\/factory$/, "/postgres"), { max: 1 });
+  const admin = postgres(identity.url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
   try {
     if (retained) {
       const [existing] = await admin<
@@ -154,11 +154,11 @@ export async function ownedTestDatabase(
     await admin.end();
   }
   return {
-    url: identity.url.replace(/\/factory$/, `/${name}`),
-    network: `factory-test-postgres-${identity.owner}`,
+    url: identity.url.replace(/\/kabiro$/, `/${name}`),
+    network: `kabiro-test-postgres-${identity.owner}`,
     async dispose() {
       await verify(identity);
-      const admin = postgres(identity.url.replace(/\/factory$/, "/postgres"), { max: 1 });
+      const admin = postgres(identity.url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
       try {
         await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
       } finally {

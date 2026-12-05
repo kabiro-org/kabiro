@@ -74,10 +74,11 @@ function actorTemplate(images: StarterImages) {
 
 // Only the authored template. Installed packages, generated output and local
 // secrets can never become Project source through Starter creation.
-export async function starterFiles(input?: { platform: string; images: unknown }) {
-  const images = input
-    ? nativeStarterImages(input.platform, input.images)
-    : await configuredStarterImages();
+export async function starterFiles(input?: { platform?: string; images?: unknown }) {
+  const images =
+    input?.platform !== undefined
+      ? nativeStarterImages(input.platform, input.images)
+      : await configuredStarterImages();
   const root = resolve(import.meta.dir, "../../../../templates/starter-app");
   const files: { path: string; content: string }[] = [];
   async function walk(directory: string, prefix = "") {

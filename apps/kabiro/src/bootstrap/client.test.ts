@@ -13,7 +13,7 @@ test("only development rewrites planning transport locally, without rewriting th
   };
   expect(browserBootstrap(input, false, "https://kabiro.test")).toBe(input);
   expect(browserBootstrap(input, true, "http://127.0.0.1:5173").zeroCacheURL).toBe(
-    "http://127.0.0.1:5173/__factory_zero/planning",
+    "http://127.0.0.1:5173/__kabiro_zero/planning",
   );
   expect(input.zeroCacheURL).toBe("http://127.0.0.1:4948/planning/");
 });

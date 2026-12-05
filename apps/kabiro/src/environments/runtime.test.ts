@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { environmentBundle } from "#project-domain/environment";
+import { environmentBundle } from "#domain/project/environment";
 import { selectRuntimeEnvironment } from "./runtime";
 
 test("environment selection preserves Runtime and explicit Verification boundaries", () => {

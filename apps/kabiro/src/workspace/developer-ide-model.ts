@@ -1,4 +1,4 @@
-import type { DeveloperIDEState } from "#workspace-domain/developer-ide";
+import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
 import { isUnreachable } from "../command-error";
 import { t } from "../i18n/client";
 
@@ -25,11 +25,6 @@ export type EditorPhase =
       state?: DeveloperIDEState | undefined;
     }
   | {
-      kind: "restarting";
-      attachment?: EditorAttachment | undefined;
-      state?: DeveloperIDEState | undefined;
-    }
-  | {
       kind: "failed";
       attachment?: EditorAttachment | undefined;
       state?: DeveloperIDEState | undefined;
@@ -45,8 +40,6 @@ export function initialEditorPhase(): EditorPhase {
 }
 
 export function resetEditorForScopeChange(prev: EditorPhase): EditorPhase {
-  if (prev.kind === "restarting")
-    return { kind: "preparing", attachment: prev.attachment, reconnecting: false };
   if (prev.kind === "loading-frame" || prev.kind === "preparing")
     return { ...prev, state: undefined, reconnecting: false };
   return { ...prev, state: undefined };
@@ -100,16 +93,6 @@ export function markEditorWorkspaceSelected(
   workspaceID: string | undefined,
 ): EditorPhase {
   return prev.kind === "ready" ? { ...prev, selectedWorkspaceID: workspaceID } : prev;
-}
-
-export function markEditorRestarting(prev: EditorPhase): EditorPhase {
-  return { kind: "restarting", attachment: prev.attachment, state: prev.state };
-}
-
-export function finishEditorRestarting(prev: EditorPhase): EditorPhase {
-  return prev.kind === "restarting"
-    ? { kind: "preparing", attachment: prev.attachment, state: prev.state, reconnecting: false }
-    : prev;
 }
 
 export function markEditorRestartFailed(prev: EditorPhase, message: string): EditorPhase {
@@ -182,7 +165,6 @@ export function editorIsSlow(phase: EditorPhase): boolean {
 }
 
 export function editorPlaceholderMessage(phase: EditorPhase): string {
-  if (phase.kind === "restarting") return t("workspace.ideRestartingEditor");
   if (phase.kind === "failed") return phase.message;
   if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
     return t("workspace.ideReconnectingShort");
@@ -190,7 +172,6 @@ export function editorPlaceholderMessage(phase: EditorPhase): string {
 }
 
 export function editorFrameOverlayMessage(phase: EditorPhase): string {
-  if (phase.kind === "restarting") return t("workspace.ideRestartingEditor");
   if (phase.kind === "failed") return phase.message;
   if ((phase.kind === "preparing" || phase.kind === "loading-frame") && phase.reconnecting)
     return t("workspace.ideReconnectingShort");

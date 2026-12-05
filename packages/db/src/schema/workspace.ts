@@ -17,14 +17,14 @@ import {
 import { authUser } from "./auth";
 import { change } from "./delivery";
 import { workspaceKind } from "./enums";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
-export const developmentWorkspace = factorySchema.table(
+export const developmentWorkspace = kabiroSchema.table(
   "development_workspace",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -94,7 +94,7 @@ export const developmentWorkspace = factorySchema.table(
   ],
 );
 
-export const workspaceShare = factorySchema.table(
+export const workspaceShare = kabiroSchema.table(
   "workspace_share",
   {
     workspaceId: uuid("workspace_id").notNull(),
@@ -130,7 +130,7 @@ export const workspaceShare = factorySchema.table(
   ],
 );
 
-export const workspaceSharedDocument = factorySchema.table(
+export const workspaceSharedDocument = kabiroSchema.table(
   "workspace_shared_document",
   {
     workspaceId: uuid("workspace_id").notNull(),
@@ -161,7 +161,7 @@ export const workspaceSharedDocument = factorySchema.table(
   ],
 );
 
-export const workspaceCodingSession = factorySchema.table(
+export const workspaceCodingSession = kabiroSchema.table(
   "workspace_coding_session",
   {
     workspaceId: uuid("workspace_id").primaryKey().notNull(),

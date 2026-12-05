@@ -2,8 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { operation as operationTable, runtimeAttempt } from "#db/schema";
-import { releasePackageOwner } from "#project-domain/release";
-import { runtimePublicationToken } from "#runtime-domain/identity";
+import { releasePackageOwner } from "#domain/project/release";
+import { runtimePublicationToken } from "#domain/runtime/identity";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { ReleaseAccessGrants, ReleaseControllerOptions } from "./access-grants";
@@ -76,7 +76,7 @@ export function createReleaseCredentialsEndpoint(
         actual.workflow_id !== "kabiro-release.yml" ||
         actual.trigger_user.login !== context.repository.owner ||
         actual.commit_sha !== row.commitSHA ||
-        JSON.parse(actual.event_payload).inputs?.factory_release_id !== row.attemptID ||
+        JSON.parse(actual.event_payload).inputs?.kabiro_release_id !== row.attemptID ||
         JSON.parse(actual.event_payload).inputs?.version !== row.version ||
         JSON.parse(actual.event_payload).inputs?.package_owner !==
           releasePackageOwner(row.projectID) ||

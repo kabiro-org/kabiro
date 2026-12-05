@@ -44,7 +44,7 @@ test("archive failure is independent of turn/commit settlement and retries retai
             type: "assistant",
             finish: "stop",
             agent: "build",
-            model: { id: "owned", providerID: "factory" },
+            model: { id: "owned", providerID: "kabiro" },
             content: [],
             time: { created: index * 3 + 2, completed: index * 3 + 3 },
           },
@@ -166,7 +166,7 @@ test("native transcript checkpoint retains pinned recovery references without co
       },
       {
         mode: "build",
-        modelId: "factory-coding-model",
+        modelId: "kabiro-coding-model",
         skillRevisionIds: [],
         requiredSkillRevisionIds: [],
         conversationVersion: null,
@@ -223,7 +223,7 @@ test("native transcript checkpoint retains pinned recovery references without co
               type: "assistant",
               finish: "stop",
               agent: "build",
-              model: { id: "owned", providerID: "factory" },
+              model: { id: "owned", providerID: "kabiro" },
               content: [
                 { type: "text", text: "Owned completed checkpoint reply" },
                 {
@@ -285,7 +285,7 @@ test("native transcript checkpoint retains pinned recovery references without co
     ).toEqual(saved.source);
     expect(exports).toBe(1);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     const conversationID = await f.database.client.begin(async (sql) => {
       const conversation = await ensureConversationIn(sql, f.projectID, f.ticketID, f.userID);

@@ -1,12 +1,12 @@
 import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { administrator, modelConnectionVersion, operation as operationTable } from "#db/schema";
 import {
   type ModelConnectionView,
   type ModelConnectionWrite,
   modelConnectionWrite,
-} from "#conversation-domain/model-connection";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, modelConnectionVersion, operation as operationTable } from "#db/schema";
+} from "#domain/conversation/model-connection";
 import { CommandError } from "../command-error";
 import { validateModelEndpoint } from "./native";
 import type { ModelSecrets, StoredModelConnection } from "./secrets";
@@ -22,21 +22,6 @@ const connectionWriteIdempotencyKey = (secretKey: string) =>
   `${MODEL_CONNECTION_WRITE_KIND}:${secretKey}`;
 
 export type ConnectionWritePhase = "write-intended" | "committed";
-
-export const CONNECTION_WRITE_TRANSITIONS: Record<
-  ConnectionWritePhase,
-  readonly ConnectionWritePhase[]
-> = {
-  "write-intended": ["committed"],
-  committed: [],
-};
-
-export function canTransitionConnectionWrite(
-  from: ConnectionWritePhase,
-  to: ConnectionWritePhase,
-): boolean {
-  return CONNECTION_WRITE_TRANSITIONS[from].includes(to);
-}
 
 export type ConnectionWritePayload = {
   connectionID: string;
@@ -139,8 +124,7 @@ export async function settleConnectionWrite(
     const latest = await readConnectionWriteIntent(sql, row.commandID);
     if (latest?.state === "committed") return;
     if (
-      !latest ||
-      !canTransitionConnectionWrite(latest.state, "committed") ||
+      latest?.state !== "write-intended" ||
       ((await readCurrentConnectionVersion(sql, row.connectionID))?.version ?? 0) !==
         row.baseVersion
     )

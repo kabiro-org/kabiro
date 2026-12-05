@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import type { SystemContract } from "#system-contract/system-contract";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
 test.each(["ready", "paused", "unavailable"] as const)(
   "Development App names come from their admitted revision without compute: %s",
   async (state) => {
-    const factory = await factoryProcess();
-    const database = factory.connect();
+    const kabiro = await kabiroProcess();
+    const database = kabiro.connect();
     const owner = crypto.randomUUID();
     const stranger = crypto.randomUUID();
     const project = crypto.randomUUID();
@@ -193,7 +193,7 @@ test.each(["ready", "paused", "unavailable"] as const)(
         else process.env[name] = value;
       forge.stop(true);
       await database.client.end({ timeout: 2 });
-      await factory.dispose();
+      await kabiro.dispose();
     }
   },
   60_000,
@@ -212,8 +212,8 @@ test.each([
 ] as const)(
   "declared Project Apps are discoverable without commissioning compute: %s",
   async (state) => {
-    const factory = await factoryProcess();
-    const database = factory.connect();
+    const kabiro = await kabiroProcess();
+    const database = kabiro.connect();
     const owner = crypto.randomUUID();
     const contributor = crypto.randomUUID();
     const stranger = crypto.randomUUID();
@@ -345,7 +345,7 @@ test.each([
         else process.env[name] = value;
       forge.stop(true);
       await database.client.end({ timeout: 2 });
-      await factory.dispose();
+      await kabiro.dispose();
     }
   },
   60_000,

@@ -3,16 +3,16 @@ import { readServerConfig } from "./config";
 
 const baseEnv: NodeJS.ProcessEnv = {
   KABIRO_FORGEJO_API_URL: "http://127.0.0.1:3001/api/v1",
-  KABIRO_FORGEJO_OWNER: "factory-bot",
+  KABIRO_FORGEJO_OWNER: "kabiro-bot",
   KABIRO_FORGEJO_TOKEN: "tok-123",
 };
 
 describe("readServerConfig", () => {
   test("parses valid loopback defaults and derived origins", () => {
     const config = readServerConfig({ ...baseEnv });
-    expect(config.factoryHost).toBe("127.0.0.1");
-    expect(config.factoryPort).toBe("3000");
-    expect(config.factoryOrigin).toBe("http://127.0.0.1:3000");
+    expect(config.kabiroHost).toBe("127.0.0.1");
+    expect(config.kabiroPort).toBe("3000");
+    expect(config.kabiroOrigin).toBe("http://127.0.0.1:3000");
     expect(config.forge.transportOrigin).toBe("http://127.0.0.1:3001");
     expect(config.forge.publicOrigin).toBe("http://127.0.0.1:3001");
     expect(config.forge.discoveryURL).toBe(
@@ -27,9 +27,9 @@ describe("readServerConfig", () => {
   });
 
   test("requires Forgejo API URL, owner, and token", () => {
-    expect(() => readServerConfig({})).toThrow("Configure the Factory Forgejo API");
+    expect(() => readServerConfig({})).toThrow("Configure Kabiro Forgejo API");
     expect(() => readServerConfig({ KABIRO_FORGEJO_API_URL: "http://127.0.0.1:3001" })).toThrow(
-      "Configure the Factory Forgejo owner and token",
+      "Configure Kabiro Forgejo owner and token",
     );
   });
 
@@ -43,7 +43,7 @@ describe("readServerConfig", () => {
       KABIRO_AUTH_SECRET: "secret",
       KABIRO_ADMIN_PASSWORD: "password",
     });
-    expect(config.factoryHost).toBe("0.0.0.0");
+    expect(config.kabiroHost).toBe("0.0.0.0");
   });
 
   test("parses optional lists, overrides, and model fallback flag", () => {
@@ -60,10 +60,10 @@ describe("readServerConfig", () => {
       KABIRO_WIKI_WEBHOOK_SECRET: "hook-secret",
       KABIRO_MODEL_BASE_URL: "https://api.example.com",
       KABIRO_MODEL_API_KEY: "key-1",
-      KABIRO_HELM_RELEASE: "factory-prod",
+      KABIRO_HELM_RELEASE: "kabiro-prod",
       KABIRO_STARTUP_ID: "startup-1",
     });
-    expect(config.factoryOrigin).toBe("https://kabiro.example.com");
+    expect(config.kabiroOrigin).toBe("https://kabiro.example.com");
     expect(config.forge.publicOrigin).toBe("https://git.example.com");
     expect(config.forge.adminToken).toBe("admin-tok");
     expect(config.identityAllowedOrigins).toEqual([
@@ -79,7 +79,7 @@ describe("readServerConfig", () => {
       webhookSecret: "hook-secret",
     });
     expect(config.fallbackModelConfigured).toBe(true);
-    expect(config.helmRelease).toBe("factory-prod");
+    expect(config.helmRelease).toBe("kabiro-prod");
     expect(config.startupID).toBe("startup-1");
   });
 });

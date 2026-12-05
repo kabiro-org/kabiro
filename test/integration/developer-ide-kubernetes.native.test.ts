@@ -6,9 +6,9 @@ import { runEnvironmentCommand } from "#runtime-kubernetes/command";
 import { kubernetesConnectionEnvironment } from "#runtime-kubernetes/config";
 import { createDeveloperIDEClient } from "#runtime-kubernetes/developer-ide";
 import { createDeveloperIDEKubernetesClient } from "#runtime-kubernetes/developer-ide-kubernetes";
-import { developerIDEIdentity } from "#workspace-domain/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import upstream from "../../upstream.json";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 
 test("the editor-only Kubernetes path creates, observes and UID-deletes its exact nonprivileged Pod", async () => {
   const context = process.env["KABIRO_IDE_NATIVE_CONTEXT"];
@@ -144,7 +144,7 @@ test("the editor-only Kubernetes path creates, observes and UID-deletes its exac
       if (
         !namespaceUID ||
         current.uid !== namespaceUID ||
-        current.labels["kabiro.org/runtime-owner"] !== owner ||
+        current.labels["kabiro.dev/runtime-owner"] !== owner ||
         current.labels["app.kubernetes.io/managed-by"] !== "kabiro"
       )
         throw Error("Owned editor Namespace identity changed; resources retained");

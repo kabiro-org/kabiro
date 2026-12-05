@@ -41,7 +41,7 @@ spec:
         seccompProfile: {type: RuntimeDefault}
       initContainers:
         {{- include "kabiro.ownVolume" (dict "image" $zeroImage "path" "/data" "uid" 1000 "gid" 1000) | nindent 8 }}
-        - name: wait-for-factory-schema
+        - name: wait-for-kabiro-schema
           image: {{ include "kabiro.serviceImage" (dict "root" . "name" "postgres") | quote }}
           command:
             - sh
@@ -56,8 +56,8 @@ spec:
             {{- if include "kabiro.postgresEnabled" . }}
             - {name: PGHOST, value: "{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc"}
             - {name: PGPORT, value: "5432"}
-            - {name: PGUSER, value: factory}
-            - {name: PGDATABASE, value: factory}
+            - {name: PGUSER, value: kabiro}
+            - {name: PGDATABASE, value: kabiro}
             - {name: PGCONNECT_TIMEOUT, value: "2"}
             - name: PGPASSWORD
               valueFrom:
@@ -88,7 +88,7 @@ spec:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
             {{- range $key := list "ZERO_UPSTREAM_DB" "ZERO_CVR_DB" "ZERO_CHANGE_DB" }}
             - name: {{ $key }}
-              value: "postgresql://factory:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" $ }}-postgres.{{ $.Release.Namespace }}.svc:5432/factory"
+              value: "postgresql://kabiro:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" $ }}-postgres.{{ $.Release.Namespace }}.svc:5432/kabiro"
             {{- end }}
             {{- else }}
             {{- $extDB := default (dict) .Values.externalDatabase }}

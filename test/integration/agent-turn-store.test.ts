@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import type { AgentTurnAuthority, AgentTurnCommand } from "#conversation-domain/agent-turn";
+import type { AgentTurnAuthority, AgentTurnCommand } from "#domain/conversation/agent-turn";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 async function fixture() {
-  const processFixture = await factoryProcess();
+  const processFixture = await kabiroProcess();
   const database = processFixture.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -44,7 +44,7 @@ async function fixture() {
     text: "Investigate this owned Project",
   } satisfies AgentTurnCommand;
   const authority = {
-    mode: "investigate",
+    mode: "plan",
     conversationVersion: 1,
     modelId: "owned-admission-model",
     skillRevisionIds: [],
@@ -76,7 +76,7 @@ test("admission and its user input commit together or both roll back", async () 
       await appendConversationEntry(transaction, owned.command.conversationId, {
         kind: "user-message",
         actor: "user",
-        mode: "investigate",
+        mode: "plan",
         body: owned.command.text,
         payload: {},
         citations: [],
@@ -121,7 +121,7 @@ test("product effects cannot commit if outcome ownership expires", async () => {
           await appendConversationEntry(transaction, owned.command.conversationId, {
             kind: "agent-message",
             actor: "project-agent",
-            mode: "investigate",
+            mode: "plan",
             body: "Must roll back",
             payload: {},
             citations: [],
@@ -334,7 +334,7 @@ test("Drizzle admission retains JSON objects, normalized Unicode input and strin
   try {
     const command = { ...owned.command, text: '  Prüfe 界 "quoted" \\ path\n🙂  ' };
     const { turn } = await owned.store().admit(command, {
-      mode: "investigate",
+      mode: "plan",
       conversationVersion: 1,
       modelId: "  owned-model  ",
     });
@@ -437,7 +437,7 @@ test("markRunning rolls back its product callback when the exact owner expires d
         await appendConversationEntry(sql, owned.command.conversationId, {
           kind: "agent-message",
           actor: "project-agent",
-          mode: "investigate",
+          mode: "plan",
           body: "Dispatch persistence must roll back",
           payload: {},
           citations: [],

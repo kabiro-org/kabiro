@@ -49,7 +49,7 @@ test("pinned native export/import preserves completed conversation and tool resu
     await producer.client.session.create({
       id: sessionID,
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(producer.client, sessionID);
     await producer.control("/tool", "POST");
@@ -226,11 +226,11 @@ test("pinned restart keeps an unrelated synthetic notification as a Stop barrier
     await producer.client.session.create({
       id: sessionID,
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(producer.client, sessionID);
     // The standalone user-shell API deliberately leaves a synthetic notification
-    // queued. It is not the Factory input we are subsequently authorized to cancel.
+    // queued. It is not Kabiro input we are subsequently authorized to cancel.
     await producer.client.session.shell({
       sessionID,
       command: "printf 'once\\n' >> synthetic-side-effect.txt; printf 'owned user shell result'",
@@ -294,7 +294,7 @@ test("pinned cold server restart preserves queued input without treating idle co
     await producer.client.session.create({
       id: sessionID,
       location: { directory: "/workspace/project" },
-      model: { providerID: "factory", id: buildModelID },
+      model: { providerID: "kabiro", id: buildModelID },
     });
     await ensureOpenCodeMessageBoundary(producer.client, sessionID);
     await producer.control("/tool-effect", "POST");
@@ -360,7 +360,7 @@ test("pinned cold server restart preserves queued input without treating idle co
       Boolean,
       "Owned cold server did not become ready",
     );
-    // These are the same read-only activation/history probes used by Factory.
+    // These are the same read-only activation/history probes used by Kabiro.
     // None may grant permission to execute a persisted queued input.
     await ensureOpenCodeMessageBoundary(producer.client, sessionID);
     const after = await producer.control();

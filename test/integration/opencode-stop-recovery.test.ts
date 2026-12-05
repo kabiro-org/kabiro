@@ -39,14 +39,14 @@ async function withEmptySession(
       await observe(
         () => boundaryClient.model.list({ location: { directory: "/workspace/project" } }),
         (models) =>
-          models.data.some((model) => model.providerID === "factory" && model.id === buildModelID),
+          models.data.some((model) => model.providerID === "kabiro" && model.id === buildModelID),
         "Owned Session model did not become available",
       );
       await boundary.client.session.create({
         id: owned.sessionID,
         title: "Owned Stop before message boundary",
         location: { directory: "/workspace/project" },
-        model: { providerID: "factory", id: buildModelID },
+        model: { providerID: "kabiro", id: buildModelID },
       });
       expect(
         (await boundary.client.message.list({ sessionID: owned.sessionID, limit: 1 })).data,

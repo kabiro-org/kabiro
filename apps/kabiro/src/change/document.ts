@@ -12,10 +12,10 @@ import {
   ticketDocumentRevision,
   ticket as ticketTable,
 } from "#db/schema";
-import { requirementContentInput } from "#requirement-domain/content";
-import type { TicketDocumentInput, TicketFollowUpInput } from "#requirement-domain/document";
-import { canonicalRequirementContent, requirementDigest } from "#requirement-domain/requirement";
-import { appendTicketAuthoringIn, insertInitialTicketIn } from "#ticket-authoring/authoring";
+import { requirementContentInput } from "#domain/requirement/content";
+import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
+import { canonicalRequirementContent, requirementDigest } from "#domain/requirement/requirement";
+import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 

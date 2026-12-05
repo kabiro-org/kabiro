@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { withoutRepeatedTitle } from "#knowledge-domain/document-merge";
+import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { formatDateTime, t } from "../i18n/client";
 import { Icon } from "../icon";

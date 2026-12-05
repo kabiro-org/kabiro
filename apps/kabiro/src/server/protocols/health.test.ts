@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { createHealthProtocol } from "./health";
 
 test("installation HTTP readiness requires this startup's completed bootstrap marker", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-readiness-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-readiness-"));
   const health = createHealthProtocol(
     {
-      factoryOrigin: "http://127.0.0.1:3000",
+      kabiroOrigin: "http://127.0.0.1:3000",
       startupID: "current-startup",
       planningCacheURL: "http://127.0.0.1:4848",
     },
@@ -31,7 +31,7 @@ test("installation HTTP readiness requires this startup's completed bootstrap ma
     );
     const ready = await request();
     expect(ready.status).toBe(200);
-    expect(ready.headers.get("x-open-factory-startup")).toBe("current-startup");
+    expect(ready.headers.get("x-open-kabiro-startup")).toBe("current-startup");
     await rm(join(directory, "kubernetes-ready.json"));
     expect((await request()).status).toBe(503);
   } finally {

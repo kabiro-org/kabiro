@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   type TechnicalDesignContent,
   technicalDesignContentInput,
-} from "#requirement-domain/technical-design";
+} from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { technicalDesignProblem } from "../proposal-problems";
 

@@ -20,7 +20,7 @@ export function openBaoEnvironment(): OpenBaoOptions {
   };
 }
 
-// One concrete KV transport shared by the authorized Factory secret consumers.
+// One concrete KV transport shared by the authorized Kabiro secret consumers.
 export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
   const configured = Boolean(input.address && input.tokenFile);
   const address = input.address ? new URL(input.address) : undefined;
@@ -34,7 +34,7 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
       address.hash)
   )
     throw new Error("OpenBao requires an HTTPS origin without embedded credentials");
-  const mount = input.mount ?? "factory";
+  const mount = input.mount ?? "kabiro";
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(mount)) throw new Error("Invalid OpenBao KV mount");
   const unavailable = () =>
     new CommandError(
@@ -111,11 +111,11 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
   }
   function path(key: string) {
     if (
-      !/^(projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}|(?:models|mcp|release-access|release-publish)\/[0-9a-f-]{36}\/[0-9a-f-]{36}|imports\/[0-9a-f-]{36}\/[0-9a-f-]{36}|identity\/[0-9a-f-]{36})$/.test(
+      !/^(projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}|(?:models|mcp|release-access|release-publish|agent-runtimes)\/[0-9a-f-]{36}\/[0-9a-f-]{36}|imports\/[0-9a-f-]{36}\/[0-9a-f-]{36}|identity\/[0-9a-f-]{36})$/.test(
         key,
       )
     )
-      throw new Error("Invalid Factory secret identity");
+      throw new Error("Invalid Kabiro secret identity");
     return `/v1/${mount}/data/${key}`;
   }
   return {
@@ -154,7 +154,7 @@ export type TypedOpenBaoStore<T> = {
   removeImport(key: string): Promise<void>;
 };
 
-/** Shared typed wrapper over Factory's OpenBao KV store. */
+/** Shared typed wrapper over Kabiro's OpenBao KV store. */
 export function createTypedOpenBaoStore<T>(
   schema: z.ZodType<T>,
   validateKey?: (key: string) => string,

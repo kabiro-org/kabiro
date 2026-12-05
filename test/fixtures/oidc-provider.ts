@@ -7,7 +7,7 @@ type Identity = { subject: string; email: string; oldAuthentication?: boolean };
 
 // An owned TLS IdP with real RS256 signatures, one-use authorization codes and PKCE.
 export async function oidcProviderFixture() {
-  const directory = await mkdtemp(join(tmpdir(), "factory-owned-oidc-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-owned-oidc-"));
   const cert = join(directory, "cert.pem");
   const key = join(directory, "key.pem");
   const generated = Bun.spawn(
@@ -75,7 +75,7 @@ export async function oidcProviderFixture() {
       const payload = Buffer.from(
         JSON.stringify({
           iss: url.origin,
-          aud: "owned-factory",
+          aud: "owned-kabiro",
           sub: code.subject,
           email: code.email,
           name: "Owned company member",

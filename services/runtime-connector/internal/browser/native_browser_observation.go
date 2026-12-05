@@ -6,11 +6,11 @@ import (
 	"errors"
 	"io"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Private Parent operation, not a public MCP tool. Only the declared App crosses
-// this boundary; Source location and Git commands always come from Factory.
+// this boundary; Source location and Git commands always come from Kabiro.
 func DecodeInspectionRequest(message protocol.Message, assignment protocol.Assignment) (RuntimeRequest, string, error) {
 	return decodeBrowserInspectionRequest(message, assignment)
 }

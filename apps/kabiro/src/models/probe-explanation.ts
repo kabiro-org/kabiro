@@ -1,4 +1,4 @@
-import type { ModelProbeResult } from "#conversation-domain/model-connection";
+import type { ModelProbeResult } from "#domain/conversation/model-connection";
 
 function origin(endpoint: string | null | undefined) {
   if (!endpoint) return undefined;
@@ -26,11 +26,11 @@ export function modelProbeExplanation(
     case "rate-limited":
       return "The provider is rate limiting this key. Wait and check again.";
     case "unsupported":
-      return "The model answered, but it cannot call tools with structured output, which Factory requires.";
+      return "The model answered, but it cannot call tools with structured output, which Kabiro requires.";
     case "unavailable":
       return custom
-        ? `Factory could not reach ${custom}. Check that the endpoint answers from the cluster. An operator must also list this origin in modelAllowedOrigins in the Helm values.`
-        : "Factory could not reach the provider. Check again. If it persists, check this installation's outbound network access.";
+        ? `Kabiro could not reach ${custom}. Check that the endpoint answers from the cluster. An operator must also list this origin in modelAllowedOrigins in the Helm values.`
+        : "Kabiro could not reach the provider. Check again. If it persists, check this installation's outbound network access.";
     case "timeout":
       return "The provider did not answer in time. Check again.";
     case "stopped":

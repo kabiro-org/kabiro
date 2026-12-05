@@ -1,4 +1,4 @@
-import { attachmentIDs } from "#conversation-domain/attachments";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { readableMentions, serializeMentions } from "./mention-text";
 
 // Markdown remains the persisted format. The prose field and file controls edit
@@ -32,5 +32,5 @@ export function restoreAttachmentContent(input: HTMLTextAreaElement, content: st
   references.set(input, draft.files);
   const visible = readableMentions(draft.text, input);
   if (input.value !== visible) input.value = visible;
-  input.dispatchEvent(new Event("factory-attachment-content"));
+  input.dispatchEvent(new Event("kabiro-attachment-content"));
 }

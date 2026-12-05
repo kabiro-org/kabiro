@@ -81,7 +81,7 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
     | Awaited<ReturnType<typeof import("../../test/fixtures/postgres-server").ownedPostgresServer>>
     | undefined;
   let owned:
-    | Awaited<ReturnType<typeof import("../../test/fixtures/factory-process").factoryProcess>>
+    | Awaited<ReturnType<typeof import("../../test/fixtures/kabiro-process").kabiroProcess>>
     | undefined;
   let disposeChildren: (() => Promise<void>) | undefined;
   const dispose = async () => {
@@ -95,7 +95,7 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
   };
   try {
     signal?.throwIfAborted();
-    const { factoryProcess } = await import("../../test/fixtures/factory-process");
+    const { kabiroProcess } = await import("../../test/fixtures/kabiro-process");
     const { ownedPostgresServer } = await import("../../test/fixtures/postgres-server");
     signal?.throwIfAborted();
     // An admitted external create must return its confirmed owner before cleanup.
@@ -108,7 +108,7 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
         ...environment,
         KABIRO_TEST_POSTGRES: JSON.stringify(postgres.identity),
       };
-      owned = await factoryProcess();
+      owned = await kabiroProcess();
     } finally {
       process.env = previous;
     }
@@ -139,7 +139,7 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
       await database.client.end({ timeout: 2 });
     }
     signal?.throwIfAborted();
-    console.info(`Owned browser Factory: ${owned.id}`);
+    console.info(`Owned browser Kabiro: ${owned.id}`);
     return {
       base: owned.base,
       databaseURL: owned.databaseURL,

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 var browserUIDPattern = regexp.MustCompile(`^[0-9]{1,12}_[0-9]{1,12}$`)
@@ -37,7 +37,7 @@ type browserToolDispatch struct {
 	After     uint64
 }
 
-// This is Factory's tool allowlist, not an upstream MCP registry. Agents choose
+// This is Kabiro's tool allowlist, not an upstream MCP registry. Agents choose
 // an assigned App name and relative path, never an origin, port or filesystem.
 func resolveBrowserTool(channels []protocol.Channel, pageID int, call browserToolCall) (browserToolDispatch, error) {
 	denied := errors.New("unsupported browser tool or arguments")
@@ -78,7 +78,7 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call browserToo
 			if channel.Kind == "app" && channel.Name == arguments.App && protocol.ChannelPattern.MatchString(channel.Name) {
 				upstream := browserToolDispatch{
 					Name: "new_page", App: channel.Name,
-					Arguments: map[string]any{"url": "http://" + channel.Name + ".factory.invalid" + arguments.Path, "timeout": 10000},
+					Arguments: map[string]any{"url": "http://" + channel.Name + ".kabiro.invalid" + arguments.Path, "timeout": 10000},
 				}
 				if pageID > 0 {
 					upstream.Name = "navigate_page"
@@ -107,7 +107,7 @@ func resolveBrowserTool(channels []protocol.Channel, pageID int, call browserToo
 				return browserToolDispatch{}, denied
 			}
 		}
-		upstream.Name = "factory_http_observations"
+		upstream.Name = "kabiro_http_observations"
 	case "browser_snapshot", "browser_console", "browser_screenshot":
 		if decode(&struct{}{}) != nil {
 			return browserToolDispatch{}, denied
@@ -231,7 +231,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 	if len(raw) > 3<<20 || json.Unmarshal(raw, &result) != nil || len(result.Content) == 0 || len(result.Content) > 16 {
 		return browserMCPContent{}, invalid
 	}
-	// Never trust upstream page metadata as Factory checkout/authority context.
+	// Never trust upstream page metadata as Kabiro checkout/authority context.
 	result.StructuredContent = nil
 	remaining := 32 << 10
 	if name == "browser_console" {
@@ -246,7 +246,7 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 				return browserMCPContent{}, invalid
 			}
 			if len(item.Text) > remaining {
-				const notice = "\n[Factory truncated this App observation]"
+				const notice = "\n[Kabiro truncated this App observation]"
 				end := remaining
 				if remaining >= len(notice) {
 					end -= len(notice)

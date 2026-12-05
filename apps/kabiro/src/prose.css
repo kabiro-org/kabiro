@@ -99,23 +99,40 @@
 
   .markdown-body .hljs-keyword,
   .markdown-body .hljs-selector-tag,
-  .markdown-body .hljs-literal {
+  .markdown-body .hljs-literal,
+  .code-viewer .hljs-keyword,
+  .code-viewer .hljs-selector-tag,
+  .code-viewer .hljs-literal {
     color: var(--color-river-deep);
+    font-weight: 500;
   }
 
   .markdown-body .hljs-string,
   .markdown-body .hljs-title,
-  .markdown-body .hljs-attr {
+  .markdown-body .hljs-attr,
+  .code-viewer .hljs-string,
+  .code-viewer .hljs-attr {
     color: var(--color-success);
   }
 
+  .code-viewer .hljs-title,
+  .code-viewer .hljs-property {
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+
   .markdown-body .hljs-number,
-  .markdown-body .hljs-built_in {
+  .markdown-body .hljs-built_in,
+  .code-viewer .hljs-number,
+  .code-viewer .hljs-built_in,
+  .code-viewer .hljs-type {
     color: var(--color-warning);
   }
 
-  .markdown-body .hljs-comment {
+  .markdown-body .hljs-comment,
+  .code-viewer .hljs-comment {
     color: var(--color-ink-muted);
+    font-style: italic;
   }
 
   .tiptap table {
@@ -230,31 +247,6 @@
     color: var(--color-ink-muted);
     font: var(--weight-medium) 0.72em / 1.3 var(--font-technical);
     vertical-align: super;
-  }
-
-  .markdown-body .attachment-inline,
-  .rich-editor-host .attachment-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding: 0 var(--space-1-5);
-    border: 1px solid var(--line-subtle);
-    border-radius: var(--radius-xs);
-    background: var(--material-code);
-    color: var(--color-ink);
-    font-size: var(--text-xs);
-    text-decoration: none;
-  }
-
-  .markdown-body .mention-token,
-  .rich-editor-host .mention-token {
-    display: inline-flex;
-    align-items: center;
-    padding: 0 var(--space-1);
-    border-radius: var(--radius-xs);
-    background: var(--material-accent);
-    color: var(--color-river-deep);
-    font-weight: var(--weight-medium);
   }
 
   .knowledge-document,

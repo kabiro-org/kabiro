@@ -10,7 +10,7 @@ metadata:
     app.kubernetes.io/component: ingress-tls
   annotations:
     helm.sh/resource-policy: keep
-    kabiro.org/tls-hosts: {{ include "kabiro.ingressHosts" . | quote }}
+    kabiro.dev/tls-hosts: {{ include "kabiro.ingressHosts" . | quote }}
 type: Opaque
 immutable: true
 data:
@@ -26,7 +26,7 @@ metadata:
     app.kubernetes.io/component: ingress-tls
   annotations:
     helm.sh/resource-policy: keep
-    kabiro.org/tls-hosts: {{ include "kabiro.ingressHosts" . | quote }}
+    kabiro.dev/tls-hosts: {{ include "kabiro.ingressHosts" . | quote }}
 type: kubernetes.io/tls
 data:
   ca.crt: {{ $identity.ca.crt | quote }}

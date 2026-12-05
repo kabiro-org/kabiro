@@ -1,4 +1,4 @@
-import type { WorkspaceSourceState } from "#workspace-domain/source";
+import type { WorkspaceSourceState } from "#domain/workspace/source";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import type { WorkspaceSourceView } from "./contracts";

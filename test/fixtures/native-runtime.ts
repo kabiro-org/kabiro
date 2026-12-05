@@ -1,26 +1,26 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/source-api";
 import { nativeProjectTemplate } from "./native-project";
 import { substrateFixture } from "./substrate";
 
-// Actual Factory owners/PostgreSQL with controlled official RPC responses.
+// Actual Kabiro owners/PostgreSQL with controlled official RPC responses.
 // This creates no Substrate resource and is not native runtime acceptance.
 export async function nativeRuntimeFixture(
   kind: "personal" | "ticket" = "personal",
   contract = true,
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "factory-native-runtime-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-native-runtime-"));
   const repository = join(directory, "repository");
   await Bun.$`git init -b main ${repository}`.quiet();
   await writeFile(join(repository, "README"), "Owned native Runtime fixture\n");
@@ -107,15 +107,15 @@ export async function nativeRuntimeFixture(
     database: f.config.database,
     connection: f.config.connection,
     provisioner: { ...f.config.connection, tokenFile: "/owned/native-owner" },
-    editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
     connectorURL: f.config.connectorURL,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     profile: f.config.profile,
     runtime: f.config.runtime,
     workerSelector: {
-      "factory.runtime/profile": f.config.profile,
-      "kabiro.org/deployment": "owned",
+      "kabiro.runtime/profile": f.config.profile,
+      "kabiro.dev/deployment": "owned",
     },
     egressHosts: [],
   };

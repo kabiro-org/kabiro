@@ -1,10 +1,11 @@
 import { createMemo, createSignal, Loading, Show } from "solid-js";
-import { defaultDesktopBackgroundKey } from "#interface-domain/background";
-import { factoryIdentityClient } from "../auth-client";
+import { defaultDesktopBackgroundKey } from "#domain/interface/background";
+import { kabiroIdentityClient } from "../auth-client";
 import { plainErrorFor } from "../command-error";
 import { t, tRich } from "../i18n/client";
 import { getMCPAuthorization } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";
+import { Checkbox } from "../ui/checkbox";
 
 export function mcpAuthorizationQuery(url: string) {
   const parsed = new URL(url);
@@ -27,7 +28,7 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
       const scopes = details()
         ?.scopes.filter((scope) => work() || scope !== "kabiro:work")
         .join(" ");
-      const result = await factoryIdentityClient.oauth2.consent({
+      const result = await kabiroIdentityClient.oauth2.consent({
         accept,
         scope: scopes,
         oauth_query: props.query,
@@ -90,11 +91,10 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
                   </p>
                   <Show when={request().scopes.includes("kabiro:work")}>
                     <label class="control-check text-sm leading-[var(--leading-body)]">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={work()}
                         disabled={busy()}
-                        onChange={(event) => setWork(event.currentTarget.checked)}
+                        onCheckedChange={(checked) => setWork(checked === true)}
                       />
                       {t("settingsOps.mcpAuthAllowDevTools")}
                     </label>

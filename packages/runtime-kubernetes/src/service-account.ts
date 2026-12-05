@@ -21,15 +21,15 @@ export function serviceAccountConfiguration(env: Record<string, string | undefin
     kind: "Config",
     clusters: [
       {
-        name: "factory",
+        name: "kabiro",
         cluster: {
           server: `https://${isIP(host) === 6 ? `[${host}]` : host}:${port}`,
           "certificate-authority": `${projected}/ca.crt`,
         },
       },
     ],
-    users: [{ name: "factory", user: { tokenFile: `${projected}/token` } }],
-    contexts: [{ name: "factory", context: { cluster: "factory", user: "factory" } }],
-    "current-context": "factory",
+    users: [{ name: "kabiro", user: { tokenFile: `${projected}/token` } }],
+    contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
+    "current-context": "kabiro",
   };
 }

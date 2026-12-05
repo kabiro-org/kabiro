@@ -18,7 +18,7 @@ func initializerFixture(t *testing.T) (string, Initialization) {
 	parent := t.TempDir()
 	repository := t.TempDir()
 	ctx := context.Background()
-	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@factory.invalid"}} {
+	for _, args := range [][]string{{"init", "--initial-branch=main"}, {"config", "user.name", "Fixture"}, {"config", "user.email", "fixture@kabiro.invalid"}} {
 		if _, err := initGit(ctx, repository, args...); err != nil {
 			t.Fatal(err)
 		}
@@ -35,7 +35,7 @@ func initializerFixture(t *testing.T) (string, Initialization) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return parent, Initialization{WorkspaceID: "workspace-a", ProjectID: "project-a", Revision: revision, RepositoryURL: "file://" + repository, OriginURL: "https://forge.factory.invalid/project.git"}
+	return parent, Initialization{WorkspaceID: "workspace-a", ProjectID: "project-a", Revision: revision, RepositoryURL: "file://" + repository, OriginURL: "https://forge.kabiro.invalid/project.git"}
 }
 
 func TestSourceInitializationPublishesOnceAndRetainsHumanWork(t *testing.T) {
@@ -156,7 +156,7 @@ func TestSourceInitializationRecoversRetainedCheckoutThroughLinuxHost(t *testing
 		t.Fatal(err)
 	}
 	intent.RepositoryURL = "http://192.168.139.2:3000/internal/workspace-source/owned-capability"
-	intent.OriginURL = "http://192.168.139.2:3001/factory/project.git"
+	intent.OriginURL = "http://192.168.139.2:3001/kabiro/project.git"
 	if err := Initialize(ctx, parent, intent); err != nil {
 		t.Fatal("Linux callback address prevented retained source recovery:", err)
 	}
@@ -219,7 +219,7 @@ func TestSourceInitializationRecoversOnlyItsPrivatePartialClone(t *testing.T) {
 
 func TestSourceInitializationLockCannotFollowLinksAndHonorsCancellation(t *testing.T) {
 	parent, intent := initializerFixture(t)
-	lockPath := filepath.Join(parent, ".factory-source-init-lock")
+	lockPath := filepath.Join(parent, ".kabiro-source-init-lock")
 	if err := os.Symlink(filepath.Join(t.TempDir(), "foreign"), lockPath); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +265,7 @@ func TestSourceInitializationRejectsLinkAndExecutableCloneProtocols(t *testing.T
 	if err := Initialize(context.Background(), parent, intent); err == nil {
 		t.Fatal("canonical symlink was adopted")
 	}
-	for _, value := range []string{"ext::touch /tmp/bypass", "ssh://forge.factory.invalid/project", "https://secret@forge.factory.invalid/project", "https://forge.factory.invalid/\nproject"} {
+	for _, value := range []string{"ext::touch /tmp/bypass", "ssh://forge.kabiro.invalid/project", "https://secret@forge.kabiro.invalid/project", "https://forge.kabiro.invalid/\nproject"} {
 		if sourceRepositoryURL(value) {
 			t.Fatalf("unsafe source clone protocol admitted: %q", value)
 		}

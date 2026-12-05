@@ -1,4 +1,4 @@
-import { buildBrowserResultInput } from "#conversation-domain/browser-tools";
+import { buildBrowserResultInput } from "#domain/conversation/browser-tools";
 import type { connectSubstrateBrowser } from "#runtime-kubernetes/substrate-browser-client";
 import type { RuntimeHub } from "./hub";
 import { absentBoundNativeResource } from "./substrate-bound-provisioning";

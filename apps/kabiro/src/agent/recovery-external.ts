@@ -1,4 +1,4 @@
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/transport-api";
 import { createChangeAgentTransport } from "./change-transport";
@@ -33,13 +33,9 @@ import {
 } from "./recovery-external-steps";
 import {
   assertOpenCodeSessionMatches,
-  canTransitionRecoveryPhase,
   connectTurnBrowserAndSources,
-  type RecoveryPhase,
-  recordLegacySkillOperationsIn,
   startExecutionRenewal,
   syncOpenCodeTurnGuidance,
-  transitionRecoveryPhase,
 } from "./turn-lifecycle";
 import { classifyAgentTurn } from "./turn-outcome";
 import type { AgentTurnRecord } from "./turn-record";
@@ -80,14 +76,12 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
     if (activity.isClosed() || recovering.has(turnID) || isMonitoring(turnID) || isStarting(turnID))
       return;
     recovering.add(turnID);
-    let phase: RecoveryPhase = "claiming";
     let owned: AgentTurnRecord | null = null;
     let stopRenewal: (() => Promise<void>) | undefined;
     try {
       owned = await claimTurnForRecovery(turns, activity, turnID);
       if (!owned?.ownerToken || owned.authority.mode !== "build" || !("changeId" in owned.command))
         return;
-      phase = transitionRecoveryPhase(phase, "observing");
       const ownerToken = owned.ownerToken;
       const changeID = owned.command.changeId;
       const intent = await admission.intent(turnID);
@@ -99,7 +93,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           "conflict",
           "Previous Workspace commands have not stopped during execution recovery",
         );
-      const skillRevisionIDs = owned.authority.skillRevisionIds;
       let queueWakeRequested = false;
       let lastObservedAt = performance.now();
       while (!activity.isClosed()) {
@@ -152,7 +145,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
             "Recovered OpenCode session does not match its recorded configuration",
           );
           if ((await admission.terminalObservation(intent)).terminal) {
-            phase = transitionRecoveryPhase(phase, "restoring");
             const restored = await restoreTerminalSession({
               turns,
               changeID,
@@ -162,7 +154,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
               intent,
             });
             if (!restored) return;
-            phase = transitionRecoveryPhase(phase, "monitoring");
             await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
             return;
           }
@@ -196,7 +187,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
         });
         await recordNativeSkillLoads(
           database,
-          admission,
           turns,
           turnID,
           ownerToken,
@@ -207,7 +197,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           (message) => message.type === "user" && message.id === intent.promptID,
         );
         if (!input) {
-          phase = transitionRecoveryPhase(phase, "admitting-input");
           const { woke } = await admitOrWakeMissingInput({
             database,
             hub,
@@ -221,7 +210,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
             intent,
             queueWakeRequested,
           });
-          phase = transitionRecoveryPhase(phase, "observing");
           if (woke) {
             queueWakeRequested = true;
             continue;
@@ -235,15 +223,8 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           throw new Error(
             "The recorded OpenCode input is not identifiable in message history; no execution was repeated",
           );
-        if (
-          !(await turns.validateExecution(turnID, ownerToken, (sql) =>
-            recordLegacySkillOperationsIn(sql, turnID, intent, skillRevisionIDs),
-          ))
-        )
-          throw new CommandError(
-            "conflict",
-            "Build authority changed before recording loaded Skills",
-          );
+        if (!(await turns.validateExecution(turnID, ownerToken)))
+          throw new CommandError("conflict", "Build authority changed before restoring execution");
         const outcome = classifyAgentTurn(
           messages.data.map((message) => ({
             id: message.id,
@@ -264,7 +245,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           throw new Error(
             "Recorded OpenCode input is retained, but no running or completed outcome can be established; no inference was repeated",
           );
-        phase = transitionRecoveryPhase(phase, "restoring");
         const restored = await restoreObservedSession({
           database,
           changeID,
@@ -274,12 +254,10 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           intent,
         });
         if (!restored) return;
-        phase = transitionRecoveryPhase(phase, "monitoring");
         await monitor(changeID, owned.command.createdBy, turnID, ownerToken);
         return;
       }
     } catch (cause) {
-      if (canTransitionRecoveryPhase(phase, "uncertain")) phase = "uncertain";
       await settleUncertainRecovery({ database, turns, activity, turnID, owned, cause });
     } finally {
       await stopRenewal?.();

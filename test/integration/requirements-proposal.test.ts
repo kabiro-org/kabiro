@@ -8,10 +8,10 @@ import {
   admittedTicketContext,
 } from "../../apps/kabiro/src/project-agent/ticket-context";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Requirements output stages a proposal; confirmation is atomic, exact and retry-safe", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -243,7 +243,7 @@ test("Requirements output stages a proposal; confirmation is atomic, exact and r
 }, 60_000);
 
 test("preimplementation manual document saves retain partial intent and never invoke an Agent", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const db = process.connect();
   try {
     const owned = await fixture(undefined, undefined, db);

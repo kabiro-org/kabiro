@@ -4,7 +4,7 @@ import type {
   MCPLibraryView,
   MCPRole,
   mcpSaveInput,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import type { MCPDraft, MCPEntry, MCPMonitoringSetup, MCPScope } from "./library-shared";
 
 export type MCPActivityState =

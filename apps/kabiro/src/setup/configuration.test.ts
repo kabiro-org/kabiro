@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { SetupInspectionOutput } from "#project-domain/setup";
+import type { SetupInspectionOutput } from "#domain/project/setup";
 import {
   configurationPath,
   requiredConfiguration,
@@ -138,7 +138,7 @@ test.each(["privileged", "securityContext", "devices", "ports", "build", "depend
 );
 
 test.each([{ args: ["--serve"] }, { wakeupProbe: { httpGet: { path: "/ready", port: 4321 } } }])(
-  "Factory retains work readiness and requires explicit preparation argv: %j",
+  "Kabiro retains work readiness and requires explicit preparation argv: %j",
   (fields) => {
     const template = nativeTemplate();
     for (const container of template.containers)

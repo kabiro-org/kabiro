@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, sql as expression, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { authUser, knowledgePage, knowledgeRevision, project as projectTable } from "#db/schema";
-import type { knowledgeEditInput } from "#knowledge-domain/knowledge";
+import type { knowledgeEditInput } from "#domain/knowledge/knowledge";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";

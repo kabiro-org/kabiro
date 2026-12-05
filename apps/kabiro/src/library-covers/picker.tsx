@@ -3,7 +3,7 @@ import {
   type LibraryCover,
   type LibraryCoverKey,
   libraryCoverCatalog,
-} from "#conversation-domain/library-covers";
+} from "#domain/conversation/library-covers";
 import { t } from "../i18n/client";
 import { libraryCoverURL } from "./catalog";
 

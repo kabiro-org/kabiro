@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func commitGit(t *testing.T, workspace string, arguments ...string) string {
@@ -40,8 +40,8 @@ func commitRepository(t *testing.T) (string, protocol.Message) {
 	commitGit(t, workspace, "commit", "-m", "Owned base")
 	return workspace, protocol.Message{
 		OperationID: "owned-operation", ExpectedSHA: commitGit(t, workspace, "rev-parse", "HEAD"),
-		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "factory@localhost",
-		Branch: "factory/owned-change",
+		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost",
+		Branch: "kabiro/owned-change",
 	}
 }
 

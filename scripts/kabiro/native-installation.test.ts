@@ -29,7 +29,7 @@ test("browser worker and image check the same pinned MCP package-bin launcher an
 });
 
 test("startup accepts an observed official ARM runtime without substituting its immutable version", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-native-arm-installation-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-native-arm-installation-"));
   const file = join(directory, "configuration.json");
   const config = nativeInstallationFixture();
   for (const attribute of config.runtime.version.attributes)
@@ -45,7 +45,7 @@ test("startup accepts an observed official ARM runtime without substituting its 
 });
 
 test("Starter fixture setup selects the native worker platform and never fabricates published images", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-native-starter-installation-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-native-starter-installation-"));
   const file = join(directory, "configuration.json");
   const config = nativeInstallationFixture();
   for (const attribute of config.runtime.version.attributes)
@@ -109,15 +109,15 @@ test("source publication cannot substitute a host-built port-5000 browser image 
     ).toThrow();
 });
 
-test("normal startup requires native configuration, supported identity and the exact database/editor without Factorybox inputs", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-native-installation-"));
+test("normal startup requires native configuration, supported identity and the exact database/editor without Kabirobox inputs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-native-installation-"));
   const file = join(directory, "configuration.json");
   const configuration = nativeInstallationFixture();
   const env = {
     KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: file,
     DATABASE_URL: "postgresql://kabiro:fixture@postgres/kabiro",
     KABIRO_FORGEJO_PUBLIC_URL: "https://git.example",
-    KABIRO_FORGEJO_API_URL: "http://forgejo.factory.svc:3000/api/v1/",
+    KABIRO_FORGEJO_API_URL: "http://forgejo.kabiro.svc:3000/api/v1/",
   };
   try {
     expect(() => requireNativeInstallation({})).toThrow("KABIRO_SUBSTRATE");
@@ -127,11 +127,11 @@ test("normal startup requires native configuration, supported identity and the e
     ).toEqual(configuration);
     expect(requireNativeForgeOrigin(env, configuration)).toBe("https://git.example");
     expect(() => requireNativeInstallation(env, { database: "other" })).toThrow(
-      "different Factory database",
+      "different Kabiro database",
     );
     expect(() =>
       requireNativeInstallation(env, {
-        editorPrincipal: "user:system:serviceaccount:other:factory",
+        editorPrincipal: "user:system:serviceaccount:other:kabiro",
       }),
     ).toThrow("ServiceAccount");
     for (const value of [

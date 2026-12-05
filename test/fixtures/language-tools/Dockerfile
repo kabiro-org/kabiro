@@ -1,4 +1,4 @@
-ARG KABIRO_LANGUAGE_TOOLS_IMAGE=factory-runtime:language-proof
+ARG KABIRO_LANGUAGE_TOOLS_IMAGE=kabiro-runtime:language-proof
 FROM ${KABIRO_LANGUAGE_TOOLS_IMAGE} AS tools
 FROM docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS dependencies
 WORKDIR /opt/project-seed

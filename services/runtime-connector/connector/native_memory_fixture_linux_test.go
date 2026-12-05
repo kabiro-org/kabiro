@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 type nativeMemorySourceReceipt struct {
@@ -40,9 +40,9 @@ func nativeMemorySourceHandler(saved *nativeMemorySourceReceipt, parent, archive
 		seed := saved.Seed
 		if r.URL.Path != "/internal/substrate-source/"+saved.AttemptID ||
 			r.Header.Get("Authorization") != "Bearer "+parent ||
-			r.Header.Get("X-Factory-Runtime-Actor-UID") != seed.ActorUID ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
-			r.Header.Get("X-Factory-Source-Protocol") != "2" {
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != seed.ActorUID ||
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+			r.Header.Get("X-Kabiro-Source-Protocol") != "2" {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -88,7 +88,7 @@ func nativeMemorySourceHandler(saved *nativeMemorySourceReceipt, parent, archive
 		index, err := strconv.Atoi(r.URL.Query().Get("chunk"))
 		if saved.Imported || err != nil || index < 0 || index >= len(seed.Checkpoint.Bundle.Chunks) ||
 			r.URL.Query().Get("checkpoint") != seed.Checkpoint.ID ||
-			r.Header.Get("X-Factory-Source-Writer-Epoch") != strconv.FormatUint(seed.WriterEpoch, 10) {
+			r.Header.Get("X-Kabiro-Source-Writer-Epoch") != strconv.FormatUint(seed.WriterEpoch, 10) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -128,10 +128,10 @@ func TestNativeMemorySourceLeaseFirstImportOnlyContract(t *testing.T) {
 	request := func(method, query, body string) *http.Request {
 		r := httptest.NewRequest(method, "https://fixture.invalid/internal/substrate-source/owned-attempt"+query, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer owned-parent")
-		r.Header.Set("X-Factory-Runtime-Actor-UID", seed.ActorUID)
-		r.Header.Set("X-Factory-Runtime-Generation", "1")
-		r.Header.Set("X-Factory-Source-Protocol", "2")
-		r.Header.Set("X-Factory-Source-Writer-Epoch", "2")
+		r.Header.Set("X-Kabiro-Runtime-Actor-UID", seed.ActorUID)
+		r.Header.Set("X-Kabiro-Runtime-Generation", "1")
+		r.Header.Set("X-Kabiro-Source-Protocol", "2")
+		r.Header.Set("X-Kabiro-Source-Writer-Epoch", "2")
 		return r
 	}
 	serve := func(r *http.Request) *httptest.ResponseRecorder {
@@ -190,7 +190,7 @@ func TestNativeMemorySourceLeaseFirstImportOnlyContract(t *testing.T) {
 			t.Fatal("retained owner reopened the first seed archive")
 		}
 	}
-	for _, header := range []string{"Authorization", "X-Factory-Runtime-Actor-UID", "X-Factory-Runtime-Generation", "X-Factory-Source-Protocol"} {
+	for _, header := range []string{"Authorization", "X-Kabiro-Runtime-Actor-UID", "X-Kabiro-Runtime-Generation", "X-Kabiro-Source-Protocol"} {
 		r := request(http.MethodGet, "", "")
 		r.Header.Set(header, "foreign")
 		if w := serve(r); w.Code != http.StatusForbidden {
@@ -206,11 +206,11 @@ func TestNativeMemorySourceLeaseFirstImportOnlyContract(t *testing.T) {
 	}
 }
 
-// An explicitly enabled native qualification peer, not Factory product
+// An explicitly enabled native qualification peer, not Kabiro product
 // authority. Production Parent/Work/Source run unchanged in their own containers.
 // The peer retains its first seed/import receipt between cold boots. Only an
 // external native runner can qualify MEMORY; observing Source is not RAM proof.
-func TestNativeMemoryFactoryFixture(t *testing.T) {
+func TestNativeMemoryKabiroFixture(t *testing.T) {
 	if os.Getenv("KABIRO_NATIVE_MEMORY_FIXTURE") != "1" {
 		t.Skip("explicit native Source/MEMORY qualification only")
 	}
@@ -353,7 +353,7 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 		bodyBytes, _ := json.Marshal(body)
 		messages, err := call(ctx, "parent", Message{Type: "http-request", StreamID: fmt.Sprintf("source-%d", time.Now().UnixNano()),
 			Channel: "source", Method: "POST", Path: "/v1/workspaces/" + input.WorkspaceID + "/" + operation,
-			Headers: map[string]string{"x-factory-writer-epoch": "1"}, Data: base64.StdEncoding.EncodeToString(bodyBytes)})
+			Headers: map[string]string{"x-kabiro-writer-epoch": "1"}, Data: base64.StdEncoding.EncodeToString(bodyBytes)})
 		if err != nil {
 			return nil, err
 		}
@@ -445,7 +445,7 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 		if call == 1 {
 			arguments, _ := json.Marshal(map[string]string{
 				"command": "test ! -w /run/kabiro-skills && test ! -w /run/kabiro-skills/admitted && " +
-					"test ! -w /run/kabiro-skills/admitted/factory-" + input.SeedID + "/SKILL.md && " +
+					"test ! -w /run/kabiro-skills/admitted/kabiro-" + input.SeedID + "/SKILL.md && " +
 					"printf 'native Actor Coding executed once\\n' >> actor-change.txt",
 				"description": "Owned actual native Actor tool execution",
 			})
@@ -470,12 +470,12 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 	})
 	upgrader := websocket.Upgrader{Subprotocols: []string{ConnectorProtocol}}
 	mux.HandleFunc("/internal/runtime-connect", func(w http.ResponseWriter, r *http.Request) {
-		role := r.Header.Get("X-Factory-Connector-Role")
+		role := r.Header.Get("X-Kabiro-Connector-Role")
 		expected := map[string]string{"parent": input.Parent, "child": input.Child}[role]
 		if expected == "" || r.Header.Get("Authorization") != "Bearer "+expected ||
-			r.Header.Get("X-Factory-Runtime-Attempt") != input.AttemptID ||
-			r.Header.Get("X-Factory-Runtime-Generation") != "1" ||
-			r.Header.Get("X-Factory-Runtime-Actor-UID") != actorUID {
+			r.Header.Get("X-Kabiro-Runtime-Attempt") != input.AttemptID ||
+			r.Header.Get("X-Kabiro-Runtime-Generation") != "1" ||
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID {
 			w.WriteHeader(403)
 			return
 		}
@@ -553,9 +553,9 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 		sourceLease(w, r)
 	})
 	mux.HandleFunc("/internal/runtime-environment/"+input.AttemptID, func(w http.ResponseWriter, r *http.Request) {
-		name := r.Header.Get("X-Factory-Runtime-Container")
+		name := r.Header.Get("X-Kabiro-Runtime-Container")
 		if input.Entries[name] == "" || r.Header.Get("Authorization") != "Bearer "+input.Entries[name] ||
-			r.Header.Get("X-Factory-Runtime-Actor-UID") != actorUID {
+			r.Header.Get("X-Kabiro-Runtime-Actor-UID") != actorUID {
 			w.WriteHeader(403)
 			return
 		}
@@ -669,7 +669,7 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 				Body       string `json:"body"`
 				Digest     string `json:"digest"`
 				Executable bool   `json:"executable"`
-			}{{"factory-" + input.SeedID + "/SKILL.md", base64.StdEncoding.EncodeToString(body), hex.EncodeToString(digest[:]), false}}
+			}{{"kabiro-" + input.SeedID + "/SKILL.md", base64.StdEncoding.EncodeToString(body), hex.EncodeToString(digest[:]), false}}
 			canonical, _ := json.Marshal(files)
 			manifestDigest := sha256.Sum256(canonical)
 			manifest, _ := json.Marshal(map[string]any{"files": files, "digest": hex.EncodeToString(manifestDigest[:])})
@@ -679,7 +679,7 @@ func TestNativeMemoryFactoryFixture(t *testing.T) {
 				http.Error(w, err.Error(), 503)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"confirmed": true, "skillID": "factory-" + input.SeedID})
+			json.NewEncoder(w).Encode(map[string]any{"confirmed": true, "skillID": "kabiro-" + input.SeedID})
 		case "/proof/retained-source":
 			if r.Method != http.MethodGet {
 				w.WriteHeader(405)

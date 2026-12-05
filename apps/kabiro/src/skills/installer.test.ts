@@ -54,7 +54,7 @@ async function unseal(path: string) {
 async function withStorage(
   run: (root: string, manifest: ReturnType<typeof nativeSkillManifest>) => Promise<void>,
 ) {
-  const own = await mkdtemp(join(tmpdir(), "factory-skills-proof-"));
+  const own = await mkdtemp(join(tmpdir(), "kabiro-skills-proof-"));
   try {
     await run(join(own, "admitted"), packageManifest());
   } finally {
@@ -64,7 +64,7 @@ async function withStorage(
 }
 
 test("native installer is idempotent, refuses replacement, corruption, missing metadata and symlinks", async () => {
-  const own = await mkdtemp(join(tmpdir(), "factory-skills-proof-"));
+  const own = await mkdtemp(join(tmpdir(), "kabiro-skills-proof-"));
   const revision = {
     id: crypto.randomUUID(),
     revision: 1,

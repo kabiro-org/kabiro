@@ -2,17 +2,17 @@ import { expect, test } from "bun:test";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
 
 test("browser source links use the public forge without changing the retained transport URL", () => {
-  const retained = "http://factory-forgejo.factory.svc:3000/factory/project.git";
+  const retained = "http://kabiro-forgejo.kabiro.svc:3000/kabiro/project.git";
   const origins = {
     browser: "https://git.example.com",
-    transport: "http://factory-forgejo.factory.svc:3000",
+    transport: "http://kabiro-forgejo.kabiro.svc:3000",
   };
   const browser = repositoryBrowserURL(retained, origins);
-  expect(browser).toBe("https://git.example.com/factory/project.git");
+  expect(browser).toBe("https://git.example.com/kabiro/project.git");
   if (!browser) throw new Error("Public repository link is missing");
-  expect(retained).toBe("http://factory-forgejo.factory.svc:3000/factory/project.git");
+  expect(retained).toBe("http://kabiro-forgejo.kabiro.svc:3000/kabiro/project.git");
   expect(repositoryLink(browser, "a".repeat(40), "src/index.ts")).toBe(
-    `https://git.example.com/factory/project/src/commit/${"a".repeat(40)}/src/index.ts`,
+    `https://git.example.com/kabiro/project/src/commit/${"a".repeat(40)}/src/index.ts`,
   );
   expect(repositoryBrowserURL(browser, origins)).toBe(browser);
   expect(repositoryBrowserURL("https://elsewhere.example/team/app.git", origins)).toBe(
@@ -23,10 +23,10 @@ test("browser source links use the public forge without changing the retained tr
 test("browser repository projection does not turn credentials or local files into public links", () => {
   const origins = {
     browser: "https://git.example.com",
-    transport: "http://factory-forgejo.factory.svc:3000",
+    transport: "http://kabiro-forgejo.kabiro.svc:3000",
   };
   for (const value of [
-    "http://key@factory-forgejo.factory.svc:3000/team/app.git",
+    "http://key@kabiro-forgejo.kabiro.svc:3000/team/app.git",
     "file:///tmp/repository",
     "javascript:alert(1)",
     "not a URL",

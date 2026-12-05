@@ -1,5 +1,5 @@
 import { modelProbeFailure } from "../models/probe-result";
-import { isStructuredOutputFailure } from "../project-agent/output-api";
+import { isStructuredOutputFailure } from "../project-agent/api";
 
 export class WikiHumanEditConflict extends Error {
   constructor() {
@@ -46,7 +46,7 @@ export class WikiSourceEvidenceError extends Error {
   }
 }
 
-// These are Factory-owned failures. Never publish model prose, provider errors,
+// These are Kabiro-owned failures. Never publish model prose, provider errors,
 // source paths, request bodies or credentials as a generation diagnostic.
 export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
   if (cause instanceof WikiHumanEditConflict)
@@ -70,7 +70,7 @@ export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
     if ("name" in current && current.name === "AI_APICallError") {
       const status = "statusCode" in current ? current.statusCode : undefined;
       if (typeof status === "number" && status >= 500 && status <= 599)
-        return "The Wiki provider could not complete its request because of a server error. Factory did not automatically repeat the request. Saved pages are retained.";
+        return "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.";
       switch (modelProbeFailure(current)) {
         case "invalid-credentials":
           return "The Wiki provider rejected its configured credentials. Check the model connection. Saved pages are retained.";

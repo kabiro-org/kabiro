@@ -7,7 +7,7 @@ import type { Bootstrap } from "../bootstrap/contracts";
 import type { createBootstrapService } from "../bootstrap/service";
 import type { createTicketService } from "../change/service";
 import type { createDeliveryService } from "../delivery/service";
-import type { createEnvironmentService } from "../environments/service";
+import type { createEnvironmentController } from "../environments/controller";
 import type { createInboxService } from "../inbox/service";
 import type { createKnowledgeService } from "../knowledge/service";
 import type { createLearningService } from "../learning/service";
@@ -16,6 +16,7 @@ import type { createModelService } from "../models/service";
 import type { createInputService } from "../monitoring/service";
 import type { createDesktopStateController } from "../preferences/desktop-state";
 import type { createConversationService } from "../project-agent/service";
+import type { createProjectAgentsController } from "../project-agents/controller";
 import type { createProjectService } from "../projects/service";
 import type { createReleaseController } from "../releases/controller";
 import type { createRepositoryMirrorController } from "../repository-mirrors/controller";
@@ -27,14 +28,14 @@ import type { createUsageService } from "../usage/service";
 import type { createWorkspaceService } from "../workspace/service";
 import type { ServerResult } from "./result";
 
-export type FactoryServices = {
+export type KabiroServices = {
   repositoryMirrors: ReturnType<typeof createRepositoryMirrorController>;
   learning: ReturnType<typeof createLearningService>;
   inbox: ReturnType<typeof createInboxService>;
   releases: ReturnType<typeof createReleaseController>;
   usage: ReturnType<typeof createUsageService>;
   models: ReturnType<typeof createModelService>;
-  environments: ReturnType<typeof createEnvironmentService>;
+  environments: Pick<ReturnType<typeof createEnvironmentController>, "get" | "discard" | "save">;
   access: ReturnType<typeof createAccessService>;
   bootstrap: ReturnType<typeof createBootstrapService>;
   desktopState: ReturnType<typeof createDesktopStateController>;
@@ -56,9 +57,10 @@ export type FactoryServices = {
   runtime: ReturnType<typeof createRuntimeService>;
   agent: ReturnType<typeof createAgentService>;
   conversations: ReturnType<typeof createConversationService>;
+  projectAgents: ReturnType<typeof createProjectAgentsController>;
 };
 
-export type FactoryFunctionContext = FactoryServices & {
+export type KabiroFunctionContext = KabiroServices & {
   actorID: string;
   sessionID: string;
   signal: AbortSignal;
@@ -69,14 +71,37 @@ export type FactoryFunctionContext = FactoryServices & {
   run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;
 };
 
-export function factoryFunctionContext(): FactoryFunctionContext {
-  const context = getRequestEvent()?.locals["factory"] as FactoryFunctionContext | undefined;
-  if (!context) throw new Error("Missing authenticated Factory request context");
+function kabiroFunctionContext(): KabiroFunctionContext {
+  const context = getRequestEvent()?.locals["kabiro"] as KabiroFunctionContext | undefined;
+  if (!context) throw new Error("Missing authenticated Kabiro request context");
   return context;
 }
 
-export async function factoryFunction<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
+export async function kabiroRead<T>(
+  execute: (context: KabiroFunctionContext) => Promise<T>,
+): Promise<ServerResult<T>> {
   // The host owns error classification too. A compiled bundle must not create
   // another copy of an application's error classes and lose their identity.
-  return factoryFunctionContext().run(execute);
+  const context = kabiroFunctionContext();
+  return context.run(() => execute(context));
+}
+
+export async function kabiroWrite<T>(
+  execute: (context: KabiroFunctionContext) => Promise<T>,
+): Promise<ServerResult<T>> {
+  const context = kabiroFunctionContext();
+  return context.run(async () => {
+    await context.beforeWrite(false);
+    return execute(context);
+  });
+}
+
+export async function kabiroFreshWrite<T>(
+  execute: (context: KabiroFunctionContext) => Promise<T>,
+): Promise<ServerResult<T>> {
+  const context = kabiroFunctionContext();
+  return context.run(async () => {
+    await context.beforeWrite(true);
+    return execute(context);
+  });
 }

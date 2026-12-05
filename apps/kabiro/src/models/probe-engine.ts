@@ -1,17 +1,16 @@
-import { Mastra } from "@mastra/core";
 import { Agent } from "@mastra/core/agent";
-import { noopLogger } from "@mastra/core/logger";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import type { ModelProbeResult } from "#conversation-domain/model-connection";
-import { createMastraUsage } from "../usage/model-api";
+import type { ModelProbeResult } from "#domain/conversation/model-connection";
+import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { createMastraUsage } from "../usage/api";
 import { nativeAgentPolicy, nativeStepGuard } from "./execution-policy";
 import { modelProviderOptions, nativeModel } from "./native";
 import type { ModelProbeInput } from "./probe-contracts";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
 const output = z
-  .object({ verified: z.literal(true), value: z.literal("factory-connection-ok") })
+  .object({ verified: z.literal(true), value: z.literal("kabiro-connection-ok") })
   .strict();
 
 // One explicitly authorized probe, at most two model steps. No retries or fallback.
@@ -28,26 +27,27 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
   try {
     signal.throwIfAborted();
     const probeTool = createTool({
-      id: "factory-connection-probe",
+      id: "kabiro-connection-probe",
       description: "Read the test value required to confirm this model connection.",
       inputSchema: z.object({}).strict(),
-      outputSchema: z.object({ value: z.literal("factory-connection-ok") }).strict(),
+      outputSchema: z.object({ value: z.literal("kabiro-connection-ok") }).strict(),
       execute: async () => {
         signal.throwIfAborted();
         toolCall = true;
-        return { value: "factory-connection-ok" as const };
+        return { value: "kabiro-connection-ok" as const };
       },
     });
     const agent = new Agent({
-      id: "factory-model-probe",
-      name: "Factory model connection check",
+      id: "kabiro-model-probe",
+      name: "Kabiro model connection check",
       model: await nativeModel(input.connection, input.modelId),
+      durable: false,
       ...nativeAgentPolicy,
       tools: { probe: probeTool },
       instructions:
         "Call probe exactly once. Then return verified:true and its exact value using the output schema. Do nothing else.",
     });
-    const mastra = new Mastra({ agents: { probe: agent }, logger: noopLogger });
+    const mastra = getKabiroMastraRuntime().createHost({ agents: { probe: agent } });
     const options = modelProviderOptions(input.connection, input.modelId);
     await usage.begin();
     const result = await mastra.getAgent("probe").generate("Check this connection.", {

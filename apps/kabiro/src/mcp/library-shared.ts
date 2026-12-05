@@ -1,5 +1,5 @@
-import type { LibraryCover } from "#conversation-domain/library-covers";
-import type { MCPDefinition, MCPLibraryView, MCPRole } from "#conversation-domain/mcp-library";
+import type { LibraryCover } from "#domain/conversation/library-covers";
+import type { MCPDefinition, MCPLibraryView, MCPRole } from "#domain/conversation/mcp-library";
 import { libraryCoverURL } from "../library-covers/catalog";
 
 export type MCPScope = "personal" | "project" | "system";
@@ -26,9 +26,9 @@ export const endpointHost = (endpoint: string | undefined) =>
   endpoint ? new URL(endpoint).host : "";
 
 export const scopeLabel = (scope: MCPScope) =>
-  scope === "personal" ? "Personal" : scope === "project" ? "Project" : "Factory";
+  scope === "personal" ? "Personal" : scope === "project" ? "Project" : "Kabiro";
 
-export const roleLabel = (role: MCPRole) => (role === "planning" ? "Investigate & Plan" : "Build");
+export const roleLabel = (role: MCPRole) => (role === "planning" ? "Planning" : "Build");
 
 export const stateLabel = (state: string | undefined) =>
   ({

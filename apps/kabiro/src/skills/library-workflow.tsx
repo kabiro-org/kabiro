@@ -1,5 +1,5 @@
 import { Show } from "solid-js";
-import type { SkillScope } from "#conversation-domain/skill-library";
+import type { SkillScope } from "#domain/conversation/skill-library";
 import { t } from "../i18n/client";
 import { SkillImportPanel } from "./import-panel";
 import type { SkillEditorDraft } from "./library-state";

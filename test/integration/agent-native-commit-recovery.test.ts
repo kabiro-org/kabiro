@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { disableStarterSkillsIn, fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeGitHTTP } from "../fixtures/native-git-http";
 import { observe } from "../fixtures/pinned-opencode";
 
@@ -32,7 +32,7 @@ async function removeScratch(scratch: string, owner: string) {
 // Only this fixture's exact CONNECT authority reaches its owned loopback server;
 // Git and the product transport never receive a file:// execution destination.
 async function gitTLSRemote(directory: string) {
-  const hostname = "owned-build.factory.invalid";
+  const hostname = "owned-build.kabiro.invalid";
   const certificate = resolve(directory, "git-cert.pem");
   const key = resolve(directory, "git-key.pem");
   await command(
@@ -153,9 +153,7 @@ const cases = ["git-prepare-commit", "git-push"].flatMap((action) =>
 test.each(cases)(
   "native %s acknowledgement loss under %s retains exact Git identity and manual files",
   async (lostAction, boundary) => {
-    const scratch = await realpath(
-      await mkdtemp(resolve(tmpdir(), "factory-owned-native-commit-")),
-    );
+    const scratch = await realpath(await mkdtemp(resolve(tmpdir(), "kabiro-owned-native-commit-")));
     const workspace = resolve(scratch, "checkout");
     const remote = resolve(scratch, "remote.git");
     const marker = resolve(scratch, "owner");
@@ -185,7 +183,7 @@ test.each(cases)(
       const baseSHA = await git("rev-parse", "HEAD");
       // Recovery scans all pending operations. Keep another suite's fake Hub
       // from claiming these native operations, and never recover user data.
-      const databaseProcess = await factoryProcess();
+      const databaseProcess = await kabiroProcess();
       let owned: Awaited<ReturnType<typeof fixture>>;
       try {
         owned = await fixture(undefined, baseSHA, databaseProcess.connect());
@@ -259,7 +257,7 @@ test.each(cases)(
                     owned.hub.message(socket, raw);
                     return;
                   }
-                  // Git has executed in Go; its acknowledgement never reaches Factory.
+                  // Git has executed in Go; its acknowledgement never reaches Kabiro.
                   socket.terminate();
                   lost.resolve();
                   return;
@@ -371,7 +369,7 @@ test.each(cases)(
         expect(preparedSHA).not.toBe(baseSHA);
         expect(await git("rev-list", "--count", "HEAD")).toBe("2");
         expect(await git("show", "-s", "--format=%B", "HEAD")).toContain(
-          `Factory-Operation: ${operation.id}`,
+          `Kabiro-Operation: ${operation.id}`,
         );
         const remoteSHA = () => command(["git", "rev-parse", `refs/heads/${branch}`], remote);
         expect(await remoteSHA()).toBe(lostAction === "git-push" ? preparedSHA : baseSHA);

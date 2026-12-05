@@ -1,16 +1,16 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { projectSetupView } from "#project-domain/setup";
+import { projectSetupView } from "#domain/project/setup";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { mockFactoryFunctions } from "../fixtures/server-functions";
-import { signIn } from "../support/factory-fixture";
+import { mockKabiroFunctions } from "../fixtures/server-functions";
+import { signIn } from "../support/kabiro-fixture";
 
 test("an unconfirmed project creation becomes ready without a second button click", async ({
   page,
 }) => {
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "No runtime in this setup UI fixture");
@@ -38,7 +38,7 @@ test("an unconfirmed project creation becomes ready without a second button clic
       commandID: submitted ? setupID : null,
       failure: submitted && !created ? "Repository setup needs a status check." : null,
     });
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     setup: {
       draft: async () => view(),
       begin: async () => view(),
@@ -66,7 +66,7 @@ test("an unconfirmed project creation becomes ready without a second button clic
   });
   await signIn(page);
   await openProjectMenu(page);
-  await page.getByRole("button", { name: "Continue setup", exact: true }).click();
+  await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
   const setup = page.getByRole("region", { name: "Project setup", exact: true });
   await setup.getByLabel("Project name", { exact: true }).fill("Observed project");
   await setup.getByLabel("Repository name", { exact: true }).fill("observed-project");

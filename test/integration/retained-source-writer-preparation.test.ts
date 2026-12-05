@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken, runtimeConnectorTokens } from "#runtime-domain/identity";
+import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
@@ -97,9 +97,9 @@ test.each([
               new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {
                 headers: {
                   authorization: `Bearer ${tokens.parent}`,
-                  "X-Factory-Runtime-Actor-UID": actor.metadata.uid,
-                  "X-Factory-Runtime-Generation": "1",
-                  "X-Factory-Source-Protocol": "2",
+                  "X-Kabiro-Runtime-Actor-UID": actor.metadata.uid,
+                  "X-Kabiro-Runtime-Generation": "1",
+                  "X-Kabiro-Source-Protocol": "2",
                 },
               }),
               f.attemptID,
@@ -118,10 +118,10 @@ test.each([
               new Request("https://kabiro.test/internal/runtime-connect", {
                 headers: {
                   authorization: `Bearer ${tokens.parent}`,
-                  "x-factory-runtime-attempt": f.attemptID,
-                  "x-factory-runtime-actor-uid": actorUID,
-                  "x-factory-runtime-generation": generation,
-                  "x-factory-connector-role": "parent",
+                  "x-kabiro-runtime-attempt": f.attemptID,
+                  "x-kabiro-runtime-actor-uid": actorUID,
+                  "x-kabiro-runtime-generation": generation,
+                  "x-kabiro-connector-role": "parent",
                 },
               });
             expect(await runtime.authorizeConnector(connector())).toBe(true);

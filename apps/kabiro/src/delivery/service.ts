@@ -3,11 +3,11 @@ import {
   type deliveryDelegationInput,
   deliverySettingsView,
   type promotionRetryInput,
-} from "#change-domain/delivery";
+} from "#domain/change/delivery";
 import type {
   candidateReviewRetryInput,
   verificationResumeInput,
-} from "#conversation-domain/candidate-review";
+} from "#domain/conversation/candidate-review";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import { deliveryViewSchema } from "./contracts";

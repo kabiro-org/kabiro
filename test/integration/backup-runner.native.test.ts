@@ -11,7 +11,7 @@ test("pinned Linux backup exec preserves writer stdin and isolates watchdog desc
     Buffer.from("PGDMP\0"),
     Buffer.from(Array.from({ length: 256 }, (_, i) => i)),
   ]);
-  const label = "factory.backup-stdin-proof";
+  const label = "kabiro.backup-stdin-proof";
   const errors: unknown[] = [];
   function cleanup() {
     const inspect = Bun.spawnSync(["docker", "inspect", name], { stdout: "pipe", stderr: "pipe" });
@@ -119,7 +119,7 @@ const sqliteFile = process.env["KABIRO_BACKUP_SQLITE_FILE"];
     const snapshot = script.slice(begin, end);
     const owner = crypto.randomUUID(),
       name = `kabiro-backup-sqlite-${owner}`;
-    const label = "factory.backup-sqlite-proof";
+    const label = "kabiro.backup-sqlite-proof";
     const errors: unknown[] = [];
     let cid: string | undefined;
     const docker = async (args: string[], input?: Uint8Array) => {

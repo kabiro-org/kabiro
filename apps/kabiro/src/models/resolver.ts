@@ -1,4 +1,4 @@
-import { modelProvider } from "#conversation-domain/model-connection";
+import { modelProvider } from "#domain/conversation/model-connection";
 import { CommandError } from "../command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 

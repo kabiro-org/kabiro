@@ -5,7 +5,7 @@ import {
   learningFinding,
   learningProposal,
   learningResult,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 
 function evidenceReferences(ids: string[]) {
   // An empty enum becomes JSON Schema `not`, which structured-output providers
@@ -21,7 +21,7 @@ function originalIds(ids: string[], originals: Map<string, string>) {
   });
 }
 
-// Factory-private wire format. Short aliases bound schema size even when every
+// Kabiro-private wire format. Short aliases bound schema size even when every
 // admitted identity is 400 characters; retained/domain identities never change.
 export function createWorkReviewOutput(cases: LearningCase[]) {
   const caseIds = new Map(cases.map((item, index) => [`c${index}`, item.id]));

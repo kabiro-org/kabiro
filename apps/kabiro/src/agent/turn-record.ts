@@ -2,7 +2,7 @@ import type {
   AgentTurnAuthority,
   AgentTurnCommand,
   AgentTurnState,
-} from "#conversation-domain/agent-turn";
+} from "#domain/conversation/agent-turn";
 
 // Turn history owns this record. Attachment admission only needs its pinned context.
 export type AgentTurnRecord = {

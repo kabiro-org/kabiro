@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { ConversationMode, sourceCitationInput } from "#conversation-domain/conversation";
+import type { ConversationMode, sourceCitationInput } from "#domain/conversation/conversation";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -31,7 +31,7 @@ export type Citation = z.infer<typeof sourceCitationInput>;
 export type ConversationEntry = {
   id: string;
   ordinal: number;
-  kind: "user-message" | "agent-message" | "question" | "answer" | "requirement" | "mode-change";
+  kind: "user-message" | "agent-message" | "question" | "answer" | "requirement";
   actor: "user" | "project-agent" | "change-agent" | "system";
   mode: ConversationMode;
   body: string;
@@ -155,7 +155,7 @@ export async function ensureConversationIn(
       projectId: projectID,
       ticketId: ticketID ?? null,
       createdBy: userID,
-      mode: codingChange ? "build" : "investigate",
+      mode: codingChange ? "build" : "plan",
     })
     .returning(conversationFields);
   if (!created) throw new Error("Conversation could not be created");

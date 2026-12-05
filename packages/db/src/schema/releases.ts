@@ -12,10 +12,10 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-export const projectRelease = factorySchema.table(
+export const projectRelease = kabiroSchema.table(
   "project_release",
   {
     id: uuid("id").primaryKey().notNull(),

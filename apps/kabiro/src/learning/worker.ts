@@ -12,15 +12,6 @@ import {
   or,
   sql as typedSQL,
 } from "drizzle-orm";
-import {
-  LearningResultRejected,
-  learningBatchDue,
-  learningBatchSize,
-  learningCase,
-  learningRubric,
-  legacyWikiCallPattern,
-  maxCalibrationGrades,
-} from "#conversation-domain/learning";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   administrator,
@@ -29,6 +20,15 @@ import {
   learningReview,
   projectMembership,
 } from "#db/schema";
+import {
+  LearningResultRejected,
+  learningBatchDue,
+  learningBatchSize,
+  learningCase,
+  learningRubric,
+  legacyWikiCallPattern,
+  maxCalibrationGrades,
+} from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
 import {
   createModelConnections,
@@ -37,7 +37,7 @@ import {
 } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import { createLearningAutomation } from "./automation";

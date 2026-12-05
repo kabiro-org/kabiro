@@ -6,7 +6,7 @@ import {
   type knowledgePageIconInput,
   type moveKnowledgePageInput,
   movePageOrder,
-} from "#knowledge-domain/page-tree";
+} from "#domain/knowledge/page-tree";
 
 type Transaction = DrizzleTransaction<ReturnType<typeof createDatabase>["db"]>;
 async function authority(db: Transaction, userId: string, projectId: string) {

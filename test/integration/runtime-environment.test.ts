@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import { createEnvironmentController } from "../../apps/kabiro/src/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/environments/openbao";
 import {
@@ -7,12 +7,12 @@ import {
   freezeRuntimeEnvironment,
 } from "../../apps/kabiro/src/environments/runtime";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
 test("runtime environment freezes version, authenticates parent generation, isolates Main-Preview and explicit Verification grants", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   let ownedFixture: Awaited<ReturnType<typeof fixture>> | undefined;
   let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -63,7 +63,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
       createdBy: owned.userID,
       parentHash: hashConnectorToken(token),
       childHash: hashConnectorToken("owned-development-child"),
-      connectorURL: "wss://owned-build.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
       state: "create-intended",
     });
     await database.client`UPDATE kabiro.change SET runtime_attempt_id=${developmentAttempt} WHERE id=${owned.changeID}`;
@@ -73,7 +73,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
       new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`, {
         headers: {
           authorization: `Bearer ${authorization}`,
-          "x-factory-runtime-generation": String(generation),
+          "x-kabiro-runtime-generation": String(generation),
         },
       });
     expect((await endpoint(request(developmentAttempt, "wrong"), developmentAttempt)).status).toBe(

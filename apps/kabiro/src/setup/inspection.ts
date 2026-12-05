@@ -1,14 +1,14 @@
 import { eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
+import { setupInspectionCommand } from "#domain/project/setup";
 import type { createForgejoClient } from "#forge/forge";
-import { setupInspectionCommand } from "#project-domain/setup";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { factoryForgeSource } from "../knowledge/forge-source";
+import { kabiroForgeSource } from "../knowledge/forge-source";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import {
   configurationPath,
@@ -75,7 +75,7 @@ export function createSetupInspection(input: {
     if (!value) throw new CommandError("not-found", "Project not found");
     return {
       ...value,
-      repository: factoryForgeSource(
+      repository: kabiroForgeSource(
         value.url,
         input.forgeURL,
         input.forgeOwner,

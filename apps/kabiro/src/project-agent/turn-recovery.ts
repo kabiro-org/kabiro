@@ -4,7 +4,7 @@ import { agentTurn } from "#db/schema";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import type { createAgentTurnStore } from "../agent/turns-api";
 import { reportFailure } from "../failure-log";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import type { ProjectAgentDatabase } from "./turn-types";
 
 export function createTurnRecovery(deps: {

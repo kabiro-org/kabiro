@@ -21,7 +21,8 @@ func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message Messa
 	var cancel context.CancelFunc
 	if ordered {
 		// Bound observation, not model execution. A mutation timeout before
-		// headers is unknown admission and blocks later ordered requests.
+		// headers is unknown admission and blocks later mutations while still
+		// allowing read-only recovery reads to observe runtime state.
 		requestContext, cancel = context.WithTimeout(ctx, orderedRequestTimeout)
 	} else {
 		requestContext, cancel = context.WithCancel(ctx)
@@ -49,7 +50,7 @@ func (runtime *childRuntime) startHTTPRequest(ctx context.Context, message Messa
 			cancel()
 			runtime.unregisterHTTPStream(message.StreamID)
 		}()
-		if ordered && runtime.agentUncertain {
+		if mutation && runtime.agentUncertain {
 			runtime.sendError(message.StreamID, "Agent request outcome is uncertain; runtime recovery is required")
 			return
 		}
@@ -178,7 +179,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message Mess
 		return false
 	}
 	// Native subscriptions have no lifetime byte limit. Each frame is still
-	// bounded and synchronously forwarded; Factory cancels slow readers at its
+	// bounded and synchronously forwarded; Kabiro cancels slow readers at its
 	// bounded receive buffer. Ordinary responses retain their total byte limit.
 	nativeStream := isNativeAgentEventStream(channel, message.Method, request, response)
 	var reader io.Reader = response.Body

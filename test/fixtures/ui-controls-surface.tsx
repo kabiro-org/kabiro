@@ -1,11 +1,15 @@
 import { render } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import { isDesktopBackgroundKey } from "#interface-domain/background";
+import { isDesktopBackgroundKey } from "#domain/interface/background";
 import "../../apps/kabiro/src/tokens.css";
 import "../../apps/kabiro/src/style.css";
 import "./ui-controls.css";
 import "@fontsource-variable/inter";
 import "@fontsource/sansita/400-italic.css";
+import { Button } from "../../apps/kabiro/src/ui/button";
+import { Checkbox } from "../../apps/kabiro/src/ui/checkbox";
+import { Input, Textarea } from "../../apps/kabiro/src/ui/input";
+import { ChoiceSelect } from "../../apps/kabiro/src/ui/select";
 
 // Deliberately no ActionBar or feature stylesheet. A bare workspace action
 // must have the same appearance before and after another feature is loaded.
@@ -16,42 +20,35 @@ function Controls() {
   const requested = parameters.get("background");
   return (
     <main
-      class={`control-catalog${parameters.has("desktop") ? " factory-desktop" : ""}`}
+      class={`control-catalog${parameters.has("desktop") ? " kabiro-desktop" : ""}`}
       data-background={isDesktopBackgroundKey(requested) ? requested : "seaport-at-sunrise"}
     >
       <header>
-        <h1>Factory controls</h1>
+        <h1>Kabiro controls</h1>
         <p>Shared controls and their states. These examples commission no work.</p>
       </header>
       <section aria-label="Actions">
         <h2>Actions</h2>
         <div class="control-actions">
-          <button class="workspace-action" type="button" onClick={() => setNotice("Cancelled.")}>
+          <Button class="workspace-action" onClick={() => setNotice("Cancelled.")}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             class="workspace-action"
             data-primary="true"
-            type="button"
             onClick={() => setNotice("Draft saved in this fixture.")}
           >
             Save draft
-          </button>
-          <button class="quiet-button" type="button">
-            Inspect
-          </button>
-          <button class="primary-button" type="button">
-            Run check
-          </button>
-          <button class="danger-button" type="button">
-            Delete draft
-          </button>
-          <button class="workspace-action" type="button" disabled>
+          </Button>
+          <Button class="quiet-button">Inspect</Button>
+          <Button class="primary-button">Run check</Button>
+          <Button class="danger-button">Delete draft</Button>
+          <Button class="workspace-action" disabled>
             Unavailable
-          </button>
-          <button class="workspace-action" type="button" disabled aria-busy="true">
+          </Button>
+          <Button class="workspace-action" disabled aria-busy="true">
             Saving…
-          </button>
+          </Button>
         </div>
         <p role="status">{notice()}</p>
       </section>
@@ -60,24 +57,32 @@ function Controls() {
         <div class="control-catalog-fields">
           <label class="control-field">
             Project name
-            <input placeholder="Billing" />
-          </label>
-          <label class="control-field">
-            Delivery mode
-            <select value={delivery()} onChange={(event) => setDelivery(event.currentTarget.value)}>
-              <option value="human">Human approval</option>
-              <option value="automatic">Automatic delivery</option>
-            </select>
-          </label>
-          <label class="control-field">
-            Unavailable selection
-            <select disabled>
-              <option>Human approval</option>
-            </select>
+            <Input placeholder="Billing" />
           </label>
           <div class="control-field">
+            <label for="control-delivery-mode">Delivery mode</label>
+            <ChoiceSelect
+              id="control-delivery-mode"
+              value={delivery()}
+              options={[
+                { value: "human", label: "Human approval" },
+                { value: "automatic", label: "Automatic delivery" },
+              ]}
+              onChange={setDelivery}
+            />
+          </div>
+          <div class="control-field">
+            <label for="control-unavailable-selection">Unavailable selection</label>
+            <ChoiceSelect
+              id="control-unavailable-selection"
+              value="human"
+              disabled
+              options={[{ value: "human", label: "Human approval" }]}
+            />
+          </div>
+          <div class="control-field">
             <label for="control-required-name">Required name</label>
-            <input
+            <Input
               id="control-required-name"
               aria-invalid="true"
               aria-describedby="control-name-error"
@@ -88,11 +93,11 @@ function Controls() {
           </div>
           <label class="control-field control-catalog-description">
             Description
-            <textarea placeholder="Describe the approved outcome." />
+            <Textarea placeholder="Describe the approved outcome." />
           </label>
         </div>
         <label class="control-check">
-          <input type="checkbox" />
+          <Checkbox />
           Keep the existing Project permissions when delivering an approved change.
         </label>
         <output aria-label="Selected delivery mode">{delivery()}</output>

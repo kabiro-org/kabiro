@@ -1,4 +1,4 @@
-import type { VerificationReceipt } from "#conversation-domain/verification";
+import type { VerificationReceipt } from "#domain/conversation/verification";
 
 export function verificationReceipt(
   commit: string,

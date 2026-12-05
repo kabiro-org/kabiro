@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { children, For } from "solid-js";
+import { children, createSignal, For, onCleanup } from "solid-js";
 import { useAttachmentPending } from "../attachments/ui";
 import { type TranslationKey, t } from "../i18n/client";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
@@ -16,7 +16,6 @@ const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   "Clarify further with AI": "tickets.actionClarifyFurtherWithAi",
   "Continue clarification": "tickets.actionContinueClarification",
   "Clarification in progress": "tickets.actionClarificationInProgress",
-  "Clarification paused": "tickets.actionClarificationPaused",
   "Continue technical planning": "tickets.actionContinueTechnicalPlanning",
   "Stop implementation": "tickets.actionStopImplementation",
   Restore: "tickets.actionRestore",
@@ -72,6 +71,15 @@ export function TicketActionBar(props: {
 }) {
   const menu = children(() => props.menu);
   const uploading = useAttachmentPending();
+  const [impact, setImpact] = createSignal<{ id: string; tone: "success" | "accent" | "danger" }>();
+  let impactTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(impactTimer));
+  function triggerImpact(action: TicketHeaderAction) {
+    clearTimeout(impactTimer);
+    const tone = action.danger ? "danger" : action.id === primary() ? "success" : "accent";
+    setImpact({ id: action.id, tone });
+    impactTimer = setTimeout(() => setImpact(undefined), 300);
+  }
   const primary = () => props.actions.find((action) => action.primary)?.id;
   const ordered = () => [
     ...props.actions.filter((action) => action.id === primary()),
@@ -89,13 +97,18 @@ export function TicketActionBar(props: {
           <button
             type="button"
             class="workspace-action ticket-header-action h-[var(--control-height)] min-h-[var(--control-height)] rounded-pill border border-line-default bg-card px-3 text-sm font-medium text-ink transition-[background,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink data-[primary=true]:border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] data-[primary=true]:bg-river-deep data-[primary=true]:[background-image:var(--material-primary-sheen)] data-[primary=true]:font-medium data-[primary=true]:text-ink-inverse data-[primary=true]:shadow-primary data-[primary=true]:hover:not-disabled:border-[color-mix(in_srgb,var(--color-river-deep)_56%,white_44%)] data-[primary=true]:hover:not-disabled:bg-river-deep data-[primary=true]:hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] data-[primary=true]:hover:not-disabled:text-ink-inverse data-[danger=true]:border-line-danger data-[danger=true]:bg-card data-[danger=true]:text-danger data-[danger=true]:hover:not-disabled:border-danger data-[danger=true]:hover:not-disabled:bg-danger-surface data-[danger=true]:hover:not-disabled:text-danger pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)]"
+            data-glass-interactive="lift"
             data-primary={action().id === primary() ? "true" : undefined}
             data-persistent={action().persistent ? "true" : undefined}
             data-danger={action().danger ? "true" : undefined}
+            data-impact={impact()?.id === action().id ? impact()?.tone : undefined}
             disabled={action().disabled || uploading()}
             title={uploading() ? t("tickets.waitFilePreparation") : action().title}
             aria-describedby={action().describedBy}
-            onClick={() => action().run()}
+            onClick={() => {
+              triggerImpact(action());
+              action().run();
+            }}
           >
             {localizeTicketActionLabel(action().label)}
           </button>

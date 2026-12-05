@@ -41,7 +41,7 @@ func sourceInitializeExecutable(t *testing.T) (string, string) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	directory, err := os.MkdirTemp("", "factory-source-initialize-")
+	directory, err := os.MkdirTemp("", "kabiro-source-initialize-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func sourceInitializeRepository(t *testing.T, directory string) (string, string)
 		t.Fatal(err)
 	}
 	git(repository, "add", ".")
-	git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@factory.invalid", "commit", "-m", "source")
+	git(repository, "-c", "user.name=Fixture", "-c", "user.email=fixture@kabiro.invalid", "commit", "-m", "source")
 	// Local fixture Git also enforces repository ownership on clone.
 	if err := filepath.WalkDir(repository, func(path string, _ os.DirEntry, err error) error {
 		if err != nil {
@@ -140,13 +140,13 @@ func TestSourceInitializeCLIPublishesAndRetainsDirtyCheckout(t *testing.T) {
 	root := sourceInitializePrivateRoot(t, directory, "private")
 	input, _ := json.Marshal(map[string]any{"root": root, "initialization": map[string]string{
 		"workspaceId": "owned-workspace", "projectId": "owned-project", "revision": revision,
-		"repositoryUrl": "file://" + repository, "originUrl": "https://forge.factory.invalid/owned.git", "branch": "main",
+		"repositoryUrl": "file://" + repository, "originUrl": "https://forge.kabiro.invalid/owned.git", "branch": "main",
 	}})
 	if output, err := sourceInitializeCLI(t, executable, input, 1000, 1000); err != nil {
 		t.Fatalf("Source CLI initialization failed: %v: %s", err, output)
 	}
 	canonical := filepath.Join(root, "project")
-	if got := sourceInitializeGit(t, canonical, "remote", "get-url", "origin"); got != "https://forge.factory.invalid/owned.git" {
+	if got := sourceInitializeGit(t, canonical, "remote", "get-url", "origin"); got != "https://forge.kabiro.invalid/owned.git" {
 		t.Fatal("clone transport became the saved origin")
 	}
 	if err := os.WriteFile(filepath.Join(canonical, "source.txt"), []byte("human edit"), 0644); err != nil {
@@ -208,10 +208,10 @@ func TestSourceInitializeCLIRejectsUnsafeParentsAndAuthorization(t *testing.T) {
 		}
 	}
 	const valid = "Basic ZmFjdG9yeTpzZWNyZXQ="
-	initialization["repositoryUrl"] = "https://forge.factory.invalid/owned.git"
+	initialization["repositoryUrl"] = "https://forge.kabiro.invalid/owned.git"
 	for _, authorization := range []string{
 		"Bearer secret", "Authorization: " + valid, "Basic not-base64", "Basic c2VjcmV0",
-		valid + "\n", "Basic " + base64.StdEncoding.EncodeToString([]byte("factory:secret\ninjected")),
+		valid + "\n", "Basic " + base64.StdEncoding.EncodeToString([]byte("kabiro:secret\ninjected")),
 		"Basic " + strings.Repeat("a", 8192),
 	} {
 		input, _ := json.Marshal(map[string]any{"root": private, "initialization": initialization, "gitAuthorization": authorization})
@@ -238,7 +238,7 @@ func TestSourceInitializeCLIBasicAuthNeverPersistsOrUsesAmbientGitAuthority(t *t
 	repository, revision := sourceInitializeRepository(t, directory)
 	sourceInitializeGit(t, repository, "update-server-info")
 	const secret = "owned-clone-secret"
-	authorization := "Basic " + base64.StdEncoding.EncodeToString([]byte("factory:"+secret))
+	authorization := "Basic " + base64.StdEncoding.EncodeToString([]byte("kabiro:"+secret))
 	var mutex sync.Mutex
 	var headers []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +257,7 @@ func TestSourceInitializeCLIBasicAuthNeverPersistsOrUsesAmbientGitAuthority(t *t
 	root := sourceInitializePrivateRoot(t, directory, "private")
 	wire := map[string]any{"root": root, "initialization": map[string]string{
 		"workspaceId": "owned-workspace", "projectId": "owned-project", "revision": revision,
-		"repositoryUrl": server.URL + "/.git", "originUrl": "https://forge.factory.invalid/owned.git",
+		"repositoryUrl": server.URL + "/.git", "originUrl": "https://forge.kabiro.invalid/owned.git",
 	}}
 	marker := filepath.Join(root, "untrusted-hook-ran")
 	hooks := filepath.Join(directory, "hooks")
@@ -310,7 +310,7 @@ func TestSourceInitializeCLIBasicAuthNeverPersistsOrUsesAmbientGitAuthority(t *t
 		t.Fatal("initializer ran an inherited hook")
 	}
 	canonical := filepath.Join(root, "project")
-	if got := sourceInitializeGit(t, canonical, "remote", "get-url", "origin"); got != "https://forge.factory.invalid/owned.git" {
+	if got := sourceInitializeGit(t, canonical, "remote", "get-url", "origin"); got != "https://forge.kabiro.invalid/owned.git" {
 		t.Fatal("initializer saved its clone transport as origin")
 	}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
@@ -327,7 +327,7 @@ func TestSourceInitializeCLIBasicAuthNeverPersistsOrUsesAmbientGitAuthority(t *t
 		t.Fatal(err)
 	}
 	// Recovery must neither reclone nor fetch, even if its old credential has expired.
-	wire["gitAuthorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte("factory:expired"))
+	wire["gitAuthorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte("kabiro:expired"))
 	input, _ = json.Marshal(wire)
 	if output, err := sourceInitializeCLI(t, executable, input, 1000, 1000); err != nil {
 		t.Fatalf("credential rotation disturbed canonical recovery: %v: %s", err, output)

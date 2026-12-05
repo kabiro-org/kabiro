@@ -4,10 +4,10 @@ import {
   createWikiSourceUpdates,
   wikiHookSecret,
 } from "../../apps/kabiro/src/knowledge/source-updates";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes and fences stale heads", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const projectID = crypto.randomUUID(),
     userID = crypto.randomUUID();
@@ -27,14 +27,14 @@ test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes an
   const retiredProducer = {
     prepareProject: async () => {
       imagePreparations++;
-      throw new Error("Factory has no image producer");
+      throw new Error("Kabiro has no image producer");
     },
   };
   const signingKey = "owned-wiki-hook-key-not-a-real-secret";
   const controller = createWikiSourceUpdates({
     database,
     apiURL: "https://forge.example/api/v1",
-    owner: "factory",
+    owner: "kabiro",
     receiverURL: "https://kabiro.example",
     signingKey,
     ...retiredProducer,
@@ -66,7 +66,7 @@ test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes an
     const body = JSON.stringify({
       ref: "refs/heads/main",
       after: "b".repeat(40),
-      repository: { full_name: "factory/app", default_branch: "main" },
+      repository: { full_name: "kabiro/app", default_branch: "main" },
       ...overrides,
     });
     return new Request("https://kabiro.example", {
@@ -82,7 +82,7 @@ test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes an
   }
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userID},'Owned source author',${`source-${userID}@kabiro.local`},true)`;
-    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},${`hook-${projectID}`},'Hook fixture','https://forge.example/factory/app.git','main','.kabiro/actor-template.json',${userID})`;
+    await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},${`hook-${projectID}`},'Hook fixture','https://forge.example/kabiro/app.git','main','.kabiro/actor-template.json',${userID})`;
     await controller.ensure(projectID);
     await controller.ensure(projectID);
     expect(creates).toBe(1);
@@ -96,7 +96,7 @@ test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes an
     expect(
       (
         await controller.receive(
-          request({ repository: { full_name: "factory/other", default_branch: "main" } }),
+          request({ repository: { full_name: "kabiro/other", default_branch: "main" } }),
           projectID,
         )
       ).status,
@@ -143,7 +143,7 @@ test("Wiki webhook intent recovers ambiguous creates, coalesces signed pushes an
 }, 60_000);
 
 test("Wiki drain retains a newer signed event while acknowledging its captured bigint version", async () => {
-  const owned = await factoryProcess();
+  const owned = await kabiroProcess();
   const database = owned.connect();
   const projectID = crypto.randomUUID();
   const userID = crypto.randomUUID();
@@ -155,7 +155,7 @@ test("Wiki drain retains a newer signed event while acknowledging its captured b
   const controller = createWikiSourceUpdates({
     database,
     apiURL: "https://forge.example/api/v1",
-    owner: "factory",
+    owner: "kabiro",
     receiverURL: "https://kabiro.example",
     signingKey,
     forge: {
@@ -173,9 +173,9 @@ test("Wiki drain retains a newer signed event while acknowledging its captured b
   });
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${userID},'Owned source author',${`${userID}@factory.invalid`})`;
+      VALUES(${userID},'Owned source author',${`${userID}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${projectID},${`counter-${projectID}`},'Source counter','https://forge.example/factory/app.git',
+      VALUES(${projectID},${`counter-${projectID}`},'Source counter','https://forge.example/kabiro/app.git',
         'main','.kabiro/actor-template.json',${userID})`;
     await controller.ensure(projectID);
     const genID = crypto.randomUUID();
@@ -199,7 +199,7 @@ test("Wiki drain retains a newer signed event while acknowledging its captured b
     const body = JSON.stringify({
       ref: "refs/heads/main",
       after: commit,
-      repository: { full_name: "factory/app", default_branch: "main" },
+      repository: { full_name: "kabiro/app", default_branch: "main" },
     });
     try {
       const response = await controller.receive(

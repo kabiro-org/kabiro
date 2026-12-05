@@ -38,7 +38,7 @@ export {
   substrateTemplateSHA256,
 } from "./substrate-exec-helpers";
 
-// One concrete facade. Substrate owns transitions; Factory retains only its
+// One concrete facade. Substrate owns transitions; Kabiro retains only its
 // existing Attempt intent, an immutable native binding, and observed outcomes.
 // Construction performs no database writes or external calls.
 export function createSubstrateExecution(
@@ -63,8 +63,6 @@ export function createSubstrateExecution(
     sources,
   );
   return {
-    matchesProject: (id: string) => id === ctx.config.projectID,
-    matchesAttempt: (id: string) => id === ctx.attemptID,
     async stoppedWorkRetainedIn(sql: DatabaseTransaction, stopID: string) {
       return stoppedWorkRetainedIn(ctx, sql, stopID);
     },

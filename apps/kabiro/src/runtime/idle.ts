@@ -61,7 +61,7 @@ export function executionReviewMS(environment: Readonly<Record<string, string | 
 // Activity stays in memory. Restart starts a new grace; it never stores user heartbeats.
 export function createIdleCompute(
   database: Database,
-  hub: Pick<RuntimeHub, "claimIdle" | "releaseIdle">,
+  hub: Pick<RuntimeHub, "claimIdle" | "releaseIdle"> & Partial<Pick<RuntimeHub, "connected">>,
   runtimes: {
     pause(attemptID: string): Promise<unknown>;
   },
@@ -96,6 +96,8 @@ export function createIdleCompute(
       .limit(64);
     // Advance even when every candidate is busy. Activity remains ephemeral.
     after = candidates.length === 64 ? (candidates.at(-1)?.id ?? null) : null;
+    let firstError: unknown;
+    let hasError = false;
     for (const attempt of candidates) {
       if (closed) return;
       let claimed = false;
@@ -249,7 +251,7 @@ export function createIdleCompute(
             return false;
           claimed = true;
           // Idle is Pause, never an implicit destructive Stop. Official
-          // Substrate owns snapshot retention; no Factorybox pause cap applies.
+          // Substrate owns snapshot retention; no Kabirobox pause cap applies.
           await db
             .update(runtimeAttempt)
             .set({ state: "pausing", updatedAt: expression`now()` })
@@ -260,18 +262,45 @@ export function createIdleCompute(
           try {
             await runtimes.pause(attempt.id);
           } catch (cause) {
-            await database.db
-              .update(runtimeAttempt)
-              .set({ state: "ready", updatedAt: expression`now()` })
-              .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "pausing")));
-            hub.releaseIdle(attempt.id);
+            // Only roll back pausing -> ready if neither native suspend dispatch
+            // nor connector revocation happened; otherwise leave state = 'pausing'
+            // so recovery can finish the pause.
+            const [dispatched] = await database.db
+              .select({ id: operation.id })
+              .from(operation)
+              .where(
+                and(
+                  eq(operation.kind, "runtime.actor_rpc"),
+                  eq(operation.scopeType, "runtime_attempt"),
+                  eq(operation.scopeId, attempt.id),
+                  expression`${operation.payload}->>'action' = 'suspend'`,
+                  expression`(${operation.payload}->>'attemptedAt') IS NOT NULL`,
+                  isNull(operation.result),
+                ),
+              )
+              .limit(1);
+            const revoked = hub.connected ? !hub.connected(attempt.id) : false;
+            if (!dispatched && !revoked) {
+              await database.db
+                .update(runtimeAttempt)
+                .set({ state: "ready", updatedAt: expression`now()` })
+                .where(and(eq(runtimeAttempt.id, attempt.id), eq(runtimeAttempt.state, "pausing")));
+              hub.releaseIdle(attempt.id);
+            }
             throw cause;
           }
+        }
+      } catch (cause) {
+        reportFailure("Idle compute candidate failed")(cause);
+        if (!hasError) {
+          hasError = true;
+          firstError = cause;
         }
       } finally {
         if (claimed && !recorded) hub.releaseIdle(attempt.id);
       }
     }
+    if (hasError) throw firstError;
   }
   function sweep() {
     if (running) return running;

@@ -52,7 +52,7 @@ export function isUnreachable(cause: unknown) {
 
 /**
  * Repeats a call while the server is only unreachable. Other failures and an outage that outlasts
- * `limitMs` surface unchanged, so a brief network loss never reaches the person using Factory.
+ * `limitMs` surface unchanged, so a brief network loss never reaches the person using Kabiro.
  */
 export async function untilReachable<T>(call: () => Promise<T>, limitMs = 60_000, waitMs = 2_000) {
   const started = performance.now();
@@ -127,7 +127,7 @@ const providerRules: readonly (readonly [RegExp, string])[] = [
     reasonMessages["provider-network"],
   ],
   [
-    /^(?:Factory|Kabiro) Coding allowance paused subsequent inference\./,
+    /^(?:Kabiro|Kabiro) Coding allowance paused subsequent inference\./,
     reasonMessages["coding-allowance"],
   ],
 ];
@@ -153,6 +153,16 @@ const plainRules: readonly (readonly [RegExp, string])[] = [
     /^(Type|Reference|Syntax|Range)Error\b|\b(?:is not a function|is not iterable|is not defined|Cannot read propert(?:y|ies)|Cannot destructure property|(?:null|undefined) is not an object)\b/i,
     genericFailure,
   ],
+  [/\bsubstrate\b/i, "The workspace service is temporarily unavailable. Try again in a moment."],
+  [
+    /\bopenbao\b/i,
+    "The secrets store is temporarily unavailable. Ask a System Manager to check it, then try again.",
+  ],
+  [/\brootfs\b/i, "The workspace disk image could not be prepared. Try again."],
+  [
+    /\bforgejo\b(?! and reload before another change)/i,
+    "The source repository service could not complete that request. Try again.",
+  ],
 ];
 
 /** Replaces transport, runtime and bookkeeping error text with a sentence a person can act on. */
@@ -163,7 +173,9 @@ export function plainErrorMessage(message: string, reason?: CommandErrorReason) 
   if (/failed to fetch|networkerror|load failed|network request failed/i.test(message))
     return unreachableMessage;
   for (const [pattern, replacement] of plainRules) if (pattern.test(message)) return replacement;
-  return message.replace(/\bRuntime Attempt\b/g, "workspace");
+  return message.replace(/\bruntime attempts?\b/gi, (match) =>
+    match.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
+  );
 }
 
 /** Plain wording for a stored failure, which can also carry provider codes. */

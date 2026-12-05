@@ -3,27 +3,27 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("conversion workers inherit neither Factory credentials nor parent preloads", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "factory-conversion-isolation-"));
+test("conversion workers inherit neither Kabiro credentials nor parent preloads", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-conversion-isolation-"));
   let child: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const preload = join(directory, "preload.mjs");
     const runner = join(directory, "runner.mjs");
-    await writeFile(preload, `globalThis.factoryConversionPreloaded = true;`);
+    await writeFile(preload, `globalThis.kabiroConversionPreloaded = true;`);
     await writeFile(
       runner,
       `
       import assert from "node:assert/strict";
       import { processAttachment } from ${JSON.stringify(new URL("./process.ts", import.meta.url).href)};
-      assert.equal(globalThis.factoryConversionPreloaded, true);
+      assert.equal(globalThis.kabiroConversionPreloaded, true);
       assert.equal(process.env.KABIRO_CONVERSION_TEST_CREDENTIAL, "owned-test-credential");
       const probe = URL.createObjectURL(new Blob([\`
         self.onmessage = () => self.postMessage({
           result: {
             text: JSON.stringify({
               credential: process.env.KABIRO_CONVERSION_TEST_CREDENTIAL ?? null,
-              preloaded: globalThis.factoryConversionPreloaded ?? false,
+              preloaded: globalThis.kabiroConversionPreloaded ?? false,
             }),
             previews: [],
           },

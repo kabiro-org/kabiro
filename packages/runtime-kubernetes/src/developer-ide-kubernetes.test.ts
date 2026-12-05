@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { developerIDEIdentity } from "#workspace-domain/developer-ide";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import {
   createDeveloperIDEKubernetesClient,
   DeveloperIDEObservationUnavailableError,
@@ -70,7 +70,7 @@ test.each(["foreign-owner", "foreign-manager", "replaced", "unrecorded"] as cons
             labels: {
               ...observed.metadata.labels,
               ...(scenario === "foreign-owner"
-                ? { "kabiro.org/runtime-owner": "another-user" }
+                ? { "kabiro.dev/runtime-owner": "another-user" }
                 : {}),
               ...(scenario === "foreign-manager"
                 ? { "app.kubernetes.io/managed-by": "another-app" }
@@ -170,7 +170,7 @@ test("the editor refuses extra resources and non-editor names before Kubernetes 
   });
   await expect(client.apply([...resources, ...resources])).rejects.toThrow("exact Namespace");
   const other = renderDeveloperIDEResources({
-    identity: { ...identity, namespace: `factory-box-${"a".repeat(32)}` },
+    identity: { ...identity, namespace: `kabiro-box-${"a".repeat(32)}` },
     image: `registry.test/editor@sha256:${"a".repeat(64)}`,
     namespaceUID: null,
     podUID: null,

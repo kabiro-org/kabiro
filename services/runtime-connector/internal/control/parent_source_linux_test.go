@@ -16,8 +16,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 var sourceRequestNumber atomic.Uint64
@@ -38,8 +38,8 @@ func parentSourceFixture(t *testing.T, workspace string) (*ParentSourceStreams, 
 	t.Cleanup(service.Revoke)
 	streams := NewParentSourceStreams(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		request.Header.Set("Authorization", "Bearer "+access.Token)
-		request.Header.Set("X-Factory-Source-Service", access.ServiceID)
-		request.Header.Set("X-Factory-Source-Epoch", "1")
+		request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		request.Header.Set("X-Kabiro-Source-Epoch", "1")
 		service.ServeHTTP(response, request)
 	}))
 	messages := make(chan protocol.Message, 128)
@@ -77,7 +77,7 @@ func sourceMessage(t *testing.T, workspace, operation, epoch string, body any) p
 	}
 	return protocol.Message{Type: "http-request", StreamID: fmt.Sprintf("owned-%d", sourceRequestNumber.Add(1)), Channel: "source", Method: http.MethodPost,
 		Path:    "/v1/workspaces/" + workspace + "/" + operation,
-		Headers: map[string]string{"x-factory-writer-epoch": epoch}, Data: base64.StdEncoding.EncodeToString(encoded)}
+		Headers: map[string]string{"x-kabiro-writer-epoch": epoch}, Data: base64.StdEncoding.EncodeToString(encoded)}
 }
 
 func sourceReply(t *testing.T, messages <-chan protocol.Message) (int, []byte) {

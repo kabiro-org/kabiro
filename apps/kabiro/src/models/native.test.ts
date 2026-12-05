@@ -11,7 +11,7 @@ import {
 import { probeModel } from "./probe";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 
-test("native catalogue comes from pinned Mastra and contains only Factory-supported providers", async () => {
+test("native catalogue comes from pinned Mastra and contains only Kabiro-supported providers", async () => {
   const catalogue = await providerCatalogue();
   expect(catalogue.map((entry) => entry.provider)).toEqual(["openai", "anthropic", "deepseek"]);
   expect(catalogue.every((entry) => entry.models.length > 0)).toBe(true);
@@ -67,7 +67,7 @@ test("Planning uses the exact qualified Sol snapshot on both stateless Responses
       const body = await request.json();
       expect(body.model).toBe(modelID);
       expect(body.store).toBe(false);
-      if (requests === 2) expect(JSON.stringify(body.input)).toContain("factory-connection-ok");
+      if (requests === 2) expect(JSON.stringify(body.input)).toContain("kabiro-connection-ok");
       const item =
         requests === 1
           ? {
@@ -85,7 +85,7 @@ test("Planning uses the exact qualified Sol snapshot on both stateless Responses
                 {
                   type: "output_text" as const,
                   annotations: [] as never[],
-                  text: JSON.stringify({ verified: true, value: "factory-connection-ok" }),
+                  text: JSON.stringify({ verified: true, value: "kabiro-connection-ok" }),
                 },
               ],
             };

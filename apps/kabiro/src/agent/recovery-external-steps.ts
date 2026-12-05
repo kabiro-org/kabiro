@@ -21,7 +21,7 @@ export async function claimTurnForRecovery(
   activity: Pick<AgentActivity, "isClosed">,
   turnID: string,
 ): Promise<AgentTurnRecord | null> {
-  // A restarted Factory may arrive before the dead process's lease expires.
+  // A restarted Kabiro may arrive before the dead process's lease expires.
   // Wait for that lease, never infer process death merely from startup.
   for (let observation = 0; observation < 60 && !activity.isClosed(); observation += 1) {
     const current = await turns.get(turnID);

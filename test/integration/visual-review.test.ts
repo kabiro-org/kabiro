@@ -1,21 +1,21 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
-import { pendingReviewThreads, visualReviewSchema } from "#conversation-domain/visual-review";
+import { pendingReviewThreads, visualReviewSchema } from "#domain/conversation/visual-review";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/review/media";
 import { createReviewService } from "../../apps/kabiro/src/review/service";
-import type { FactoryServices } from "../../apps/kabiro/src/server-functions/context";
+import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { createBuildBrowserFixture as createBuildBrowserController } from "../fixtures/build-browser";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { memoryPrivateObjects } from "../fixtures/private-objects";
 import {
-  compiledFactoryEndpoint,
-  decodeFactoryResponse as decodeResponse,
-  factoryFunctionRequest,
+  compiledKabiroEndpoint,
+  decodeKabiroResponse as decodeResponse,
+  kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
@@ -23,7 +23,7 @@ test("human feedback is idempotent, scoped, versioned and admits corrections onl
   const f = await candidateReviewFixture();
   const controller = createVisualReviewController(f.database);
   const origin = "https://owned-review.test";
-  const endpoint = await compiledFactoryEndpoint({
+  const endpoint = await compiledKabiroEndpoint({
     origin,
     services: {
       review: createReviewService({
@@ -39,13 +39,13 @@ test("human feedback is idempotent, scoped, versioned and admits corrections onl
           ).turn.id,
         dispatchPending: async () => {},
       }),
-    } as FactoryServices,
+    } as KabiroServices,
     session: async () => ({ user: { id: f.userID } }),
     maintenance: async () => false,
     requireFresh: async () => {},
   });
   async function native(name: string, args: unknown[]) {
-    const response = await endpoint(await factoryFunctionRequest(origin, name, args));
+    const response = await endpoint(await kabiroFunctionRequest(origin, name, args));
     const result = await decodeResponse<ServerResult<unknown>>(response);
     if (!result) throw new Error("Owned native Review command returned no result");
     return serverCall(Promise.resolve(result as ServerResult<unknown>));

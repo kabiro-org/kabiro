@@ -3,30 +3,30 @@ import {
   forgeBinding,
   forgeRepositoryBindingMatrix,
 } from "../../../../test/support/forge-repository-binding";
-import { factoryForgeSource } from "./forge-source";
+import { kabiroForgeSource } from "./forge-source";
 
 test("Wiki sources stay on the configured Forgejo origin and owner", () => {
   expect(
-    factoryForgeSource(
-      "https://forge.example/factory/app.git",
+    kabiroForgeSource(
+      "https://forge.example/kabiro/app.git",
       "https://forge.example/api/v1/",
-      "factory",
+      "kabiro",
     ),
-  ).toEqual({ owner: "factory", name: "app" });
+  ).toEqual({ owner: "kabiro", name: "app" });
   for (const source of [
-    "https://other.example/factory/app.git",
+    "https://other.example/kabiro/app.git",
     "https://forge.example/other/app.git",
-    "file:///factory/app.git",
-    "https://user:secret@forge.example/factory/app.git",
-    "https://forge.example/factory/app.git?ref=main",
-    "https://forge.example/nested/factory/app.git",
+    "file:///kabiro/app.git",
+    "https://user:secret@forge.example/kabiro/app.git",
+    "https://forge.example/kabiro/app.git?ref=main",
+    "https://forge.example/nested/kabiro/app.git",
   ])
-    expect(() => factoryForgeSource(source, "https://forge.example/api/v1/", "factory")).toThrow(
-      "configured Factory Forgejo",
+    expect(() => kabiroForgeSource(source, "https://forge.example/api/v1/", "kabiro")).toThrow(
+      "configured Kabiro Forgejo",
     );
 });
 
-test("Factory source identity accepts only the configured public Forge or private API origin", () => {
+test("Kabiro source identity accepts only the configured public Forge or private API origin", () => {
   const api = "http://forge-control.native.test:3000/api/v1/";
   const publicURL = "https://git.native.test";
   for (const source of [
@@ -34,7 +34,7 @@ test("Factory source identity accepts only the configured public Forge or privat
     "https://git.native.test/owned/repo",
     "http://forge-control.native.test:3000/owned/repo.git",
   ])
-    expect(factoryForgeSource(source, api, "owned", publicURL)).toEqual({
+    expect(kabiroForgeSource(source, api, "owned", publicURL)).toEqual({
       owner: "owned",
       name: "repo",
     });
@@ -52,15 +52,15 @@ test("Factory source identity accepts only the configured public Forge or privat
     "https://git.native.test/owned/repo.git/",
     "file:///owned/repo.git",
   ])
-    expect(() => factoryForgeSource(source, api, "owned", publicURL)).toThrow(
-      "configured Factory Forgejo",
+    expect(() => kabiroForgeSource(source, api, "owned", publicURL)).toThrow(
+      "configured Kabiro Forgejo",
     );
 });
 
 test("Source consumes the shared binding matrix and retains forbidden errors", () => {
   const { accepted, malformed } = forgeRepositoryBindingMatrix();
   const source = (url: string) =>
-    factoryForgeSource(url, forgeBinding.apiURL, forgeBinding.owner, forgeBinding.publicURL);
+    kabiroForgeSource(url, forgeBinding.apiURL, forgeBinding.owner, forgeBinding.publicURL);
   for (const { url, repository } of accepted) expect(source(url)).toEqual(repository);
   for (const url of malformed)
     expect(() => source(url)).toThrow(

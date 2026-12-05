@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/browser"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/gitops"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/browser"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Read the admitted Source, never checkout claims supplied by a Browser Actor.

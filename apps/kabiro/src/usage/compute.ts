@@ -22,11 +22,11 @@ export async function admitComputeIn(
   if (Object.values(resources).some((value) => !Number.isSafeInteger(value) || value <= 0))
     throw new Error("Compute resource reservation must be positive finite integers");
   await lockUsageIn(sql);
-  await sql`SELECT pg_advisory_xact_lock(hashtext('factory-execution-capacity'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-execution-capacity'))`;
   const policy = await policyIn(sql, projectID);
   const reservation = { sandboxes: 1, ...resources };
   for (const scope of [
-    { id: null, policy: policy.factory },
+    { id: null, policy: policy.kabiro },
     ...(projectID ? [{ id: projectID, policy: policy.effective }] : []),
   ]) {
     const used = await computeAllocationIn(sql, scope.id);

@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/writergate"
+	"kabiro.dev/services/runtime-connector/internal/writergate"
 	"golang.org/x/sys/unix"
 )
 

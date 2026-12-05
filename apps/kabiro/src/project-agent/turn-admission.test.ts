@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { ModelConnectionReference } from "#conversation-domain/model-connection";
-import type { ModelRole } from "#conversation-domain/model-inheritance";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
+import type { ModelRole } from "#domain/conversation/model-inheritance";
 import type { DatabaseTransaction } from "#db/client";
 import { CommandError } from "../command-error";
 import { resolveTechnicalDesignModel } from "./turn-admission";

@@ -16,11 +16,11 @@ mock.module("../../deploy/theia-ide/node_modules/@theia/monaco-editor-core", () 
       configurations.set(id, configuration),
   },
 }));
-const { FactoryLanguageGrammars, factoryLanguages } = await import(
-  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/factory-language-grammars"
+const { KabiroLanguageGrammars, kabiroLanguages } = await import(
+  "../../deploy/theia-ide/kabiro-ide-extension/lib/browser/kabiro-language-grammars"
 );
 const registry = new TextmateRegistry();
-new FactoryLanguageGrammars().registerTextmateLanguage(registry);
+new KabiroLanguageGrammars().registerTextmateLanguage(registry);
 await loadWASM(
   await Bun.file(
     new URL(
@@ -38,7 +38,7 @@ const tokenizer = new Registry({
   loadGrammar: async (scope) => {
     const definition = await registry.getProvider(scope)?.getGrammarDefinition();
     return definition
-      ? parseRawGrammar(JSON.stringify(definition.content), "factory-grammar.json")
+      ? parseRawGrammar(JSON.stringify(definition.content), "kabiro-grammar.json")
       : null;
   },
 });
@@ -53,7 +53,7 @@ async function grammarFor(language: string) {
 
 test("Starter languages register actual upstream grammars and editing configuration", () => {
   expect(registered.map((language) => language.id)).toEqual(
-    factoryLanguages.map((language) => language.id),
+    kabiroLanguages.map((language) => language.id),
   );
   for (const [extension, id] of [
     [".ts", "typescript"],
@@ -69,7 +69,7 @@ test("Starter languages register actual upstream grammars and editing configurat
   ] as const) {
     expect(registered.find((language) => language.extensions.includes(extension))?.id).toBe(id);
   }
-  for (const language of factoryLanguages) {
+  for (const language of kabiroLanguages) {
     expect(registry.getScope(language.id)).toBe(language.grammars.at(-1)?.scopeName);
     const scope = registry.getScope(language.id);
     if (!scope) throw new Error(`Missing registered scope for ${language.id}`);
@@ -117,7 +117,7 @@ test("real TypeScript and TSX grammars distinguish code, strings, comments and J
 test("HTML embedded styles and scripts resolve registered dependency grammars", async () => {
   const grammar = await grammarFor("html");
   let state = grammar.tokenizeLine("<script>", null).ruleStack;
-  const code = grammar.tokenizeLine('const name = "Factory";', state);
+  const code = grammar.tokenizeLine('const name = "Kabiro";', state);
   expect(code.tokens.flatMap((token) => token.scopes)).toContain("source.js");
   state = grammar.tokenizeLine("</script><style>", code.ruleStack).ruleStack;
   const style = grammar.tokenizeLine(".button { color: red; }", state);

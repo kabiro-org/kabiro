@@ -1,5 +1,5 @@
 import { and, eq, sql as expression, gt, inArray, isNull, lt, or } from "drizzle-orm";
-import { attachmentInput } from "#conversation-domain/attachments";
+import { attachmentInput } from "#domain/conversation/attachments";
 import { drizzleTransaction } from "#db/client";
 import { attachment, operation } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
@@ -163,7 +163,7 @@ export async function uploadAttachmentData(
     const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
     const storageId = await attachmentStorageId(database);
     const manifest: StoredAttachmentObject[] = parts.map((part, index) => ({
-      key: `factory-attachments/${storageId}/${id}/${index}-${attachmentDigest(part.data)}`,
+      key: `kabiro-attachments/${storageId}/${id}/${index}-${attachmentDigest(part.data)}`,
       name: part.name,
       mediaType: part.mediaType,
       bytes: part.data.byteLength,

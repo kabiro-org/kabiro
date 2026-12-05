@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { eq, is, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import postgres from "postgres";
-import { defaultExecutionPolicy } from "#conversation-domain/execution-policy";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { createDatabase, drizzleTransaction } from "#db/client";
 import { baselineDigest, readMigration, shippedMigrations } from "#db/migrations";
 import * as schema from "#db/schema";
-import { desktopBackgroundKeys } from "#interface-domain/background";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { desktopBackgroundKeys } from "#domain/interface/background";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { createUIPreferenceController } from "../../apps/kabiro/src/preferences/controller";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
@@ -89,9 +89,9 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
     expect([...checks]).toEqual([{ name: "runtime_attempt_native_owner" }]);
     expect([
       ...(await client`SELECT enumlabel AS kind FROM pg_enum
-        WHERE enumtypid='factory.isolated_runtime_kind'::regtype ORDER BY enumsortorder`),
+        WHERE enumtypid='kabiro.isolated_runtime_kind'::regtype ORDER BY enumsortorder`),
     ]).toEqual([{ kind: "staging" }, { kind: "verification" }, { kind: "publication" }]);
-    await expect(client`SELECT 'prebuild'::factory.isolated_runtime_kind`).rejects.toMatchObject({
+    await expect(client`SELECT 'prebuild'::kabiro.isolated_runtime_kind`).rejects.toMatchObject({
       code: "22P02",
     });
     for (const workspace of [null, crypto.randomUUID()])
@@ -100,7 +100,7 @@ test("Runtime Attempt ownership keeps all thirty-two surviving NULL/value combin
           for (const verification of [null, crypto.randomUUID()]) {
             const [previous] = await client<{ allowed: boolean }[]>`
               WITH shape AS (SELECT ${workspace}::uuid AS workspace_id,${change}::uuid AS change_id,
-                ${kind}::factory.isolated_runtime_kind AS isolated_kind,${verification}::uuid AS verification_id)
+                ${kind}::kabiro.isolated_runtime_kind AS isolated_kind,${verification}::uuid AS verification_id)
               SELECT (
                 (((workspace_id IS NOT NULL AND isolated_kind IS NULL AND verification_id IS NULL)
                   OR (workspace_id IS NULL AND change_id IS NULL AND isolated_kind='verification'
@@ -167,7 +167,7 @@ for (const kind of ["staging", "publication", "verification"] as const)
       secretKey: kind === "publication" ? null : secretKey,
     };
     const intent = {
-      configuration: { projectID, database: "factory" },
+      configuration: { projectID, database: "kabiro" },
       repository: "https://example.invalid/baseline.git",
       actorTemplatePath: ".kabiro/actor-template.json",
       createdBy: actorID,
@@ -267,7 +267,7 @@ for (const kind of ["staging", "publication", "verification"] as const)
           await tx`INSERT INTO kabiro.change
             (id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
             VALUES(${changeID},${projectID},${ticketID},${approvalID},
-              ${`factory/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${revision},'active',${actorID})`;
+              ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${revision},'active',${actorID})`;
           await tx`INSERT INTO kabiro.verification
             (id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
             VALUES(${ownerID},${changeID},${revision},1,1,
@@ -431,16 +431,16 @@ test("usage and policy commands remain immutable through the existing shared upd
       { name: "audit_event_immutable", routine: "reject_mutation" },
       { name: "feedback_attachments", routine: "bind_authored_attachments" },
       { name: "guard_usage_entry", routine: "reject_mutation" },
-      { name: "read_version", routine: "invalidate_factory_reads" },
+      { name: "read_version", routine: "invalidate_kabiro_reads" },
     ]);
     expect([
-      ...(await client`SELECT to_regprocedure('factory.guard_usage_entry()') AS duplicate`),
+      ...(await client`SELECT to_regprocedure('kabiro.guard_usage_entry()') AS duplicate`),
     ]).toEqual([{ duplicate: null }]);
     await client`INSERT INTO auth."user"(id,name,email)
       VALUES(${actor},'Owned immutable journal',${`${actor}@journal.test`})`;
     await client`INSERT INTO kabiro.audit_event(id,kind,scope_type,scope_id,dedupe_key,actor_id,payload)
-      VALUES(${command},'usage.policy_command','execution_policy','factory',${`usage.policy_command:${command}`},${actor},
-        ${client.json({ commandId: command, scope: "factory", actorId: actor, input: {}, result: {} })})`;
+      VALUES(${command},'usage.policy_command','execution_policy','kabiro',${`usage.policy_command:${command}`},${actor},
+        ${client.json({ commandId: command, scope: "kabiro", actorId: actor, input: {}, result: {} })})`;
     await client`INSERT INTO kabiro.usage_operation(id,purpose,engine,provider,model)
       VALUES(${operation},'probe','mastra','owned','exact')`;
     await client`INSERT INTO kabiro.usage_entry
@@ -583,14 +583,14 @@ test("a fresh coordination pool retains native JSON objects in its first typed t
         .insert(schema.authUser)
         .values({ id, name: "Coordination", email: `${id}@test.invalid` });
       await db.insert(schema.executionPolicy).values({
-        scope: "factory",
+        scope: "kabiro",
         version: 1,
         policy,
         timezone: "UTC",
         updatedBy: id,
       });
       const [native] = await transaction<{ kind: string; policy: unknown }[]>`
-        SELECT jsonb_typeof(policy) AS kind,policy FROM factory.execution_policy`;
+        SELECT jsonb_typeof(policy) AS kind,policy FROM kabiro.execution_policy`;
       expect(native).toEqual({ kind: "object", policy });
       const [typed] = await db
         .select({ policy: schema.executionPolicy.policy })
@@ -626,12 +626,12 @@ async function dump(container: string, database: string) {
       container,
       "pg_dump",
       "-U",
-      "factory",
+      "kabiro",
       "-d",
       database,
       "--schema-only",
       "--schema=auth",
-      "--schema=factory",
+      "--schema=kabiro",
       "--no-owner",
       "--no-acl",
     ],
@@ -661,7 +661,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
   const server = await ownedPostgresServer();
   const target = await ownedTestDatabase(server.identity, crypto.randomUUID(), false, "template0");
   const sql = postgres(target.url, { max: 1 });
-  const container = `factory-test-postgres-${server.identity.owner}`;
+  const container = `kabiro-test-postgres-${server.identity.owner}`;
   const name = new URL(target.url).pathname.slice(1);
   const actorID = crypto.randomUUID(),
     projectID = crypto.randomUUID();
@@ -728,7 +728,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       SELECT n.nspname AS schema,c.relname AS "table",a.attname AS name
       FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
       JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname IN ('auth', 'kabiro') AND c.relkind='r'
+      WHERE n.nspname IN ('auth','kabiro') AND c.relkind='r'
         AND a.attnum>0 AND NOT a.attisdropped`;
     expect(modeledColumns.sort()).toEqual(
       catalogColumns.map((column) => `${column.schema}.${column.table}.${column.name}`).sort(),
@@ -753,7 +753,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid
       JOIN pg_namespace n ON n.oid=t.relnamespace
       JOIN pg_class rt ON rt.oid=c.confrelid JOIN pg_namespace rn ON rn.oid=rt.relnamespace
-      WHERE n.nspname IN ('auth', 'kabiro') AND c.contype='f'`;
+      WHERE n.nspname IN ('auth','kabiro') AND c.contype='f'`;
     expect(modeledForeignKeys.sort()).toEqual(
       catalogForeignKeys
         .map(
@@ -767,17 +767,17 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     ).toHaveLength(1);
     expect(
       await sql`SELECT table_name FROM information_schema.columns
-      WHERE table_schema = 'kabiro' AND table_name IN ('runtime_attempt','development_workspace')
+      WHERE table_schema='kabiro' AND table_name IN ('runtime_attempt','development_workspace')
       AND column_name='substrate'`,
     ).toHaveLength(0);
     expect(
       await sql`SELECT id FROM kabiro.operation WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`,
     ).toHaveLength(1);
     for (const table of [
-      "factorybox_worker",
-      "factorybox_worker_admission",
-      "factorybox_runtime",
-      "factorybox_lifecycle_operation",
+      "kabirobox_worker",
+      "kabirobox_worker_admission",
+      "kabirobox_runtime",
+      "kabirobox_lifecycle_operation",
       "execution_slot",
       "workspace_source",
       "runtime_artifact_intent",
@@ -785,13 +785,13 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "project_image_preparation",
       "substrate_prebuild",
     ])
-      expect([...(await sql`SELECT to_regclass(${`factory.${table}`}) AS relation`)]).toEqual([
+      expect([...(await sql`SELECT to_regclass(${`kabiro.${table}`}) AS relation`)]).toEqual([
         { relation: null },
       ]);
     expect(
       await sql`
-      SELECT table_name,column_name FROM information_schema.columns WHERE table_schema = 'kabiro'
-        AND (column_name LIKE '%factorybox%' OR (table_name='substrate_source' AND column_name='preservation')
+      SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='kabiro'
+        AND (column_name LIKE '%kabirobox%' OR (table_name='substrate_source' AND column_name='preservation')
           OR (table_name IN ('runtime_attempt','development_workspace')
           AND column_name IN ('kubernetes_namespace','namespace_uid','pod_uid','claim_uid',
             'volume_name','cleanup_job_name','cleanup_job_uid')))`,
@@ -799,11 +799,11 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     const functions = await sql<{ definition: string }[]>`
       WITH scoped AS MATERIALIZED (
         SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-        WHERE n.nspname='factory' AND p.prokind='f')
+        WHERE n.nspname='kabiro' AND p.prokind='f')
       SELECT pg_get_functiondef(oid) AS definition FROM scoped`;
     expect(
       functions.filter(({ definition }) =>
-        /factorybox|execution_slot|workspace_source|runtime_artifact_intent|verification_compute_placement|protect_execution_template_initial_health|protect_substrate_source_preservation|project_image_preparation|substrate_prebuild|image_build_is_public|\bprebuild\b/i.test(
+        /kabirobox|execution_slot|workspace_source|runtime_artifact_intent|verification_compute_placement|protect_execution_template_initial_health|protect_substrate_source_preservation|project_image_preparation|substrate_prebuild|image_build_is_public|\bprebuild\b/i.test(
           definition,
         ),
       ),
@@ -890,7 +890,7 @@ test("unknown history, missing registration and mismatched fingerprints refuse s
         "template0",
       );
       const sql = postgres(target.url, { max: 1 });
-      const container = `factory-test-postgres-${server.identity.owner}`;
+      const container = `kabiro-test-postgres-${server.identity.owner}`;
       const name = new URL(target.url).pathname.slice(1);
       try {
         if (state === "mismatched fingerprint") {
@@ -900,7 +900,7 @@ test("unknown history, missing registration and mismatched fingerprints refuse s
             VALUES(${crypto.randomUUID()},'Retained owner','retained@baseline.test')`;
         } else {
           // A stand-in for unknown history, not a supported upgrade fixture.
-          await sql.unsafe(`CREATE SCHEMA auth; CREATE SCHEMA factory;
+          await sql.unsafe(`CREATE SCHEMA auth; CREATE SCHEMA kabiro;
             CREATE TABLE auth."user"(id text PRIMARY KEY,name text);
             INSERT INTO auth."user" VALUES('retained','Retained owner');`);
           if (state === "historical versions") {

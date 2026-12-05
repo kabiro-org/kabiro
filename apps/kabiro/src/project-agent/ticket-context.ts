@@ -1,7 +1,19 @@
-import { and, desc, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  sql as expression,
+  inArray,
+  isNull,
+  notInArray,
+  or,
+} from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  agentTurn,
+  candidateReview,
   change,
   epic,
   project as projectModel,
@@ -10,6 +22,14 @@ import {
   ticketDependency,
   ticketDocumentRevision,
 } from "#db/schema";
+
+function shortTicketRef(ticketID: string): string {
+  const clean = ticketID
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 6)
+    .toUpperCase();
+  return clean ? `TCK-${clean}` : "TCK";
+}
 
 const ticketContext = z
   .object({
@@ -132,5 +152,127 @@ export async function admittedProjectContext(
         )
         .limit(40)
     : [];
-  return { project, relationships };
+  if (ticketID) return { project, relationships };
+
+  // Inline & Spill project pulse for the main Orchestrator (ticketId === null).
+  // Carries compact IDs and current states as Chain-of-Recall anchors; exact
+  // code, logs and full specs are loaded on demand via readProject/readWorkerStatus.
+  const latestTurn = db
+    .select({
+      state: agentTurn.state,
+      outcomeSummary: agentTurn.outcomeSummary,
+    })
+    .from(agentTurn)
+    .where(eq(agentTurn.changeId, change.id))
+    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+    .limit(1)
+    .as("latest_turn");
+
+  const latestReview = db
+    .select({
+      state: candidateReview.state,
+    })
+    .from(candidateReview)
+    .where(eq(candidateReview.changeId, change.id))
+    .orderBy(desc(candidateReview.createdAt), desc(candidateReview.id))
+    .limit(1)
+    .as("latest_review");
+
+  const activeChanges = await db
+    .select({
+      changeId: change.id,
+      ticketId: change.ticketId,
+      title: ticket.title,
+      changeState: change.state,
+      failure: change.failure,
+      turnState: latestTurn.state,
+      turnSummary: latestTurn.outcomeSummary,
+      reviewState: latestReview.state,
+    })
+    .from(change)
+    .innerJoin(ticket, eq(ticket.id, change.ticketId))
+    .leftJoinLateral(latestTurn, expression`true`)
+    .leftJoinLateral(latestReview, expression`true`)
+    .where(
+      and(
+        eq(change.projectId, projectID),
+        isNull(ticket.trashedAt),
+        inArray(change.state, ["branch-pending", "starting", "active", "delivering", "failed"]),
+      ),
+    )
+    .orderBy(desc(change.createdAt))
+    .limit(12);
+
+  const openTickets = await db
+    .select({
+      id: ticket.id,
+      title: ticket.title,
+      state: ticket.state,
+    })
+    .from(ticket)
+    .where(
+      and(
+        eq(ticket.projectId, projectID),
+        isNull(ticket.trashedAt),
+        isNull(ticket.convertedToEpicId),
+        notInArray(ticket.state, ["done", "cancelled"]),
+      ),
+    )
+    .orderBy(desc(ticket.updatedAt))
+    .limit(14);
+
+  const runningWorkers = activeChanges
+    .filter(
+      (row) =>
+        row.changeState === "branch-pending" ||
+        row.changeState === "starting" ||
+        row.changeState === "delivering" ||
+        (row.changeState === "active" &&
+          (row.turnState === "pending" ||
+            row.turnState === "dispatching" ||
+            row.turnState === "running")),
+    )
+    .slice(0, 8)
+    .map((row) => ({
+      ticketId: row.ticketId,
+      ref: shortTicketRef(row.ticketId),
+      title: row.title.slice(0, 120),
+      changeId: row.changeId,
+      changeState: row.changeState,
+      turnState: row.turnState ?? null,
+    }));
+
+  const needsYou = activeChanges
+    .filter(
+      (row) =>
+        row.reviewState === "passed" ||
+        row.changeState === "failed" ||
+        row.turnState === "failed" ||
+        row.turnState === "uncertain",
+    )
+    .slice(0, 8)
+    .map((row) => ({
+      ticketId: row.ticketId,
+      ref: shortTicketRef(row.ticketId),
+      title: row.title.slice(0, 120),
+      gate: row.reviewState === "passed" ? ("ready-for-review" as const) : ("blocked" as const),
+      summary: (row.failure ?? row.turnSummary)?.slice(0, 160) ?? null,
+    }));
+
+  const pulseTickets = openTickets.slice(0, 12).map((row) => ({
+    id: row.id,
+    ref: shortTicketRef(row.id),
+    title: row.title.slice(0, 120),
+    state: row.state,
+  }));
+
+  return {
+    project,
+    relationships,
+    projectPulse: {
+      runningWorkers,
+      needsYou,
+      openTickets: pulseTickets,
+    },
+  };
 }

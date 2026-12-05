@@ -156,7 +156,7 @@ func TestNativeInputStopPrivateProcessBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("KABIRO_SUBSTRATE_BOOTSTRAP", "owned Factory capability must not reach worker")
+	t.Setenv("KABIRO_SUBSTRATE_BOOTSTRAP", "owned Kabiro capability must not reach worker")
 	t.Setenv("KABIRO_MODEL_TOKEN", "owned provider capability must not reach worker")
 	t.Setenv("OPENCODE_CONFIG_CONTENT", "owned configuration must not reach worker")
 	for _, scenario := range []string{"isolation", "detached-child", "cancel", "different-result", "oversized-result"} {
@@ -173,7 +173,7 @@ import { spawn } from "node:child_process";
 const input = await Bun.stdin.json();
 const git = "/home/rootless/persist/project/.git";
 if (process.getuid() !== 1000 || process.pid !== 1) throw Error("wrong worker identity");
-if (Object.keys(process.env).some(key => /^(FACTORY_|OPENCODE_|HTTP_PROXY|HTTPS_PROXY)/.test(key))) throw Error("capability inherited");
+if (Object.keys(process.env).some(key => /^(KABIRO_|OPENCODE_|HTTP_PROXY|HTTPS_PROXY)/.test(key))) throw Error("capability inherited");
 if (existsSync("/home/rootless/persist/project/unpublished.txt") || existsSync("/home/rootless/persist/connector") || existsSync("/run/user/1000/docker.sock") || existsSync("/usr/bin/git") || existsSync("/usr/local/bin/docker")) throw Error("private runtime/Source exposed");
 if (readdirSync("/workspace/project").length) throw Error("Project location is not empty");
 if (Object.keys(networkInterfaces()).some(name => name !== "lo")) throw Error("external network interface exposed");

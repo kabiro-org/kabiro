@@ -12,7 +12,7 @@ import {
   type WorkspaceShareInput,
   workspaceShareInput,
   workspaceShareView,
-} from "#workspace-domain/sharing";
+} from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";

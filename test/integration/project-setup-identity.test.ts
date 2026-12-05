@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
 import { createProjectSetupController } from "../../apps/kabiro/src/setup/controller";
 import { starterFiles } from "../../apps/kabiro/src/setup/starter";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { installControlledStarterCatalog } from "../fixtures/starter";
 
 test("authenticated setup persists its own Project identity and recovers exact Starter initialization", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = crypto.randomUUID();
   const outsider = crypto.randomUUID();
@@ -120,7 +120,7 @@ test("authenticated setup persists its own Project identity and recovers exact S
 }, 30_000);
 
 test("independent setup drafts allocate different Project identities without adopting an existing Project", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const manager = crypto.randomUUID();
   const otherManager = crypto.randomUUID();

@@ -25,11 +25,11 @@ spec:
         - {{ regexReplaceAll ":[0-9]+$" (urlParse $.Values.forgejoPublicURL).host "" | quote }}
         - {{ printf "*.runtime.%s" (regexReplaceAll ":[0-9]+$" (urlParse $.Values.publicURL).host "") | quote }}
   rules:
-    {{- range $endpoint := list (dict "url" .Values.publicURL "service" "factory") (dict "url" .Values.forgejoPublicURL "service" "forgejo") }}
+    {{- range $endpoint := list (dict "url" .Values.publicURL "service" "kabiro") (dict "url" .Values.forgejoPublicURL "service" "forgejo") }}
     - host: {{ regexReplaceAll ":[0-9]+$" (urlParse $endpoint.url).host "" | quote }}
       http:
         paths:
-          {{- if eq $endpoint.service "factory" }}
+          {{- if eq $endpoint.service "kabiro" }}
           - path: /zero
             pathType: Prefix
             backend:
@@ -53,7 +53,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "kabiro.name" . }}-factory
+                name: {{ include "kabiro.name" . }}-kabiro
                 port:
                   number: 3000
 {{- end }}

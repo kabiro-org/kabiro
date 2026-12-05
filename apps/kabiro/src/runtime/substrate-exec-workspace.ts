@@ -1,9 +1,9 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { change, operation, runtimeAttempt, substrateProvision, substrateSource } from "#db/schema";
-import { hashConnectorToken } from "#runtime-domain/identity";
+import { hashConnectorToken } from "#domain/runtime/identity";
 import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import type { PendingWriterHandoff } from "../agent/runtime-api";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";

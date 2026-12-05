@@ -5,21 +5,21 @@ import { addOAuthServerContext, createAuthMiddleware, getSessionFromCtx } from "
 import { jwt } from "better-auth/plugins";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { factoryMCPRegistration, factoryMCPResource, factoryMCPScopes } from "./mcp-registration";
+import { kabiroMCPRegistration, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
 import { emergencyAdministratorID, type IdentityPolicy } from "./policy";
 
-export const forgeClientID = "factory-forgejo";
+export const forgeClientID = "kabiro-forgejo";
 const issuerSession = z.object({
   loginMethod: z.enum(["password", "sso", "emergency", "identity-test"]),
   authenticatedAt: z.coerce.date(),
 });
 export function forgeClientSecret(signingKey: string) {
   return createHmac("sha256", signingKey)
-    .update("factory-forgejo-oidc-client-v1")
+    .update("kabiro-forgejo-oidc-client-v1")
     .digest("base64url");
 }
 
-export function factoryForgeIssuer(
+export function kabiroForgeIssuer(
   database: ReturnType<typeof createDatabase>,
   signingKey: string,
   baseURL: string,
@@ -34,7 +34,7 @@ export function factoryForgeIssuer(
     if (!allowed) throw new APIError("FORBIDDEN", { message: "Developer access required" });
   }
   const boundary: BetterAuthPlugin = {
-    id: "factory-forge-identity",
+    id: "kabiro-forge-identity",
     hooks: {
       before: [
         {
@@ -86,13 +86,13 @@ export function factoryForgeIssuer(
   const native = oauthProvider({
     loginPage: "/",
     consentPage: "/",
-    scopes: ["openid", "profile", "email", ...factoryMCPScopes],
+    scopes: ["openid", "profile", "email", ...kabiroMCPScopes],
     advertisedMetadata: { scopes_supported: ["openid", "profile", "email"] },
     grantTypes: ["authorization_code", "refresh_token"],
     resources: [
       {
-        identifier: factoryMCPResource(baseURL),
-        allowedScopes: [...factoryMCPScopes],
+        identifier: kabiroMCPResource(baseURL),
+        allowedScopes: [...kabiroMCPScopes],
         accessTokenTtl: 300,
       },
     ],
@@ -115,14 +115,14 @@ export function factoryForgeIssuer(
     },
     customIdTokenClaims: async ({ user }) => {
       await developer(user.id);
-      return { preferred_username: `factory-${user.id.replaceAll("-", "")}` };
+      return { preferred_username: `kabiro-${user.id.replaceAll("-", "")}` };
     },
     customUserInfoClaims: async ({ user }) => {
       await developer(user.id);
-      return { preferred_username: `factory-${user.id.replaceAll("-", "")}` };
+      return { preferred_username: `kabiro-${user.id.replaceAll("-", "")}` };
     },
     customAccessTokenClaims: async ({ user, scopes }) => {
-      if (scopes.some((scope) => factoryMCPScopes.some((allowed) => allowed === scope))) {
+      if (scopes.some((scope) => kabiroMCPScopes.some((allowed) => allowed === scope))) {
         if (!user) throw new APIError("FORBIDDEN", { message: "User authentication is required" });
         await developer(user.id);
       }
@@ -130,7 +130,7 @@ export function factoryForgeIssuer(
     },
   });
   // The pinned plugin's generated OpenAPI parameter union contains explicit undefined keys.
-  // Keep its native handler and endpoint options; Factory does not expose OpenAPI documentation.
+  // Keep its native handler and endpoint options; Kabiro does not expose OpenAPI documentation.
   const authorize = native.endpoints.oauth2Authorize;
   const { openapi: _openapi, ...metadata } = authorize.options.metadata;
   const adaptedAuthorize = Object.assign(
@@ -175,6 +175,6 @@ export function factoryForgeIssuer(
       hooks: { ...native.hooks, before },
       endpoints: { ...native.endpoints, oauth2Authorize: adaptedAuthorize },
     },
-    factoryMCPRegistration(developer, factoryMCPResource(baseURL)),
+    kabiroMCPRegistration(developer, kabiroMCPResource(baseURL)),
   ] as const;
 }

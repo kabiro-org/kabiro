@@ -1,15 +1,10 @@
 import type { PullRow } from "@rocicorp/zero";
 import { z } from "zod";
-import { desktopBackgroundKeys } from "#interface-domain/background";
-import type { FactoryZeroSchema } from "#zero-schema";
-
-export type Project = Pick<
-  PullRow<"project", FactoryZeroSchema>,
-  "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdAt"
->;
+import { desktopBackgroundKeys } from "#domain/interface/background";
+import type { KabiroZeroSchema } from "#zero-schema";
 
 export type Epic = Pick<
-  PullRow<"epic", FactoryZeroSchema>,
+  PullRow<"epic", KabiroZeroSchema>,
   "id" | "projectId" | "parentId" | "title" | "description" | "version"
 >;
 

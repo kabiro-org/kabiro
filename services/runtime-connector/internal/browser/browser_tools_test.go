@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func TestBrowserToolAllowlistAndFixedBounds(t *testing.T) {
@@ -16,7 +16,7 @@ func TestBrowserToolAllowlistAndFixedBounds(t *testing.T) {
 		{"browser_snapshot", `{}`, "take_snapshot"},
 		{"browser_console", `{}`, "list_console_messages"},
 		{"browser_screenshot", `{}`, "take_screenshot"},
-		{"browser_http_observations", `{"after":12}`, "factory_http_observations"},
+		{"browser_http_observations", `{"after":12}`, "kabiro_http_observations"},
 		{"browser_click", `{"uid":"1_12"}`, "click"},
 		{"browser_fill", `{"uid":"1_12","value":"New title"}`, "fill"},
 		{"browser_wait", `{"text":"Saved"}`, "wait_for"},
@@ -28,7 +28,7 @@ func TestBrowserToolAllowlistAndFixedBounds(t *testing.T) {
 			if err != nil || call.Name != test.upstream || call.Arguments["pageId"] != 2 {
 				t.Fatalf("unexpected bounded tool dispatch: %+v %v", call, err)
 			}
-			if test.name == "browser_open" && call.Arguments["url"] != "http://web.factory.invalid/settings?panel=general" {
+			if test.name == "browser_open" && call.Arguments["url"] != "http://web.kabiro.invalid/settings?panel=general" {
 				t.Fatal("App origin was not pinned")
 			}
 			if test.name == "browser_screenshot" && (call.Arguments["fullPage"] != false || call.Arguments["format"] != "jpeg" || call.Arguments["quality"] != 75) {
@@ -54,7 +54,7 @@ func TestBrowserToolsRejectURLsFilesScriptsUnknownArgumentsAndPages(t *testing.T
 	}
 	for _, test := range []struct{ name, arguments string }{
 		{"evaluate_script", `{"function":"() => fetch('http://metadata/')"}`},
-		{"new_page", `{"url":"http://web.factory.invalid/"}`},
+		{"new_page", `{"url":"http://web.kabiro.invalid/"}`},
 		{"upload_file", `{"filePath":"/etc/passwd"}`},
 		{"browser_open", `{"app":"ide"}`},
 		{"browser_open", `{"app":"other"}`},
@@ -121,7 +121,7 @@ func TestBrowserObservationsBoundTextAcrossContentAndDenyFiles(t *testing.T) {
 		notice := false
 		for _, item := range bounded.Content {
 			total += len(item.Text)
-			notice = notice || strings.Contains(item.Text, "Factory truncated")
+			notice = notice || strings.Contains(item.Text, "Kabiro truncated")
 			if !utf8.ValidString(item.Text) {
 				t.Fatal("truncation broke UTF-8")
 			}

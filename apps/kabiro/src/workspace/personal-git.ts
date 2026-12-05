@@ -14,7 +14,7 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import { substrateFactoryURL } from "../runtime/endpoints";
+import { substrateKabiroURL } from "../runtime/endpoints";
 import {
   type RuntimeHub,
   RuntimeParentOperationError,
@@ -414,7 +414,7 @@ export function createPersonalGit(
               authorEmail: saved.authorEmail,
               ...(isRemote
                 ? {
-                    repository: substrateFactoryURL(
+                    repository: substrateKabiroURL(
                       `/internal/personal-git/${input.commandID}/${personalGitCapability(input.commandID)}`,
                       saved.binding,
                     ),

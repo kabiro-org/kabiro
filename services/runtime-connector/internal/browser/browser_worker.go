@@ -15,12 +15,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/procutil"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-const browserSocketPath = "/factory/browser/app.sock"
-const browserAppsPath = "/factory/browser/config/apps.json"
+const browserSocketPath = "/kabiro/browser/app.sock"
+const browserAppsPath = "/kabiro/browser/config/apps.json"
 const browserMCPVersion = "1.13.0"
 
 // RunBrowserWorker is the fixed entrypoint of the isolated browser container.
@@ -57,7 +57,7 @@ func RunBrowserWorker(ctx context.Context) error {
 	go server.Serve(listener)
 	command := exec.Command("/usr/local/bin/node", arguments...)
 	// Do not inherit the parent process environment. In particular, never pass
-	// Factory, model provider, forge, proxy or connector credentials to upstream.
+	// Kabiro, model provider, forge, proxy or connector credentials to upstream.
 	command.Env = []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp",
 		"XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache", "CI=1",
@@ -85,7 +85,10 @@ func RunBrowserWorker(ctx context.Context) error {
 		case <-finished:
 		case <-time.After(6 * time.Second):
 			procutil.StopAssignedProcess(command)
-			<-finished
+			select {
+			case <-finished:
+			case <-time.After(3 * time.Second):
+			}
 		}
 		return nil
 	}
@@ -240,7 +243,7 @@ func browserWorkerArguments(channels []protocol.Channel) ([]string, error) {
 			return nil, errors.New("browser accepts only unique declared App channels")
 		}
 		seen[channel.Name] = true
-		arguments = append(arguments, "--allowed-url-pattern=http://"+channel.Name+".factory.invalid/*")
+		arguments = append(arguments, "--allowed-url-pattern=http://"+channel.Name+".kabiro.invalid/*")
 		arguments = append(arguments, "--allowed-url-pattern="+strings.TrimSuffix(channel.Target, "/")+"/*")
 	}
 	return arguments, nil

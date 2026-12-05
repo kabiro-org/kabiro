@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { attachmentIDs } from "#conversation-domain/attachments";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { AttachmentPicker, type AttachmentPickerHandle } from "./attachment-picker";
 import { AttachmentProvider, useAttachmentPending, useAttachmentProject } from "./attachment-scope";
 import {
@@ -41,7 +41,7 @@ export function TextareaAttachments(props: {
   );
   onCleanup(() => {
     textarea?.removeEventListener("input", sync);
-    textarea?.removeEventListener("factory-attachment-content", sync);
+    textarea?.removeEventListener("kabiro-attachment-content", sync);
     textarea?.form?.removeEventListener("reset", reset);
   });
   return (
@@ -53,7 +53,7 @@ export function TextareaAttachments(props: {
           if (!root?.isConnected) return;
           textarea = root?.closest("form")?.querySelector("textarea") ?? undefined;
           textarea?.addEventListener("input", sync);
-          textarea?.addEventListener("factory-attachment-content", sync);
+          textarea?.addEventListener("kabiro-attachment-content", sync);
           textarea?.form?.addEventListener("reset", reset);
           if (textarea)
             restoreAttachmentContent(textarea, props.content ?? readAttachmentContent(textarea));

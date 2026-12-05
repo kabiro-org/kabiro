@@ -1,8 +1,8 @@
-import type { BuildBrowserResult } from "#conversation-domain/browser-tools";
+import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import {
   type candidateReviewCallInput,
   candidateReviewToolCatalogue,
-} from "#conversation-domain/candidate-review";
+} from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
 import type { createReviewExecutionReader } from "./review-execution";

@@ -1,6 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
+import { ChoiceSelect } from "../ui/select";
 import {
   createAccount,
   endAccountSessions,
@@ -36,6 +38,7 @@ export function AccessSettings(props: {
   const [removing, setRemoving] = createSignal<string>();
   const [addAccountOpen, setAddAccountOpen] = createSignal(false);
   const [addMemberOpen, setAddMemberOpen] = createSignal(false);
+  const [inviteRole, setInviteRole] = createSignal("developer");
   const [accountAction, setAccountAction] = createSignal<{
     id: string;
     kind: "disable" | "sessions";
@@ -399,36 +402,36 @@ export function AccessSettings(props: {
                         when={removing() === member.userId}
                         fallback={
                           <>
-                            <select
+                            <ChoiceSelect
                               aria-label={t("settingsCore.accessRoleForAria", {
                                 name: member.name,
                               })}
                               value={member.role}
                               disabled={busy()}
-                              onChange={(event) => {
-                                const role = memberInput.shape.role.parse(
-                                  event.currentTarget.value,
-                                );
+                              options={[
+                                {
+                                  value: "developer",
+                                  label: t("settingsCore.accessRoleDeveloper"),
+                                },
+                                {
+                                  value: "product-contributor",
+                                  label: t("settingsCore.accessRoleContributor"),
+                                },
+                              ]}
+                              onChange={(value) => {
+                                const role = memberInput.shape.role.parse(value);
                                 void act(() => setMember(member.email, role, member.manageProject));
                               }}
-                            >
-                              <option value="developer">
-                                {t("settingsCore.accessRoleDeveloper")}
-                              </option>
-                              <option value="product-contributor">
-                                {t("settingsCore.accessRoleContributor")}
-                              </option>
-                            </select>
+                            />
                             <label class="control-check access-permission items-center whitespace-nowrap">
-                              <input
-                                type="checkbox"
+                              <Checkbox
                                 aria-label={t("settingsCore.accessManageProjectForAria", {
                                   name: member.name,
                                 })}
                                 checked={pendingManagement()[member.userId] ?? member.manageProject}
                                 disabled={busy()}
-                                onChange={(event) => {
-                                  const checked = event.currentTarget.checked;
+                                onCheckedChange={(next) => {
+                                  const checked = next === true;
                                   setPendingManagement((current) => ({
                                     ...current,
                                     [member.userId]: checked,
@@ -524,17 +527,25 @@ export function AccessSettings(props: {
                       disabled={busy()}
                     />
                   </label>
-                  <label class="control-field">
-                    {t("settingsCore.accessRoleLabel")}
-                    <select name="role" disabled={busy()}>
-                      <option value="developer">{t("settingsCore.accessRoleDeveloper")}</option>
-                      <option value="product-contributor">
-                        {t("settingsCore.accessRoleContributor")}
-                      </option>
-                    </select>
-                  </label>
+                  <div class="control-field">
+                    <span class="text-sm font-medium">{t("settingsCore.accessRoleLabel")}</span>
+                    <ChoiceSelect
+                      name="role"
+                      aria-label={t("settingsCore.accessRoleLabel")}
+                      value={inviteRole()}
+                      disabled={busy()}
+                      options={[
+                        { value: "developer", label: t("settingsCore.accessRoleDeveloper") },
+                        {
+                          value: "product-contributor",
+                          label: t("settingsCore.accessRoleContributor"),
+                        },
+                      ]}
+                      onChange={setInviteRole}
+                    />
+                  </div>
                   <label class="control-check access-permission items-center whitespace-nowrap">
-                    <input name="manageProject" type="checkbox" disabled={busy()} />
+                    <Checkbox name="manageProject" disabled={busy()} />
                     {t("settingsCore.accessManageProject")}
                   </label>
                   <Show when={error()}>

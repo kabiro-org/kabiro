@@ -38,8 +38,8 @@ test("editor highlighting preserves options, auto-detection and unknown-language
   expect(codeBlockHighlighter.highlightAuto(text, options)).toEqual(
     codeHighlighter.highlightAuto(text, options),
   );
-  expect(() => codeBlockHighlighter.highlight("factory-unknown", text)).toThrow("Unknown language");
-  expect(highlightedCode(text, "factory-unknown")).toBeUndefined();
+  expect(() => codeBlockHighlighter.highlight("kabiro-unknown", text)).toThrow("Unknown language");
+  expect(highlightedCode(text, "kabiro-unknown")).toBeUndefined();
 });
 
 test("reader and editor still highlight exactly 80,000 characters", () => {

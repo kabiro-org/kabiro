@@ -1,8 +1,10 @@
-import { For, Show } from "solid-js";
-import type { CandidateReviewResult } from "#conversation-domain/candidate-review";
-import { deliveryCleanupProgress } from "#interface-domain/ticket-progress";
+import { createEffect, createSignal, For, Show } from "solid-js";
+import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
+import { deliveryCleanupProgress } from "#domain/interface/ticket-progress";
 import { t } from "../i18n/client";
 import { forgejoSsoURL } from "../source-review";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { checksWaitingForCapacity, localizePromotionState } from "./ticket-section-state";
 import { isActiveTurnState } from "./ticket-state-helpers";
 
 export type TicketCheckDetails = {
@@ -29,18 +31,6 @@ export type TicketCheckDetails = {
   cleanupError?: string | undefined;
 };
 
-function checksWaitingForCapacity(details: TicketCheckDetails | undefined) {
-  return Boolean(
-    details?.verificationComputeWait &&
-      ["pending", "runner-starting"].includes(details.verificationState ?? "") &&
-      !details.verificationPreparationFailure &&
-      !details.checksStopId &&
-      !details.checksRetryAttemptId &&
-      !details.reviewState &&
-      !isActiveTurnState(details.correctionState),
-  );
-}
-
 export function TicketChecks(props: {
   details: TicketCheckDetails | undefined;
   building: boolean;
@@ -49,6 +39,7 @@ export function TicketChecks(props: {
   unsubmitted?: boolean | undefined;
   inactive?: boolean | undefined;
   fallback?: string | undefined;
+  alertsOnly?: boolean | undefined;
 }) {
   const unsubmitted = () =>
     !props.details?.checksStopId &&
@@ -56,6 +47,7 @@ export function TicketChecks(props: {
     !props.details?.reviewCurrent &&
     Boolean(props.details?.verificationState);
   const passed = () =>
+    !props.alertsOnly &&
     !unsubmitted() &&
     props.details?.verificationState === "succeeded" &&
     props.details?.reviewState === "passed";
@@ -65,7 +57,19 @@ export function TicketChecks(props: {
     !props.paused &&
     !props.inactive &&
     checksWaitingForCapacity(props.details);
+  const hasPrepFailure = () =>
+    !unsubmitted() &&
+    ["pending", "runner-starting"].includes(props.details?.verificationState ?? "") &&
+    Boolean(props.details?.verificationPreparationFailure);
   const label = () => {
+    if (props.alertsOnly) {
+      if (props.details?.checksStopId) return t("tickets.checksPaused");
+      if (props.details?.promotionFailure) return t("tickets.checksMainPreviewNeedsAttention");
+      if (props.details?.cleanupError) return t("tickets.checksCleanupAttention");
+      if (hasPrepFailure()) return t("tickets.checksPrepNeedsAttention");
+      if (waitingForCapacity()) return t("tickets.checksWaitingCapacity");
+      return undefined;
+    }
     if (props.details?.checksStopId) return t("tickets.checksPaused");
     if (props.paused) return t("tickets.checksCodingPaused");
     if (isActiveTurnState(props.details?.correctionState)) return t("tickets.checksAutoCorrection");
@@ -105,6 +109,7 @@ export function TicketChecks(props: {
     }
   };
   const busy = () =>
+    !props.alertsOnly &&
     !props.paused &&
     !props.details?.checksStopId &&
     (isActiveTurnState(props.details?.correctionState) ||
@@ -116,121 +121,185 @@ export function TicketChecks(props: {
           (props.details?.verificationState === "succeeded" &&
             (!props.details.reviewState ||
               ["pending", "running"].includes(props.details.reviewState))))));
+  const outcome = () => {
+    if (busy()) return "busy" as const;
+    if (passed()) return "success" as const;
+    if (
+      props.details?.verificationState === "failed" ||
+      props.details?.reviewState === "changes-requested" ||
+      props.details?.reviewState === "failed"
+    )
+      return "danger" as const;
+    return "neutral" as const;
+  };
+  const [impact, setImpact] = createSignal<"success" | "danger" | undefined>();
+  let previousOutcome: ReturnType<typeof outcome> | undefined;
+  createEffect(outcome, (current) => {
+    const previous = previousOutcome;
+    previousOutcome = current;
+    if (previous === undefined || previous === current) return;
+    if (current === "success" || current === "danger") {
+      setImpact(current);
+      const timer = setTimeout(() => setImpact(undefined), 350);
+      return () => clearTimeout(timer);
+    }
+    setImpact(undefined);
+  });
   return (
     <Show when={label()} fallback={props.fallback ? <span>{props.fallback}</span> : undefined}>
-      <details class="ticket-checks my-2 text-sm text-ink-muted">
-        <summary class="flex w-fit cursor-pointer list-none items-center gap-1.5 focus-visible:rounded-pill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:items-center pointer-coarse:py-2 [&>span:last-child]:whitespace-normal">
+      <Collapsible class="ticket-checks my-2 text-sm text-ink-muted">
+        <CollapsibleTrigger class="flex w-fit cursor-pointer items-center gap-1.5 text-sm text-ink-muted focus-visible:rounded-pill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:box-border pointer-coarse:min-h-[44px] pointer-coarse:items-center pointer-coarse:py-2 [&>span:last-child]:whitespace-normal">
           <Show when={!busy()}>
             <span
               class={`check-indicator inline-flex size-4 items-center justify-center rounded-pill border border-current text-xs ${passed() ? "passed text-success" : "attention text-warning"}`}
+              data-impact={impact()}
               aria-hidden="true"
             >
               {passed() ? "✓" : "!"}
             </span>
           </Show>
           <span>{label()}</span>
-        </summary>
-        <div class="ticket-check-details mt-2 grid gap-2 rounded-sm border-0 bg-panel px-3 py-2 text-sm leading-[var(--leading-body)] [&_p]:m-0 [&_p]:[overflow-wrap:anywhere] [&_details_p]:mt-2 [&_a]:text-river-deep pointer-coarse:[&_a]:inline-flex pointer-coarse:[&_a]:min-h-[var(--touch-target)] pointer-coarse:[&_a]:items-center pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-[44px] pointer-coarse:[&_summary]:py-3">
+        </CollapsibleTrigger>
+        <CollapsiblePanel class="ticket-check-details mt-2 grid gap-2 rounded-sm border-0 bg-panel px-3 py-2 text-sm leading-[var(--leading-body)] [&_p]:m-0 [&_p]:[overflow-wrap:anywhere] [&_a]:text-river-deep pointer-coarse:[&_a]:inline-flex pointer-coarse:[&_a]:min-h-[var(--touch-target)] pointer-coarse:[&_a]:items-center">
           <Show
-            when={props.building && !props.details?.reviewCurrent}
+            when={!props.alertsOnly}
             fallback={
-              <Show when={!props.details?.checksRetryAttemptId}>
-                <p>
-                  {unsubmitted()
-                    ? t("tickets.checksDetailUnsubmitted")
-                    : props.details?.checksStopId
-                      ? t("tickets.checksDetailPaused")
-                      : props.details?.promotionState
-                        ? t("tickets.checksDetailMerged")
-                        : props.details?.approvedAt
-                          ? t("tickets.checksDetailApproved")
-                          : passed()
-                            ? t("tickets.checksDetailNeedsApproval")
-                            : waitingForCapacity()
-                              ? t("tickets.checksCapacityMessage")
-                              : t("tickets.checksDetailBlocked")}
-                </p>
-              </Show>
-            }
-          >
-            <p>
-              {props.details?.verificationState
-                ? t("tickets.checksDetailCorrectionsNotApproved")
-                : props.preparing
-                  ? t("tickets.checksDetailPreparing")
-                  : t("tickets.checksDetailImplementing")}
-            </p>
-          </Show>
-          <Show when={forgejoSsoURL(props.details?.actionRunUrl)}>
-            {(href) => (
-              <a href={href()} target="_blank" rel="noreferrer">
-                {t("tickets.checksViewCiLogs")}
-              </a>
-            )}
-          </Show>
-          <Show
-            when={
-              props.details?.verificationSummary && (!props.building || props.details.reviewCurrent)
-            }
-          >
-            <p>{props.details?.verificationSummary}</p>
-          </Show>
-          <Show
-            when={
-              !unsubmitted() &&
-              ["pending", "runner-starting"].includes(props.details?.verificationState ?? "") &&
-              props.details?.verificationPreparationFailure
-            }
-          >
-            <p>
-              {t("tickets.checksLastPrepIssue", {
-                issue: props.details?.verificationPreparationFailure,
-              })}
-            </p>
-          </Show>
-          <Show when={props.details?.reviewSummary}>
-            <p>{props.details?.reviewSummary}</p>
-          </Show>
-          <Show when={props.details?.deliveryPolicyId}>
-            <p>{t("tickets.checksDelegationNote")}</p>
-          </Show>
-          <For each={props.details?.reviewFindings}>
-            {(finding) => (
-              <details>
-                <summary>
-                  {finding.severity === "blocking"
-                    ? t("tickets.checksFindingDefect")
-                    : t("tickets.checksFindingSuggestion")}{" "}
-                  · {finding.title}
-                </summary>
-                <p>{finding.explanation}</p>
-                <Show when={finding.path}>
+              <>
+                <Show when={props.details?.checksStopId}>
+                  <p>{t("tickets.checksDetailPaused")}</p>
+                </Show>
+                <Show when={waitingForCapacity()}>
+                  <p>{t("tickets.checksCapacityMessage")}</p>
+                </Show>
+                <Show when={hasPrepFailure()}>
                   <p>
-                    <code>
-                      {finding.path}
-                      {finding.line ? `:${finding.line}` : ""}
-                    </code>
+                    {t("tickets.checksLastPrepIssue", {
+                      issue: props.details?.verificationPreparationFailure,
+                    })}
                   </p>
                 </Show>
-                <p>{finding.reproduction}</p>
-              </details>
-            )}
-          </For>
-          <Show when={props.details?.promotionState}>
-            <p>{t("tickets.checksMainPreviewState", { state: props.details?.promotionState })}</p>
+                <Show when={props.details?.promotionState && props.details?.promotionFailure}>
+                  <p>
+                    {t("tickets.checksMainPreviewState", {
+                      state: localizePromotionState(props.details?.promotionState),
+                    })}
+                  </p>
+                </Show>
+                <Show when={props.details?.promotionFailure}>
+                  {(failure) => <p role="note">{failure()}</p>}
+                </Show>
+                <Show when={props.details?.cleanupError}>
+                  <p>
+                    {props.details?.promotionState === "succeeded"
+                      ? deliveryCleanupProgress(props.details?.cleanupError)
+                      : t("tickets.checksMainPreviewNotReady")}
+                  </p>
+                </Show>
+              </>
+            }
+          >
+            <Show
+              when={props.building && !props.details?.reviewCurrent}
+              fallback={
+                <Show when={!props.details?.checksRetryAttemptId}>
+                  <p>
+                    {unsubmitted()
+                      ? t("tickets.checksDetailUnsubmitted")
+                      : props.details?.checksStopId
+                        ? t("tickets.checksDetailPaused")
+                        : props.details?.promotionState
+                          ? t("tickets.checksDetailMerged")
+                          : props.details?.approvedAt
+                            ? t("tickets.checksDetailApproved")
+                            : passed()
+                              ? t("tickets.checksDetailNeedsApproval")
+                              : waitingForCapacity()
+                                ? t("tickets.checksCapacityMessage")
+                                : t("tickets.checksDetailBlocked")}
+                  </p>
+                </Show>
+              }
+            >
+              <p>
+                {props.details?.verificationState
+                  ? t("tickets.checksDetailCorrectionsNotApproved")
+                  : props.preparing
+                    ? t("tickets.checksDetailPreparing")
+                    : t("tickets.checksDetailImplementing")}
+              </p>
+            </Show>
+            <Show when={forgejoSsoURL(props.details?.actionRunUrl)}>
+              {(href) => (
+                <a href={href()} target="_blank" rel="noreferrer">
+                  {t("tickets.checksViewCiLogs")}
+                </a>
+              )}
+            </Show>
+            <Show
+              when={
+                props.details?.verificationSummary &&
+                (!props.building || props.details.reviewCurrent)
+              }
+            >
+              <p>{props.details?.verificationSummary}</p>
+            </Show>
+            <Show when={hasPrepFailure()}>
+              <p>
+                {t("tickets.checksLastPrepIssue", {
+                  issue: props.details?.verificationPreparationFailure,
+                })}
+              </p>
+            </Show>
+            <Show when={props.details?.reviewSummary}>
+              <p>{props.details?.reviewSummary}</p>
+            </Show>
+            <Show when={props.details?.deliveryPolicyId}>
+              <p>{t("tickets.checksDelegationNote")}</p>
+            </Show>
+            <For each={props.details?.reviewFindings}>
+              {(finding) => (
+                <Collapsible>
+                  <CollapsibleTrigger class="text-sm text-ink-muted pointer-coarse:min-h-[44px] pointer-coarse:py-3">
+                    {finding.severity === "blocking"
+                      ? t("tickets.checksFindingDefect")
+                      : t("tickets.checksFindingSuggestion")}{" "}
+                    · {finding.title}
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel class="grid gap-2 pt-2">
+                    <p>{finding.explanation}</p>
+                    <Show when={finding.path}>
+                      <p>
+                        <code>
+                          {finding.path}
+                          {finding.line ? `:${finding.line}` : ""}
+                        </code>
+                      </p>
+                    </Show>
+                    <p>{finding.reproduction}</p>
+                  </CollapsiblePanel>
+                </Collapsible>
+              )}
+            </For>
+            <Show when={props.details?.promotionState}>
+              <p>
+                {t("tickets.checksMainPreviewState", {
+                  state: localizePromotionState(props.details?.promotionState),
+                })}
+              </p>
+            </Show>
+            <Show when={props.details?.promotionFailure}>
+              {(failure) => <p role="note">{failure()}</p>}
+            </Show>
+            <Show when={props.details?.cleanupError}>
+              <p>
+                {props.details?.promotionState === "succeeded"
+                  ? deliveryCleanupProgress(props.details?.cleanupError)
+                  : t("tickets.checksMainPreviewNotReady")}
+              </p>
+            </Show>
           </Show>
-          <Show when={props.details?.promotionFailure}>
-            {(failure) => <p role="note">{failure()}</p>}
-          </Show>
-          <Show when={props.details?.cleanupError}>
-            <p>
-              {props.details?.promotionState === "succeeded"
-                ? deliveryCleanupProgress(props.details?.cleanupError)
-                : t("tickets.checksMainPreviewNotReady")}
-            </p>
-          </Show>
-        </div>
-      </details>
+        </CollapsiblePanel>
+      </Collapsible>
     </Show>
   );
 }

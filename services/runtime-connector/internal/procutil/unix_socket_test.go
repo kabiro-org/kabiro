@@ -11,7 +11,7 @@ import (
 // Unix socket paths are short on macOS, so avoid the long test temp root.
 func socketDirectory(t *testing.T) string {
 	t.Helper()
-	directory, err := os.MkdirTemp("/tmp", "factory-sock-")
+	directory, err := os.MkdirTemp("/tmp", "kabiro-sock-")
 	if err != nil {
 		t.Fatal(err)
 	}

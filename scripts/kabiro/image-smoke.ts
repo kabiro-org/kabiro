@@ -1,4 +1,4 @@
-// Runs inside the Factory image as `bun /tmp/image-smoke.ts` from /opt/kabiro. It proves the
+// Runs inside Kabiro image as `bun /tmp/image-smoke.ts` from /opt/kabiro. It proves the
 // image carries the code, built assets, kubectl and runtime references the entrypoint needs.
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -30,7 +30,7 @@ if (
   stdout.trim() ||
   !stderr.includes("Configure KABIRO_STATE_DIRECTORY before Kubernetes startup")
 )
-  throw new Error("Installed Factory bootstrap dependencies or configuration boundary failed");
+  throw new Error("Installed Kabiro bootstrap dependencies or configuration boundary failed");
 
 for (const path of [
   "apps/kabiro/dist",
@@ -46,7 +46,7 @@ const bundle = await Bun.file(resolve(root, "runtime-artifacts.json")).json();
 if (!(bundle === null && process.env["KABIRO_SMOKE_ARTIFACTS"] === "optional"))
   runtimeArtifactsSchema.parse(bundle);
 const kubectl = Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" });
-if (kubectl.exitCode !== 0) throw new Error("kubectl does not start in the Factory image");
+if (kubectl.exitCode !== 0) throw new Error("kubectl does not start in Kabiro image");
 const upstream = await Bun.file(resolve(root, "upstream.json")).json();
 const sqlite = Bun.spawnSync(
   [
@@ -63,5 +63,5 @@ const sqlite = Bun.spawnSync(
   },
 );
 if (sqlite.exitCode !== 0 || sqlite.stdout.toString().trim() !== upstream.sqlite.version)
-  throw new Error("The pinned static SQLite backup tool does not start in the Factory image");
-console.log(JSON.stringify({ factoryImageSmoke: "ok" }));
+  throw new Error("The pinned static SQLite backup tool does not start in Kabiro image");
+console.log(JSON.stringify({ kabiroImageSmoke: "ok" }));

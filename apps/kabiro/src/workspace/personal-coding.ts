@@ -9,7 +9,7 @@ import {
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { createOpenCodeClient, readOpenCodeWorkspace } from "../agent/opencode-api";
+import { createOpenCodeClient, readOpenCodeWorkspace } from "../agent/api";
 import { CommandError } from "../command-error";
 import { createModelSettingsController } from "../models/api";
 import type { RuntimeHub } from "../runtime/transport-api";
@@ -272,13 +272,17 @@ export function createPersonalCoding(
 
       try {
         await client.session.get({ sessionID }, { signal: AbortSignal.timeout(4_000) });
+        await client.session.update(
+          { sessionID, permissions },
+          { signal: AbortSignal.timeout(4_000) },
+        );
       } catch {
         await client.session.create(
           {
             id: sessionID,
             title: "Personal Workspace Coding",
             location,
-            model: { providerID: "factory", id: resolvedModel.modelId },
+            model: { providerID: "kabiro", id: resolvedModel.modelId },
             permissions,
           },
           { signal: AbortSignal.timeout(8_000) },

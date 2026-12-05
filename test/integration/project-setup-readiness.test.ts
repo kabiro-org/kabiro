@@ -4,8 +4,8 @@ import type { StoredEnvironment } from "../../apps/kabiro/src/environments/openb
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { createSetupReadiness } from "../../apps/kabiro/src/setup/readiness";
 import { createSetupService } from "../../apps/kabiro/src/setup/service";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
+import { callKabiroFunction } from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 import { fixtureValue } from "../fixtures/value";
 
@@ -33,7 +33,7 @@ function knowledgeGenerationPayload(input: {
 }
 
 test("setup service retries read the retained repository kind only within authorized Project scope", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userID = crypto.randomUUID(),
     outsider = crypto.randomUUID();
@@ -84,7 +84,7 @@ test("setup service retries read the retained repository kind only within author
 }, 30_000);
 
 test("setup coordination leaves a one-connection pool available and joins admitted work before shutdown", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect(1);
   const userID = crypto.randomUUID();
   const projects = [crypto.randomUUID(), crypto.randomUUID()];
@@ -167,7 +167,7 @@ test("setup coordination leaves a one-connection pool available and joins admitt
 }, 10_000);
 
 test("native setup needs no image producer, separates protected environments and isolates failure and retry", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect();
   const projectID = crypto.randomUUID();
   const manager = crypto.randomUUID();
@@ -407,7 +407,7 @@ test("native setup needs no image producer, separates protected environments and
 }, 30_000);
 
 test("setup readiness joins only its exact Project operations and fences Wiki retry replacement", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const userID = crypto.randomUUID();
   const projectID = crypto.randomUUID();
@@ -457,7 +457,7 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
           createdBy: userID,
           parentHash: "1".repeat(64),
           childHash: "2".repeat(64),
-          connectorURL: "wss://factory.invalid/internal/runtime-connect",
+          connectorURL: "wss://kabiro.invalid/internal/runtime-connect",
         }),
       );
     }
@@ -567,14 +567,14 @@ test.each(["failed", "running"] as const)(
       },
     });
     const forgeBase = `http://127.0.0.1:${forge.port}`;
-    const fixture = await factoryProcess(undefined, {
+    const fixture = await kabiroProcess(undefined, {
       KABIRO_FORGEJO_API_URL: `${forgeBase}/api/v1/`,
     });
     const database = fixture.connect();
     const projectID = crypto.randomUUID();
     const original = crypto.randomUUID(),
       retried = crypto.randomUUID();
-    const email = `wiki-retry-${projectID}@factory.invalid`;
+    const email = `wiki-retry-${projectID}@kabiro.invalid`;
     const password = "owned-readiness-password-not-a-secret";
     const request = (path: string, cookie: string, body?: unknown) =>
       fetch(`${fixture.base}${path}`, {
@@ -586,7 +586,7 @@ test.each(["failed", "running"] as const)(
       await fixture.start();
       const admin = await fixture.signIn();
       const create = await serverCall(
-        callFactoryFunction(
+        callKabiroFunction(
           fixture.base,
           "createAccount",
           [
@@ -620,7 +620,7 @@ test.each(["failed", "running"] as const)(
       VALUES(${retried},'knowledge.generation','project',${projectID},${`knowledge.generation:${retried}`},${`knowledge.generation:${projectID}`},'running',${knowledgeGenerationPayload({ id: retried, projectId: projectID, sourceCommitSha: "a".repeat(40), createdBy: userID })}::text::jsonb,${userID})`;
       const status = async () => {
         const response = await serverCall(
-          callFactoryFunction(fixture.base, "getSetupReadiness", [projectID], { cookie }),
+          callKabiroFunction(fixture.base, "getSetupReadiness", [projectID], { cookie }),
         );
         const row = response.find((task) => task.task === "wiki");
         if (!row) throw new Error("Owned Wiki preparation status missing");
@@ -635,7 +635,7 @@ test.each(["failed", "running"] as const)(
         expect(unobserved?.state).toBe("running");
       }
       const retry = await serverCall(
-        callFactoryFunction(fixture.base, "generateKnowledge", [projectID], { cookie }),
+        callKabiroFunction(fixture.base, "generateKnowledge", [projectID], { cookie }),
       );
       expect(retry?.id).toBe(retried);
       const linked = await status();

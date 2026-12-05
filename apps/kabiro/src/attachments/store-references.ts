@@ -12,7 +12,7 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
-import { attachmentIDs } from "#conversation-domain/attachments";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, operation, ticket } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";

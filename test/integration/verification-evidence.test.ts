@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { VerificationDiagnosis } from "#conversation-domain/verification";
+import type { VerificationDiagnosis } from "#domain/conversation/verification";
 import type { createForgejoClient } from "#forge/forge";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
@@ -221,7 +221,7 @@ test.each(["check-failed", "execution-failed", "cancelled", "skipped", "unavaila
       if (kind === "check-failed") {
         expect(corrections[0]).toContain("Expected 200, received 500");
         expect(corrections[0]).toContain(f.commit);
-        expect(corrections[0]).toContain("factory_browser_verification_read");
+        expect(corrections[0]).toContain("kabiro_browser_verification_read");
         // Recovery must use the frozen evidence, even if live diagnostics changed.
         diagnosis.summary = "Later mutable observation must not replace the request";
       }

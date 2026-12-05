@@ -1,8 +1,8 @@
-name: Factory release
+name: Kabiro release
 on:
   workflow_dispatch:
     inputs:
-      factory_release_id:
+      kabiro_release_id:
         required: true
         type: string
       version:
@@ -13,7 +13,7 @@ on:
         type: string
 jobs:
   publish:
-    runs-on: [kabiro-publication, "kabiro-release-${{ inputs.factory_release_id }}"]
+    runs-on: [kabiro-publication, "kabiro-release-${{ inputs.kabiro_release_id }}"]
     steps:
       - name: Build and publish the exact admitted source
         run: |

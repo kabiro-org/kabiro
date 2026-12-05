@@ -1,46 +1,44 @@
 import { expect, test } from "bun:test";
-import { factoryWriterLabel } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-writer-label";
+import { kabiroWriterLabel } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-writer-label";
 
 test("writer labels distinguish the human holder from the Agent commissioner and handoff requester", () => {
   const actor = { user: { id: "anna", name: "Anna" }, delegated: false };
-  expect(factoryWriterLabel({ state: "human", canWrite: false, actor })).toBe(
+  expect(kabiroWriterLabel({ state: "human", canWrite: false, actor })).toBe(
     "Anna is editing. Files remain available to read.",
   );
-  expect(factoryWriterLabel({ state: "agent", canWrite: false, actor })).toBe(
+  expect(kabiroWriterLabel({ state: "agent", canWrite: false, actor })).toBe(
     "Agent working · requested by Anna. Observation mode.",
   );
   expect(
-    factoryWriterLabel({
+    kabiroWriterLabel({
       state: "handoff",
       canWrite: false,
       actor,
       requester: { id: "ben", name: "Ben" },
     }),
   ).toBe("Transferring editing to Ben. Existing files are preserved.");
-  expect(factoryWriterLabel({ state: "human", canWrite: true, actor })).toBe(
+  expect(kabiroWriterLabel({ state: "human", canWrite: true, actor })).toBe(
     "You are editing this implementation.",
   );
 });
 
 test("missing identity never invents an owner or changes writing authority", () => {
-  expect(factoryWriterLabel({ state: "human", canWrite: false, actor: {} })).toContain(
+  expect(kabiroWriterLabel({ state: "human", canWrite: false, actor: {} })).toContain(
     "Another developer",
   );
-  expect(factoryWriterLabel({ state: "agent", canWrite: false })).toBe(
+  expect(kabiroWriterLabel({ state: "agent", canWrite: false })).toBe(
     "Agent working. Observation mode.",
   );
-  expect(factoryWriterLabel({ state: "unassigned", canWrite: false })).toBe(
-    "Editing is available.",
-  );
+  expect(kabiroWriterLabel({ state: "unassigned", canWrite: false })).toBe("Editing is available.");
   expect(
-    factoryWriterLabel({
+    kabiroWriterLabel({
       state: "agent",
       canWrite: false,
       actor: { user: { name: "Anna" }, delegated: true },
     }),
   ).toBe("Agent working · delegated by Anna. Observation mode.");
   expect(
-    factoryWriterLabel({
+    kabiroWriterLabel({
       state: "agent",
       canWrite: false,
       actor: { user: { name: "Anna" }, workState: "uncertain" },
@@ -50,7 +48,7 @@ test("missing identity never invents an owner or changes writing authority", () 
 
 test("a stopped Turn with unconfirmed Agent Stop is not presented as settled editing", () => {
   expect(
-    factoryWriterLabel({
+    kabiroWriterLabel({
       state: "agent",
       canWrite: false,
       stopPending: true,

@@ -3,27 +3,27 @@ import type { DrizzleTransaction } from "@rocicorp/zero/server/adapters/drizzle"
 import { and, eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { epic, project, ticket, ticketDependency } from "#db/schema";
-import { createPlanningTicketIn } from "#ticket-authoring/authoring";
-import { dependencyWouldCycle } from "#ticket-domain/dependency";
-import { canPlanTicket } from "#ticket-domain/ticket";
+import { createPlanningTicketIn } from "#db/ticket-authoring";
+import { dependencyWouldCycle } from "#domain/ticket/dependency";
+import { canPlanTicket } from "#domain/ticket/ticket";
 import { ticketDependencyValidator } from "./dependencies";
 import { assignTicketEpicValidator, createEpicValidator, updateEpicValidator } from "./epics";
 import { knowledgePageIconValidator, moveKnowledgePageValidator } from "./knowledge";
 import { moveKnowledgePage, setKnowledgePageIcon } from "./knowledge-server";
 import { projectBackgroundValidator } from "./projects";
-import type { FactoryZeroContext, FactoryZeroSchema } from "./schema";
+import type { KabiroZeroContext, KabiroZeroSchema } from "./schema";
 import { createTicketValidator, moveTicketValidator, updateTicketValidator } from "./tickets";
 
 type Database = ReturnType<typeof createDatabase>["db"];
 type WrappedTransaction = DrizzleTransaction<Database>;
 const defineMutator = defineMutatorWithType<
-  FactoryZeroSchema,
-  FactoryZeroContext,
+  KabiroZeroSchema,
+  KabiroZeroContext,
   WrappedTransaction
 >();
-const defineMutators = defineMutatorsWithType<FactoryZeroSchema>();
+const defineMutators = defineMutatorsWithType<KabiroZeroSchema>();
 
-function drizzleTransaction(tx: Transaction<FactoryZeroSchema, WrappedTransaction>) {
+function drizzleTransaction(tx: Transaction<KabiroZeroSchema, WrappedTransaction>) {
   if (tx.location !== "server") throw new Error("Authoritative Ticket mutation is server-only");
   return tx.dbTransaction.wrappedTransaction;
 }

@@ -6,9 +6,17 @@ import {
   monitoringChange,
   monitoringSave,
   monitoringView,
-} from "#conversation-domain/monitoring";
+} from "#domain/conversation/monitoring";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, monitoringHook, monitoringIncident, monitoringPolicy } from "#db/schema";
+import {
+  auditEvent,
+  monitoringHook,
+  monitoringIncident,
+  monitoringPolicy,
+  projectAgent,
+  projectAgentRun,
+} from "#db/schema";
+import { slugifyAgentName } from "#domain/project/agents";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import {
@@ -18,6 +26,7 @@ import {
   retainedInputAssignments,
   validateInputAssignmentsIn,
 } from "./authority";
+import { parseOtlpTraces } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -31,7 +40,7 @@ export function createMonitoringController(
   const manageIn = manageMonitoringIn;
   function key(id: string, commandId: string) {
     return createHmac("sha256", signingKey)
-      .update(`factory-monitoring-key-v1:${id}:${commandId}`)
+      .update(`kabiro-monitoring-key-v1:${id}:${commandId}`)
       .digest("base64url");
   }
   function webhook(id: string, commandId: string) {
@@ -119,6 +128,9 @@ export function createMonitoringController(
             name: monitoringHook.name,
             version: monitoringHook.version,
             enabled: monitoringHook.enabled,
+            receivedCount: monitoringHook.receivedCount,
+            receivedWindow: query<string>`${monitoringHook.receivedWindow}::text`,
+            captureOtelPayloads: monitoringPolicy.captureOtelPayloads,
             delegatedBy: monitoringPolicy.delegatedBy,
             policyId: monitoringPolicy.id,
             sourceAssignments: monitoringPolicy.sourceAssignments,
@@ -160,6 +172,7 @@ export function createMonitoringController(
           }
           checked.push({
             ...hook,
+            lastReceivedAt: hook.receivedCount > 0 ? hook.receivedWindow : null,
             sourceIds: assignments.map((source) => source.connectionId),
             connectionIds: hook.connectionIds,
             delegationCurrent,
@@ -181,10 +194,17 @@ export function createMonitoringController(
           .where(eq(monitoringIncident.projectId, projectId))
           .orderBy(desc(monitoringIncident.lastSeenAt), asc(monitoringIncident.id))
           .limit(50);
+        const [traceStat] = await db
+          .select({ count: query<number>`count(*)::int` })
+          .from(projectAgentRun)
+          .where(
+            and(eq(projectAgentRun.projectId, projectId), eq(projectAgentRun.source, "production")),
+          );
         return monitoringView.parse({
           canManage: manager,
           canDelegate: manager && developer,
           canDisable: manager,
+          prodTraceCount: traceStat?.count ?? 0,
           hooks: checked,
           incidents,
         });
@@ -263,6 +283,7 @@ export function createMonitoringController(
           delegatedBy: userId,
           delegation: input.delegation,
           instructions: input.instructions,
+          captureOtelPayloads: input.captureOtelPayloads,
           sourceIds: input.connectionIds,
           sourceAssignments: assignments,
         });
@@ -421,6 +442,182 @@ export function createMonitoringController(
         return { projectId: hook.projectId, limited: false, accepted, duplicates, ignored };
       });
       if (result.accepted) wake(result.projectId);
+      return result;
+    },
+    async receiveOtel(id: string, presented: string, payloadDigest: string, rawPayload: unknown) {
+      const result = await database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        const [hook] = await db
+          .select({
+            projectId: monitoringHook.projectId,
+            policyId: monitoringHook.policyId,
+            version: monitoringHook.version,
+            digest: monitoringHook.secretDigest,
+            enabled: monitoringHook.enabled,
+            captureOtelPayloads: monitoringPolicy.captureOtelPayloads,
+          })
+          .from(monitoringHook)
+          .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringHook.policyId))
+          .where(eq(monitoringHook.id, id))
+          .for("update");
+        if (
+          !hook?.enabled ||
+          !timingSafeEqual(
+            Buffer.from(hook.digest, "hex"),
+            Buffer.from(monitoringDigest(presented), "hex"),
+          )
+        )
+          throw new CommandError("not-found", "Webhook not found");
+
+        const expired = lt(monitoringHook.receivedWindow, query`now()-interval '1 minute'`);
+        const [rate] = await db
+          .update(monitoringHook)
+          .set({
+            receivedCount: query<number>`CASE WHEN ${expired} THEN 1 ELSE ${monitoringHook.receivedCount}+1 END`,
+            receivedWindow: query<Date>`CASE WHEN ${expired} THEN now() ELSE ${monitoringHook.receivedWindow} END`,
+          })
+          .where(and(eq(monitoringHook.id, id), or(expired, lt(monitoringHook.receivedCount, 120))))
+          .returning({ id: monitoringHook.id });
+        if (!rate) {
+          return {
+            projectId: hook.projectId,
+            limited: true,
+            incidentsAccepted: 0,
+            tracesAccepted: 0,
+          };
+        }
+
+        const parsed = parseOtlpTraces(rawPayload, {
+          capturePayloads: hook.captureOtelPayloads,
+        });
+
+        let incidentsAccepted = 0;
+        for (const signal of parsed.signals) {
+          if (signal.ignored) continue;
+          const [duplicate] = await db
+            .update(monitoringIncident)
+            .set({
+              occurrences: query<number>`${monitoringIncident.occurrences}+1`,
+              lastSeenAt: query<Date>`now()`,
+            })
+            .where(
+              and(
+                eq(monitoringIncident.hookId, id),
+                eq(monitoringIncident.fingerprint, signal.fingerprint),
+              ),
+            )
+            .returning({ id: monitoringIncident.id });
+          if (duplicate) continue;
+
+          const [queued] = await db
+            .select({ count: count() })
+            .from(monitoringIncident)
+            .where(
+              and(
+                eq(monitoringIncident.hookId, id),
+                inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+              ),
+            );
+          if (Number(queued?.count) >= 50) continue;
+
+          await db.insert(monitoringIncident).values({
+            id: crypto.randomUUID(),
+            hookId: id,
+            projectId: hook.projectId,
+            policyId: hook.policyId,
+            hookVersion: hook.version,
+            fingerprint: signal.fingerprint,
+            payloadDigest,
+            title: signal.title,
+            reference: signal.reference,
+            context: signal.context,
+          });
+          incidentsAccepted++;
+        }
+
+        let tracesAccepted = 0;
+        if (parsed.agentTraces.length > 0) {
+          const agents = await db
+            .select({ id: projectAgent.id, slug: projectAgent.slug, name: projectAgent.name })
+            .from(projectAgent)
+            .where(eq(projectAgent.projectId, hook.projectId));
+
+          const existingTraceIds = new Set(
+            (
+              await db
+                .select({ traceId: projectAgentRun.traceId })
+                .from(projectAgentRun)
+                .where(
+                  and(
+                    eq(projectAgentRun.projectId, hook.projectId),
+                    eq(projectAgentRun.source, "production"),
+                    inArray(
+                      projectAgentRun.traceId,
+                      parsed.agentTraces.map((t) => t.traceId),
+                    ),
+                  ),
+                )
+            )
+              .map((row) => row.traceId)
+              .filter((v): v is string => Boolean(v)),
+          );
+
+          for (const trace of parsed.agentTraces) {
+            if (existingTraceIds.has(trace.traceId)) continue;
+            const targetSlug = slugifyAgentName(trace.entityName);
+            const matchedAgent = agents.find(
+              (a) =>
+                a.slug === targetSlug || a.name.toLowerCase() === trace.entityName.toLowerCase(),
+            );
+            await db.insert(projectAgentRun).values({
+              id: crypto.randomUUID(),
+              projectId: hook.projectId,
+              agentId: matchedAgent?.id ?? null,
+              threadId: null,
+              source: "production",
+              environment: trace.environment,
+              promptVersion: trace.promptVersion,
+              feedbackScore: trace.feedbackScore,
+              traceId: trace.traceId,
+              kind: trace.kind,
+              entityName: matchedAgent?.name ?? trace.entityName,
+              status: trace.status,
+              inputText: trace.inputText,
+              outputText: trace.outputText,
+              errorMessage: trace.errorMessage,
+              modelId: trace.modelId,
+              durationMs: trace.durationMs,
+              inputTokens: trace.inputTokens,
+              outputTokens: trace.outputTokens,
+              steps: trace.steps,
+              createdBy: null,
+            });
+            existingTraceIds.add(trace.traceId);
+            tracesAccepted++;
+          }
+
+          // Bound retained production traces per project to the latest 500 entries.
+          if (tracesAccepted > 0) {
+            await db.execute(query`
+              DELETE FROM kabiro.project_agent_run
+              WHERE id IN (
+                SELECT id FROM kabiro.project_agent_run
+                WHERE project_id = ${hook.projectId} AND source = 'production'
+                ORDER BY created_at DESC
+                OFFSET 500
+              )
+            `);
+          }
+        }
+
+        return {
+          projectId: hook.projectId,
+          limited: false,
+          incidentsAccepted,
+          tracesAccepted,
+        };
+      });
+      if (result.incidentsAccepted > 0) wake(result.projectId);
       return result;
     },
   };

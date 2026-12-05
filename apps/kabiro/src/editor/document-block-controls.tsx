@@ -1,6 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import { CopyButton } from "../ui/feedback";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
+import { ChoiceSelect } from "../ui/select";
 import { codeLanguages } from "./code-highlighting";
 import type { DocumentBlockState, DocumentEditor, TableCommand } from "./document-model";
 
@@ -27,29 +29,6 @@ export function DocumentBlockControls(props: {
     return state?.kind === "code" ? state : undefined;
   };
   let controls: HTMLDivElement | undefined;
-  let tableButton: HTMLButtonElement | undefined;
-  createEffect(
-    () => open(),
-    (opened) => {
-      if (!opened) return;
-      const outside = (event: PointerEvent) => {
-        if (event.target instanceof Node && !controls?.contains(event.target)) setOpen(false);
-      };
-      const closeOnEscape = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          setOpen(false);
-          tableButton?.focus();
-        }
-      };
-      document.addEventListener("pointerdown", outside);
-      document.addEventListener("keydown", closeOnEscape, true);
-      return () => {
-        document.removeEventListener("pointerdown", outside);
-        document.removeEventListener("keydown", closeOnEscape, true);
-      };
-    },
-  );
   createEffect(
     () => props.state,
     () => {
@@ -90,28 +69,23 @@ export function DocumentBlockControls(props: {
             when={state().kind === "table" && props.editable}
             fallback={
               <Show when={state().kind === "code"}>
-                <select
+                <ChoiceSelect
+                  class="min-h-7! border-0! bg-transparent! px-2! py-1! text-xs! text-ink-muted shadow-none!"
                   aria-label={t("tickets.editorCodeLanguageAria")}
                   disabled={!props.editable}
                   value={code()?.language ?? "plaintext"}
-                  onChange={(event) => props.editor?.language(event.currentTarget.value)}
-                >
-                  <For each={codeLanguages}>
-                    {(language) => (
-                      <option value={language}>
-                        {language === "plaintext" ? t("tickets.editorPlainText") : language}
-                      </option>
-                    )}
-                  </For>
-                  <Show
-                    when={
-                      code()?.language &&
-                      !codeLanguages.some((language) => language === code()?.language)
-                    }
-                  >
-                    <option value={code()?.language ?? ""}>{code()?.language}</option>
-                  </Show>
-                </select>
+                  options={[
+                    ...codeLanguages.map((language) => ({
+                      value: language,
+                      label: language === "plaintext" ? t("tickets.editorPlainText") : language,
+                    })),
+                    ...(code()?.language &&
+                    !codeLanguages.some((language) => language === code()?.language)
+                      ? [{ value: code()?.language ?? "", label: code()?.language ?? "" }]
+                      : []),
+                  ]}
+                  onChange={(value) => props.editor?.language(value)}
+                />
                 <CopyButton
                   value={code()?.text ?? ""}
                   scope={code()?.element}
@@ -122,64 +96,30 @@ export function DocumentBlockControls(props: {
               </Show>
             }
           >
-            <button
-              type="button"
-              aria-expanded={open() ? "true" : "false"}
-              aria-label={t("tickets.editorTableActionsAria")}
-              ref={tableButton}
-              onClick={() => setOpen((value) => !value)}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown") {
-                  event.preventDefault();
-                  setOpen(true);
-                  queueMicrotask(() =>
-                    controls?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus(),
-                  );
-                }
-              }}
-            >
-              {t("tickets.editorTableButton")}
-            </button>
-            <Show when={open()}>
-              <div
-                class="document-table-menu glass-document-popover absolute top-full right-0 grid min-w-[calc(var(--space-12)*3)] rounded-menu p-[var(--menu-padding)]"
-                role="menu"
+            <Menu open={open()} onOpenChange={setOpen}>
+              <MenuTrigger aria-label={t("tickets.editorTableActionsAria")}>
+                {t("tickets.editorTableButton")}
+              </MenuTrigger>
+              <MenuContent
+                class="document-table-menu glass-document-popover min-w-[calc(var(--space-12)*3)] rounded-menu p-[var(--menu-padding)]"
+                align="end"
                 aria-label={t("tickets.editorTableActionsAria")}
-                onKeyDown={(event) => {
-                  const items = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
-                  );
-                  const active = document.activeElement;
-                  const index = active instanceof HTMLButtonElement ? items.indexOf(active) : -1;
-                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-                  event.preventDefault();
-                  const next =
-                    event.key === "Home"
-                      ? 0
-                      : event.key === "End"
-                        ? items.length - 1
-                        : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) %
-                          items.length;
-                  items[next]?.focus();
-                }}
               >
                 <For each={tableActions}>
                   {([command, labelKey]) => (
-                    <button
-                      type="button"
-                      class="text-left focus-visible:bg-accent focus-visible:text-ink"
-                      role="menuitem"
-                      onClick={() => {
+                    <MenuItem
+                      value={command}
+                      class="px-2 py-1 text-xs font-normal"
+                      onSelect={() => {
                         props.editor?.table(command);
-                        setOpen(false);
                       }}
                     >
                       {t(labelKey)}
-                    </button>
+                    </MenuItem>
                   )}
                 </For>
-              </div>
-            </Show>
+              </MenuContent>
+            </Menu>
           </Show>
         </div>
       )}

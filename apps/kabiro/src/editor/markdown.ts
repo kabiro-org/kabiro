@@ -31,18 +31,18 @@ function createReader(codeControls = false) {
       },
       image({ text, href }) {
         if (!/^\/api\/attachments\/[a-f0-9-]{36}$/i.test(href)) return escapeHTML(text);
-        return `<a class="factory-attachment-preview" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open image ${escapeHTML(text)} in new tab"><img class="factory-attachment-image" src="${escapeHTML(href)}/previews/0" alt="${escapeHTML(text)}" loading="lazy"><span class="attachment-image-action">Open image</span></a>`;
+        return `<a class="kabiro-attachment-preview" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open image ${escapeHTML(text)} in new tab"><img class="kabiro-attachment-image" src="${escapeHTML(href)}/previews/0" alt="${escapeHTML(text)}" loading="lazy"><span class="attachment-image-action">Open image</span></a>`;
       },
       link({ href, title, tokens }) {
         const label = this.parser.parseInline(tokens);
-        if (/^factory-person:[a-f0-9-]{36}$/i.test(href))
-          return `<span class="factory-mention">${label}</span>`;
+        if (/^kabiro-person:[a-f0-9-]{36}$/i.test(href))
+          return `<span class="kabiro-mention">${label}</span>`;
         if (!/^(https?:\/\/|mailto:|#|\/(?!\/))/i.test(href)) return label;
         const attachment = /^\/api\/attachments\/[a-f0-9-]{36}$/i.test(href);
         const attribute =
           (title || attachment
             ? ` title="${escapeHTML(title ?? tokens.map((token) => token.raw).join(""))}"`
-            : "") + (attachment ? ' class="factory-attachment-file" download' : "");
+            : "") + (attachment ? ' class="kabiro-attachment-file" download' : "");
         return (
           '<a href="' +
           escapeHTML(href) +
@@ -81,7 +81,7 @@ export function markdownHTML(
     citedReader.use({
       extensions: [
         {
-          name: "factoryWikiReference",
+          name: "kabiroWikiReference",
           level: "inline",
           start: (source) => source.indexOf("#wiki/"),
           tokenizer(source) {
@@ -89,7 +89,7 @@ export function markdownHTML(
             const match = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(source);
             const title = match?.[1] && pages.get(match[1]);
             if (!match || !title) return;
-            return { type: "factoryWikiReference", raw: match[0], slug: match[1], title };
+            return { type: "kabiroWikiReference", raw: match[0], slug: match[1], title };
           },
           renderer(token) {
             return `<a href="#wiki/${escapeHTML(token["slug"])}" rel="noopener noreferrer">${escapeHTML(token["title"])}</a>`;
@@ -101,7 +101,7 @@ export function markdownHTML(
   citedReader.use({
     extensions: [
       {
-        name: "factoryCitation",
+        name: "kabiroCitation",
         level: "inline",
         start: (source) => source.indexOf("[^"),
         tokenizer(source) {
@@ -109,7 +109,7 @@ export function markdownHTML(
           const reference = Number(match?.[1]);
           const label = references.get(reference);
           if (!match || !label) return;
-          return { type: "factoryCitation", raw: match[0], reference, label };
+          return { type: "kabiroCitation", raw: match[0], reference, label };
         },
         renderer(token) {
           return `&#8288;<button type="button" class="inline-citation" data-citation="${token["reference"]}" title="${escapeHTML(token["label"])}" aria-label="Source ${token["reference"]}: ${escapeHTML(token["label"])}"><sup>${token["reference"]}</sup></button>`;

@@ -1,5 +1,5 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import type { SetupTask, SetupTaskView } from "#project-domain/setup";
+import type { SetupTask, SetupTaskView } from "#domain/project/setup";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";

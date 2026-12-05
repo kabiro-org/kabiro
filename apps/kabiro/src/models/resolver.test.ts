@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { Agent } from "@mastra/core/agent";
 import ts from "typescript";
-import { modelProvider } from "#conversation-domain/model-connection";
+import { modelProvider } from "#domain/conversation/model-connection";
 import { modelProviderOptions, nativeModel } from "./native";
 import { installationPlanningConnection } from "./resolver";
 

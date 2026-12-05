@@ -35,7 +35,7 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
         {{- if (default (dict) .Values.maintenance).fenceOnUpgrade }}
-        kabiro.org/upgrade-revision: {{ .Release.Revision | quote }}
+        kabiro.dev/upgrade-revision: {{ .Release.Revision | quote }}
         {{- end }}
         {{- $existing := include "kabiro.existingSecretChecksum" (dict "root" . "names" (list .Values.existingSecrets.credentials .Values.existingSecrets.objects .Values.existingSecrets.openbaoTLS .Values.substrate.workspaceConfigurationSecret)) }}
         {{- if $existing }}
@@ -50,7 +50,7 @@ spec:
       securityContext:
         seccompProfile: {type: RuntimeDefault}
       # No fsGroup: kubelet would add group read and write to every retained state file, and
-      # Factory refuses an OpenBao token file that is group-accessible. This container chowns the
+      # Kabiro refuses an OpenBao token file that is group-accessible. This container chowns the
       # fresh claim once instead. Existing correctly owned Source and bootstrap
       # files remain unchanged; this is not an old-runtime adoption path.
       initContainers:
@@ -107,7 +107,7 @@ spec:
             - {name: state, mountPath: /var/lib/kabiro}
         {{- end }}
       containers:
-        - name: factory
+        - name: kabiro
           image: {{ include "kabiro.image" . }}
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command: [bun, scripts/kubernetes/start.ts]
@@ -138,7 +138,7 @@ spec:
               valueFrom:
                 secretKeyRef: {name: {{ include "kabiro.credentialsSecret" . | quote }}, key: database-password}
             - name: DATABASE_URL
-              value: "postgresql://factory:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/factory"
+              value: "postgresql://kabiro:$(KABIRO_DATABASE_PASSWORD)@{{ include "kabiro.name" . }}-postgres.{{ .Release.Namespace }}.svc:5432/kabiro"
             {{- else }}
             {{- $extDB := default (dict) .Values.externalDatabase }}
             - name: DATABASE_URL

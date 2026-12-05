@@ -7,8 +7,6 @@ import { runProcess } from "../owned-client-process";
 // and `opencode-*.test.ts` match structurally; these legacy names predate the `.native` suffix.
 const nativeIntegrationExceptions = new Set([
   "agent-native-commit-recovery",
-  "attachment-browser",
-  "attachment-factory-browser",
   "attachment-s3",
   "build-browser",
   "change-writer-source",
@@ -18,7 +16,6 @@ const nativeIntegrationExceptions = new Set([
   "native-skill-loading",
   "openbao",
   "substrate-coding-stop",
-  "substrate-writer-input-stop",
 ]);
 
 // Self-contained tests need neither the lane's shared PostgreSQL server nor a compiled
@@ -30,15 +27,12 @@ const selfContainedIntegrationExceptions = new Set([
   "conversation-persistence.test.ts",
   "native-memory-source-transfer.test.ts",
   "native-project-entry.test.ts",
-  "native-ui-fixture.test.ts",
   "openbao.test.ts",
   "review-media.test.ts",
   "source-native-retention.test.ts",
   "source-startup.test.ts",
   "substrate-adapter.native.test.ts",
   "substrate-input-stop.test.ts",
-  "substrate-lifecycle-facts.test.ts",
-  "substrate-workspace-generations.test.ts",
   "substrate-workspaces.test.ts",
   "workspace-commands.test.ts",
   "workspace-container-files.test.ts",
@@ -47,27 +41,18 @@ const selfContainedIntegrationExceptions = new Set([
 ]);
 
 // `server-function-*.test.ts` proofs are self-contained with respect to PostgreSQL except these.
-const serverFunctionDatabaseExceptions = new Set([
-  "server-function-mcp-authority.test.ts",
-  "server-function-ticket-sql.test.ts",
-]);
+const serverFunctionDatabaseExceptions = new Set(["server-function-mcp-authority.test.ts"]);
 
 // Tests that still need an application build but manage or omit PostgreSQL themselves.
 // `substrate-adapter*.test.ts`, `substrate-workspace*.test.ts`, and `server-function-*.test.ts`
 // (outside `serverFunctionDatabaseExceptions`) match structurally.
 const noSharedDatabaseExceptions = new Set([
-  "client-budgets.test.ts",
   "developer-ide-kubernetes.native.test.ts",
-  "native-fixture-observation.test.ts",
   "native-project-releases.test.ts",
   "runtime-app-origins.test.ts",
   "runtime-declared-apps.test.ts",
   "substrate-coding-stop.test.ts",
-  "substrate-idle.test.ts",
   "substrate-isolated.test.ts",
-  "substrate-pause-failure.test.ts",
-  "substrate-reset.test.ts",
-  "substrate-runtime-list.test.ts",
   "substrate-verification.test.ts",
   "uncreated-workspace-attempt.test.ts",
   "usage-cleanup.test.ts",
@@ -75,15 +60,11 @@ const noSharedDatabaseExceptions = new Set([
 ]);
 
 // Database/controller proofs that share the lane's PostgreSQL server without an application build.
-// `*-drizzle.test.ts` matches structurally.
 const noApplicationBuildExceptions = new Set([
   "agent-read.test.ts",
   "agent-turn-store.test.ts",
   "coding-budget.test.ts",
-  "coding-source-dispatch-fence.test.ts",
-  "developer-ide-access-recovery.test.ts",
   "developer-ide.test.ts",
-  "fixture-cleanup.test.ts",
   "inbox.test.ts",
   "mcp-cancellation.test.ts",
   "mcp-library.test.ts",
@@ -91,12 +72,34 @@ const noApplicationBuildExceptions = new Set([
   "project-registration-authority.test.ts",
   "project-release-store.test.ts",
   "retained-stop-maintenance.test.ts",
-  "substrate-bound-provisioning.test.ts",
   "substrate-browser.test.ts",
-  "substrate-usage.test.ts",
   "usage-journal.test.ts",
   "usage-policy.test.ts",
 ]);
+
+export const heavyUnitFiles = new Set([
+  "scripts/kubernetes/backup.test.ts",
+  "scripts/kubernetes/connect.test.ts",
+  "scripts/testing/lanes.test.ts",
+  "scripts/kubernetes/chart.test.ts",
+  "scripts/kubernetes/ingress-tls.test.ts",
+]);
+
+export const laneExceptionSets = [
+  { name: "nativeIntegrationExceptions", suffix: ".test.ts", entries: nativeIntegrationExceptions },
+  {
+    name: "selfContainedIntegrationExceptions",
+    suffix: "",
+    entries: selfContainedIntegrationExceptions,
+  },
+  {
+    name: "serverFunctionDatabaseExceptions",
+    suffix: "",
+    entries: serverFunctionDatabaseExceptions,
+  },
+  { name: "noSharedDatabaseExceptions", suffix: "", entries: noSharedDatabaseExceptions },
+  { name: "noApplicationBuildExceptions", suffix: "", entries: noApplicationBuildExceptions },
+] as const;
 
 function isSelfContainedIntegration(name: string) {
   return (
@@ -181,6 +184,13 @@ if (import.meta.main) {
         paths.push(full);
     }
   const { filters, flags } = laneSelections(requested);
+  if (filters.length) {
+    const unmatched = filters.filter(
+      (selection) => !paths.some((path) => path.includes(selection)),
+    );
+    if (unmatched.length)
+      throw new Error(`No tests matched filter(s) in ${lane}: ${unmatched.join(", ")}`);
+  }
   const selected = filters.length
     ? paths.filter((path) => filters.some((selection) => path.includes(selection)))
     : paths;
@@ -213,23 +223,20 @@ if (import.meta.main) {
         await prerequisites.prepareTestPrerequisites(selected, env, cancellation.signal);
       cancellation.signal.throwIfAborted();
       // Client and compiled Start handler belong to this invocation. Never rebuild
-      // the artifacts a retained Factory or another proof is currently serving.
+      // the artifacts a retained Kabiro or another proof is currently serving.
       if (lane !== "unit" && selected.some(integrationNeedsApplicationBuild)) {
         const parent = resolve(".kabiro/test-results/application-builds");
         await mkdir(parent, { recursive: true });
         cancellation.signal.throwIfAborted();
         buildDirectory = await mkdtemp(resolve(parent, "lane-"));
         env["KABIRO_BUILD_DIRECTORY"] = buildDirectory;
-        const build = await runProcess(
-          [process.execPath, "--no-env-file", "run", "factory:build"],
-          {
-            env: prerequisites.productionBuildEnvironment(env),
-            signal: cancellation.signal,
-            output: "inherit",
-            allowFailure: true,
-          },
-        );
-        if (build.code !== 0) throw new Error("Factory test application build failed");
+        const build = await runProcess([process.execPath, "--no-env-file", "run", "kabiro:build"], {
+          env: prerequisites.productionBuildEnvironment(env),
+          signal: cancellation.signal,
+          output: "inherit",
+          allowFailure: true,
+        });
+        if (build.code !== 0) throw new Error("Kabiro test application build failed");
       }
       // All fixtures retain separate databases. Only daemon startup and the empty
       // migrated baseline are shared by this invocation, never product state.
@@ -260,18 +267,10 @@ if (import.meta.main) {
             : process.execPath;
         // Dispatch the heaviest subprocess/helm test files individually first so no worker
         // gets stuck behind two slow files, then pull fast batches dynamically.
-        const heavyFiles = new Set([
-          "scripts/kubernetes/backup.test.ts",
-          "scripts/kubernetes/connect.test.ts",
-          "scripts/testing/lanes.test.ts",
-          "scripts/testing/browser.test.ts",
-          "scripts/kubernetes/chart.test.ts",
-          "scripts/kubernetes/ingress-tls.test.ts",
-        ]);
         const soloPaths: string[] = [];
         const batchPaths: string[] = [];
         for (const path of [...selected].sort()) {
-          if (heavyFiles.has(path)) {
+          if (heavyUnitFiles.has(path)) {
             soloPaths.push(resolve(path));
           } else {
             batchPaths.push(resolve(path));

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 // Source uses the authenticated Parent socket, never an App port, Child token,
@@ -117,9 +117,9 @@ func (streams *ParentSourceStreams) Start(ctx context.Context, control *Connecti
 			fail()
 			return
 		}
-		// Only Factory's current writer authority crosses this boundary. In
+		// Only Kabiro's current writer authority crosses this boundary. In
 		// particular, no browser cookies, Authorization or arbitrary headers.
-		request.Header.Set("X-Factory-Writer-Epoch", message.Headers["x-factory-writer-epoch"])
+		request.Header.Set("X-Kabiro-Writer-Epoch", message.Headers["x-kabiro-writer-epoch"])
 		writer := &sourceControlWriter{control: control, streamID: message.StreamID, header: make(http.Header), ctx: ctx}
 		streams.handler.ServeHTTP(writer, request)
 		if !writer.started {

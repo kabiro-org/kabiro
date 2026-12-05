@@ -4,7 +4,7 @@ WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
 RUN go mod download
 COPY services/runtime-connector ./
-RUN --mount=type=cache,id=factory-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
+RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
 FROM docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS node
 
@@ -95,7 +95,7 @@ COPY --from=connector /kabiro-runtime-connector /usr/local/bin/kabiro-runtime-co
 RUN apk add --no-cache ca-certificates git libgcc libstdc++ \
   && kabiro-runtime-connector 2>&1 | grep -q 'usage: kabiro-runtime-connector'
 
-LABEL org.opencontainers.image.source="https://github.com/kabiro-org/kabiro"
+LABEL org.opencontainers.image.source="https://github.com/maxcodefaster/kabiro"
 LABEL org.opencontainers.image.version="0.1.0"
 
 ENTRYPOINT ["/usr/local/bin/kabiro-runtime-connector"]

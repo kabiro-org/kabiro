@@ -20,7 +20,7 @@ test("local access accepts the shipped native local chart without proxying its F
       "--values",
       resolve(import.meta.dir, "../../deploy/helm/kabiro/values.local.yaml"),
       "--set-string",
-      `image=registry.example.invalid/factory@sha256:${"a".repeat(64)}`,
+      `image=registry.example.invalid/kabiro@sha256:${"a".repeat(64)}`,
       "--set-string",
       "substrate.workspaceConfigurationSecret=owned-native-configuration",
       "--set-string",
@@ -44,7 +44,7 @@ test("local access accepts the shipped native local chart without proxying its F
   config.metadata.namespace = options.namespace;
   config.metadata.uid = "owned-rendered-native-chart";
   const selected = localAccessConfiguration(config, options);
-  expect(selected.targets.map((target) => target.role)).toEqual(["Factory", "Planning"]);
+  expect(selected.targets.map((target) => target.role)).toEqual(["Kabiro", "Planning"]);
   expect(selected.forgejoURL).toBe("https://git.kabiro.example");
   expect(selected.targets.every((target) => target.component !== "forgejo")).toBe(true);
 });
@@ -72,7 +72,7 @@ function configuration(ports = [58000, 58002]) {
 }
 
 test("local access has one command with explicit optional installation selection", () => {
-  expect(connectArguments([])).toEqual({ namespace: "factory", release: "factory", context: "" });
+  expect(connectArguments([])).toEqual({ namespace: "kabiro", release: "kabiro", context: "" });
   expect(connectArguments(["-n", "owned-proof", "-r", "proof", "--context", "selected"])).toEqual({
     namespace: "owned-proof",
     release: "proof",
@@ -92,7 +92,7 @@ test("local access has one command with explicit optional installation selection
     expect(() => connectArguments(args)).toThrow();
 });
 
-test("local access forwards only Factory and planning, leaving the installed Forge TLS origin unchanged", () => {
+test("local access forwards only Kabiro and planning, leaving the installed Forge TLS origin unchanged", () => {
   const value = configuration();
   const result = localAccessConfiguration(value, options);
   expect(result.uid).toBe(value.metadata.uid);
@@ -235,7 +235,7 @@ async function waitFor(
 // Exercise the real CLI and subprocess lifecycle. The fake kubectl owns real
 // loopback listeners, but has no access to Kubernetes or any retained installation.
 async function fixture(extraEnvironment: Record<string, string> = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "factory-connect-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-connect-"));
   const configPath = join(directory, "config.json");
   const tracePath = join(directory, "trace.jsonl");
   const httpTracePath = join(directory, "http.jsonl");
@@ -509,9 +509,9 @@ test("an interrupted forward reconnects automatically without replacing the othe
     proof.start(["-n", options.namespace, "-r", options.release, "--context", "explicit-context"]);
     await waitFor(() => proof.output().includes("Local access connected."), "initial connections");
     const initial = (await proof.trace()).filter((call) => call.args.includes("port-forward"));
-    const factory = initial.find((call) => call.args.includes("service/proof-kabiro"));
-    if (!factory) throw new Error("Owned Factory forward is missing");
-    process.kill(factory.pid, "SIGTERM");
+    const kabiro = initial.find((call) => call.args.includes("service/proof-kabiro"));
+    if (!kabiro) throw new Error("Owned Kabiro forward is missing");
+    process.kill(kabiro.pid, "SIGTERM");
     await waitFor(() => proof.output().includes("Local access restored."), "restored connection");
     const calls = await proof.trace();
     const forwards = calls.filter((call) => call.args.includes("port-forward"));
@@ -558,11 +558,9 @@ test.concurrent("a half-open forward heals before a browser request, even when k
   try {
     proof.start();
     await waitFor(() => proof.output().includes("Local access connected."), "initial connections");
-    const factory = (await proof.trace()).find((call) =>
-      call.args.includes("service/proof-kabiro"),
-    );
-    if (!factory) throw new Error("Owned Factory forward is missing");
-    await proof.hang(factory.pid);
+    const kabiro = (await proof.trace()).find((call) => call.args.includes("service/proof-kabiro"));
+    if (!kabiro) throw new Error("Owned Kabiro forward is missing");
+    await proof.hang(kabiro.pid);
     await waitFor(
       () => proof.output().includes("Local access restored."),
       "healed transport",
@@ -582,12 +580,10 @@ test.concurrent("an unconfirmed upstream never causes healthy local transports t
   try {
     proof.start();
     await waitFor(() => proof.output().includes("Local access connected."), "initial connections");
-    const factory = (await proof.trace()).find((call) =>
-      call.args.includes("service/proof-kabiro"),
-    );
-    if (!factory) throw new Error("Owned Factory forward is missing");
+    const kabiro = (await proof.trace()).find((call) => call.args.includes("service/proof-kabiro"));
+    if (!kabiro) throw new Error("Owned Kabiro forward is missing");
     await proof.upstreamAvailable(false);
-    await proof.hang(factory.pid);
+    await proof.hang(kabiro.pid);
     await waitFor(
       async () => {
         const calls = await proof.trace();
@@ -625,7 +621,7 @@ test("an HTTP bootstrap failure is live transport, not permission to churn conne
     expect((await proof.trace()).filter((call) => call.args.includes("port-forward"))).toHaveLength(
       2,
     );
-    expect(proof.output()).not.toContain("Factory ready");
+    expect(proof.output()).not.toContain("Kabiro ready");
   } finally {
     await proof.cleanup();
   }
@@ -725,13 +721,13 @@ test("an occupied port is reported without killing its owner or changing public 
   const occupied = Bun.serve({
     hostname: "127.0.0.1",
     port: new URL(proof.value.data.KABIRO_BASE_URL).port,
-    fetch: () => new Response("not Factory"),
+    fetch: () => new Response("not Kabiro"),
   });
   try {
     const command = proof.start();
     expect(await command.exited).toBe(1);
     expect(proof.error()).toContain("already in use");
-    expect(await (await fetch(occupied.url)).text()).toBe("not Factory");
+    expect(await (await fetch(occupied.url)).text()).toBe("not Kabiro");
     expect(proof.output()).not.toContain("Local access connected.");
   } finally {
     await proof.cleanup();

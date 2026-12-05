@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { controlledForgeProtection } from "../fixtures/forge-protection";
 import { nativeBuildProcessFixture } from "../fixtures/native-build-process";
 import { nativeProcessProtocol } from "../fixtures/native-process-protocol";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { callKabiroFunction } from "../fixtures/server-functions";
 
 test.each(["restore", "mode revoked", "Session replaced"] as const)(
-  "actual Factory commit recovery under %s waits for Connector readiness without paid replay",
+  "actual Kabiro commit recovery under %s waits for Connector readiness without paid replay",
   async (boundary) => {
     const forge = controlledForgeProtection();
-    const process = await factoryProcess(undefined, {
+    const process = await kabiroProcess(undefined, {
       KABIRO_FORGEJO_ADMIN_TOKEN: forge.KABIRO_FORGEJO_ADMIN_TOKEN,
       KABIRO_FORGEJO_API_URL: forge.KABIRO_FORGEJO_API_URL,
-      KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.factory.invalid",
+      KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
     });
     const database = process.connect();
     let native: Awaited<ReturnType<typeof nativeProcessProtocol>> | undefined;
@@ -145,7 +145,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
             "Revoked recovery was not observed",
           );
           expect(frames).toEqual([]);
-          const response = await callFactoryFunction(
+          const response = await callKabiroFunction(
             process.base,
             "getAgentView",
             [owned.changeID],
@@ -174,7 +174,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
           releasePush.resolve();
           await eventually(
             async () => {
-              const response = await callFactoryFunction(
+              const response = await callKabiroFunction(
                 process.base,
                 "getAgentView",
                 [owned.changeID],
@@ -187,7 +187,7 @@ test.each(["restore", "mode revoked", "Session replaced"] as const)(
               }>;
             },
             (view) => view.state === "committed" && !view.commitOperation,
-            "Factory left the commit pending after Connector readiness",
+            "Kabiro left the commit pending after Connector readiness",
             3_000,
           );
           expect(frames.map(({ action }) => action)).toEqual(["git-observe-commit", "git-push"]);

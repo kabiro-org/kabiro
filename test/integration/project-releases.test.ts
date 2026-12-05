@@ -1,28 +1,28 @@
 import { expect, test } from "bun:test";
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { releaseContract, releasePackageOwner } from "#project-domain/release";
-import { runtimeIdentity, runtimePublicationToken } from "#runtime-domain/identity";
+import { releaseContract, releasePackageOwner } from "#domain/project/release";
+import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime/identity";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
 import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
 import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
 test("release recovery retains immutable intent, never depends on a consumer and never replays dispatch", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const userID = crypto.randomUUID(),
     viewerID = crypto.randomUUID(),
     projectID = crypto.randomUUID(),
     releaseID = crypto.randomUUID();
   const sha = "a".repeat(40);
-  const signingKey = factorySigningSecret();
+  const signingKey = kabiroSigningSecret();
   const configuration = {
     KABIRO_FORGEJO_API_URL: "http://forgejo.internal:3000/api/v1/",
     KABIRO_FORGEJO_PUBLIC_URL: "https://forge.example",
-    KABIRO_FORGEJO_OWNER: "factory",
+    KABIRO_FORGEJO_OWNER: "kabiro",
   };
   const previous = new Map(Object.keys(configuration).map((key) => [key, process.env[key]]));
   let jobs: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -41,13 +41,13 @@ test("release recovery retains immutable intent, never depends on a consumer and
     async ensureRelease(_repository: unknown, version: string, commit: string, body: string) {
       expect(version).toBe("1.2.3");
       expect(commit).toBe(sha);
-      expect(body).toContain(`factory-release:${releaseID}`);
+      expect(body).toContain(`kabiro-release:${releaseID}`);
       if (!delivered) {
         creates++;
         delivered = true;
         throw new Error("lost response after native creation");
       }
-      return "https://forge.example/factory/project/releases/tag/v1.2.3";
+      return "https://forge.example/kabiro/project/releases/tag/v1.2.3";
     },
   } as unknown as ReturnType<typeof createForgejoReleases>;
   const controller = createReleaseController({
@@ -79,7 +79,7 @@ test("release recovery retains immutable intent, never depends on a consumer and
     publication: native,
     apiURL: "http://forgejo.internal:3000/api/v1/",
     publicURL: "https://forge.example",
-    owner: "factory",
+    owner: "kabiro",
   });
   try {
     Object.assign(process.env, configuration);
@@ -87,23 +87,23 @@ test("release recovery retains immutable intent, never depends on a consumer and
       [userID, "developer"],
       [viewerID, "product-contributor"],
     ] as const) {
-      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Release proof',${`${id}@factory.invalid`},true)`;
+      await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Release proof',${`${id}@kabiro.invalid`},true)`;
       await database.client`INSERT INTO kabiro.account_access(user_id) VALUES(${id}) ON CONFLICT DO NOTHING`;
       if (id === userID) {
         await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-          VALUES(${projectID},${`release-${projectID.slice(0, 8)}`},'Release proof','https://forge.example/factory/project.git','main','.kabiro/actor-template.json',${userID})`;
+          VALUES(${projectID},${`release-${projectID.slice(0, 8)}`},'Release proof','https://forge.example/kabiro/project.git','main','.kabiro/actor-template.json',${userID})`;
       }
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
         VALUES(${projectID},${id},${role},${id === userID},${userID})`;
     }
-    await database.client`UPDATE kabiro.project SET repository_url='http://forgejo.internal:3000/factory/project.git' WHERE id=${projectID}`;
+    await database.client`UPDATE kabiro.project SET repository_url='http://forgejo.internal:3000/kabiro/project.git' WHERE id=${projectID}`;
     const handoff = await controller.view(userID, projectID);
-    expect(handoff.repositoryURL).toBe("https://forge.example/factory/project.git");
+    expect(handoff.repositoryURL).toBe("https://forge.example/kabiro/project.git");
     expect(handoff.registryURL).toBe("https://forge.example");
     const [source] = await database.client<{ url: string }[]>`
       SELECT repository_url AS url FROM kabiro.project WHERE id=${projectID}`;
-    expect(source?.url).toBe("http://forgejo.internal:3000/factory/project.git");
-    await database.client`UPDATE kabiro.project SET repository_url='https://forge.example/factory/project.git' WHERE id=${projectID}`;
+    expect(source?.url).toBe("http://forgejo.internal:3000/kabiro/project.git");
+    await database.client`UPDATE kabiro.project SET repository_url='https://forge.example/kabiro/project.git' WHERE id=${projectID}`;
     await expect(
       controller.publish(viewerID, projectID, {
         commandID: crypto.randomUUID(),
@@ -286,10 +286,10 @@ test("release recovery retains immutable intent, never depends on a consumer and
             workflow_id: "kabiro-release.yml",
             status: "running",
             html_url: "https://forge.example/owned",
-            trigger_user: { login: "factory" },
+            trigger_user: { login: "kabiro" },
             event_payload: JSON.stringify({
               inputs: {
-                factory_release_id: publicationID,
+                kabiro_release_id: publicationID,
                 version: "1.2.4",
                 package_owner: releasePackageOwner(projectID),
               },
@@ -318,7 +318,7 @@ test("release recovery retains immutable intent, never depends on a consumer and
       } as unknown as ReturnType<typeof createForgejoReleases>,
       apiURL: "https://forge.example/api/v1/",
       publicURL: "https://forge.example",
-      owner: "factory",
+      owner: "kabiro",
     });
     const request = () =>
       new Request(`https://kabiro.example/internal/releases/${publicationID}/credentials`, {
@@ -393,10 +393,10 @@ test("release recovery retains immutable intent, never depends on a consumer and
       workflow_id: "kabiro-release.yml",
       status: "success",
       html_url: "https://forge.example/owned",
-      trigger_user: { login: "factory" },
+      trigger_user: { login: "kabiro" },
       event_payload: JSON.stringify({
         inputs: {
-          factory_release_id: artifactID,
+          kabiro_release_id: artifactID,
           version: "1.2.5",
           package_owner: releasePackageOwner(projectID),
         },
@@ -498,7 +498,7 @@ test("release recovery retains immutable intent, never depends on a consumer and
       } as unknown as ReturnType<typeof createForgejoReleases>,
       apiURL: "https://forge.example/api/v1/",
       publicURL: "https://forge.example",
-      owner: "factory",
+      owner: "kabiro",
     });
     await artifactRecovery.reconcile(userID, projectID, artifactID);
     expect(
@@ -574,7 +574,7 @@ test("release recovery retains immutable intent, never depends on a consumer and
       } as unknown as ReturnType<typeof createForgejoReleases>,
       apiURL: "https://forge.example/api/v1/",
       publicURL: "https://forge.example",
-      owner: "factory",
+      owner: "kabiro",
     });
     const readID = crypto.randomUUID(),
       rotationID = crypto.randomUUID();

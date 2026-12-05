@@ -7,7 +7,7 @@ import {
 } from "../../apps/kabiro/src/project-agent/contracts";
 
 // Each test runs this fixture in a separate process. Transport replacements must
-// never leak into another test or the live Factory.
+// never leak into another test or the live Kabiro.
 const scenario = process.argv[2] ?? "first";
 const projectID = crypto.randomUUID();
 const ticketID = crypto.randomUUID();
@@ -69,10 +69,6 @@ function switchContext() {
   key = `assistant:${projectID}:${ticketID}:${otherContextID}`;
 }
 mock.module("../../apps/kabiro/src/server-functions/conversations", () => ({
-  setConversationMode: async () => {
-    if (scenario === "before-mode") switchContext();
-    return { ok: true, value: initial };
-  },
   sendConversationMessage: async (args: {
     data: [string, { contextId?: string; commandId: string }];
   }) => {
@@ -142,6 +138,7 @@ mock.module("../../apps/kabiro/src/server-functions/conversations", () => ({
   answerConversationQuestion: () => {
     throw new Error("No answer was commissioned");
   },
+  stopConversationTurn: async () => ({ ok: true, value: saved }),
 }));
 const { createConversationCommands } = await import(
   "../../apps/kabiro/src/desktop/conversation-commands"
@@ -156,14 +153,12 @@ const commands = createConversationCommands({
   assistantTicketID: () => ticketID,
   detail: () => ({ ticket: { id: ticketID, state: "ready" } }),
   setAgentOpen: () => true,
-  pauseClarification() {},
   pendingInterview: () => false,
   clarificationOrigins: new Set<string>(),
   assistantKey: () => key,
   selectedChange: () => undefined,
   moveTicket: async () => true,
   conversation: () => current,
-  clarificationPaused: () => false,
   agentCommandScope: () => `${projectID}:${ticketID}:message`,
   publishProvisionalAnswer() {},
   clearProvisionalAnswer() {},
@@ -221,14 +216,10 @@ if (scenario === "first") {
     "First Planning must display its completed question without reload",
   );
   assert.equal(commissions, 1, "Exactly one model commission");
-  assert.equal(sentContext, contextID, "Bind the command to the newly prepared context");
+  assert.equal(sentContext, undefined, "First Planning sends directly without a mode pre-flight");
   assert.equal(pendingAtAdmission, true, "Keep first Planning busy while its context is prepared");
   assert.equal(refreshes, 1, "Observe the admitted turn");
-  assert.equal(
-    publications.length,
-    1,
-    "Do not switch the visible context for an empty mode response",
-  );
+  assert.equal(publications.length, 1, "Publish the completed conversation once");
 } else if (scenario === "recovered") {
   assert(
     current?.entries.some((entry) => entry.kind === "question"),

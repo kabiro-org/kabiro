@@ -1,4 +1,4 @@
-# Factory's immutable tools image is also the read-only native image volume
+# Kabiro's immutable tools image is also the read-only native image volume
 # used by Project entrypoints. Substrate starts each Project container directly.
 ARG KABIRO_RUNTIME_HOST_IMAGE
 FROM ${KABIRO_RUNTIME_HOST_IMAGE}

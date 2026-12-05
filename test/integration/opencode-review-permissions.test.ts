@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { candidateReviewPermissions } from "#conversation-domain/candidate-review";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import type { createForgejoClient } from "#forge/forge";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
@@ -51,7 +51,7 @@ test("pinned OpenCode reviewer denies shell, edits and writing descendants while
           "*** Begin Patch\n*** Add File: /workspace/project/reviewer-edit.txt\n+denied\n*** End Patch",
       },
     },
-    { name: "factory_browser_review_read", arguments: { path: "src/sum.ts" } },
+    { name: "kabiro_browser_review_read", arguments: { path: "src/sum.ts" } },
   ];
   const provider = Bun.serve({
     hostname: "0.0.0.0",
@@ -132,7 +132,7 @@ test("pinned OpenCode reviewer denies shell, edits and writing descendants while
       id: turn.sessionID,
       title: "Owned immutable-source reviewer",
       location: { directory: "/workspace/project" },
-      model: { id: buildModelID, providerID: "factory" },
+      model: { id: buildModelID, providerID: "kabiro" },
       permissions: candidateReviewPermissions,
     });
     await connectOpenCodeBrowser(
@@ -158,7 +158,7 @@ test("pinned OpenCode reviewer denies shell, edits and writing descendants while
     expect(requests).toBe(script.length + 1);
     expect(
       toolLists.every(
-        (names) => names.length > 0 && names.every((name) => name.startsWith("factory_browser_")),
+        (names) => names.length > 0 && names.every((name) => name.startsWith("kabiro_browser_")),
       ),
     ).toBe(true);
     const messages = await owned.client.message.list({ sessionID: turn.sessionID, limit: 50 });
@@ -166,11 +166,10 @@ test("pinned OpenCode reviewer denies shell, edits and writing descendants while
       message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
     );
     if (
-      tools.find((tool) => tool.name === "factory_browser_review_read")?.state.status !==
-      "completed"
+      tools.find((tool) => tool.name === "kabiro_browser_review_read")?.state.status !== "completed"
     )
       console.log("Owned native tool outcomes", JSON.stringify(tools));
-    expect(tools.find((tool) => tool.name === "factory_browser_review_read")?.state.status).toBe(
+    expect(tools.find((tool) => tool.name === "kabiro_browser_review_read")?.state.status).toBe(
       "completed",
     );
     for (const name of ["shell", "subagent", "write", "edit", "apply_patch"])

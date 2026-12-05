@@ -1,13 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { withoutRepeatedTitle } from "#knowledge-domain/document-merge";
-import type { knowledgeIcons } from "#knowledge-domain/page-tree";
+import { withoutRepeatedTitle } from "#domain/knowledge/document-merge";
+import type { knowledgeIcons } from "#domain/knowledge/page-tree";
 import { MarkdownEditor } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
-import { bindPopoverKeyboard } from "../popover-keyboard";
 import { SaveFeedback } from "../ui/feedback";
+import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../ui/menu";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import type {
   KnowledgeGeneration,
@@ -69,7 +69,6 @@ export function WorkspaceDocument(props: {
   const [sourcesLoading, setSourcesLoading] = createSignal(false);
   let sourceRequest = 0;
   let documentRoot: HTMLDivElement | undefined;
-  let pageMenu: HTMLDivElement | undefined;
 
   const draftTitle = () => props.draft?.title ?? "";
   const draftBody = () => props.draft?.body ?? "";
@@ -93,26 +92,6 @@ export function WorkspaceDocument(props: {
       setSources(undefined);
       setSourcesError("");
       setSourcesLoading(false);
-    },
-  );
-  createEffect(
-    () => pageMenuOpen(),
-    (open) => {
-      if (!open) return;
-      const outside = (event: PointerEvent) => {
-        if (event.target instanceof Node && !pageMenu?.contains(event.target))
-          setPageMenuOpen(false);
-      };
-      const menu = pageMenu?.querySelector<HTMLElement>(".knowledge-page-menu");
-      const opener = pageMenu?.querySelector<HTMLButtonElement>("button.workspace-menu-trigger");
-      const dispose = menu
-        ? bindPopoverKeyboard(menu, opener ?? undefined, () => setPageMenuOpen(false))
-        : undefined;
-      document.addEventListener("pointerdown", outside);
-      return () => {
-        document.removeEventListener("pointerdown", outside);
-        dispose?.();
-      };
     },
   );
 
@@ -233,35 +212,28 @@ export function WorkspaceDocument(props: {
           <div
             class="knowledge-page-actions relative"
             ref={(element) => {
-              pageMenu = element;
               props.onPageMenuRef(element);
             }}
           >
             <Show when={props.selectedPage && !props.openDocument}>
-              <button
-                type="button"
-                class="workspace-action workspace-menu-trigger"
-                aria-label={t("knowledge.wikiPageOptions")}
-                title={t("knowledge.wikiPageOptions")}
-                aria-haspopup="menu"
-                aria-expanded={pageMenuOpen() ? "true" : "false"}
-                onClick={() => setPageMenuOpen((open) => !open)}
-              >
-                <Icon name="more" />
-              </button>
-              <Show when={pageMenuOpen()}>
-                <div
-                  class="knowledge-page-menu glass-document-popover absolute top-full right-0 z-[var(--layer-menu)] min-w-48 rounded-menu p-[var(--menu-padding)]"
-                  role="menu"
+              <Menu open={pageMenuOpen()} onOpenChange={setPageMenuOpen}>
+                <MenuTrigger
+                  class="workspace-action workspace-menu-trigger"
+                  aria-label={t("knowledge.wikiPageOptions")}
+                  title={t("knowledge.wikiPageOptions")}
+                >
+                  <Icon name="more" />
+                </MenuTrigger>
+                <MenuContent
+                  class="knowledge-page-menu glass-document-popover min-w-48 rounded-menu p-[var(--menu-padding)]"
+                  align="end"
                   aria-label={t("knowledge.wikiPageOptions")}
                 >
                   <Show when={!props.editing}>
-                    <button
-                      type="button"
+                    <MenuItem
+                      value="edit"
                       class={PAGE_MENU_ITEM_CLASS}
-                      role="menuitem"
-                      onClick={() => {
-                        setPageMenuOpen(false);
+                      onSelect={() => {
                         props.onBeginEdit();
                         requestAnimationFrame(() =>
                           documentRoot
@@ -270,66 +242,60 @@ export function WorkspaceDocument(props: {
                         );
                       }}
                     >
-                      <Icon name="file" />
+                      <MenuItemIcon>
+                        <Icon name="file" />
+                      </MenuItemIcon>
                       {t("knowledge.wikiEditPage")}
-                    </button>
+                    </MenuItem>
                   </Show>
-                  <button
-                    type="button"
+                  <MenuItem
+                    value="history"
                     class={PAGE_MENU_ITEM_CLASS}
-                    role="menuitem"
-                    onClick={() => {
-                      setPageMenuOpen(false);
-                      props.onOpenHistory();
-                    }}
+                    onSelect={props.onOpenHistory}
                   >
-                    <Icon name="history" />
+                    <MenuItemIcon>
+                      <Icon name="history" />
+                    </MenuItemIcon>
                     {t("knowledge.wikiHistory")}
-                  </button>
-                  <button
-                    type="button"
+                  </MenuItem>
+                  <MenuItem
+                    value="generate"
                     class={PAGE_MENU_ITEM_CLASS}
-                    role="menuitem"
                     disabled={
                       props.pending ||
                       ["pending", "running"].includes(props.generation?.state ?? "")
                     }
                     title={t("knowledge.wikiUpdateTooltip")}
-                    onClick={() => {
-                      setPageMenuOpen(false);
-                      props.onGenerate();
-                    }}
+                    onSelect={props.onGenerate}
                   >
-                    <Icon name="refresh" />
+                    <MenuItemIcon>
+                      <Icon name="refresh" />
+                    </MenuItemIcon>
                     {t("knowledge.wikiUpdateProject")}
-                  </button>
+                  </MenuItem>
                   <Show when={props.editing}>
-                    <button
-                      type="button"
-                      class={PAGE_MENU_ITEM_CLASS}
-                      role="menuitem"
-                      onClick={() => {
-                        setPageMenuOpen(false);
-                        props.onStopEdit();
-                      }}
-                    >
-                      <Icon name="knowledge" />
+                    <MenuItem value="read" class={PAGE_MENU_ITEM_CLASS} onSelect={props.onStopEdit}>
+                      <MenuItemIcon>
+                        <Icon name="knowledge" />
+                      </MenuItemIcon>
                       {t("knowledge.wikiReadPage")}
-                    </button>
+                    </MenuItem>
                   </Show>
                   <Show when={props.canDevelop}>
-                    <button
-                      type="button"
+                    <MenuItem
+                      value="sources"
                       class={PAGE_MENU_ITEM_CLASS}
-                      role="menuitem"
-                      aria-disabled={sourcesLoading() ? "true" : undefined}
-                      onClick={() => void loadSources()}
+                      closeOnSelect={false}
+                      disabled={sourcesLoading()}
+                      onSelect={() => void loadSources()}
                     >
-                      <Icon name="link" />
+                      <MenuItemIcon>
+                        <Icon name="link" />
+                      </MenuItemIcon>
                       {sourcesLoading()
                         ? t("knowledge.wikiLoadingSources")
                         : t("knowledge.wikiSources")}
-                    </button>
+                    </MenuItem>
                     <Show when={sources()}>
                       {(items) => (
                         <fieldset
@@ -340,7 +306,6 @@ export function WorkspaceDocument(props: {
                             {(citation) => (
                               <a
                                 class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere] pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center"
-                                role="menuitem"
                                 href={repositoryLink(
                                   props.repositoryURL,
                                   citation.commitSha,
@@ -368,21 +333,19 @@ export function WorkspaceDocument(props: {
                       </fieldset>
                     </Show>
                   </Show>
-                  <button
-                    type="button"
+                  <MenuItem
+                    value="archive"
                     class={PAGE_MENU_ITEM_CLASS}
-                    role="menuitem"
                     disabled={props.pending || props.dirty}
-                    onClick={() => {
-                      setPageMenuOpen(false);
-                      props.onArchive();
-                    }}
+                    onSelect={props.onArchive}
                   >
-                    <Icon name="trash" />
+                    <MenuItemIcon>
+                      <Icon name="trash" />
+                    </MenuItemIcon>
                     {t("knowledge.wikiArchivePage")}
-                  </button>
-                </div>
-              </Show>
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
             </Show>
           </div>
         </WorkspaceActionBar>

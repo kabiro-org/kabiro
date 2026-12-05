@@ -1,7 +1,6 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createAccountRevocation } from "../access/account-revocation";
 import { createForgeIdentityRoutes } from "../access/forge-routes";
@@ -25,11 +24,11 @@ import { createMCPSourceEndpoint } from "../mcp/sources";
 import { createModelRelay } from "../models/relay";
 import { createReleaseController } from "../releases/controller";
 import { createReleaseSecrets } from "../releases/secrets";
-import { factoryRequestURL } from "../request-origin";
+import { kabiroRequestURL } from "../request-origin";
 import { createVisualReviewController } from "../review/controller";
 import { createReviewMedia } from "../review/media";
 import { createReviewMediaRoutes } from "../review/media-routes";
-import { createSubstrateBrowsers } from "../runtime/browser-api";
+import { createSubstrateBrowsers } from "../runtime/api";
 import { createRuntimeController } from "../runtime/controller";
 import { createRuntimeDemand } from "../runtime/demand";
 import { RuntimeHub } from "../runtime/hub";
@@ -44,10 +43,10 @@ import { createWorkspaceContainerFiles } from "../workspace/container-files";
 import { createDeveloperIDEController } from "../workspace/developer-ide-controller";
 import { createDeveloperIDEEdge } from "../workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../workspace/developer-ide-runtime";
+import { createPersonalCoding } from "../workspace/personal-coding";
 import { createWorkspaceSharing } from "../workspace/sharing";
 import { createWorkspaceSourceController } from "../workspace/source-controller";
 import { createWorkspaceSourceProtocol } from "../workspace/source-protocol";
-import { createPersonalCoding } from "../workspace/personal-coding";
 import { createWorkspaceSubmission } from "../workspace/submission";
 import { createSubstrateSources } from "../workspace/substrate-source";
 import { createWorkspaceTransferRoutes } from "../workspace/transfer-routes";
@@ -76,7 +75,7 @@ export async function wireRuntime({
   platform,
   hooks,
 }: RuntimeWiringInput) {
-  const { factoryOrigin } = config;
+  const { kabiroOrigin } = config;
   const {
     apiURL: forgeAPIURL,
     owner: forgeOwner,
@@ -85,7 +84,15 @@ export async function wireRuntime({
     publicOrigin: forgePublicOrigin,
     discoveryURL: forgeDiscoveryURL,
   } = config.forge;
-  const { factoryAuth, forgeAccess, environmentSecrets, mcpConnections } = platform;
+  const {
+    kabiroAuth,
+    accessController,
+    forgeClient,
+    forgeAccess,
+    modelConnections,
+    environmentSecrets,
+    mcpConnections,
+  } = platform;
 
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
     await hooks.runtimeStatus(attemptID, phase, error);
@@ -122,6 +129,7 @@ export async function wireRuntime({
         ),
         sessionID,
       ),
+    modelConnections,
   );
 
   const reviewMedia = createReviewMedia(database);
@@ -146,12 +154,12 @@ export async function wireRuntime({
     buildBrowserController,
     createCandidateReviewController(
       database,
-      undefined,
+      forgeClient,
       createReviewExecutionReader(database, runtimeHub, environmentSecrets),
     ),
     visualReview,
     createAttachmentTools(database, attachmentStore),
-    createVerificationTools(database),
+    createVerificationTools(database, forgeClient),
   );
 
   const runtimeAccess = createRuntimeAccess(database, (token) => runtimeHub.revokeAccess(token));
@@ -177,6 +185,8 @@ export async function wireRuntime({
     configuration: nativeSetup,
     stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
     sources: nativeSources,
+    forge: forgeClient,
+    access: accessController,
     ...(nativeCapacity ? { capacity: nativeCapacity } : {}),
   });
   hooks.registerRuntime({
@@ -210,7 +220,7 @@ export async function wireRuntime({
     database,
     runtimeHub,
     workspaceCollaboration,
-    createForgejoClient({ apiURL: forgeAPIURL, token: forgeToken }),
+    forgeClient,
     { username: forgeOwner, password: forgeToken },
     {
       fenceSource: workspaceSources.fenceChange,
@@ -222,9 +232,9 @@ export async function wireRuntime({
     },
   );
   const workspaceTransferRoutes = createWorkspaceTransferRoutes({
-    identity: factoryAuth,
+    identity: kabiroAuth,
     files: workspaceFiles,
-    origin: factoryOrigin,
+    origin: kabiroOrigin,
   });
 
   const releaseController = createReleaseController({
@@ -232,10 +242,7 @@ export async function wireRuntime({
     signingKey: runtimeSecret,
     secrets: createReleaseSecrets(),
     runtime: runtimeController,
-    forge: createForgejoClient({
-      apiURL: forgeAPIURL,
-      token: forgeToken,
-    }),
+    forge: forgeClient,
     publication: createForgejoReleases({
       apiURL: forgeAPIURL,
       token: forgeToken,
@@ -267,7 +274,7 @@ export async function wireRuntime({
     database,
     developerEditors,
     workspaceSources,
-    factoryOrigin,
+    kabiroOrigin,
     createDeveloperIDERuntime(
       database,
       runtimeController,
@@ -290,14 +297,14 @@ export async function wireRuntime({
   const accessRevocation = createAccessRevocation(database, revokeAccountAccess);
   const forgeIdentityRoutes = createForgeIdentityRoutes({
     database,
-    identity: factoryAuth,
+    identity: kabiroAuth,
     forgeOrigin: forgePublicOrigin,
     discoveryURL: forgeDiscoveryURL,
     reconcile: accessRevocation.drain,
   });
   const accessService = createAccessService({
     database,
-    identity: factoryAuth,
+    identity: kabiroAuth,
     async revokeMember(projectID, userID) {
       await runtimeAccess.revokeMember(projectID, userID);
       await workspaceSources.revokeMember(projectID, userID);
@@ -306,7 +313,7 @@ export async function wireRuntime({
     },
     revokeAccount: revokeAccountAccess,
     forgeOrigin: forgeAccess ? forgePublicOrigin : undefined,
-    mcpAuthorization: factoryAuth,
+    mcpAuthorization: kabiroAuth,
   });
 
   const [observeRecoveredRuntimes] = await Promise.all([
@@ -318,7 +325,7 @@ export async function wireRuntime({
   function sameRuntimeOrigin(request: Request) {
     const origin = request.headers.get("origin");
     return (
-      origin !== null && new URL(origin).origin === factoryRequestURL(request, factoryOrigin).origin
+      origin !== null && new URL(origin).origin === kabiroRequestURL(request, kabiroOrigin).origin
     );
   }
 

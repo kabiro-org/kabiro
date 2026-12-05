@@ -12,7 +12,7 @@ import {
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
 const ClientSocket = WebSocket as typeof WebSocket & {
@@ -139,13 +139,13 @@ async function verifyEditorIngress(protocol: string) {
   const noCompute = async (): Promise<never> => {
     throw new Error("Browsing must not start compute");
   };
-  const publicFactory = new URL(frontend.url);
-  publicFactory.protocol = protocol;
+  const publicKabiro = new URL(frontend.url);
+  publicKabiro.protocol = protocol;
   edge = createDeveloperIDEEdge(
     database,
     editors,
     sources,
-    publicFactory.origin,
+    publicKabiro.origin,
     createDeveloperIDERuntime(
       database,
       {
@@ -172,7 +172,7 @@ async function verifyEditorIngress(protocol: string) {
     await database.client`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${fixture.attemptID}`;
     const originalAttempts =
       await database.client`SELECT * FROM kabiro.runtime_attempt WHERE project_id=${projectID}`;
-    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${otherUserID},'Edge fixture',${`${otherUserID}@factory.invalid`})`;
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${otherUserID},'Edge fixture',${`${otherUserID}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${otherUserID},'developer',${userID})`;
     await database.client`INSERT INTO auth.session(id,token,user_id,expires_at) VALUES(${sessionID},${crypto.randomUUID()},${userID},now()+interval '1 hour')`;
     await editors.ensure(projectID, userID);
@@ -239,7 +239,7 @@ async function verifyEditorIngress(protocol: string) {
     const response = await edge.route(
       new Request(editorURL, {
         headers: {
-          cookie: `${cookie}; theia-connection-token=frontend-token; factory.session_token=do-not-forward`,
+          cookie: `${cookie}; theia-connection-token=frontend-token; kabiro.session_token=do-not-forward`,
           authorization: "Bearer do-not-forward",
           "x-model-key": "must-not-forward",
         },
@@ -259,8 +259,8 @@ async function verifyEditorIngress(protocol: string) {
     await expect(
       edge.route(new Request(new URL("redirect", editorURL), { headers: { cookie } })),
     ).rejects.toThrow("external redirect");
-    const sourceURL = new URL(`__factory/workspaces/${source.workspaceID}/source/read`, editorURL);
-    const runtimeURL = new URL(`__factory/workspaces/${source.workspaceID}/runtime`, editorURL);
+    const sourceURL = new URL(`__kabiro/workspaces/${source.workspaceID}/source/read`, editorURL);
+    const runtimeURL = new URL(`__kabiro/workspaces/${source.workspaceID}/runtime`, editorURL);
     expect(
       await (await edge.route(new Request(runtimeURL, { headers: { cookie } }))).json(),
     ).toEqual({
@@ -302,7 +302,7 @@ async function verifyEditorIngress(protocol: string) {
     );
     expect(await sourceResponse.json()).toEqual({ content: "aHVtYW4=", version: "version" });
     const watcher = await edge.route(
-      new Request(new URL(`__factory/workspaces/${source.workspaceID}/source/events`, editorURL), {
+      new Request(new URL(`__kabiro/workspaces/${source.workspaceID}/source/events`, editorURL), {
         headers: { cookie },
       }),
     );
@@ -316,7 +316,7 @@ async function verifyEditorIngress(protocol: string) {
         headers: {
           host: editorURL.host,
           origin: editorURL.origin,
-          cookie: `${cookie}; theia-connection-token=frontend-token; factory.session_token=do-not-forward`,
+          cookie: `${cookie}; theia-connection-token=frontend-token; kabiro.session_token=do-not-forward`,
         },
       },
     );

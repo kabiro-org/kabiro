@@ -5,7 +5,7 @@ import { and, DrizzleQueryError, eq, sql as expression, isNotNull, ne, or } from
 import { drizzleTransaction } from "#db/client";
 import { accountAccess, administrator, authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
-import type { FactoryBetterAuth } from "./auth-instance";
+import type { KabiroBetterAuth } from "./auth-instance";
 import { developmentAdministratorPassword } from "./database-hooks";
 import {
   checkPasswordChange,
@@ -39,7 +39,7 @@ function authWriteFailure(cause: unknown): never {
 
 export function createSessionAccessHelpers(deps: {
   database: AuthDatabase;
-  auth: FactoryBetterAuth;
+  auth: KabiroBetterAuth;
   policy: IdentityPolicy;
   adminEmail: string | undefined;
   adminName: string | undefined;
@@ -192,7 +192,7 @@ export function createSessionAccessHelpers(deps: {
       )
         throw new PasswordChangeError(
           "refused",
-          "This account signs in through company sign-in and has no Factory password.",
+          "This account signs in through company sign-in and has no Kabiro password.",
         );
       const failures = recentPasswordFailures(userID);
       if (failures.length >= 5) {

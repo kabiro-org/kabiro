@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { type FactoryZeroContext, type FactoryZeroSchema, zeroMutators } from "#zero-schema";
+import { type KabiroZeroContext, type KabiroZeroSchema, zeroMutators } from "#zero-schema";
 import type { useZero } from "#zero-solid";
 import type { PersonalTicketDraft, Ticket, TicketDraft } from "../change/contracts";
 import { readPersonalTicketDraft } from "../change/drafts";
@@ -12,7 +12,7 @@ import type { DesktopMutation, ReadTicketDetail, TicketDetail } from "./contract
 
 interface ProjectCommandsDependencies {
   mutate: DesktopMutation;
-  zero: ReturnType<typeof useZero<FactoryZeroSchema, undefined, FactoryZeroContext>>;
+  zero: ReturnType<typeof useZero<KabiroZeroSchema, undefined, KabiroZeroContext>>;
   selectedProjectID: SourceAccessor<string | undefined>;
   commitZeroMutation: (operation: Promise<unknown>) => Promise<void>;
   setSelectedEpicID: Setter<string>;
@@ -41,27 +41,52 @@ interface ProjectCommandsDependencies {
 }
 
 export function createProjectCommands(dependencies: ProjectCommandsDependencies) {
+  async function runOptimisticZeroMutation(
+    projectId: string,
+    key: string,
+    mutation: { client: Promise<unknown>; server: Promise<unknown> },
+    onClientApplied?: () => void,
+    onServerConfirmed?: () => Promise<unknown>,
+  ) {
+    const clientResult = await dependencies.mutate(
+      async () => {
+        await dependencies.commitZeroMutation(mutation.client);
+        onClientApplied?.();
+      },
+      () => dependencies.selectedProjectID() === projectId,
+      `zero-client:${key}`,
+    );
+    if (!clientResult.ok) return false;
+    void dependencies.mutate(
+      async () => {
+        await dependencies.commitZeroMutation(mutation.server);
+        await onServerConfirmed?.();
+      },
+      () => dependencies.selectedProjectID() === projectId,
+      `zero-server:${key}`,
+    );
+    return true;
+  }
+
   async function saveEpic(input: EpicEdit, current?: Epic) {
     const client = dependencies.zero();
     const projectId = dependencies.selectedProjectID();
     if (!client || !projectId) return false;
     const id = current?.id ?? crypto.randomUUID();
-    const result = await dependencies.mutate(async () => {
-      await dependencies.commitZeroMutation(
-        client.mutate(
-          current
-            ? zeroMutators.epics.update({
-                projectId,
-                epicId: id,
-                expectedVersion: current.version,
-                ...input,
-              })
-            : zeroMutators.epics.create({ projectId, id, ...input }),
-        ).server,
-      );
+    const mutation = client.mutate(
+      current
+        ? zeroMutators.epics.update({
+            projectId,
+            epicId: id,
+            expectedVersion: current.version,
+            ...input,
+          })
+        : zeroMutators.epics.create({ projectId, id, ...input }),
+    );
+    const ok = await runOptimisticZeroMutation(projectId, `epic:${id}`, mutation, () => {
       if (dependencies.selectedProjectID() === projectId) dependencies.setSelectedEpicID(id);
     });
-    if (!result.ok) throw new Error(dependencies.error() || t("desktop.errEpicSaveFailed"));
+    if (!ok) throw new Error(dependencies.error() || t("desktop.errEpicSaveFailed"));
     return true;
   }
 
@@ -69,39 +94,42 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     const client = dependencies.zero();
     const current = dependencies.detail()?.ticket;
     if (!client || !current) return;
-    await dependencies.mutate(async () => {
-      await dependencies.commitZeroMutation(
-        client.mutate(
-          zeroMutators.tickets.assignEpic({
-            projectId: current.projectId,
-            ticketId: current.id,
-            expectedVersion: current.version,
-            epicId,
-          }),
-        ).server,
-      );
-      await dependencies.refreshTicketDetail(current.id);
-    });
+    const mutation = client.mutate(
+      zeroMutators.tickets.assignEpic({
+        projectId: current.projectId,
+        ticketId: current.id,
+        expectedVersion: current.version,
+        epicId,
+      }),
+    );
+    await runOptimisticZeroMutation(
+      current.projectId,
+      `assign-epic:${current.id}`,
+      mutation,
+      undefined,
+      () => dependencies.refreshTicketDetail(current.id),
+    );
   }
 
   async function editDependency(kind: "add" | "remove", prerequisiteId: string) {
     const client = dependencies.zero();
     const current = dependencies.detail()?.ticket;
     if (!client || !current) return false;
-    const result = await dependencies.mutate(async () => {
-      await dependencies.commitZeroMutation(
-        client.mutate(
-          zeroMutators.dependencies[kind]({
-            projectId: current.projectId,
-            ticketId: current.id,
-            prerequisiteId,
-            expectedVersion: current.version,
-          }),
-        ).server,
-      );
-      await dependencies.refreshTicketDetail(current.id);
-    });
-    return result.ok;
+    const mutation = client.mutate(
+      zeroMutators.dependencies[kind]({
+        projectId: current.projectId,
+        ticketId: current.id,
+        prerequisiteId,
+        expectedVersion: current.version,
+      }),
+    );
+    return runOptimisticZeroMutation(
+      current.projectId,
+      `dependency:${current.id}:${prerequisiteId}`,
+      mutation,
+      undefined,
+      () => dependencies.refreshTicketDetail(current.id),
+    );
   }
 
   function openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
@@ -205,43 +233,63 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     return result.ok;
   }
 
-  async function moveTicket(ticket: Ticket, state: "inbox" | "ready") {
+  async function createAgentPlanningTicket(input: {
+    title?: string | undefined;
+    prompt: string;
+  }): Promise<string | undefined> {
+    const projectID = dependencies.selectedProjectID();
     const client = dependencies.zero();
-    if (!client) return false;
-    const result = await dependencies.mutate(async () => {
-      await dependencies.commitZeroMutation(
-        client.mutate(
-          zeroMutators.tickets.move({
-            projectId: ticket.projectId,
-            ticketId: ticket.id,
-            expectedVersion: ticket.version,
-            state,
-          }),
-        ).server,
-      );
-      await dependencies.refreshTicketDetail(ticket.id);
-    });
-    return result.ok;
-  }
+    const trimmed = input.prompt.trim();
+    if (!projectID || !client || !trimmed) return undefined;
 
-  async function createDirectTicket(title: string, description: string, projectID: string) {
-    const client = dependencies.zero();
-    if (!projectID || !client || !title.trim()) return false;
-    const id = crypto.randomUUID();
+    function formatShortAgentTitle(raw: string): string {
+      const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? raw;
+      const cleaned = firstLine.replace(/[.!?:;]+$/, "").trim();
+      const prefixed = /\bagent\b/i.test(cleaned) ? cleaned : `Agent: ${cleaned}`;
+      if (prefixed.length <= 58) return prefixed;
+      const sliced = prefixed.slice(0, 56);
+      const boundary = sliced.lastIndexOf(" ");
+      return `${(boundary > 24 ? sliced.slice(0, boundary) : sliced).trimEnd()}…`;
+    }
+
+    const title = input.title?.trim() || formatShortAgentTitle(trimmed);
+    const ticketID = crypto.randomUUID();
     const result = await dependencies.mutate(async () => {
       await dependencies.commitZeroMutation(
         client.mutate(
           zeroMutators.tickets.create({
-            id,
+            id: ticketID,
             projectId: projectID,
-            title: title.trim(),
-            description,
+            title,
+            description: trimmed.slice(0, 10_000),
             state: "inbox",
           }),
         ).server,
       );
+      dependencies.selectTicket(ticketID);
+      await dependencies.refreshTicketDetail(ticketID);
     });
-    return result.ok;
+    return result.ok ? ticketID : undefined;
+  }
+
+  async function moveTicket(ticket: Ticket, state: "inbox" | "ready") {
+    const client = dependencies.zero();
+    if (!client) return false;
+    const mutation = client.mutate(
+      zeroMutators.tickets.move({
+        projectId: ticket.projectId,
+        ticketId: ticket.id,
+        expectedVersion: ticket.version,
+        state,
+      }),
+    );
+    return runOptimisticZeroMutation(
+      ticket.projectId,
+      `move:${ticket.id}`,
+      mutation,
+      undefined,
+      () => dependencies.refreshTicketDetail(ticket.id),
+    );
   }
 
   return {
@@ -250,7 +298,7 @@ export function createProjectCommands(dependencies: ProjectCommandsDependencies)
     editDependency,
     openTicketDraft,
     publishTicketDraft,
-    createDirectTicket,
+    createAgentPlanningTicket,
     moveTicket,
   };
 }

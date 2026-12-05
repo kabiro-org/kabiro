@@ -7,8 +7,8 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
-import { runtimeIdentity } from "#runtime-domain/identity";
-import type { SystemContract } from "#system-contract/system-contract";
+import { runtimeIdentity } from "#domain/runtime/identity";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import { projectAuthorityIn } from "../access/authority";
 import { resolveRepositoryRevision } from "./git-http";
 import type { stagingConfiguration } from "./staging-configuration";

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { technicalPlanningBaseInput } from "#requirement-domain/technical-design";
+import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
@@ -16,12 +16,12 @@ import {
   technicalPlanningOutstandingIn,
 } from "../../apps/kabiro/src/technical-design/store";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
 
 test("technical revisions are exact, immutable, retry-safe and developer-only", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const db = host.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -160,7 +160,7 @@ test("technical revisions are exact, immutable, retry-safe and developer-only", 
 }, 60_000);
 
 test("full Planning confirmation durably admits exactly one technical task against the pinned source", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const db = host.connect();
   try {
     const owned = await fixture(undefined, undefined, db);
@@ -332,7 +332,7 @@ test("full Planning confirmation durably admits exactly one technical task again
 }, 60_000);
 
 test("Implement freezes the exact technical revision, rejects stale source and passes the design into Build", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const db = host.connect();
   const env = {
     KABIRO_FORGEJO_API_URL: process.env["KABIRO_FORGEJO_API_URL"],

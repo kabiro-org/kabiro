@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createCanvas } from "@napi-rs/canvas";
-import { runtimeModelToken } from "#runtime-domain/identity";
+import { runtimeModelToken } from "#domain/runtime/identity";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createModelRelay } from "../../apps/kabiro/src/models/relay";
@@ -93,7 +93,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
             WHERE change_id=${owned.changeID}`;
       },
     );
-    const request = new Request("http://factory.invalid/internal/model", {
+    const request = new Request("http://kabiro.invalid/internal/model", {
       method: "POST",
       headers: {
         authorization: `Bearer ${runtimeModelToken(secret, owned.attemptID, 1)}`,
@@ -114,7 +114,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
     expect(await epoch()).toBe(BigInt(beforeEpoch.epoch) + 1n);
     revokeDuringDrain = true;
     const denied = await relay(
-      new Request("http://factory.invalid/internal/model", {
+      new Request("http://kabiro.invalid/internal/model", {
         method: "POST",
         headers: { authorization: `Bearer ${runtimeModelToken(secret, owned.attemptID, 1)}` },
         body: JSON.stringify({ model: buildModelID, reasoning: { effort: "medium" }, input: [] }),
@@ -131,7 +131,7 @@ test("the admitted model can receive retained browser screenshots beyond the old
       WHERE change_id=${owned.changeID}`;
     let phase = 0;
     pending = relay(
-      new Request("http://factory.invalid/internal/model", {
+      new Request("http://kabiro.invalid/internal/model", {
         method: "POST",
         headers: { authorization: `Bearer ${runtimeModelToken(secret, owned.attemptID, 1)}` },
         body: new ReadableStream({

@@ -61,12 +61,12 @@ func NewService(source *Source, access Access) (*Service, error) {
 		writable: access.WriterEpoch != 0 && !access.ReadOnly}, nil
 }
 
-// Factory rechecks current human authority before forwarding each operation.
+// Kabiro rechecks current human authority before forwarding each operation.
 // This service capability is server-only and independent of Runtime Attempts.
 func (service *Service) authorized(request *http.Request) bool {
 	return service.active &&
-		request.Header.Get("X-Factory-Source-Service") == service.access.ServiceID &&
-		request.Header.Get("X-Factory-Source-Epoch") == strconv.FormatUint(service.access.Epoch, 10) &&
+		request.Header.Get("X-Kabiro-Source-Service") == service.access.ServiceID &&
+		request.Header.Get("X-Kabiro-Source-Epoch") == strconv.FormatUint(service.access.Epoch, 10) &&
 		subtle.ConstantTimeCompare([]byte(request.Header.Get("Authorization")), []byte("Bearer "+service.access.Token)) == 1
 }
 
@@ -141,7 +141,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 			sourceError(response, 409, "Preserved Source is not fenced for its original checkpoint")
 			return
 		}
-		file, err := os.CreateTemp("", "factory-source-attest-*")
+		file, err := os.CreateTemp("", "kabiro-source-attest-*")
 		if err != nil {
 			service.error(response, err)
 			return
@@ -173,9 +173,9 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 			service.ownerEpoch, service.writable = input.WriterEpoch, false
 			service.checkpointID = input.CheckpointID
 			if service.checkpointFile == nil {
-				file, err := os.CreateTemp("", "factory-source-bundle-*")
+				file, err := os.CreateTemp("", "kabiro-source-bundle-*")
 				if err != nil {
-					response.Header().Set("X-Factory-Source-Checkpoint-Failure", checkpointFailureReason(err))
+					response.Header().Set("X-Kabiro-Source-Checkpoint-Failure", checkpointFailureReason(err))
 					service.error(response, err)
 					return
 				}
@@ -183,7 +183,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 				if err != nil {
 					file.Close()
 					os.Remove(file.Name())
-					response.Header().Set("X-Factory-Source-Checkpoint-Failure", checkpointFailureReason(err))
+					response.Header().Set("X-Kabiro-Source-Checkpoint-Failure", checkpointFailureReason(err))
 					service.error(response, err)
 					return
 				}
@@ -224,8 +224,8 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 			json.NewEncoder(response).Encode(map[string]bool{"confirmed": true})
 			return
 		}
-		if service.writerEpoch != 0 || request.Header.Get("X-Factory-Writer-Epoch") != "" {
-			epoch, err := strconv.ParseUint(request.Header.Get("X-Factory-Writer-Epoch"), 10, 64)
+		if service.writerEpoch != 0 || request.Header.Get("X-Kabiro-Writer-Epoch") != "" {
+			epoch, err := strconv.ParseUint(request.Header.Get("X-Kabiro-Writer-Epoch"), 10, 64)
 			if err != nil || epoch != service.writerEpoch || !service.writable {
 				sourceError(response, http.StatusConflict, "Source writer changed; keep your editor buffer")
 				return

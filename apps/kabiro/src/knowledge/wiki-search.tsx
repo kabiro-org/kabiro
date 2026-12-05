@@ -1,7 +1,7 @@
 import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid-js";
-import { bindDialogKeyboard } from "../dialog-keyboard";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
 import type { KnowledgeSearchResult } from "./contracts";
 
 export function WikiSearch(props: {
@@ -34,7 +34,6 @@ export function WikiSearch(props: {
       },
     );
   }
-  let unbind: (() => void) | undefined;
   let lastDispatchedQuery = untrack(() => props.query);
   createEffect(
     () => props.query,
@@ -48,7 +47,6 @@ export function WikiSearch(props: {
   );
   onCleanup(() => {
     clearTimeout(timer);
-    unbind?.();
   });
   const results = () =>
     props.results.filter((result) => props.canDevelop || result.kind === "page");
@@ -57,20 +55,16 @@ export function WikiSearch(props: {
     search(query);
   };
   return (
-    <div
-      class="wiki-search-backdrop absolute inset-0 z-[var(--layer-menu)] flex items-start justify-center bg-panel px-3 py-6"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) props.onClose();
+    <Dialog
+      open={true}
+      onOpenChange={(next) => {
+        if (!next) props.onClose();
       }}
     >
-      <section
-        class="wiki-search-dialog glass-document-popover flex max-h-full w-[min(100%,36rem)] flex-col rounded-sm [&_svg]:size-5! [&_svg]:flex-none"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t("knowledge.wikiSearch")}
-        ref={(element) => {
-          unbind = bindDialogKeyboard(element, props.onClose);
-        }}
+      <DialogBackdrop class="wiki-search-backdrop bg-panel" />
+      <DialogContent
+        class="wiki-search-dialog glass-document-popover mx-auto mt-6 mb-auto flex max-h-[calc(100dvh-3rem)] w-[min(calc(100vw-1.5rem),36rem)] flex-col rounded-sm p-0 [&_svg]:size-5! [&_svg]:flex-none"
+        initialFocus='input[type="search"]'
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           const items = Array.from(
@@ -93,6 +87,7 @@ export function WikiSearch(props: {
           }
         }}
       >
+        <DialogTitle class="sr-only">{t("knowledge.wikiSearch")}</DialogTitle>
         <form
           class="knowledge-search flex items-center gap-2 border-b border-line-subtle px-3 py-2"
           onSubmit={(event) => {
@@ -121,15 +116,13 @@ export function WikiSearch(props: {
               }
             }}
           />
-          <button
-            type="button"
+          <DialogClose
             class="icon-button pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             aria-label={t("knowledge.wikiCloseSearch")}
             title={t("knowledge.wikiCloseSearch")}
-            onClick={props.onClose}
           >
             <Icon name="close" />
-          </button>
+          </DialogClose>
         </form>
         <div
           class="wiki-search-results overflow-auto p-1.5 [&>p]:m-0 [&>p]:p-2 [&>p]:text-sm [&>p]:text-ink-muted"
@@ -176,7 +169,7 @@ export function WikiSearch(props: {
             </For>
           </Show>
         </div>
-      </section>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

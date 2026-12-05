@@ -8,8 +8,8 @@ const readiness = z.object({ fixtureBase: z.url(), id: z.uuid(), databaseURL: z.
 const hostPhase = z.enum([
   "postgres-starting",
   "postgres-ready",
-  "factory-preparing",
-  "factory-prepared",
+  "kabiro-preparing",
+  "kabiro-prepared",
   "cache-starting",
   "cache-ready",
   "application-starting",

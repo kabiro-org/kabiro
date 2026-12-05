@@ -7,7 +7,7 @@ import {
   projectImportURL,
   projectSetupCreate,
   projectSetupSave,
-} from "#project-domain/setup";
+} from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import {
@@ -77,11 +77,10 @@ export function createProjectSetupController(options: {
   async function save(userID: string, input: unknown) {
     await access.requireSystemManager(userID);
     const value = projectSetupSave.parse(input);
-    const includeDemoTickets = value.kind === "starter" ? value.includeDemoTickets === true : false;
     const rows = await db
       .update(operation)
       .set({
-        payload: expression`${operation.payload} || jsonb_build_object('name', ${value.name}::text, 'slug', ${value.slug}::text, 'kind', ${value.kind}::text, 'includeDemoTickets', ${includeDemoTickets}::boolean, 'sourceURL', ${value.sourceURL}::text, 'version', (${operation.payload}->>'version')::bigint + 1)`,
+        payload: expression`${operation.payload} || jsonb_build_object('name', ${value.name}::text, 'slug', ${value.slug}::text, 'kind', ${value.kind}::text, 'sourceURL', ${value.sourceURL}::text, 'version', (${operation.payload}->>'version')::bigint + 1)`,
         updatedAt: expression`now()`,
       })
       .where(
@@ -215,7 +214,6 @@ export function createProjectSetupController(options: {
           name: draft.name,
           slug: draft.slug,
           kind: draft.kind,
-          includeDemoTickets: draft.kind === "starter" && draft.includeDemoTickets === true,
           sourceUrl: sourceURL,
           credentialKey: key,
           fingerprint,

@@ -7,12 +7,12 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/connector"
 )
 
 func main() {
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "native Browser accepts only its fixed Factory bootstrap")
+		fmt.Fprintln(os.Stderr, "native Browser accepts only its fixed Kabiro bootstrap")
 		os.Exit(1)
 	}
 	if connector.ProtectProcess() != nil {

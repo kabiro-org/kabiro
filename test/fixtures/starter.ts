@@ -12,7 +12,7 @@ export const controlledStarterInput = {
   },
 };
 
-// Direct controller tests run in this process, not the owned Factory child.
+// Direct controller tests run in this process, not the owned Kabiro child.
 // Install only this test's catalog/selection, then restore both exact old values.
 export async function installControlledStarterCatalog(nativeConfiguration: string) {
   const configuration = JSON.parse(await readFile(nativeConfiguration, "utf8"));

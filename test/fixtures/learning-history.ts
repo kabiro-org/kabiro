@@ -1,4 +1,4 @@
-import type { LearningView } from "#conversation-domain/learning";
+import type { LearningView } from "#domain/conversation/learning";
 import { learningFixture } from "./learning";
 import { fixtureValue } from "./value";
 

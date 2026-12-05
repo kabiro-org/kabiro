@@ -9,17 +9,17 @@ import { createForgejoClient } from "#forge/forge";
 import { createForgeAccessReconciliation } from "../../apps/kabiro/src/access/forge";
 import { ensureLocalForgeIdentity } from "../../scripts/kabiro/forge-identity";
 import { installForgeBrowserLogout } from "../../scripts/kabiro/forge-logout";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("pinned Forgejo recovers passwordless identity creation and confirms private grants and exact branch writers", async () => {
   const id = crypto.randomUUID();
-  const container = `factory-owned-access-forge-${id}`;
+  const container = `kabiro-owned-access-forge-${id}`;
   let created = false;
   let discovery: ReturnType<typeof Bun.serve> | undefined;
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
-  let wiredFactory: Awaited<ReturnType<typeof factoryProcess>> | undefined;
+  let wiredKabiro: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   let checkout: string | undefined;
   let helperListener: ReturnType<typeof Bun.serve> | undefined;
@@ -42,7 +42,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "--name",
       container,
       "--label",
-      `factory.owned-access=${id}`,
+      `kabiro.owned-access=${id}`,
       "--add-host",
       "host.docker.internal:host-gateway",
       "--volume",
@@ -83,10 +83,10 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "user",
       "create",
       "--username",
-      "factory-control",
+      "kabiro-control",
       "--random-password",
       "--email",
-      "control@factory.invalid",
+      "control@kabiro.invalid",
       "--admin",
       "--must-change-password=false",
     ]);
@@ -99,7 +99,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "user",
       "generate-access-token",
       "--username",
-      "factory-control",
+      "kabiro-control",
       "--token-name",
       "owned-access",
       "--scopes",
@@ -136,11 +136,11 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "auth",
       "add-oauth",
       "--name",
-      "Factory",
+      "Kabiro",
       "--provider",
       "openidConnect",
       "--key",
-      "factory-forgejo",
+      "kabiro-forgejo",
       "--secret",
       "owned-test-only-client-secret",
       "--auto-discover-url",
@@ -158,7 +158,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     const sourceID = Number(
       listing
         .split("\n")
-        .find((line) => line.includes("Factory"))
+        .find((line) => line.includes("Kabiro"))
         ?.trim()
         .split(/\s+/)[0],
     );
@@ -186,7 +186,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     const input = {
       userID: id,
       sourceID,
-      email: `${id}@factory.invalid`,
+      email: `${id}@kabiro.invalid`,
       name: "Owned developer",
       enabled: true,
     };
@@ -198,7 +198,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "identity differs",
     );
     const forge = createForgejoClient({ apiURL, token });
-    const repository = { owner: "factory-control", name: "owned-product" };
+    const repository = { owner: "kabiro-control", name: "owned-product" };
     await forge.createSetupRepository({ repository, setupID: id });
     await forge.createSetupFiles({
       repository,
@@ -210,7 +210,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     await forge.createSetupRepository({ repository: foreign, setupID: crypto.randomUUID() });
     await access.repositoryGrant(foreign.owner, foreign.name, id, true);
     await access.removeAlternativeGrants(id);
-    // A separate native collaborator grant cannot bypass Factory Project membership.
+    // A separate native collaborator grant cannot bypass Kabiro Project membership.
     await access.repositoryGrant(foreign.owner, foreign.name, id, false);
     await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned developer',${input.email})`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
@@ -219,9 +219,9 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,created_by,payload,completed_at)
       VALUES(${crypto.randomUUID()},'access.forge_connection','installation','00000000-0000-0000-0000-000000000000','access.forge_connection:singleton','ready',${id},
         ${JSON.stringify({
-          sourceName: "Factory",
+          sourceName: "Kabiro",
           discoveryUrl: `http://host.docker.internal:${discovery.port}/.well-known/openid-configuration`,
-          redirectUri: `${origin}/user/oauth2/Factory/callback`,
+          redirectUri: `${origin}/user/oauth2/Kabiro/callback`,
           sourceId: sourceID,
           intendedBy: id,
           observedAt: new Date().toISOString(),
@@ -234,7 +234,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       publicOrigin: origin,
     });
     await reconcile.reconcile(id);
-    // Both clone URL spellings identify the same exact Factory-owned repository.
+    // Both clone URL spellings identify the same exact Kabiro-owned repository.
     await database.client`UPDATE kabiro.project SET repository_url=${`${origin}/${repository.owner}/${repository.name}.git`} WHERE id=${id}`;
     await reconcile.reconcile(id);
     expect(
@@ -256,7 +256,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       writers: [],
       merger: repository.owner,
     });
-    const branch = "factory/owned-change";
+    const branch = "kabiro/owned-change";
     await forge.ensureBranch(
       repository,
       branch,
@@ -297,25 +297,25 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
           WHERE kind='forge.grant' AND payload->>'userId'=${id}`
       )[0]?.["confirmed"],
     ).toBe(false);
-    wiredFactory = await factoryProcess(undefined, {
+    wiredKabiro = await kabiroProcess(undefined, {
       KABIRO_FORGEJO_API_URL: apiURL,
       KABIRO_FORGEJO_PUBLIC_URL: origin,
       KABIRO_FORGEJO_OWNER: repository.owner,
       KABIRO_FORGEJO_ADMIN_TOKEN: token,
     });
-    await wiredFactory.start();
+    await wiredKabiro.start();
     let reloads = 0;
     const wiring = {
-      factoryURL: wiredFactory.base,
+      kabiroURL: wiredKabiro.base,
       forgeURL: origin,
-      discoveryURL: `http://host.docker.internal:${new URL(wiredFactory.base).port}/api/auth/.well-known/openid-configuration`,
-      email: `owned-${wiredFactory.id}@kabiro.local`,
+      discoveryURL: `http://host.docker.internal:${new URL(wiredKabiro.base).port}/api/auth/.well-known/openid-configuration`,
+      email: `owned-${wiredKabiro.id}@kabiro.local`,
       password: "owned-process-password-not-a-secret",
       signingKey: "owned-process-auth-secret-not-a-production-credential",
       execute: (args: string[]) => command(["docker", "exec", container, "forgejo", ...args]),
       installLogout: () =>
         installForgeBrowserLogout({
-          factoryURL: fixtureValue(wiredFactory, "wiredFactory").base,
+          kabiroURL: fixtureValue(wiredKabiro, "wiredKabiro").base,
           execute: (args) => command(["docker", "exec", container, ...args]),
           copy: (source, destination) =>
             command(["docker", "cp", source, `${container}:${destination}`]),
@@ -340,19 +340,19 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext();
     const page = await context.newPage();
-    await page.goto(wiring.factoryURL);
+    await page.goto(wiring.kabiroURL);
     await page.evaluate(
-      async ({ factoryURL, email, password }) => {
-        const response = await fetch(`${factoryURL}/api/auth/sign-in/email`, {
+      async ({ kabiroURL, email, password }) => {
+        const response = await fetch(`${kabiroURL}/api/auth/sign-in/email`, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ email, password }),
         });
         if (!response.ok) throw new Error("Owned login failed");
       },
-      { factoryURL: wiring.factoryURL, email: wiring.email, password: wiring.password },
+      { kabiroURL: wiring.kabiroURL, email: wiring.email, password: wiring.password },
     );
-    await page.goto(`${origin}/user/oauth2/Factory`);
+    await page.goto(`${origin}/user/oauth2/Kabiro`);
     await page.waitForURL((url) => url.origin === origin && url.pathname === "/", {
       timeout: 15_000,
     });
@@ -412,9 +412,9 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       await page.evaluate(async () => new URL((await fetch("/user/settings")).url).pathname),
     ).toBe("/user/settings");
     // Leave the native page before logout to avoid its logout SSE navigation.
-    const logoutPage = await page.goto(`${origin}/assets/factory-sign-out.html`);
+    const logoutPage = await page.goto(`${origin}/assets/kabiro-sign-out.html`);
     expect(logoutPage?.status()).toBe(200);
-    await page.waitForURL(wiring.factoryURL, { timeout: 10_000 });
+    await page.waitForURL(wiring.kabiroURL, { timeout: 10_000 });
     await page.goto(`${origin}/user/login`);
     const nativeSession = await page.evaluate(async () => {
       const response = await fetch("/user/settings", { redirect: "follow" });
@@ -429,7 +429,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       "01994a7d-0000-7000-8000-000000000001",
       true,
     );
-    checkout = await mkdtemp(join(tmpdir(), "factory-owned-native-git-"));
+    checkout = await mkdtemp(join(tmpdir(), "kabiro-owned-native-git-"));
     async function git(args: string[]) {
       if (!checkout) throw new Error("Owned checkout is unavailable");
       const child = Bun.spawn(["git", ...args], {
@@ -454,7 +454,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
         "-c",
         "user.name=Owned developer",
         "-c",
-        "user.email=owned@factory.invalid",
+        "user.email=owned@kabiro.invalid",
         "commit",
         "--allow-empty",
         "-m",
@@ -482,7 +482,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
         "-c",
         "user.name=Owned developer",
         "-c",
-        "user.email=owned@factory.invalid",
+        "user.email=owned@kabiro.invalid",
         "commit",
         "--allow-empty",
         "-m",
@@ -499,7 +499,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       suspended: true,
     });
     expect(await git(["ls-remote", "origin"])).not.toBe(0);
-    const wiredDatabase = wiredFactory.connect();
+    const wiredDatabase = wiredKabiro.connect();
     try {
       expect(
         await wiredDatabase.client`SELECT id FROM kabiro.operation WHERE kind='access.forge_connection' AND state='ready'`,
@@ -516,14 +516,14 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     await browser?.close();
     await helperListener?.stop(true);
     if (checkout) await rm(checkout, { recursive: true, force: true });
-    await wiredFactory?.dispose();
+    await wiredKabiro?.dispose();
     await discovery?.stop(true);
     if (created) {
       const owner = await command([
         "docker",
         "inspect",
         "--format",
-        '{{index .Config.Labels "factory.owned-access"}}',
+        '{{index .Config.Labels "kabiro.owned-access"}}',
         container,
       ]);
       expect(owner).toBe(id);

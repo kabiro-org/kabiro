@@ -5,7 +5,7 @@ import { CommandError } from "../command-error";
 import type { PendingWriterHandoff, SqlExecutor } from "./stop-state";
 
 // A review has its own deterministic native Session. Until native confirmation
-// is durable, Factory cannot submit its input. A captured stopped/failed Turn fences
+// is durable, Kabiro cannot submit its input. A captured stopped/failed Turn fences
 // late confirmation and forwarding. Retained implementation history is not
 // confirmation of this different Session, nor proof that compute is stopped.
 // Keep this proof pure so controlled maintenance can use the same transaction.
@@ -93,7 +93,7 @@ export async function confirmUndispatchedReviewStopsIn(
       )
       AND turn.input->>'reviewId'=review.id::text
       AND turn.authority->'review'->>'reviewId'=review.id::text
-      AND session.opencode_session_id='ses_factory_review_'||replace(review.id::text,'-','')
+      AND session.opencode_session_id='ses_kabiro_review_'||replace(review.id::text,'-','')
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=change.id
         AND other.id<>turn.id AND other.state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.operation worker

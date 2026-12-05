@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { LearningCase, LearningResult } from "#conversation-domain/learning";
+import type { LearningCase, LearningResult } from "#domain/conversation/learning";
 import {
   LearningResultRejected,
   learningCase,
   sampleLearningCase,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import { retainLearningArtifactsIn } from "../../apps/kabiro/src/learning/artifacts";
 import { learningEnabledIn } from "../../apps/kabiro/src/learning/authority";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
@@ -14,13 +14,13 @@ import { createLearningService } from "../../apps/kabiro/src/learning/service";
 import { collectLearningCases } from "../../apps/kabiro/src/learning/sources";
 import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
 import { fixture } from "../fixtures/change-agent-turns";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { calibratedResult } from "../fixtures/learning";
 import { fixtureValue } from "../fixtures/value";
 import { verificationReceipt } from "../fixtures/verification";
 
 test("Input learning uses published outcomes and saved instructions, never raw webhook or private admission context", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -67,7 +67,7 @@ test("Input learning uses published outcomes and saved instructions, never raw w
 }, 60_000);
 
 test("setup evidence requires current management, independently of Developer status", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -134,7 +134,7 @@ test("setup evidence requires current management, independently of Developer sta
 }, 60_000);
 
 test("Build learning binds exact Verification and keeps loaded personal guidance private", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -190,7 +190,7 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
       privateTurn = fixtureValue(turns[1], "turns[1]"),
       cleanTurn = fixtureValue(turns[2], "turns[2]"),
       verification = crypto.randomUUID();
-    const branch = `factory/change-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
+    const branch = `kabiro/change-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
     await database.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,
       expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
       VALUES(${publicTurn},${owned.changeID},${owned.attemptID},1,${branch},${"a".repeat(40)},${"b".repeat(40)},${"b".repeat(40)},
@@ -258,7 +258,7 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
 }, 60_000);
 
 test("long source excerpts cannot starve approved scope, Verification or editable guidance in a bounded Learning case", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -317,7 +317,7 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
     );
     await database.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL
       WHERE id=${turn}`;
-    const branch = `factory/change-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
+    const branch = `kabiro/change-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
     await database.client`INSERT INTO kabiro.change_commit_operation(id,change_id,runtime_attempt_id,sequence,branch_name,
       expected_parent_sha,commit_sha,observed_remote_sha,commit_message,idempotency_key,state,created_by,completed_at)
       VALUES(${turn},${owned.changeID},${owned.attemptID},1,${branch},${"a".repeat(40)},${commit},${commit},
@@ -407,7 +407,7 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
 }, 60_000);
 
 test("retrospective review is calibrated, batched, private, immutable and never inferred by Settings reads", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],
@@ -555,7 +555,7 @@ test("retrospective review is calibrated, batched, private, immutable and never 
 }, 60_000);
 
 test("source collection retains real personal scope and never treats an unsupported activity as observed success", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -564,7 +564,7 @@ test("source collection retains real personal scope and never treats an unsuppor
     let turn = crypto.randomUUID();
     while (!sampleLearningCase(`turn:${turn}`, "completed")) turn = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
-      VALUES(${conversation},${owned.projectID},NULL,'investigate',${owned.userID})`;
+      VALUES(${conversation},${owned.projectID},NULL,'plan',${owned.userID})`;
     const input = {
       kind: "project-message",
       commandId: command,
@@ -576,7 +576,7 @@ test("source collection retains real personal scope and never treats an unsuppor
     };
     await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,input_digest,authority,state,outcome_summary)
       VALUES(${turn},${command},${owned.projectID},${conversation},${owned.userID},${JSON.stringify(input)}::jsonb,${"a".repeat(64)},
-      ${JSON.stringify({ mode: "investigate", conversationVersion: 1, modelId: "owned" })}::jsonb,'completed','Private observation')`;
+      ${JSON.stringify({ mode: "plan", conversationVersion: 1, modelId: "owned" })}::jsonb,'completed','Private observation')`;
     const artifacts = [
       { reference: "knowledge:empty:v1", body: " \n ", truncated: false },
       {
@@ -691,7 +691,7 @@ test("source collection retains real personal scope and never treats an unsuppor
 }, 60_000);
 
 test("a full page of deferred source records does not starve later settled work", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -715,7 +715,7 @@ test("a full page of deferred source records does not starve later settled work"
 }, 60_000);
 
 test("a Wiki generation is one reviewed case with the generation outcome, even after its calls were scanned", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -774,7 +774,7 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
 }, 60_000);
 
 async function calibrationSweeps(wrongGrades: number, lostCall = false) {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],
@@ -869,7 +869,7 @@ test("a calibration call with an unknown outcome is never repeated", async () =>
 
 async function reviewNowFixture<T>(
   run: (context: {
-    database: ReturnType<Awaited<ReturnType<typeof factoryProcess>>["connect"]>;
+    database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
     owned: Awaited<ReturnType<typeof fixture>>;
     service: ReturnType<typeof createLearningService>;
     calls: string[];
@@ -879,7 +879,7 @@ async function reviewNowFixture<T>(
   }) => Promise<T>,
   workResult?: (cases: LearningCase[]) => LearningResult,
 ) {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],
@@ -959,7 +959,7 @@ const reviewNow = (projectId: string, cases: number, developerOnly = false) => (
 });
 
 test("pending Review now requests preserve exact visibility, strict timestamps and the eight-request bound", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -1280,10 +1280,10 @@ test("proposal persistence failure rolls back review settlement without releasin
       await fresh("rollback:work-review");
       await service.reviewNow(owned.userID, reviewNow(owned.projectID, 1));
       await worker.sweep();
-      await database.client`CREATE FUNCTION factory.reject_owned_learning_proposal() RETURNS trigger
+      await database.client`CREATE FUNCTION kabiro.reject_owned_learning_proposal() RETURNS trigger
         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned proposal persistence failed'; END $$`;
       await database.client`CREATE TRIGGER reject_owned_learning_proposal BEFORE INSERT
-        ON kabiro.learning_proposal FOR EACH ROW EXECUTE FUNCTION factory.reject_owned_learning_proposal()`;
+        ON kabiro.learning_proposal FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_learning_proposal()`;
       await worker.sweep();
       const [review] = await database.client<{ id: string; state: string; result: unknown }[]>`
         SELECT id,state,result FROM kabiro.learning_review WHERE kind='work'`;
@@ -1294,7 +1294,7 @@ test("proposal persistence failure rolls back review settlement without releasin
       expect(source?.snapshot.id).toBe("rollback:work-review");
       expect(await database.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
       await database.client`DROP TRIGGER reject_owned_learning_proposal ON kabiro.learning_proposal`;
-      await database.client`DROP FUNCTION factory.reject_owned_learning_proposal()`;
+      await database.client`DROP FUNCTION kabiro.reject_owned_learning_proposal()`;
       const retained =
         await database.client`SELECT * FROM kabiro.learning_review WHERE kind='work'`;
       for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
@@ -1390,7 +1390,7 @@ test("legacy per-call Wiki cases stay retained but no longer count toward metric
 }, 90_000);
 
 test("pausing private learning fences new retained evidence without changing shared Project authority", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
@@ -1427,7 +1427,7 @@ test("pausing private learning fences new retained evidence without changing sha
 }, 60_000);
 
 test("an uncertain paid review is never replayed, and private proposals require release of the displayed content", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   const previous = {
     url: process.env["KABIRO_MODEL_BASE_URL"],

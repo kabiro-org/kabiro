@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { MCPDefinition } from "#conversation-domain/mcp-library";
+import type { MCPDefinition } from "#domain/conversation/mcp-library";
 import type { MCPEntry } from "./library-shared";
 import {
   activeMCPDraft,

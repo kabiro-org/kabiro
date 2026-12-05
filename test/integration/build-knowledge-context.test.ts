@@ -25,7 +25,7 @@ test("Build freezes only authorized active Project Knowledge in its exact dispat
       await owned.database.client`INSERT INTO kabiro.knowledge_page(id, project_id, slug, title,
         current_body, generated_body, source_commit_sha, state, created_by)
         VALUES (${id}, ${projectID}, ${`page-${id}`}, 'Starter preview', ${body}, ${body}, ${"a".repeat(40)},
-          ${state}::factory.knowledge_page_state, ${owned.userID})`;
+          ${state}::kabiro.knowledge_page_state, ${owned.userID})`;
     }
     await owned.database.client`INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind,
       title, body, generated_body, source_commit_sha, created_by) VALUES(${revisionID}, ${pageID}, 1,
@@ -111,8 +111,8 @@ test("Build context excludes unmatched Knowledge without dropping approved scope
     expect(deep).toContain("negative amounts");
     await owned.database.client`INSERT INTO kabiro.knowledge_page(
       id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-      VALUES(${crypto.randomUUID()},${owned.projectID},'unrelated-operations','Factory infrastructure',
-        'IRRELEVANT BOILERPLATE Factory commit push checkout','Operations',${"a".repeat(40)},${owned.userID})`;
+      VALUES(${crypto.randomUUID()},${owned.projectID},'unrelated-operations','Kabiro infrastructure',
+        'IRRELEVANT BOILERPLATE Kabiro commit push checkout','Operations',${"a".repeat(40)},${owned.userID})`;
     const admitted = await createChangeAdmission(owned.database, buildModelID).admit(
       owned.changeID,
       owned.userID,

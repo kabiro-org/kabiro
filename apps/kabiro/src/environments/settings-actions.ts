@@ -1,4 +1,4 @@
-import type { EnvironmentSettingsView, EnvironmentWrite } from "#project-domain/environment";
+import type { EnvironmentSettingsView, EnvironmentWrite } from "#domain/project/environment";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import {

@@ -9,6 +9,7 @@ import { TicketChecks } from "./ticket-checks";
 import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
 import { TicketSecondaryActions } from "./ticket-secondary-actions";
 import {
+  hasSuppressedTicketCheckAlert,
   resolveTicketActivityNotice,
   resolveTicketChecksFlags,
   resolveTicketProgressBanner,
@@ -395,10 +396,17 @@ export function TicketDocumentHeader(props: {
             </Show>
             <Show when={hasFlowStatus()}>
               <div class="ticket-flow-status ticket-status-context mt-0 flex min-w-0 flex-[0_1_auto] flex-wrap items-center justify-end gap-1.5 text-xs leading-[var(--leading-label)] text-ink-muted max-[760px]:justify-start has-[.ticket-checks[open]]:flex-[1_0_100%] has-[.ticket-checks[open]]:justify-start [&_.ticket-checks]:m-0 [&_.ticket-checks]:min-w-0 [&_.ticket-checks]:text-[inherit] [&_.ticket-checks[open]]:w-full [&_.ticket-checks[open]]:flex-[1_0_100%] [&_.ticket-checks>summary]:inline-flex [&_.ticket-checks>summary]:min-h-[28px] [&_.ticket-checks>summary]:items-center [&_.ticket-checks>summary]:gap-1.5 [&_.ticket-checks>summary]:rounded-pill [&_.ticket-checks>summary]:border [&_.ticket-checks>summary]:border-line-subtle [&_.ticket-checks>summary]:bg-metadata [&_.ticket-checks>summary]:px-2 [&_.ticket-checks>summary]:py-1 [&_.ticket-checks>summary]:text-xs [&_.ticket-checks>summary]:font-medium [&_.ticket-checks>summary]:text-ink [&_.ticket-checks>summary]:transition-[background,border-color] [&_.ticket-checks>summary]:duration-[var(--duration-fast)] [&_.ticket-checks>summary]:ease-standard [&_.ticket-checks>summary:hover]:border-line-default [&_.ticket-checks>summary:hover]:bg-card-hover pointer-coarse:[&_.ticket-checks>summary]:min-h-[44px] pointer-coarse:[&_.ticket-checks>summary]:py-2 [&>.review-thread-count]:inline-flex [&>.review-thread-count]:min-h-[28px] [&>.review-thread-count]:items-center [&>.review-thread-count]:rounded-pill [&>.review-thread-count]:border [&>.review-thread-count]:border-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] [&>.review-thread-count]:bg-warning-soft [&>.review-thread-count]:px-2 [&>.review-thread-count]:py-1 [&>.review-thread-count]:text-xs [&>.review-thread-count]:font-medium [&>.review-thread-count]:leading-[var(--leading-label)] [&>.review-thread-count]:text-warning [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:inline-flex [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:min-h-[28px] [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:items-center [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:whitespace-nowrap [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:rounded-pill [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:border [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:border-line-subtle [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:bg-metadata [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:px-2 [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:py-1 [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:text-xs [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:font-medium [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:leading-[var(--leading-label)] [&>span:not(.ticket-meta-accent,.clarification-status,.review-thread-count)]:text-ink-muted">
-                <Show when={props.workspace.change && !props.workspace.userID}>
+                <Show
+                  when={
+                    props.workspace.change &&
+                    (!props.workspace.userID ||
+                      hasSuppressedTicketCheckAlert(props.workspace.delivery, checksFlags()))
+                  }
+                >
                   <TicketChecks
                     details={props.workspace.delivery}
                     fallback={localizeLabel(props.actions.effectiveStatus(), STATUS_KEYS)}
+                    alertsOnly={Boolean(props.workspace.userID)}
                     {...checksFlags()}
                   />
                 </Show>

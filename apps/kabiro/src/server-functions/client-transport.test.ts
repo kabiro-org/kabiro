@@ -4,7 +4,7 @@ import {
   createServerReference,
   invoke,
 } from "@solidjs/web/server-functions/client";
-import { configureFactoryFunctionClient } from "./client-transport";
+import { configureKabiroFunctionClient } from "./client-transport";
 
 test("native transport keeps only draft retention alive and preserves the invocation signal without replay", async () => {
   const sent: RequestInit[] = [];
@@ -12,7 +12,7 @@ test("native transport keeps only draft retention alive and preserves the invoca
   const ordinary = createServerReference("owned-command");
   const controller = new AbortController();
   try {
-    configureFactoryFunctionClient({ serverFnMeta: { id: "owned-retention" } });
+    configureKabiroFunctionClient({ serverFnMeta: { id: "owned-retention" } });
     // Start configures its endpoint/codec as references load. That must not
     // replace the narrowly scoped native request hook.
     configureServerFunctionsClient({

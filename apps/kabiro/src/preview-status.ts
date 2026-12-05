@@ -7,7 +7,7 @@ export type PreviewStatusInput = {
   // Time in the current wait, in milliseconds.
   waited: number;
   phase: "loading" | "failed";
-  // Factory's own proxy answered 502/503/504 for the first document.
+  // Kabiro's own proxy answered 502/503/504 for the first document.
   unreachable?: boolean;
   delayedAfter?: number;
 };
@@ -45,8 +45,8 @@ export function appProcessCause(process: AppPreview["process"]) {
   return undefined;
 }
 
-// Names only what Factory recorded. A page the App itself serves, including its
-// own 5xx page, is the App's answer and never a Factory failure.
+// Names only what Kabiro recorded. A page the App itself serves, including its
+// own 5xx page, is the App's answer and never a Kabiro failure.
 export function previewStatus(input: PreviewStatusInput): PreviewStatus {
   const delayedAfter = input.delayedAfter ?? 30_000;
   const { attempt, app } = input;

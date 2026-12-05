@@ -20,7 +20,7 @@ const secretPatterns: Array<[RegExp, string]> = [
 
 const reservedKeys = new Set(["timestamp", "level", "event", "cause"]);
 const sensitiveKeyPattern =
-  /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|factory[-_]?grant)$/i;
+  /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|kabiro[-_]?grant)$/i;
 
 export type LogLevel = "info" | "warn" | "error";
 
@@ -177,7 +177,7 @@ export function logEvent(
     ([key, value]) => `${key}=${formatFieldValue(value)}`,
   );
   const header =
-    pairs.length > 0 ? `[factory] ${safeEvent} ${pairs.join(" ")}` : `[factory] ${safeEvent}`;
+    pairs.length > 0 ? `[kabiro] ${safeEvent} ${pairs.join(" ")}` : `[kabiro] ${safeEvent}`;
   emit(level, causeText !== undefined ? `${header}: ${causeText}` : header);
 }
 

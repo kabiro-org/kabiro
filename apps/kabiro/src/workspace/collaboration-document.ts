@@ -20,7 +20,7 @@ export const sharedDocumentPathSchema = z
             part === "." ||
             part === ".." ||
             part === ".git" ||
-            part.startsWith(".factory-"),
+            part.startsWith(".kabiro-"),
         ),
     "Invalid shared document path",
   );
@@ -132,7 +132,7 @@ export async function readDiskDocument(
     workspaceID,
     userID,
     "read",
-    new Request("http://factory.internal/shared", {
+    new Request("http://kabiro.internal/shared", {
       method: "POST",
       body: JSON.stringify({ path }),
     }),
@@ -279,7 +279,7 @@ export async function writeDiskDocument(
     workspaceID,
     userID,
     "write",
-    new Request("http://factory.internal/shared-save", {
+    new Request("http://kabiro.internal/shared-save", {
       method: "POST",
       body: JSON.stringify({
         path,

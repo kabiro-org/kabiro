@@ -5,10 +5,10 @@ import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import {
   browserBootstrap,
-  factoryFunctionMatcher,
-  mockFactoryFunctions,
+  kabiroFunctionMatcher,
+  mockKabiroFunctions,
 } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 let database: ReturnType<typeof createDatabase>;
 let projectID: string;
@@ -24,7 +24,7 @@ test.beforeEach(async ({ page }) => {
     VALUES(${projectID},${`settings-discovery-${projectID.slice(0, 8)}`},'Settings discovery','https://example.invalid/settings.git','main','.kabiro/actor-template.json',${session.user.id})`;
   await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
     VALUES(${projectID},${session.user.id},'developer',true,${session.user.id})`;
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "This Settings fixture starts no runtime");
@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(async ({ page }) => {
   await page.close();
   try {
-    await deleteFactoryProject(projectID, database);
+    await deleteKabiroProject(projectID, database);
   } finally {
     await database.client.end();
   }
@@ -85,8 +85,8 @@ for (const destination of ["Skills", "MCP connections"])
 test("Self-Learning does not load or show allowance editors until Usage & limits is selected", async ({
   page,
 }) => {
-  const usage = await factoryFunctionMatcher("getUsage");
-  const compute = await factoryFunctionMatcher("getCurrentCompute");
+  const usage = await kabiroFunctionMatcher("getUsage");
+  const compute = await kabiroFunctionMatcher("getCurrentCompute");
   const reads: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -98,7 +98,7 @@ test("Self-Learning does not load or show allowance editors until Usage & limits
     has: page.getByRole("heading", { name: "AI & Agents", exact: true }),
   });
   await aiToolsSection.getByRole("button", { name: "Self-Learning", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Factory monitoring", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Kabiro monitoring", exact: true })).toBeVisible();
   await expect(
     page.getByRole("region", { name: "Learning history overview", exact: true }),
   ).toBeVisible();
@@ -124,9 +124,7 @@ test("Self-Learning does not load or show allowance editors until Usage & limits
     .click();
   await aiToolsSection.getByRole("button", { name: "Usage & limits", exact: true }).click();
   await expect(page.getByRole("region", { name: "Usage & limits", exact: true })).toBeVisible();
-  await expect(page.getByRole("region", { name: "Factory monitoring", exact: true })).toHaveCount(
-    0,
-  );
+  await expect(page.getByRole("region", { name: "Kabiro monitoring", exact: true })).toHaveCount(0);
   await expect.poll(() => reads.includes("usage")).toBe(true);
 });
 

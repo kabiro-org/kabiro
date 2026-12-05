@@ -1,14 +1,17 @@
 import type { z } from "zod";
 import type {
   conversationMessageInput,
-  conversationModeCommandInput,
   interviewAnswerCommandInput,
   newConversationInput,
-} from "#conversation-domain/conversation";
-import type { confirmEpicProposalInput } from "#conversation-domain/epic-proposal";
+} from "#domain/conversation/conversation";
+import type { confirmEpicProposalInput } from "#domain/conversation/epic-proposal";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
-import type { conversationReadInput } from "./commands";
+import type {
+  conversationObserveInput,
+  conversationReadInput,
+  conversationStopInput,
+} from "./commands";
 import { conversationViewSchema } from "./contracts";
 import type { createProjectAgentController } from "./controller";
 import { projectResponseStream } from "./response-stream";
@@ -17,7 +20,7 @@ export function createConversationService(options: {
   access: Pick<ReturnType<typeof createAccessController>, "requireProject">;
   controller: Pick<
     ReturnType<typeof createProjectAgentController>,
-    "get" | "newConversation" | "message" | "setMode" | "answer" | "confirmEpic"
+    "get" | "newConversation" | "message" | "observe" | "stop" | "answer" | "confirmEpic"
   >;
 }) {
   const { access, controller } = options;
@@ -81,13 +84,28 @@ export function createConversationService(options: {
         signal,
       );
     },
-    async mode(
+    async observe(
       userID: string,
       projectID: string,
-      input: z.output<typeof conversationModeCommandInput>,
+      input: z.output<typeof conversationObserveInput>,
+      signal: AbortSignal,
     ) {
       await access.requireProject(userID, projectID);
-      return required(await controller.setMode(projectID, input.ticketId, input.mode, userID));
+      return projectResponseStream(
+        async (observer) =>
+          required(
+            await controller.observe(
+              projectID,
+              input.turnId,
+              input.ticketId,
+              input.contextId,
+              userID,
+              observer,
+              signal,
+            ),
+          ),
+        signal,
+      );
     },
     async answer(
       userID: string,
@@ -115,6 +133,12 @@ export function createConversationService(options: {
     ) {
       await access.requireProject(userID, projectID);
       return controller.confirmEpic(projectID, entryID, userID, input);
+    },
+    async stop(userID: string, projectID: string, input: z.output<typeof conversationStopInput>) {
+      await access.requireProject(userID, projectID);
+      return required(
+        await controller.stop(projectID, input.turnId, input.ticketId, input.contextId, userID),
+      );
     },
   };
 }

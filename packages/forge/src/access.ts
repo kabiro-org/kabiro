@@ -30,8 +30,8 @@ const protection = z
 
 export function forgeUsername(userID: string) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userID))
-    throw new Error("Factory identity must be a UUID");
-  return `factory-${userID.replaceAll("-", "").toLowerCase()}`;
+    throw new Error("Kabiro identity must be a UUID");
+  return `kabiro-${userID.replaceAll("-", "").toLowerCase()}`;
 }
 
 // Native Forgejo administration is a separate infrastructure credential, never a user token.
@@ -111,7 +111,7 @@ export function createForgejoAccess(options: {
         existing.source_id !== input.sourceID ||
         existing.login_name !== input.userID
       )
-        throw new Error("Forge identity differs from the recorded Factory identity");
+        throw new Error("Forge identity differs from the recorded Kabiro identity");
       const response = await request(`admin/users/${segment(username)}`, "PATCH", {
         source_id: input.sourceID,
         login_name: input.userID,
@@ -184,7 +184,7 @@ export function createForgejoAccess(options: {
       if (!complete) throw new Error("Forge repository grants exceed their inventory bound");
       for (const repository of repositories) {
         if (repository.owner.login === username)
-          throw new Error("Factory identities must not own native repositories");
+          throw new Error("Kabiro identities must not own native repositories");
         if (
           allowed.some(
             (grant) => grant.owner === repository.owner.login && grant.name === repository.name,
@@ -207,7 +207,7 @@ export function createForgejoAccess(options: {
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
       if (enabled) {
         const response = await request(`repos/${segment(owner)}/${segment(repository)}`);
-        if (response.status === 404) throw new Error("Factory repository is missing");
+        if (response.status === 404) throw new Error("Kabiro repository is missing");
         const observed = z
           .object({
             private: z.boolean(),
@@ -217,7 +217,7 @@ export function createForgejoAccess(options: {
           .loose()
           .parse(await response.json());
         if (!observed.private || observed.name !== repository || observed.owner.login !== owner)
-          throw new Error("Factory repository must have its exact private identity");
+          throw new Error("Kabiro repository must have its exact private identity");
       }
       const path = `repos/${segment(owner)}/${segment(repository)}/collaborators/${segment(forgeUsername(userID))}`;
       await request(
@@ -239,7 +239,7 @@ export function createForgejoAccess(options: {
           ? observed.permission !== "write"
           : !["none", "", "read"].includes(observed.permission)
       )
-        throw new Error("Forge repository grant differs from Factory permission");
+        throw new Error("Forge repository grant differs from Kabiro permission");
       if (!enabled && observed.permission === "read")
         throw new Error("Forge repository retains an alternative read grant");
     },

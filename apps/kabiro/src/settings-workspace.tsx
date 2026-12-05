@@ -1,44 +1,11 @@
-import { createSignal, For, Loading, latest, lazy, Show, untrack } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { type Component, createSignal, For, latest, lazy, Show, untrack } from "solid-js";
 import type { UserProfileSnapshot } from "./access/profile-settings";
 import { rememberSettingsReturn } from "./access/settings-return";
 import { t } from "./i18n/client";
+import { PaneBoundary } from "./ui/feedback";
 import { SettingsCardSkeleton } from "./ui/settings-controls";
 import { createWorkspaceNavigation, WorkspaceNavigationToggle } from "./ui/workspace-navigation";
-
-const SecuritySettings = lazy(async () => ({
-  default: (await import("./access/security-settings")).SecuritySettings,
-}));
-const AccessSettings = lazy(async () => ({
-  default: (await import("./access/settings")).AccessSettings,
-}));
-const EnvironmentSettings = lazy(async () => ({
-  default: (await import("./environments/settings")).EnvironmentSettings,
-}));
-const ProjectSetupSettings = lazy(async () => ({
-  default: (await import("./setup/settings")).ProjectSetupSettings,
-}));
-const MCPLibrary = lazy(async () => ({ default: (await import("./mcp/library")).MCPLibrary }));
-const ModelSettings = lazy(async () => ({
-  default: (await import("./models/settings")).ModelSettings,
-}));
-const SkillLibrary = lazy(async () => ({
-  default: (await import("./skills/library")).SkillLibrary,
-}));
-const MonitoringSettings = lazy(async () => ({
-  default: (await import("./monitoring/settings")).MonitoringSettings,
-}));
-const ReleaseSettings = lazy(async () => ({
-  default: (await import("./releases/settings")).ReleaseSettings,
-}));
-const UsageSettings = lazy(async () => ({
-  default: (await import("./usage/settings")).UsageSettings,
-}));
-const LearningSettings = lazy(async () => ({
-  default: (await import("./learning/settings")).LearningSettings,
-}));
-const RepositoryMirrorSettings = lazy(async () => ({
-  default: (await import("./repository-mirrors/settings")).RepositoryMirrorSettings,
-}));
 
 type Scope = "personal" | "project" | "system";
 type Category =
@@ -54,6 +21,32 @@ type Category =
   | "limits"
   | "security"
   | "repositories";
+
+function definePanel<P extends object>(load: () => Promise<Component<P>>) {
+  return {
+    View: lazy(async () => ({ default: await load() })),
+    preload: () => void load().catch(() => {}),
+  };
+}
+
+const PANELS = {
+  repositories: definePanel(
+    async () => (await import("./repository-mirrors/settings")).RepositoryMirrorSettings,
+  ),
+  models: definePanel(async () => (await import("./models/settings")).ModelSettings),
+  skills: definePanel(async () => (await import("./skills/library")).SkillLibrary),
+  releases: definePanel(async () => (await import("./releases/settings")).ReleaseSettings),
+  mcp: definePanel(async () => (await import("./mcp/library")).MCPLibrary),
+  monitoring: definePanel(async () => (await import("./monitoring/settings")).MonitoringSettings),
+  security: definePanel(async () => (await import("./access/security-settings")).SecuritySettings),
+  usage: definePanel(async () => (await import("./learning/settings")).LearningSettings),
+  limits: definePanel(async () => (await import("./usage/settings")).UsageSettings),
+  environment: definePanel(
+    async () => (await import("./environments/settings")).EnvironmentSettings,
+  ),
+  setup: definePanel(async () => (await import("./setup/settings")).ProjectSetupSettings),
+  people: definePanel(async () => (await import("./access/settings")).AccessSettings),
+};
 
 export function SettingsWorkspace(props: {
   active?: boolean;
@@ -78,71 +71,25 @@ export function SettingsWorkspace(props: {
   });
   const initialSelection = untrack<{ scope: Scope; category: Category }>(() => {
     if (props.initialSelection) return props.initialSelection;
-    const canSeeModels =
-      props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
-    if (canSeeModels) {
-      return {
-        scope: props.systemManager ? "system" : "project",
-        category: "models",
-      };
+    if (
+      props.systemManager ||
+      (Boolean(props.project) && (props.developer || props.projectManager))
+    ) {
+      return { scope: props.systemManager ? "system" : "project", category: "models" };
     }
-    if (props.project && props.projectManager) {
-      return { scope: "project", category: "people" };
-    }
+    if (props.project && props.projectManager) return { scope: "project", category: "people" };
     return { scope: "personal", category: "security" };
   });
   const [selection, select] = createSignal<{ scope: Scope; category: Category }>(initialSelection);
   const [visited, setVisited] = createSignal<ReadonlySet<Category>>(
     new Set([initialSelection.category]),
   );
-  function preloadCategory(value: Category) {
-    switch (value) {
-      case "security":
-        void import("./access/security-settings");
-        break;
-      case "people":
-        void import("./access/settings");
-        break;
-      case "environment":
-        void import("./environments/settings");
-        break;
-      case "setup":
-        void import("./setup/settings");
-        break;
-      case "mcp":
-        void import("./mcp/library");
-        break;
-      case "models":
-        void import("./models/settings");
-        break;
-      case "skills":
-        void import("./skills/library");
-        break;
-      case "monitoring":
-        void import("./monitoring/settings");
-        break;
-      case "releases":
-        void import("./releases/settings");
-        break;
-      case "limits":
-        void import("./usage/settings");
-        break;
-      case "usage":
-        void import("./learning/settings");
-        break;
-      case "repositories":
-        void import("./repository-mirrors/settings");
-        break;
-    }
-  }
-
-  function setSelection(next: { scope: Scope; category: Category }) {
-    setVisited((previous) =>
-      previous.has(next.category) ? previous : new Set([...previous, next.category]),
-    );
+  const setSelection = (next: { scope: Scope; category: Category }) => {
+    setVisited((prev) => (prev.has(next.category) ? prev : new Set([...prev, next.category])));
     select(next);
-  }
+  };
   const category = () => selection().category;
+  const tabActive = (id: Category) => props.active !== false && category() === id;
   const [monitoringSetup, setMonitoringSetup] = createSignal<{
     id: string;
     projectId: string;
@@ -166,13 +113,213 @@ export function SettingsWorkspace(props: {
   const canManage = () => props.projectManager || props.systemManager;
   const canSeeModels = () =>
     props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
-  const pendingSelection = () => latest(selection);
   const navigationSelection = () => {
-    const active = pendingSelection();
+    const active = latest(selection);
     return active.category === "mcp" && monitoringSetup()
       ? { scope: "project" as const, category: "monitoring" as const }
       : active;
   };
+
+  const navigationTitle = () => (
+    <h2
+      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:block"
+      aria-label={label(navigationSelection().category, navigationSelection().scope)}
+    >
+      <WorkspaceNavigationToggle
+        navigation={navigation}
+        label={t("settingsCore.chooseSettingsPage")}
+        title={label(navigationSelection().category, navigationSelection().scope)}
+      />
+    </h2>
+  );
+
+  const registry: ReadonlyArray<{
+    readonly id: Category;
+    readonly hostClass?: string;
+    readonly label: (scope: Scope) => string;
+    readonly available: () => boolean;
+    readonly render: () => JSX.Element;
+  }> = [
+    {
+      id: "repositories",
+      label: () => t("settingsCore.navRepositoryMirrors"),
+      available: () => props.systemManager,
+      render: () => (
+        <PANELS.repositories.View
+          active={tabActive("repositories")}
+          projectID={props.project?.id}
+        />
+      ),
+    },
+    {
+      id: "models",
+      hostClass: "settings-configuration-host",
+      label: () => t("settingsCore.navModels"),
+      available: canSeeModels,
+      render: () => (
+        <PANELS.models.View
+          active={tabActive("models")}
+          project={props.project}
+          systemManager={props.systemManager}
+          projectManager={canManage()}
+          developer={props.developer}
+          onModelsChanged={props.onModelsChanged}
+        />
+      ),
+    },
+    {
+      id: "skills",
+      hostClass: "settings-configuration-host",
+      label: () => t("settingsCore.navSkills"),
+      available: () => true,
+      render: () => (
+        <PANELS.skills.View
+          navigation={navigationTitle()}
+          projectId={props.project?.id}
+          projectName={props.project?.name}
+          canManageHint={canManage()}
+          active={tabActive("skills")}
+        />
+      ),
+    },
+    {
+      id: "releases",
+      label: () => t("settingsCore.navReleases"),
+      available: () => Boolean(props.project),
+      render: () => (
+        <PANELS.releases.View projectID={props.project?.id ?? ""} active={tabActive("releases")} />
+      ),
+    },
+    {
+      id: "mcp",
+      hostClass: "settings-configuration-host",
+      label: () => t("settingsCore.navMcpConnections"),
+      available: () => true,
+      render: () => (
+        <PANELS.mcp.View
+          navigation={navigationTitle()}
+          active={tabActive("mcp")}
+          projectId={props.project?.id}
+          projectName={props.project?.name}
+          canManageHint={canManage()}
+          monitoringSetup={monitoringSetup()}
+          onMonitoringReturn={(connectionId) => {
+            const setup = monitoringSetup();
+            if (setup && setup.projectId === props.project?.id && connectionId)
+              setMonitoringSource({
+                id: crypto.randomUUID(),
+                projectId: setup.projectId,
+                connectionId,
+              });
+            setMonitoringSetup(undefined);
+            setSelection({ scope: "project", category: "monitoring" });
+          }}
+        />
+      ),
+    },
+    {
+      id: "monitoring",
+      hostClass: "settings-configuration-host",
+      label: () => t("settingsCore.navInputsDelivery"),
+      available: () => true,
+      render: () => (
+        <PANELS.monitoring.View
+          navigation={navigationTitle()}
+          active={tabActive("monitoring")}
+          project={props.project}
+          sourceRequest={monitoringSource()}
+          onOpenMCP={() => {
+            if (!props.project) return;
+            setMonitoringSetup({
+              id: crypto.randomUUID(),
+              projectId: props.project.id,
+              projectName: props.project.name,
+            });
+            setSelection({ scope: "project", category: "mcp" });
+          }}
+          onOpenTicket={props.onOpenTicket}
+        />
+      ),
+    },
+    {
+      id: "security",
+      label: (scope) =>
+        scope === "system"
+          ? t("settingsCore.navCompanySignIn")
+          : t("settingsCore.navProfileSecurity"),
+      available: () => true,
+      render: () => (
+        <PANELS.security.View
+          company={selection().scope === "system"}
+          beforeCompanySignIn={beforeCompanySignIn}
+          profile={props.userProfile}
+          onProfileSaved={props.onProfileSaved}
+        />
+      ),
+    },
+    {
+      id: "usage",
+      label: () => t("settingsCore.navSelfLearning"),
+      available: () => Boolean(props.project || props.systemManager),
+      render: () => (
+        <PANELS.usage.View
+          project={props.project}
+          systemManager={props.systemManager}
+          onOpenTicket={props.onOpenTicket}
+        />
+      ),
+    },
+    {
+      id: "limits",
+      label: () => (canManage() ? t("settingsCore.navUsageLimits") : t("settingsCore.navMyUsage")),
+      available: () => Boolean(props.project || props.systemManager),
+      render: () => (
+        <PANELS.limits.View project={props.project} systemManager={props.systemManager} />
+      ),
+    },
+    {
+      id: "environment",
+      label: () => t("settingsCore.navEnvironments"),
+      available: () => Boolean((props.developer || canManage()) && props.project),
+      render: () => (
+        <PANELS.environment.View
+          projectID={props.project?.id ?? ""}
+          navigation={navigationTitle()}
+        />
+      ),
+    },
+    {
+      id: "setup",
+      label: () => t("settingsCore.navSetup"),
+      available: () => Boolean((props.developer || canManage()) && props.project),
+      render: () => (
+        <PANELS.setup.View
+          projectID={props.project?.id ?? ""}
+          userID={props.userID}
+          canManage={canManage()}
+        />
+      ),
+    },
+    {
+      id: "people",
+      label: (scope) =>
+        scope === "system" ? t("settingsCore.navAccounts") : t("settingsCore.navMembers"),
+      available: canManage,
+      render: () => (
+        <PANELS.people.View
+          userID={props.userID}
+          project={selection().scope === "project" ? props.project : undefined}
+          systemManager={props.systemManager}
+          beforeCompanySignIn={beforeCompanySignIn}
+        />
+      ),
+    },
+  ];
+  const byId = Object.fromEntries(registry.map((entry) => [entry.id, entry])) as Record<
+    Category,
+    (typeof registry)[number]
+  >;
+  const label = (value: Category, scope: Scope = selection().scope) => byId[value].label(scope);
 
   const groups = () => [
     {
@@ -220,57 +367,24 @@ export function SettingsWorkspace(props: {
       : []),
   ];
 
-  const label = (value: Category, scope: Scope = selection().scope) =>
-    ({
-      environment: t("settingsCore.navEnvironments"),
-      monitoring: t("settingsCore.navInputsDelivery"),
-      releases: t("settingsCore.navReleases"),
-      people: scope === "system" ? t("settingsCore.navAccounts") : t("settingsCore.navMembers"),
-      setup: t("settingsCore.navSetup"),
-      models: t("settingsCore.navModels"),
-      skills: t("settingsCore.navSkills"),
-      mcp: t("settingsCore.navMcpConnections"),
-      usage: t("settingsCore.navSelfLearning"),
-      limits: canManage() ? t("settingsCore.navUsageLimits") : t("settingsCore.navMyUsage"),
-      security:
-        scope === "system"
-          ? t("settingsCore.navCompanySignIn")
-          : t("settingsCore.navProfileSecurity"),
-      repositories: t("settingsCore.navRepositoryMirrors"),
-    })[value];
-
   const isCurrentItem = (groupScope: Scope, value: Category) => {
     const active = navigationSelection();
     if (active.category !== value) return false;
-    if (value === "people" || value === "security") return active.scope === groupScope;
-    return true;
+    return value === "people" || value === "security" ? active.scope === groupScope : true;
   };
 
   const scopeCaption = () => {
     const current = selection();
-    if (current.category === "skills" || current.category === "mcp") return "";
-    if (
-      current.category === "models" ||
-      current.category === "usage" ||
-      current.category === "limits"
-    )
-      return "";
+    if (["skills", "mcp", "models", "usage", "limits"].includes(current.category)) return "";
     if (current.scope === "system") return t("settingsCore.navGroupAdministration");
     if (current.scope === "personal") return t("settingsCore.scopePersonalAccount");
     return props.project?.name ?? "";
   };
 
-  const navigationTitle = () => (
-    <h2
-      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:block"
-      aria-label={label(navigationSelection().category, navigationSelection().scope)}
-    >
-      <WorkspaceNavigationToggle
-        navigation={navigation}
-        label={t("settingsCore.chooseSettingsPage")}
-        title={label(navigationSelection().category, navigationSelection().scope)}
-      />
-    </h2>
+  const panelLoading = () => (
+    <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 max-[760px]:px-4">
+      <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.openingSettings")} />
+    </div>
   );
 
   return (
@@ -308,8 +422,8 @@ export function SettingsWorkspace(props: {
                         type="button"
                         class="min-h-[var(--control-height)] w-full scroll-my-1 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-code [&:hover:not([aria-current='page'])]:text-ink max-[760px]:min-h-11 pointer-coarse:min-h-[var(--touch-target)]"
                         aria-current={isCurrentItem(group().scope, value) ? "page" : undefined}
-                        onPointerEnter={() => preloadCategory(value)}
-                        onFocus={() => preloadCategory(value)}
+                        onPointerEnter={() => PANELS[value].preload()}
+                        onFocus={() => PANELS[value].preload()}
                         onClick={() => {
                           if (value === "mcp") setMonitoringSetup(undefined);
                           setSelection({ scope: group().scope, category: value });
@@ -348,160 +462,15 @@ export function SettingsWorkspace(props: {
               </Show>
             </header>
           </Show>
-          <Loading
-            fallback={
-              <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 max-[760px]:px-4">
-                <SettingsCardSkeleton
-                  rows={3}
-                  hasFooter
-                  label={t("settingsCore.openingSettings")}
-                />
-              </div>
-            }
-          >
-            <Show when={visited().has("repositories") && props.systemManager}>
-              <div hidden={category() !== "repositories"}>
-                <RepositoryMirrorSettings
-                  active={props.active !== false && category() === "repositories"}
-                  projectID={props.project?.id}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("models") && canSeeModels()}>
-              <div class="settings-configuration-host" hidden={category() !== "models"}>
-                <ModelSettings
-                  active={props.active !== false && category() === "models"}
-                  project={props.project}
-                  systemManager={props.systemManager}
-                  projectManager={canManage()}
-                  developer={props.developer}
-                  onModelsChanged={props.onModelsChanged}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("skills")}>
-              <div class="settings-configuration-host" hidden={category() !== "skills"}>
-                <SkillLibrary
-                  navigation={navigationTitle()}
-                  projectId={props.project?.id}
-                  projectName={props.project?.name}
-                  canManageHint={canManage()}
-                  active={props.active !== false && category() === "skills"}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("releases") && props.project}>
-              {(project) => (
-                <div hidden={category() !== "releases"}>
-                  <ReleaseSettings
-                    projectID={project().id}
-                    active={props.active !== false && category() === "releases"}
-                  />
+          <For each={registry} keyed={(entry) => entry.id}>
+            {(entry) => (
+              <Show when={visited().has(entry().id) && entry().available()}>
+                <div class={entry().hostClass} hidden={category() !== entry().id}>
+                  <PaneBoundary loading={panelLoading()}>{entry().render()}</PaneBoundary>
                 </div>
-              )}
-            </Show>
-            <Show when={visited().has("mcp")}>
-              <div class="settings-configuration-host" hidden={category() !== "mcp"}>
-                <MCPLibrary
-                  navigation={navigationTitle()}
-                  active={props.active !== false && category() === "mcp"}
-                  projectId={props.project?.id}
-                  projectName={props.project?.name}
-                  canManageHint={canManage()}
-                  monitoringSetup={monitoringSetup()}
-                  onMonitoringReturn={(connectionId) => {
-                    const setup = monitoringSetup();
-                    if (setup && setup.projectId === props.project?.id && connectionId)
-                      setMonitoringSource({
-                        id: crypto.randomUUID(),
-                        projectId: setup.projectId,
-                        connectionId,
-                      });
-                    setMonitoringSetup(undefined);
-                    setSelection({ scope: "project", category: "monitoring" });
-                  }}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("monitoring")}>
-              <div class="settings-configuration-host" hidden={category() !== "monitoring"}>
-                <MonitoringSettings
-                  navigation={navigationTitle()}
-                  active={props.active !== false && category() === "monitoring"}
-                  project={props.project}
-                  sourceRequest={monitoringSource()}
-                  onOpenMCP={() => {
-                    if (!props.project) return;
-                    setMonitoringSetup({
-                      id: crypto.randomUUID(),
-                      projectId: props.project.id,
-                      projectName: props.project.name,
-                    });
-                    setSelection({ scope: "project", category: "mcp" });
-                  }}
-                  onOpenTicket={props.onOpenTicket}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("security")}>
-              <div hidden={category() !== "security"}>
-                <SecuritySettings
-                  company={selection().scope === "system"}
-                  beforeCompanySignIn={beforeCompanySignIn}
-                  profile={props.userProfile}
-                  onProfileSaved={props.onProfileSaved}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("usage") && (props.project || props.systemManager)}>
-              <div hidden={category() !== "usage"}>
-                <LearningSettings
-                  project={props.project}
-                  systemManager={props.systemManager}
-                  onOpenTicket={props.onOpenTicket}
-                />
-              </div>
-            </Show>
-            <Show when={visited().has("limits") && (props.project || props.systemManager)}>
-              <div hidden={category() !== "limits"}>
-                <UsageSettings project={props.project} systemManager={props.systemManager} />
-              </div>
-            </Show>
-            <Show
-              when={
-                visited().has("environment") && (props.developer || canManage()) && props.project
-              }
-            >
-              {(project) => (
-                <div hidden={category() !== "environment"}>
-                  <EnvironmentSettings projectID={project().id} navigation={navigationTitle()} />
-                </div>
-              )}
-            </Show>
-            <Show
-              when={visited().has("setup") && (props.developer || canManage()) && props.project}
-            >
-              {(project) => (
-                <div hidden={category() !== "setup"}>
-                  <ProjectSetupSettings
-                    projectID={project().id}
-                    userID={props.userID}
-                    canManage={canManage()}
-                  />
-                </div>
-              )}
-            </Show>
-            <Show when={visited().has("people") && canManage()}>
-              <div hidden={category() !== "people"}>
-                <AccessSettings
-                  userID={props.userID}
-                  project={selection().scope === "project" ? props.project : undefined}
-                  systemManager={props.systemManager}
-                  beforeCompanySignIn={beforeCompanySignIn}
-                />
-              </div>
-            </Show>
-          </Loading>
+              </Show>
+            )}
+          </For>
         </div>
       </div>
     </section>

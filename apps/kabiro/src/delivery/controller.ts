@@ -1,6 +1,5 @@
 import { and, desc, eq, exists, ne, notInArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { deliveryDelegationInput } from "#change-domain/delivery";
 import { drizzleTransaction } from "#db/client";
 import {
   candidateReview,
@@ -8,9 +7,10 @@ import {
   operation as operationTable,
   verification as verificationTable,
 } from "#db/schema";
+import type { deliveryDelegationInput } from "#domain/change/delivery";
 import { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { publishWorkspaceCandidate } from "../agent/candidate-api";
+import { publishWorkspaceCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
 import { approveDelivery } from "./controller-approval";
 import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
@@ -64,6 +64,7 @@ export function createDeliveryController(
   const { client: forge, owner: allowedOwner } = forgeOverride ?? configuredForge();
   const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
   const running = new Set<string>();
+  const dirty = new Set<string>();
   const pending = new Set<Promise<void>>();
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -93,8 +94,12 @@ export function createDeliveryController(
   }
 
   async function reconcileChange(changeID: string) {
-    if (running.has(changeID)) return;
+    if (running.has(changeID)) {
+      dirty.add(changeID);
+      return;
+    }
     running.add(changeID);
+    dirty.delete(changeID);
     let projectLock: ReturnType<Database["coordination"]> | undefined;
     let projectLockID: string | undefined;
     try {
@@ -291,14 +296,18 @@ export function createDeliveryController(
           ),
         );
     } finally {
-      running.delete(changeID);
-      if (projectLock) {
-        try {
-          if (projectLockID)
-            await projectLock`SELECT pg_advisory_unlock(hashtextextended(${projectLockID},0))`;
-        } finally {
-          await projectLock.end();
+      try {
+        if (projectLock) {
+          try {
+            if (projectLockID)
+              await projectLock`SELECT pg_advisory_unlock(hashtextextended(${projectLockID},0))`;
+          } finally {
+            await projectLock.end();
+          }
         }
+      } finally {
+        running.delete(changeID);
+        if (dirty.delete(changeID) && !closed) void reconcile(changeID);
       }
     }
   }
@@ -416,8 +425,10 @@ export function createDeliveryController(
       const repository = forgeRepositoryFromURL(change.repositoryURL);
       await verificationChecks.cancel(changeID, repository);
       const deadline = Date.now() + 60_000;
-      while (running.has(changeID) && Date.now() < deadline) await Bun.sleep(50);
-      if (running.has(changeID)) throw new Error("Verification stop is not confirmed");
+      while ((running.has(changeID) || dirty.has(changeID)) && Date.now() < deadline)
+        await Bun.sleep(50);
+      if (running.has(changeID) || dirty.has(changeID))
+        throw new Error("Verification stop is not confirmed");
       // Observe late runner registration before allowing Restore, then revoke it.
       await verificationChecks.cancel(changeID, repository);
       await verificationChecks.revokeRetainedRunners(changeID, repository);

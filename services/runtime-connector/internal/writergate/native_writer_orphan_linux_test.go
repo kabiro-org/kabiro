@@ -29,8 +29,8 @@ import (
 const (
 	nativeWriterOrphanOptIn        = "KABIRO_NATIVE_WRITER_ORPHAN_PROOF"
 	nativeWriterOrphanToken        = "KABIRO_NATIVE_WRITER_ORPHAN_PROOF_TOKEN"
-	nativeWriterOrphanIntermediary = "factory-native-writer-orphan-intermediary"
-	nativeWriterOrphanGrandchild   = "factory-native-writer-orphan-grandchild"
+	nativeWriterOrphanIntermediary = "kabiro-native-writer-orphan-intermediary"
+	nativeWriterOrphanGrandchild   = "kabiro-native-writer-orphan-grandchild"
 	nativeWriterOrphanCensusLimit  = 256
 	nativeWriterOrphanLiveOptIn    = "KABIRO_NATIVE_WRITER_ORPHAN_PROOF_LIVE_SIBLING"
 )

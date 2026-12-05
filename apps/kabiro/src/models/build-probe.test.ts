@@ -115,13 +115,13 @@ test.each(["medium", "high", "xhigh", "max"] as const)(
         expect(body.include).toContain("reasoning.encrypted_content");
         expect(body.max_output_tokens).toBe(4096);
         expect(body.tools).toHaveLength(1);
-        expect(body.tool_choice.name).toBe("factory_connection_probe");
+        expect(body.tool_choice.name).toBe("kabiro_connection_probe");
         const item = {
           id: "owned-item",
           call_id: "owned-tool",
           type: "function_call" as const,
-          name: "factory_connection_probe",
-          arguments: JSON.stringify({ verified: true, value: "factory-connection-ok" }),
+          name: "kabiro_connection_probe",
+          arguments: JSON.stringify({ verified: true, value: "kabiro-connection-ok" }),
         };
         const response = fakeResponsesOutput(item);
         response.headers.set("x-ratelimit-limit-tokens", "30000");
@@ -193,7 +193,7 @@ test.each(["anthropic", "deepseek"] as const)(
     const entries: UsageEntry[] = [];
     const lifecycle: string[] = [];
     const modelID = provider === "anthropic" ? "claude-haiku-4-5" : "deepseek-reasoner";
-    const argumentsJSON = JSON.stringify({ verified: true, value: "factory-connection-ok" });
+    const argumentsJSON = JSON.stringify({ verified: true, value: "kabiro-connection-ok" });
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -217,7 +217,7 @@ test.each(["anthropic", "deepseek"] as const)(
           provider === "anthropic" ? body.tools[0].input_schema : body.tools[0].function.parameters;
         expect(schema).toMatchObject({
           type: "object",
-          properties: { verified: { const: true }, value: { const: "factory-connection-ok" } },
+          properties: { verified: { const: true }, value: { const: "kabiro-connection-ok" } },
           required: ["verified", "value"],
           additionalProperties: false,
         });
@@ -248,7 +248,7 @@ test.each(["anthropic", "deepseek"] as const)(
                   content_block: {
                     type: "tool_use",
                     id: "owned-tool",
-                    name: "factory_connection_probe",
+                    name: "kabiro_connection_probe",
                     input: {},
                   },
                 },
@@ -279,7 +279,7 @@ test.each(["anthropic", "deepseek"] as const)(
                             id: "owned-tool",
                             type: "function",
                             function: {
-                              name: "factory_connection_probe",
+                              name: "kabiro_connection_probe",
                               arguments: argumentsJSON,
                             },
                           },
@@ -445,8 +445,8 @@ test.each([false, "true", null])(
           id: "owned-item",
           call_id: "owned-tool",
           type: "function_call",
-          name: "factory_connection_probe",
-          arguments: JSON.stringify({ verified, value: "factory-connection-ok" }),
+          name: "kabiro_connection_probe",
+          arguments: JSON.stringify({ verified, value: "kabiro-connection-ok" }),
         });
       },
     });

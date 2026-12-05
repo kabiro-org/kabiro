@@ -1,9 +1,9 @@
 // Served by Forgejo's native custom-public-assets handler, on the Forge origin.
 // Top-level navigation also sends its SameSite=Lax browser cookie across origins.
-export function forgeBrowserLogoutPage(factoryURL: string) {
-  const target = new URL(factoryURL);
+export function forgeBrowserLogoutPage(kabiroURL: string) {
+  const target = new URL(kabiroURL);
   if (target.username || target.password || !["http:", "https:"].includes(target.protocol))
-    throw new Error("Factory logout destination is invalid");
+    throw new Error("Kabiro logout destination is invalid");
   const destination = JSON.stringify(target.origin).replaceAll("<", "\\u003c");
   return `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="referrer" content="no-referrer"><title>Signing out</title>

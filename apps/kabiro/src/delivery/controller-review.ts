@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import {
   and,
   desc,
@@ -14,8 +11,6 @@ import {
   or,
   sql as query,
 } from "drizzle-orm";
-import { agentTurnAuthorityInput, agentTurnCommandInput } from "#conversation-domain/agent-turn";
-import { candidateReviewResultInput } from "#conversation-domain/candidate-review";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -24,17 +19,14 @@ import {
   changeAgentSession,
   changeCommitOperation,
   change as changeTable,
-  operation as operationTable,
-  reviewFeedback,
-  reviewMedia,
   runtimeAttempt,
   verification as verificationTable,
 } from "#db/schema";
+import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
-import { submittedCandidate } from "../agent/candidate-api";
+import { submittedCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
-import { createPrivateObjects } from "../storage/objects";
 import type { DeliveryChangeRow } from "./controller-projection";
 import type {
   AgentController,
@@ -62,333 +54,6 @@ function pendingReviewColumns() {
   };
 }
 
-const STARTER_DEMO_REVIEW_KIND = "setup.starter_demo_review";
-const STARTER_DEMO_VIDEO_PATH = resolve(import.meta.dir, "../setup/assets/starter-demo-qa.webm");
-const STARTER_DEMO_VIDEO_DURATION_MS = 7360;
-
-function deterministicDemoUUID(scope: string): string {
-  const bytes = Buffer.from(createHash("sha256").update(scope).digest().subarray(0, 16));
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
-export async function attachStarterDemoReviewArtifacts(
-  db: DrizzleDB,
-  input: {
-    changeID: string;
-    reviewID: string;
-    commitSHA: string;
-    userID: string;
-  },
-) {
-  const mediaID = deterministicDemoUUID(`starter-demo:review-media:${input.reviewID}`);
-  const feedbackID = deterministicDemoUUID(`starter-demo:review-feedback:${input.changeID}`);
-  const [existingMedia] = await db
-    .select({ id: reviewMedia.id })
-    .from(reviewMedia)
-    .where(eq(reviewMedia.id, mediaID))
-    .limit(1);
-
-  if (!existingMedia) {
-    try {
-      const bytes = new Uint8Array(await readFile(STARTER_DEMO_VIDEO_PATH));
-      const [storage] = await db
-        .select({ id: operationTable.id })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, "attachment.storage"),
-            eq(operationTable.idempotencyKey, "attachment.storage:singleton"),
-          ),
-        )
-        .limit(1);
-      if (storage && bytes.byteLength > 0) {
-        const sha = createHash("sha256").update(bytes).digest("hex");
-        const objects = createPrivateObjects();
-        await objects.put(
-          `factory-review/${storage.id}/${mediaID.toLowerCase()}`,
-          bytes,
-          "video/webm",
-        );
-        await db
-          .insert(reviewMedia)
-          .values({
-            id: mediaID,
-            changeId: input.changeID,
-            reviewId: input.reviewID,
-            createdBy: input.userID,
-            kind: "recording",
-            commitSha: input.commitSHA,
-            state: "complete",
-            byteLength: bytes.byteLength,
-            sha256: sha,
-            durationMs: STARTER_DEMO_VIDEO_DURATION_MS,
-            completedAt: new Date(),
-          })
-          .onConflictDoNothing({ target: reviewMedia.id });
-      }
-    } catch {
-      // Optional demo video upload — never block deterministic Review completion.
-    }
-  }
-
-  const scenarios = [
-    {
-      id: "scenario-1-masked-default",
-      title: "Password starts masked on sign-in",
-      category: "normal",
-      expected: "Password input renders with type=password and Show button (aria-pressed=false).",
-      observed: "Typed password stays masked behind dots with accessible Show toggle visible.",
-      mediaStartedMs: 0,
-    },
-    {
-      id: "scenario-2-toggle-visibility",
-      title: "Show / Hide button reveals and re-masks password",
-      category: "normal",
-      expected:
-        "Clicking Show reveals the typed password and switches aria-label to Hide password.",
-      observed:
-        "Clicking Show revealed 'correct-horse-battery'; clicking Hide re-masked the field.",
-      mediaStartedMs: 1600,
-    },
-    {
-      id: "scenario-3-mode-switch-reset",
-      title: "Switching to sign-up resets visibility to hidden",
-      category: "boundary",
-      expected: "Navigating to Create an account hides any previously revealed password.",
-      observed: "Sign-up form opened with password visibility reset to hidden (Show).",
-      mediaStartedMs: 4400,
-    },
-  ] as const;
-
-  const [reviewRow] = await db
-    .select({
-      state: candidateReview.state,
-      hasResult: query<boolean>`${candidateReview.result} IS NOT NULL`,
-    })
-    .from(candidateReview)
-    .where(eq(candidateReview.id, input.reviewID))
-    .limit(1);
-
-  if (reviewRow && !reviewRow.hasResult && ["pending", "running"].includes(reviewRow.state)) {
-    for (const scenario of scenarios) {
-      await db
-        .insert(operationTable)
-        .values({
-          id: deterministicDemoUUID(`starter-demo:scenario:${input.reviewID}:${scenario.id}`),
-          kind: "review.scenario",
-          scopeType: "candidate_review",
-          scopeId: input.reviewID,
-          idempotencyKey: `review.scenario:${input.reviewID}:${scenario.id}`,
-          state: "ready",
-          payload: {
-            ...scenario,
-            observationKind: "app",
-            mediaSessionId: null,
-            status: "passed",
-          },
-          createdBy: input.userID,
-          completedAt: new Date(),
-        })
-        .onConflictDoNothing({ target: operationTable.idempotencyKey });
-    }
-  }
-
-  const [hasMedia] = await db
-    .select({ id: reviewMedia.id })
-    .from(reviewMedia)
-    .where(and(eq(reviewMedia.id, mediaID), eq(reviewMedia.state, "complete")))
-    .limit(1);
-
-  await db
-    .insert(reviewFeedback)
-    .values({
-      id: feedbackID,
-      changeId: input.changeID,
-      authorId: input.userID,
-      kind: "thread",
-      state: "resolved",
-      version: 2,
-      commitSha: input.commitSHA,
-      mediaId: hasMedia ? mediaID : null,
-      annotation: hasMedia
-        ? {
-            source: "recording",
-            mediaId: mediaID,
-            recordingId: mediaID,
-            page: "/",
-            timestampMs: 2450,
-          }
-        : null,
-      resolvedBy: input.userID,
-    })
-    .onConflictDoNothing({ target: reviewFeedback.id });
-
-  const msg1ID = deterministicDemoUUID(`starter-demo:review-feedback-msg:${input.changeID}:1`);
-  const msg2ID = deterministicDemoUUID(`starter-demo:review-feedback-msg:${input.changeID}:2`);
-  await db
-    .insert(auditEvent)
-    .values([
-      {
-        id: msg1ID,
-        kind: "review.feedback_message",
-        scopeType: "review_feedback",
-        scopeId: feedbackID,
-        actorId: input.userID,
-        payload: {
-          body: "Checked the Show/Hide button spacing on the password input — please make sure switching from Sign in to Create an account resets visibility back to hidden.",
-        },
-      },
-      {
-        id: msg2ID,
-        kind: "review.feedback_message",
-        scopeType: "review_feedback",
-        scopeId: feedbackID,
-        actorId: input.userID,
-        payload: {
-          body: "Confirmed in the recording at 0:05 and covered in src/web.tsx (setShowPassword(false) on mode switch). Resolving thread — ready to deliver.",
-        },
-      },
-    ])
-    .onConflictDoNothing({ target: auditEvent.id });
-}
-
-async function tryCompleteStarterDemoReview(
-  db: DrizzleDB,
-  change: DeliveryChangeRow,
-  verificationID: string,
-): Promise<boolean> {
-  if (!change.commitSHA) return false;
-  const [marker] = await db
-    .select({ payload: operationTable.payload })
-    .from(operationTable)
-    .where(
-      and(
-        eq(operationTable.kind, STARTER_DEMO_REVIEW_KIND),
-        eq(operationTable.scopeType, "change"),
-        eq(operationTable.scopeId, change.id),
-        eq(operationTable.state, "ready"),
-        query`${operationTable.payload}->>'commitSha' = ${change.commitSHA}`,
-        query`${operationTable.payload}->>'baseSha' = ${change.baseSHA}`,
-      ),
-    )
-    .limit(1);
-  if (!marker) return false;
-  const payload = marker.payload as {
-    requirementRevisionId?: unknown;
-    result?: unknown;
-  };
-  if (typeof payload.requirementRevisionId !== "string") return false;
-  const parsedResult = candidateReviewResultInput.safeParse(payload.result);
-  if (!parsedResult.success || parsedResult.data.verdict !== "passed") return false;
-
-  const [existing] = await db
-    .select({
-      id: candidateReview.id,
-      turnID: candidateReview.turnId,
-      state: candidateReview.state,
-    })
-    .from(candidateReview)
-    .where(
-      and(
-        eq(candidateReview.verificationId, verificationID),
-        eq(candidateReview.commitSha, change.commitSHA),
-      ),
-    )
-    .orderBy(desc(candidateReview.ordinal))
-    .limit(1);
-  if (existing?.turnID) {
-    await attachStarterDemoReviewArtifacts(db, {
-      changeID: change.id,
-      reviewID: existing.id,
-      commitSHA: change.commitSHA,
-      userID: change.userID,
-    });
-    return true;
-  }
-
-  let reviewID = existing?.id;
-  if (!reviewID) {
-    reviewID = crypto.randomUUID();
-    await db
-      .insert(candidateReview)
-      .values({
-        id: reviewID,
-        verificationId: verificationID,
-        changeId: change.id,
-        commitSha: change.commitSHA,
-        baseSha: change.baseSHA,
-        createdBy: change.userID,
-        state: "running",
-      })
-      .onConflictDoNothing({ target: [candidateReview.verificationId, candidateReview.ordinal] });
-  }
-  const turnID = crypto.randomUUID();
-  const input = agentTurnCommandInput.parse({
-    kind: "change-review",
-    commandId: reviewID,
-    reviewId: reviewID,
-    changeId: change.id,
-    ticketId: change.ticketID,
-    projectId: change.projectID,
-    conversationId: null,
-    createdBy: change.userID,
-  });
-  const authority = agentTurnAuthorityInput.parse({
-    mode: "build",
-    conversationVersion: null,
-    requirementRevisionId: payload.requirementRevisionId,
-    modelId: "starter-demo/deterministic-review",
-    submissionPolicy: "native",
-    browserTransport: "mcp",
-    skillRevisionIds: [],
-    requiredSkillRevisionIds: [],
-    review: {
-      reviewId: reviewID,
-      verificationId: verificationID,
-      commitSha: change.commitSHA,
-      baseSha: change.baseSHA,
-    },
-  });
-  const inputDigest = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-  await db
-    .insert(agentTurn)
-    .values({
-      id: turnID,
-      commandId: reviewID,
-      projectId: change.projectID,
-      ticketId: change.ticketID,
-      changeId: change.id,
-      createdBy: change.userID,
-      input,
-      inputDigest,
-      authority,
-      state: "completed",
-      outcomeSummary: parsedResult.data.summary,
-    })
-    .onConflictDoNothing({ target: agentTurn.commandId });
-
-  await attachStarterDemoReviewArtifacts(db, {
-    changeID: change.id,
-    reviewID,
-    commitSHA: change.commitSHA,
-    userID: change.userID,
-  });
-  await db
-    .update(candidateReview)
-    .set({
-      turnId: turnID,
-      state: "passed",
-      result: parsedResult.data,
-      evidence: [],
-      completedAt: query`now()`,
-    })
-    .where(and(eq(candidateReview.id, reviewID), isNull(candidateReview.turnId)));
-  return true;
-}
-
 export async function ensureCandidateReview(
   db: DrizzleDB,
   agent: AgentController,
@@ -407,7 +72,6 @@ export async function ensureCandidateReview(
       ),
     );
   if (!verification || !(await verificationChecks.cleanupConfirmed(verification.id))) return;
-  if (await tryCompleteStarterDemoReview(db, change, verification.id)) return;
   const focusReview = db
     .select({ id: candidateReview.id })
     .from(candidateReview)

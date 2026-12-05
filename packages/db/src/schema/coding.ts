@@ -18,12 +18,12 @@ import { authUser } from "./auth";
 import { ticketConversation } from "./conversations";
 import { change } from "./delivery";
 import { agentTurnState, changeAgentState } from "./enums";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
-export const agentTurn = factorySchema.table(
+export const agentTurn = kabiroSchema.table(
   "agent_turn",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -103,7 +103,7 @@ END) text_ops`,
     ),
     check(
       "agent_turn_check1",
-      sql`(((${table.input} ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND (${table.conversationId} IS NOT NULL) AND (${table.changeId} IS NULL) AND ((${table.authority} ->> 'mode'::text) = ANY (ARRAY['investigate'::text, 'plan'::text]))) OR (((${table.input} ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND (${table.changeId} IS NOT NULL) AND (${table.ticketId} IS NOT NULL) AND ((${table.authority} ->> 'mode'::text) = 'build'::text))`,
+      sql`(((${table.input} ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND (${table.conversationId} IS NOT NULL) AND (${table.changeId} IS NULL) AND ((${table.authority} ->> 'mode'::text) = 'plan'::text)) OR (((${table.input} ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND (${table.changeId} IS NOT NULL) AND (${table.ticketId} IS NOT NULL) AND ((${table.authority} ->> 'mode'::text) = 'build'::text))`,
     ),
     check(
       "agent_turn_check2",
@@ -130,7 +130,7 @@ END) text_ops`,
   ],
 );
 
-export const buildBrowserSession = factorySchema.table(
+export const buildBrowserSession = kabiroSchema.table(
   "build_browser_session",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -220,7 +220,7 @@ export const buildBrowserSession = factorySchema.table(
   ],
 );
 
-export const changeAgentTurnIntent = factorySchema.table(
+export const changeAgentTurnIntent = kabiroSchema.table(
   "change_agent_turn_intent",
   {
     turnId: uuid("turn_id").primaryKey().notNull(),
@@ -278,7 +278,7 @@ export const changeAgentTurnIntent = factorySchema.table(
   ],
 );
 
-export const changeAgentSession = factorySchema.table(
+export const changeAgentSession = kabiroSchema.table(
   "change_agent_session",
   {
     changeId: uuid("change_id").primaryKey().notNull(),

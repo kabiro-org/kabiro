@@ -17,7 +17,7 @@ export function createDesktopCommandState(contextKey: () => string) {
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
-            : t("desktop.errFactoryCommandFailed"),
+            : t("desktop.errKabiroCommandFailed"),
         );
       return { ok: false };
     } finally {

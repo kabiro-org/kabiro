@@ -2,7 +2,7 @@ import type { ForgeRepository } from "#forge/contracts";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../command-error";
 
-export function factoryForgeSource(
+export function kabiroForgeSource(
   value: string,
   apiURL: string,
   allowedOwner: string,
@@ -12,9 +12,6 @@ export function factoryForgeSource(
     value,
     { apiURL, publicURL, owner: allowedOwner },
     () =>
-      new CommandError(
-        "forbidden",
-        "Project source must belong to the configured Factory Forgejo.",
-      ),
+      new CommandError("forbidden", "Project source must belong to the configured Kabiro Forgejo."),
   );
 }

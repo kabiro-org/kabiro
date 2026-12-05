@@ -33,7 +33,7 @@ exit 128
 	} {
 		t.Setenv(name, value)
 	}
-	const repositoryURL = "https://forge.factory.invalid/owned.git"
+	const repositoryURL = "https://forge.kabiro.invalid/owned.git"
 	const authorization = "Basic ZmFjdG9yeTpDT05GSURFTlRJQUw="
 	service := context.WithValue(t.Context(), serviceCloneTransportKey{}, serviceCloneTransport{repositoryURL, authorization})
 	for _, operation := range []struct {
@@ -44,7 +44,7 @@ exit 128
 	}{
 		{"actor-clone", t.Context(), []string{"clone", "--no-checkout", "--no-hardlinks", "--", repositoryURL, "/owned/staging"}, false},
 		{"service-clone", service, []string{"clone", "--no-checkout", "--no-hardlinks", "--", repositoryURL, "/owned/staging"}, true},
-		{"service-local-config", service, []string{"config", "--local", "--get", "factory.repositoryIdentity"}, false},
+		{"service-local-config", service, []string{"config", "--local", "--get", "kabiro.repositoryIdentity"}, false},
 		{"service-checkout", service, []string{"checkout", "--detach", strings.Repeat("a", 40)}, false},
 	} {
 		t.Run(operation.name, func(t *testing.T) {

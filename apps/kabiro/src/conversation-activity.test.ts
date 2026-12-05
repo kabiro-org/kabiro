@@ -8,6 +8,7 @@ import {
   groupConversationActivities,
 } from "./conversation-activity";
 import { conversationTimeline } from "./conversation-timeline";
+import { loadLocaleDictionary, setLocalePreference } from "./i18n/client";
 
 function message(id: string, at: number, name?: string): AgentMessage {
   return {
@@ -90,4 +91,17 @@ test("stopped activity keeps failure and success receipts and distinguishes miss
   expect(activityGroupState(messages, false)).toBe("3 active · 1 failed");
   expect(activityGroupState(messages, true)).toBe("3 interrupted · 1 failed");
   expect(activityGroupState([message("complete", 1, "read")], true)).toBe("Completed");
+});
+
+test("activity group labels follow the active locale", async () => {
+  await loadLocaleDictionary("de");
+  await setLocalePreference("de");
+  try {
+    expect(activityGroupSummary([message("one", 1, "read"), message("two", 2, "shell")])).toBe(
+      "1 Datei gelesen · 1 Befehl",
+    );
+    expect(activityGroupState([message("complete", 1, "read")], true)).toBe("Abgeschlossen");
+  } finally {
+    await setLocalePreference("en");
+  }
 });

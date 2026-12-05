@@ -8,13 +8,13 @@ import { createChangeController } from "../../apps/kabiro/src/change/controller"
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { fixture } from "../fixtures/change-agent-turns";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test.each([false, true])(
   "a contributor commissions manual Requirements from Ideas=%s without planning AI",
   async (idea) => {
-    const host = await factoryProcess();
+    const host = await kabiroProcess();
     const database = host.connect();
     const keys = [
       "KABIRO_FORGEJO_API_URL",
@@ -182,7 +182,7 @@ test.each([false, true])(
 );
 
 test("reading a ready Ticket cannot commission work or alter an explicitly admitted turn", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);

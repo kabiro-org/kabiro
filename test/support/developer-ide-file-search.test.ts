@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { SourceTransport } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-source-client";
-import { FactoryWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-workspace-file-search";
+import type { SourceTransport } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-source-client";
+import { KabiroWorkspaceFileSearch } from "../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-workspace-file-search";
 
 function stubTransport(
   tree: Record<string, Array<{ name: string; kind: "file" | "directory" }>>,
@@ -17,7 +17,7 @@ function stubTransport(
   };
 }
 
-test("FactoryWorkspaceFileSearch adapts @theia/file-search to factory-workspace:// with fuzzy ranking", async () => {
+test("KabiroWorkspaceFileSearch adapts @theia/file-search to kabiro-workspace:// with fuzzy ranking", async () => {
   const transport = stubTransport({
     "": [
       { name: "src", kind: "directory" },
@@ -31,18 +31,18 @@ test("FactoryWorkspaceFileSearch adapts @theia/file-search to factory-workspace:
     node_modules: [{ name: "should-be-skipped.ts", kind: "file" }],
   });
 
-  const search = new FactoryWorkspaceFileSearch(transport);
+  const search = new KabiroWorkspaceFileSearch(transport);
   const results = await search.find("invexp", {
-    rootUris: ["factory-workspace://ws-1/"],
+    rootUris: ["kabiro-workspace://ws-1/"],
     limit: 10,
   });
 
-  expect(results).toEqual(["factory-workspace://ws-1/src/invoice-export.ts"]);
+  expect(results).toEqual(["kabiro-workspace://ws-1/src/invoice-export.ts"]);
 
-  const all = await search.find("", { rootUris: ["factory-workspace://ws-1/"], limit: 10 });
+  const all = await search.find("", { rootUris: ["kabiro-workspace://ws-1/"], limit: 10 });
   expect(all).toEqual([
-    "factory-workspace://ws-1/README.md",
-    "factory-workspace://ws-1/src/index.ts",
-    "factory-workspace://ws-1/src/invoice-export.ts",
+    "kabiro-workspace://ws-1/README.md",
+    "kabiro-workspace://ws-1/src/index.ts",
+    "kabiro-workspace://ws-1/src/invoice-export.ts",
   ]);
 });

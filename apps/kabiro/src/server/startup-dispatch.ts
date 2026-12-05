@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { substrateFactoryURL } from "../runtime/endpoints";
+import { substrateKabiroURL } from "../runtime/endpoints";
 
 // A listening process and a completed bootstrap marker precede Kubernetes
 // endpoint publication. Cold Actors must not call an unrouted public origin.
@@ -14,7 +14,7 @@ export function createStartupDispatchGate(input: {
   const target =
     input.nativeBinding === undefined
       ? input.origin
-      : new URL(substrateFactoryURL("/internal/runtime-connect", input.nativeBinding)).origin;
+      : new URL(substrateKabiroURL("/internal/runtime-connect", input.nativeBinding)).origin;
   const origin = new URL(target);
   if (origin.protocol !== "https:" || target !== origin.origin || !input.caFile)
     throw new Error("Installation dispatch requires its HTTPS origin and public CA");
@@ -31,14 +31,14 @@ export function createStartupDispatchGate(input: {
     }).catch(() => null);
     ready = Boolean(
       response?.ok &&
-        response.headers.get("x-open-factory") === "ready" &&
-        response.headers.get("x-open-factory-startup") === input.startupID,
+        response.headers.get("x-open-kabiro") === "ready" &&
+        response.headers.get("x-open-kabiro-startup") === input.startupID,
     );
     await response?.body?.cancel();
-    if (ready) console.info("Factory public HTTPS startup route is ready for background work");
+    if (ready) console.info("Kabiro public HTTPS startup route is ready for background work");
     else if (!waiting) {
       waiting = true;
-      console.info("Factory background work is waiting for its public HTTPS startup route");
+      console.info("Kabiro background work is waiting for its public HTTPS startup route");
     }
     return ready;
   }

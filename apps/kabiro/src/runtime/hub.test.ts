@@ -15,7 +15,7 @@ const LoopbackWebSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): Bun.WebSocket;
 };
 
-test("isolated App cookies cover that App's origin without planting Factory credentials", () => {
+test("isolated App cookies cover that App's origin without planting Kabiro credentials", () => {
   const headers = new Headers();
   headers.append(
     "set-cookie",
@@ -279,8 +279,8 @@ describe("native Browser App WebSocket authority", () => {
           authorization,
           cookie: "app_session=owned",
           "x-app": "ordinary",
-          "x-factory-parent-token": "parent-only-capability",
-          "proxy-authorization": "Bearer factory-only",
+          "x-kabiro-parent-token": "parent-only-capability",
+          "proxy-authorization": "Bearer kabiro-only",
           "ate-target-actor": "foreign/actor",
         });
         f.ready();
@@ -291,7 +291,7 @@ describe("native Browser App WebSocket authority", () => {
         await socket.send(1, Buffer.from("owned"));
         expect(f.sent.at(-1)).not.toHaveProperty("appAuthorization");
         expect(JSON.stringify(f.sent)).not.toContain("parent-only-capability");
-        expect(JSON.stringify(f.sent)).not.toContain("factory-only");
+        expect(JSON.stringify(f.sent)).not.toContain("kabiro-only");
         socket.close();
       } finally {
         f.hub.revoke("attempt");
@@ -315,15 +315,15 @@ describe("native Browser App WebSocket authority", () => {
     }
   });
 
-  test("public App WebSockets still cannot forward Factory authorization through the App-only field", () => {
+  test("public App WebSockets still cannot forward Kabiro authorization through the App-only field", () => {
     const f = nativeAppSocketFixture();
     const attemptID = "01994a7d-0000-7000-8000-000000000001";
     const path = "/hmr";
     const context = appRuntimeSocketContext(
       new Request(`https://kabiro.test/runtime/${attemptID}/app${path}`, {
         headers: {
-          authorization: "Bearer factory-private",
-          cookie: "factory.session_token=factory-cookie; app_session=owned",
+          authorization: "Bearer kabiro-private",
+          cookie: "kabiro.session_token=kabiro-cookie; app_session=owned",
           "sec-websocket-protocol": "owned-hmr",
         },
       }),
@@ -339,8 +339,8 @@ describe("native Browser App WebSocket authority", () => {
       const frame = f.sent.find((value) => value.type === "websocket-open");
       expect(frame).not.toHaveProperty("appAuthorization");
       expect(frame?.headers).not.toHaveProperty("authorization");
-      expect(JSON.stringify(frame)).not.toContain("factory-private");
-      expect(JSON.stringify(frame)).not.toContain("factory-cookie");
+      expect(JSON.stringify(frame)).not.toContain("kabiro-private");
+      expect(JSON.stringify(frame)).not.toContain("kabiro-cookie");
     } finally {
       f.hub.revoke("attempt");
     }
@@ -411,7 +411,7 @@ test("native Browser App uses real loopback WebSockets with the existing Child w
       expect(new URL(request.url).pathname).toBe("/hmr");
       expect(request.headers.get("cookie")).toBe("app_session=owned");
       expect(request.headers.get("authorization")).toBe("Bearer isolated-app");
-      expect(request.headers.get("x-factory-token")).toBeNull();
+      expect(request.headers.get("x-kabiro-token")).toBeNull();
       expect(request.headers.get("ate-target-actor")).toBeNull();
       if (server.upgrade(request, { headers: { "sec-websocket-protocol": "owned-hmr" } })) return;
       return new Response(null, { status: 400 });
@@ -510,7 +510,7 @@ test("native Browser App uses real loopback WebSockets with the existing Child w
           authorization: "Bearer isolated-app",
           cookie: "app_session=owned",
           "sec-websocket-protocol": "owned-hmr",
-          "x-factory-token": "must-not-forward",
+          "x-kabiro-token": "must-not-forward",
           "ate-target-actor": "foreign/actor",
         },
       }),
@@ -831,15 +831,15 @@ test("canonical Source HTTP uses only the advertising Parent and strips all othe
         headers: {
           authorization: "Bearer browser-secret",
           cookie: "session=private",
-          "X-Factory-Writer-Epoch": "1",
-          "X-Factory-Source-Epoch": "999",
+          "X-Kabiro-Writer-Epoch": "1",
+          "X-Kabiro-Source-Epoch": "999",
         },
         body: JSON.stringify({ path: "private.txt" }),
       }),
       "/v1/workspaces/workspace/read",
     );
     const frame = await sent.promise;
-    expect(frame.headers).toEqual({ "x-factory-writer-epoch": "1" });
+    expect(frame.headers).toEqual({ "x-kabiro-writer-epoch": "1" });
     expect(Buffer.from(frame.data, "base64").toString()).toBe('{"path":"private.txt"}');
     // A Child with the same Attempt/generation is still not this stream's owner.
     hub.message(
@@ -1652,7 +1652,7 @@ describe("Runtime membership revocation", () => {
       const response = hub.request(
         "attempt",
         "app",
-        new Request("http://factory/action", { method: "POST", body }),
+        new Request("http://kabiro/action", { method: "POST", body }),
         "/action",
         async (send) => {
           if (!permitted) throw new Error("Runtime access revoked");
@@ -1721,7 +1721,7 @@ describe("Runtime membership revocation", () => {
       const revoked = hub.request(
         "attempt",
         "app",
-        new Request("http://factory/events"),
+        new Request("http://kabiro/events"),
         "/events",
         undefined,
         "revoked",
@@ -1729,7 +1729,7 @@ describe("Runtime membership revocation", () => {
       const retained = hub.request(
         "attempt",
         "app",
-        new Request("http://factory/events"),
+        new Request("http://kabiro/events"),
         "/events",
         undefined,
         "retained",
@@ -1815,6 +1815,45 @@ describe("Runtime connection recovery", () => {
       hub.message(old, JSON.stringify({ type: "hello", role: "child", channels: [] }));
       hub.message(old, JSON.stringify({ type: "status", phase: "failed", error: "old socket" }));
       expect(phases).toEqual(before);
+    } finally {
+      hub.revoke("attempt");
+    }
+  });
+
+  test("a freshly authenticated Connector supersedes a half-open socket without rejecting the new connection", async () => {
+    const phases: string[] = [];
+    const hub = new RuntimeHub(async (_attempt, phase) => {
+      phases.push(phase);
+    });
+    const closed: Array<{ socket: string; code: number }> = [];
+    const parent = connectorSocket("parent");
+    const stale = connectorSocket("child");
+    stale.close = ((code = 1000) => {
+      closed.push({ socket: "stale", code });
+      hub.close(stale);
+    }) as typeof stale.close;
+    const fresh = connectorSocket("child");
+    fresh.close = ((code = 1000) => {
+      closed.push({ socket: "fresh", code });
+    }) as typeof fresh.close;
+    hub.open(parent);
+    hub.open(stale);
+    hub.message(parent, JSON.stringify({ type: "hello", role: "parent" }));
+    hub.message(stale, JSON.stringify({ type: "hello", role: "child", channels: [] }));
+    try {
+      const pending = hub.childOperation("attempt", {
+        operationId: "stale-op",
+        action: "process-start",
+      });
+      hub.open(fresh);
+      await expect(pending).rejects.toThrow("Runtime channel superseded");
+      expect(closed).toEqual([{ socket: "stale", code: 1000 }]);
+      expect(phases).not.toContain("reconnecting");
+      expect(hub.connected("attempt")).toBe(true);
+      expect(hub.ready("attempt")).toBe(false);
+      hub.message(fresh, JSON.stringify({ type: "hello", role: "child", channels: [] }));
+      expect(hub.ready("attempt")).toBe(true);
+      expect(phases.at(-1)).toBe("ready");
     } finally {
       hub.revoke("attempt");
     }
@@ -2000,11 +2039,11 @@ describe("Runtime parent operation dispatch", () => {
 });
 
 describe("Runtime edge headers", () => {
-  test("App responses cannot plant Factory cookies or escape their own runtime path", () => {
+  test("App responses cannot plant Kabiro cookies or escape their own runtime path", () => {
     const path = `/runtime/${"a".repeat(8)}-0000-4000-8000-${"a".repeat(12)}/preview/app`;
     const headers = new Headers();
     for (const value of [
-      "factory.session_token=spoof; Domain=localhost; Path=/",
+      "kabiro.session_token=spoof; Domain=localhost; Path=/",
       "__Secure-better-auth.session_token=spoof; Secure; Path=/",
       "theia-connection-token=spoof; Path=/",
       "starter.session_token=app; Domain=localhost; Path=/; HttpOnly; SameSite=Lax",
@@ -2033,7 +2072,7 @@ describe("Runtime edge headers", () => {
       `starter.session_token=; Max-Age=0; HttpOnly; Path=${path}; SameSite=None; Secure; Partitioned`,
     ]);
   });
-  test("App requests retain their cookies and exact proxy path without Factory credentials or spoofed proxy headers", () => {
+  test("App requests retain their cookies and exact proxy path without Kabiro credentials or spoofed proxy headers", () => {
     const id = crypto.randomUUID();
     const host = `${id.replaceAll("-", "")}-app.runtime.localhost:3000`;
     const prefix = `/runtime/${id}/preview/app`;
@@ -2042,7 +2081,7 @@ describe("Runtime edge headers", () => {
         origin: `http://${host}`,
         authorization: "Bearer infrastructure",
         cookie:
-          "kabiro_runtime_access=secret; factory.session_token=secret; __Secure-better-auth.session_token=secret; starter.session_token=app-session; theme=light",
+          "kabiro_runtime_access=secret; kabiro.session_token=secret; __Secure-better-auth.session_token=secret; starter.session_token=app-session; theme=light",
         "x-forwarded-host": "evil.test",
         "x-forwarded-prefix": "/bad",
         "x-forwarded-proto": "https",
@@ -2152,11 +2191,11 @@ describe("Runtime edge headers", () => {
       else process.env["KABIRO_BASE_URL"] = previous;
     }
   });
-  test("strips Factory and upgrade credentials before Connector serialization", () => {
+  test("strips Kabiro and upgrade credentials before Connector serialization", () => {
     const headers = safeRuntimeHeaders(
       new Headers({
-        authorization: "Bearer factory-secret",
-        cookie: "factory.session_token=secret",
+        authorization: "Bearer kabiro-secret",
+        cookie: "kabiro.session_token=secret",
         origin: "http://127.0.0.1:3000",
         host: "runtime.localhost:3000",
         connection: "upgrade",
@@ -2173,18 +2212,18 @@ describe("Runtime edge headers", () => {
   test("extracts only Theia's scoped connection token", () => {
     const headers = new Headers({
       cookie:
-        "kabiro_runtime_access=runtime-secret; theia-connection-token=theia-token_123; factory.session_token=session-secret",
+        "kabiro_runtime_access=runtime-secret; theia-connection-token=theia-token_123; kabiro.session_token=session-secret",
     });
     expect(theiaConnectionToken(headers)).toBe("theia-token_123");
     expect(safeRuntimeHeaders(headers)).toEqual({});
     expect(
       theiaConnectionToken(
-        new Headers({ cookie: "theia-connection-token=bad%0d%0aX-Factory-Secret" }),
+        new Headers({ cookie: "theia-connection-token=bad%0d%0aX-Kabiro-Secret" }),
       ),
     ).toBeUndefined();
   });
 
-  test("scopes Theia's iframe cookie without exposing Factory cookies", async () => {
+  test("scopes Theia's iframe cookie without exposing Kabiro cookies", async () => {
     const response = scopeTheiaConnectionCookie(
       new Response("IDE", {
         headers: {
@@ -2226,12 +2265,12 @@ describe("Runtime Connector recovery", () => {
     hub.allow("attempt", 1, hashToken(token), hashToken("child-token"));
     expect(
       hub.authorize(
-        new Request("http://factory/internal/runtime-connect", {
+        new Request("http://kabiro/internal/runtime-connect", {
           headers: {
             authorization: `Bearer ${token}`,
-            "x-factory-connector-role": "parent",
-            "x-factory-runtime-attempt": "attempt",
-            "x-factory-runtime-generation": "1",
+            "x-kabiro-connector-role": "parent",
+            "x-kabiro-runtime-attempt": "attempt",
+            "x-kabiro-runtime-generation": "1",
           },
         }),
         hashToken,
@@ -2241,12 +2280,12 @@ describe("Runtime Connector recovery", () => {
     expect(hub.stop("attempt")).toBe(false);
     expect(
       hub.authorize(
-        new Request("http://factory/internal/runtime-connect", {
+        new Request("http://kabiro/internal/runtime-connect", {
           headers: {
             authorization: `Bearer ${token}`,
-            "x-factory-connector-role": "parent",
-            "x-factory-runtime-attempt": "attempt",
-            "x-factory-runtime-generation": "1",
+            "x-kabiro-connector-role": "parent",
+            "x-kabiro-runtime-attempt": "attempt",
+            "x-kabiro-runtime-generation": "1",
           },
         }),
         hashToken,
@@ -2555,7 +2594,7 @@ describe("Runtime terminal attachment readiness", () => {
           host: "spoofed.test",
           origin: `https://${host}`,
           cookie: "kabiro_runtime_access=secret; starter.session_token=app",
-          authorization: "Bearer factory-secret",
+          authorization: "Bearer kabiro-secret",
           forwarded: "host=spoofed.test;proto=http",
           "x-forwarded-host": "spoofed.test",
           "x-forwarded-proto": "http",
@@ -2756,7 +2795,7 @@ describe("Runtime HTTP streaming", () => {
             headers: {
               host: "spoofed.test",
               origin: `https://${host}`,
-              authorization: "Bearer factory-secret",
+              authorization: "Bearer kabiro-secret",
               cookie: "kabiro_runtime_access=secret; starter.session_token=app",
               forwarded: "host=spoofed.test;proto=http",
               "x-forwarded-host": "spoofed.test",
@@ -2820,7 +2859,7 @@ describe("Runtime HTTP streaming", () => {
             forwarded: "host=foreign.test",
             "x-forwarded-host": "foreign.test",
             "x-forwarded-for": "127.0.0.1",
-            "x-factory-runtime-attempt": "other",
+            "x-kabiro-runtime-attempt": "other",
             "ate-target-actor": "other/actor",
             host: "foreign.test",
           },
@@ -2913,7 +2952,7 @@ describe("Runtime HTTP streaming", () => {
     );
 
     test.each(["/login", "/runtime/01994a7d-0000-7000-8000-000000000001/app/login"])(
-      "ordinary request() still strips Factory authorization and cookies at %s",
+      "ordinary request() still strips Kabiro authorization and cookies at %s",
       async (pathname) => {
         const value = browserAppFixture();
         const { hub, sent } = value;
@@ -2923,15 +2962,15 @@ describe("Runtime HTTP streaming", () => {
             "app",
             new Request(`https://kabiro.test${pathname}`, {
               headers: {
-                authorization: "Bearer factory-secret",
-                cookie: "factory.session_token=private; app_session=owned",
+                authorization: "Bearer kabiro-secret",
+                cookie: "kabiro.session_token=private; app_session=owned",
               },
             }),
             "/login",
           );
           expect(sent[0]).not.toHaveProperty("appAuthorization");
           expect(sent[0]?.["headers"]).not.toHaveProperty("authorization");
-          expect(JSON.stringify(sent[0])).not.toContain("factory-secret");
+          expect(JSON.stringify(sent[0])).not.toContain("kabiro-secret");
           expect(JSON.stringify(sent[0])).not.toContain("private");
           finish(value);
           expect((await response).status).toBe(204);
@@ -3336,7 +3375,7 @@ describe("Runtime HTTP streaming", () => {
   test("exposes headers and the first SSE chunk before the upstream ends", async () => {
     const { hub, child, sent } = fixture();
     let response: Response | undefined;
-    const request = hub.request("attempt", "app", new Request("http://factory/events"), "/events");
+    const request = hub.request("attempt", "app", new Request("http://kabiro/events"), "/events");
     void request.then((value) => {
       response = value;
     });
@@ -3369,7 +3408,7 @@ describe("Runtime HTTP streaming", () => {
 
   test("cancelling a browser response closes the Connector stream", async () => {
     const { hub, child, sent } = fixture();
-    const request = hub.request("attempt", "app", new Request("http://factory/events"), "/events");
+    const request = hub.request("attempt", "app", new Request("http://kabiro/events"), "/events");
     const streamId = sent[0]?.["streamId"];
     hub.message(
       child,
@@ -3382,7 +3421,7 @@ describe("Runtime HTTP streaming", () => {
 
   test("fails a slow consumer instead of accumulating an unbounded queue", async () => {
     const { hub, child, sent } = fixture();
-    const request = hub.request("attempt", "app", new Request("http://factory/events"), "/events");
+    const request = hub.request("attempt", "app", new Request("http://kabiro/events"), "/events");
     const streamId = sent[0]?.["streamId"];
     hub.message(
       child,
@@ -3408,7 +3447,7 @@ describe("Runtime HTTP streaming", () => {
     const request = hub.request(
       "attempt",
       "app",
-      new Request("http://factory/", { method: "HEAD" }),
+      new Request("http://kabiro/", { method: "HEAD" }),
       "/",
     );
     const streamId = sent[0]?.["streamId"];
@@ -3432,7 +3471,7 @@ describe("Runtime HTTP streaming", () => {
         .request(
           "attempt",
           "agent",
-          new Request("http://factory/prompt", {
+          new Request("http://kabiro/prompt", {
             method: "POST",
             body: "{}",
             signal: abort.signal,

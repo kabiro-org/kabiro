@@ -11,8 +11,8 @@ CREATE TYPE "kabiro"."change_commit_source" AS ENUM('agent', 'integration', 'wor
 CREATE TYPE "kabiro"."change_commit_state" AS ENUM('commit-intended', 'committed', 'push-intended', 'succeeded', 'failed');
 CREATE TYPE "kabiro"."change_state" AS ENUM('branch-pending', 'starting', 'active', 'cancelling', 'cancelled', 'failed', 'delivering', 'delivered');
 CREATE TYPE "kabiro"."conversation_actor" AS ENUM('user', 'project-agent', 'change-agent', 'system');
-CREATE TYPE "kabiro"."conversation_entry_kind" AS ENUM('user-message', 'agent-message', 'question', 'answer', 'requirement', 'mode-change');
-CREATE TYPE "kabiro"."conversation_mode" AS ENUM('investigate', 'plan', 'build');
+CREATE TYPE "kabiro"."conversation_entry_kind" AS ENUM('user-message', 'agent-message', 'question', 'answer', 'requirement');
+CREATE TYPE "kabiro"."conversation_mode" AS ENUM('plan', 'build');
 CREATE TYPE "kabiro"."isolated_runtime_kind" AS ENUM('staging', 'verification', 'publication');
 CREATE TYPE "kabiro"."knowledge_page_state" AS ENUM('active', 'archived');
 CREATE TYPE "kabiro"."knowledge_revision_kind" AS ENUM('generated', 'human', 'proposed');
@@ -21,13 +21,13 @@ CREATE TYPE "kabiro"."ticket_state" AS ENUM('inbox', 'backlog', 'ready', 'in-pro
 CREATE TYPE "kabiro"."verification_state" AS ENUM('pending', 'runner-starting', 'running', 'succeeded', 'failed', 'cancelled');
 CREATE TYPE "kabiro"."development_workspace_kind" AS ENUM('personal', 'ticket');
 -- Native 00-extensions.sql.
--- Install after the Drizzle-owned auth and factory schemas, before types, routines and tables.
+-- Install after the Drizzle-owned auth and kabiro schemas, before types, routines and tables.
 -- Compose functions before Drizzle tables/indexes/FKs, then native constraints/triggers/views/publication/seeds.
 -- The composer owns BEGIN/COMMIT, search_path and the final schema_migration digest.
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA factory;
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA kabiro;
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA factory;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA kabiro;
 
 -- Native 01-function-authoring.sql.
 -- Pre-table routines retain forward references to table row types and SQL relations.
@@ -91,7 +91,7 @@ BEGIN
       WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
       FOR SHARE;
     IF paused THEN
-      RAISE EXCEPTION 'Factory is in maintenance; new work was not admitted'
+      RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
         USING ERRCODE = '55000';
     END IF;
   END IF;
@@ -273,7 +273,7 @@ BEGIN
     WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
     FOR SHARE;
   IF paused THEN
-    RAISE EXCEPTION 'Factory is in maintenance; new work was not admitted'
+    RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
       USING ERRCODE = '55000';
   END IF;
   RETURN NEW;
@@ -351,7 +351,7 @@ BEGIN
       to_jsonb(((kabiro.operation.payload->>'version')::bigint+1))),
     completed_at=NULL,
     updated_at=now();
-  PERFORM pg_notify('factory_access_revoked', notify_id::text);
+  PERFORM pg_notify('kabiro_access_revoked', notify_id::text);
   RETURN COALESCE(NEW, OLD);
 END $$;
 
@@ -1361,7 +1361,7 @@ END $$;
 -- Native 22-projections-functions.sql.
 -- Projections routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.invalidate_factory_reads() RETURNS trigger
+CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 <<projection>>
@@ -1573,7 +1573,7 @@ BEGIN
   IF project IS NOT NULL THEN
     PERFORM kabiro.touch_read_version(project,target_scope,project);
   ELSE
-    -- Shared Factory source changes invalidate authorized Project reads, not
+    -- Shared Kabiro source changes invalidate authorized Project reads, not
     -- personal choices or private connection contents.
     FOR project IN SELECT id FROM kabiro.project ORDER BY id LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
@@ -1655,7 +1655,7 @@ CREATE TABLE "kabiro"."agent_turn" (
 	CONSTRAINT "agent_turn_command_id_key" UNIQUE("command_id"),
 	CONSTRAINT "agent_turn_authority_check" CHECK ((jsonb_typeof("kabiro"."agent_turn"."authority") = 'object'::text) AND ("kabiro"."agent_turn"."authority" ? 'mode'::text) AND (octet_length(("kabiro"."agent_turn"."authority")::text) <= 2000)),
 	CONSTRAINT "agent_turn_check" CHECK (("kabiro"."agent_turn"."owner_token" IS NULL) = ("kabiro"."agent_turn"."owner_expires_at" IS NULL)),
-	CONSTRAINT "agent_turn_check1" CHECK (((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND ("kabiro"."agent_turn"."conversation_id" IS NOT NULL) AND ("kabiro"."agent_turn"."change_id" IS NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = ANY (ARRAY['investigate'::text, 'plan'::text]))) OR ((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND ("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."ticket_id" IS NOT NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'build'::text))),
+	CONSTRAINT "agent_turn_check1" CHECK (((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['project-message'::text, 'project-answer'::text])) AND ("kabiro"."agent_turn"."conversation_id" IS NOT NULL) AND ("kabiro"."agent_turn"."change_id" IS NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'plan'::text)) OR ((("kabiro"."agent_turn"."input" ->> 'kind'::text) = ANY (ARRAY['change-start'::text, 'change-prompt'::text, 'change-repair'::text, 'change-review'::text])) AND ("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."ticket_id" IS NOT NULL) AND (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'build'::text))),
 	CONSTRAINT "agent_turn_check2" CHECK ((("kabiro"."agent_turn"."input" ->> 'kind'::text) <> 'project-answer'::text) OR (("kabiro"."agent_turn"."authority" ->> 'mode'::text) = 'plan'::text)),
 	CONSTRAINT "agent_turn_check3" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['dispatching'::agent_turn_state, 'running'::agent_turn_state])) OR ("kabiro"."agent_turn"."owner_token" IS NOT NULL)),
 	CONSTRAINT "agent_turn_check4" CHECK (("kabiro"."agent_turn"."state" <> ALL (ARRAY['completed'::agent_turn_state, 'failed'::agent_turn_state, 'stopped'::agent_turn_state, 'uncertain'::agent_turn_state])) OR ("kabiro"."agent_turn"."owner_token" IS NULL)),
@@ -1859,7 +1859,7 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_requirement_approval_id_key" UNIQUE("requirement_approval_id"),
 	CONSTRAINT "change_runtime_attempt_id_key" UNIQUE("runtime_attempt_id"),
 	CONSTRAINT "change_base_sha_check" CHECK ("kabiro"."change"."base_sha" ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text),
-	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^factory/change-[0-9a-f]{12}$'::text),
+	CONSTRAINT "change_branch_name_check" CHECK ("kabiro"."change"."branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text),
 	CONSTRAINT "change_check" CHECK (("kabiro"."change"."state" = 'cancelled'::change_state) = ("kabiro"."change"."cancelled_at" IS NOT NULL)),
 	CONSTRAINT "change_version_check" CHECK ("kabiro"."change"."version" > 0)
 );
@@ -1974,7 +1974,7 @@ CREATE TABLE "kabiro"."conversation_context" (
 	"conversation_id" uuid NOT NULL,
 	"command_id" uuid NOT NULL,
 	"kind" text NOT NULL,
-	"mode" "kabiro"."conversation_mode" DEFAULT 'investigate' NOT NULL,
+	"mode" "kabiro"."conversation_mode" DEFAULT 'plan' NOT NULL,
 	"ordinal" integer NOT NULL,
 	"title" text NOT NULL,
 	"created_by" uuid NOT NULL,
@@ -2077,9 +2077,9 @@ CREATE TABLE "kabiro"."execution_policy" (
 	"timezone" text,
 	"updated_by" uuid NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "execution_policy_check" CHECK (("kabiro"."execution_policy"."scope" = 'factory'::text) OR ("kabiro"."execution_policy"."timezone" IS NULL)),
+	CONSTRAINT "execution_policy_check" CHECK (("kabiro"."execution_policy"."scope" = 'kabiro'::text) OR ("kabiro"."execution_policy"."timezone" IS NULL)),
 	CONSTRAINT "execution_policy_policy_check" CHECK (jsonb_typeof("kabiro"."execution_policy"."policy") = 'object'::text),
-	CONSTRAINT "execution_policy_scope_check" CHECK (("kabiro"."execution_policy"."scope" = 'factory'::text) OR ("kabiro"."execution_policy"."scope" ~ '^[0-9a-f-]{36}$'::text)),
+	CONSTRAINT "execution_policy_scope_check" CHECK (("kabiro"."execution_policy"."scope" = 'kabiro'::text) OR ("kabiro"."execution_policy"."scope" ~ '^[0-9a-f-]{36}$'::text)),
 	CONSTRAINT "execution_policy_version_check" CHECK ("kabiro"."execution_policy"."version" >= 1)
 );
 
@@ -2367,6 +2367,7 @@ CREATE TABLE "kabiro"."monitoring_policy" (
 	"delegated_by" uuid NOT NULL,
 	"delegation" text NOT NULL,
 	"instructions" text,
+	"capture_otel_payloads" boolean DEFAULT false NOT NULL,
 	"source_ids" uuid[] DEFAULT '{}' NOT NULL,
 	"source_assignments" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	CONSTRAINT "monitoring_policy_delegation_check" CHECK ("kabiro"."monitoring_policy"."delegation" = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])),
@@ -2537,6 +2538,83 @@ CREATE TABLE "kabiro"."project" (
 	CONSTRAINT "project_actor_template_path_check" CHECK (("kabiro"."project"."actor_template_path" <> ''::text) AND ("kabiro"."project"."actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text)),
 	CONSTRAINT "project_name_check" CHECK ((length("kabiro"."project"."name") >= 1) AND (length("kabiro"."project"."name") <= 200)),
 	CONSTRAINT "project_slug_check" CHECK ("kabiro"."project"."slug" ~ '^[a-z][a-z0-9-]{1,62}$'::text)
+);
+
+CREATE TABLE "kabiro"."project_agent" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"project_id" uuid NOT NULL,
+	"slug" text NOT NULL,
+	"name" text NOT NULL,
+	"description" text DEFAULT '' NOT NULL,
+	"instructions" text DEFAULT '' NOT NULL,
+	"model_id" text,
+	"temperature" double precision,
+	"memory_enabled" boolean DEFAULT true NOT NULL,
+	"mcp_connection_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"sub_agent_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"skills" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"knowledge_docs" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"revisions" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"published_branch" text,
+	"published_pr_url" text,
+	"published_at" timestamp with time zone,
+	"created_by" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_agent_project_slug_key" UNIQUE("project_id","slug"),
+	CONSTRAINT "project_agent_slug_check" CHECK ((length("kabiro"."project_agent"."slug") >= 1) AND (length("kabiro"."project_agent"."slug") <= 80)),
+	CONSTRAINT "project_agent_name_check" CHECK ((length("kabiro"."project_agent"."name") >= 1) AND (length("kabiro"."project_agent"."name") <= 120)),
+	CONSTRAINT "project_agent_temperature_check" CHECK (("kabiro"."project_agent"."temperature" IS NULL) OR (("kabiro"."project_agent"."temperature" >= 0) AND ("kabiro"."project_agent"."temperature" <= 2)))
+);
+
+CREATE TABLE "kabiro"."project_agent_eval" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"project_id" uuid NOT NULL,
+	"agent_id" uuid NOT NULL,
+	"name" text NOT NULL,
+	"prompt" text NOT NULL,
+	"expected" text NOT NULL,
+	"last_status" text DEFAULT 'pending' NOT NULL,
+	"last_score" double precision,
+	"last_output" text,
+	"last_reason" text,
+	"last_duration_ms" integer,
+	"last_run_at" timestamp with time zone,
+	"created_by" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_agent_eval_status_check" CHECK ("kabiro"."project_agent_eval"."last_status" = ANY (ARRAY['pending'::text, 'pass'::text, 'fail'::text])),
+	CONSTRAINT "project_agent_eval_score_check" CHECK (("kabiro"."project_agent_eval"."last_score" IS NULL) OR (("kabiro"."project_agent_eval"."last_score" >= 0) AND ("kabiro"."project_agent_eval"."last_score" <= 1)))
+);
+
+CREATE TABLE "kabiro"."project_agent_run" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"project_id" uuid NOT NULL,
+	"agent_id" uuid,
+	"thread_id" text,
+	"source" text DEFAULT 'studio' NOT NULL,
+	"environment" text,
+	"prompt_version" text,
+	"feedback_score" double precision,
+	"trace_id" text,
+	"kind" text NOT NULL,
+	"entity_name" text NOT NULL,
+	"status" text NOT NULL,
+	"input_text" text NOT NULL,
+	"output_text" text DEFAULT '' NOT NULL,
+	"error_message" text,
+	"model_id" text,
+	"duration_ms" integer DEFAULT 0 NOT NULL,
+	"input_tokens" integer,
+	"output_tokens" integer,
+	"steps" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "project_agent_run_source_check" CHECK ("kabiro"."project_agent_run"."source" = ANY (ARRAY['studio'::text, 'production'::text])),
+	CONSTRAINT "project_agent_run_kind_check" CHECK ("kabiro"."project_agent_run"."kind" = ANY (ARRAY['chat'::text, 'eval'::text, 'workflow'::text])),
+	CONSTRAINT "project_agent_run_status_check" CHECK ("kabiro"."project_agent_run"."status" = ANY (ARRAY['ok'::text, 'error'::text])),
+	CONSTRAINT "project_agent_run_duration_check" CHECK ("kabiro"."project_agent_run"."duration_ms" >= 0),
+	CONSTRAINT "project_agent_run_feedback_score_check" CHECK (("kabiro"."project_agent_run"."feedback_score" IS NULL) OR (("kabiro"."project_agent_run"."feedback_score" >= 0) AND ("kabiro"."project_agent_run"."feedback_score" <= 1)))
 );
 
 CREATE TABLE "kabiro"."project_membership" (
@@ -3013,7 +3091,7 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
 	"ticket_id" uuid,
-	"mode" "kabiro"."conversation_mode" DEFAULT 'investigate' NOT NULL,
+	"mode" "kabiro"."conversation_mode" DEFAULT 'plan' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -3299,6 +3377,14 @@ ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_session
 ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."operation" ADD CONSTRAINT "operation_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project" ADD CONSTRAINT "project_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent" ADD CONSTRAINT "project_agent_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent" ADD CONSTRAINT "project_agent_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "kabiro"."project_agent"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_eval" ADD CONSTRAINT "project_agent_eval_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_agent_id_fkey" FOREIGN KEY ("agent_id") REFERENCES "kabiro"."project_agent"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
@@ -3439,6 +3525,11 @@ CREATE INDEX "oauthRefreshToken_sessionId_idx" ON "auth"."oauthRefreshToken" USI
 CREATE INDEX "oauthRefreshToken_userId_idx" ON "auth"."oauthRefreshToken" USING btree ("userId");
 CREATE INDEX "operation_scope_idx" ON "kabiro"."operation" USING btree ("kind","scope_type","scope_id","created_at" DESC NULLS FIRST);
 CREATE INDEX "operation_active_lease_idx" ON "kabiro"."operation" USING btree ("kind","state","lease_expires_at") WHERE "kabiro"."operation"."completed_at" IS NULL;
+CREATE INDEX "project_agent_project_updated_idx" ON "kabiro"."project_agent" USING btree ("project_id","updated_at");
+CREATE INDEX "project_agent_eval_agent_idx" ON "kabiro"."project_agent_eval" USING btree ("agent_id","created_at");
+CREATE INDEX "project_agent_run_project_created_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","created_at");
+CREATE INDEX "project_agent_run_agent_created_idx" ON "kabiro"."project_agent_run" USING btree ("agent_id","created_at");
+CREATE INDEX "project_agent_run_project_source_created_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","source","created_at");
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" USING btree ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" USING btree ("project_id") WHERE (("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND ("kabiro"."project_release"."ended_at" IS NULL));
 CREATE INDEX "read_version_scope" ON "kabiro"."read_version" USING btree ("scope","project_id");
@@ -3638,59 +3729,59 @@ CREATE TRIGGER verification_job_binding BEFORE UPDATE ON kabiro.verification FOR
 
 CREATE TRIGGER knowledge_page_outline AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page FOR EACH ROW EXECUTE FUNCTION kabiro.project_knowledge_page_outline();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.account_access DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.account_access DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.administrator DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.administrator DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT ON kabiro.audit_event DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NEW.kind = 'tickets.responsibility_event' AND NEW.scope_type = 'ticket') OR (NEW.kind = 'access.change_editing_decision' AND NEW.scope_type = 'change') OR (NEW.kind = 'review.feedback_message' AND NEW.scope_type = 'review_feedback')) EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT ON kabiro.audit_event DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NEW.kind = 'tickets.responsibility_event' AND NEW.scope_type = 'ticket') OR (NEW.kind = 'access.change_editing_decision' AND NEW.scope_type = 'change') OR (NEW.kind = 'review.feedback_message' AND NEW.scope_type = 'review_feedback')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.candidate_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.candidate_review DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_agent_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_agent_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_writer DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.change_writer DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_context DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_context DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_entry DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.conversation_entry DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.delivery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.delivery_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_feedback DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_feedback DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_media DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_media DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.runtime_attempt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.runtime_attempt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.technical_design_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.technical_design_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_conversation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_conversation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_document_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.ticket_document_revision DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.verification DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_factory_reads();
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.verification DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_connection DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
@@ -3782,5 +3873,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'c2630891f397f38995b6f37a01dfea1aa29264dd746eee792e5e0049e1c0af27');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5e93c3b24367c2f3035bfae8d756d36e441a8a62203ab31e1f64a7f1ec01590b');
 COMMIT;

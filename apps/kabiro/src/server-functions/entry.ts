@@ -12,6 +12,7 @@ import * as knowledge from "./knowledge";
 import * as learning from "./learning";
 import * as mcp from "./mcp";
 import * as models from "./models";
+import * as projectAgents from "./project-agents";
 import * as projects from "./projects";
 import * as releases from "./releases";
 import * as repositoryMirrors from "./repository-mirrors";
@@ -41,6 +42,7 @@ const authoredFunctions = {
   ...learning,
   ...mcp,
   ...models,
+  ...projectAgents,
   ...projects,
   ...releases,
   ...repositoryMirrors,
@@ -55,14 +57,14 @@ const authoredFunctions = {
 };
 // The Solid compiler also adds module-URL metadata to namespace exports.
 // Only authored callable exports have a compiled function identity.
-export const factoryFunctions = Object.fromEntries(
+export const kabiroFunctions = Object.fromEntries(
   Object.entries(authoredFunctions).filter(([, value]) => typeof value === "function"),
 ) as typeof authoredFunctions;
 export const publicFunctionIDs: ReadonlySet<string> = new Set([
   compiledFunctionID(bootstrap.getBootstrap),
 ]);
 export const functionIDs: ReadonlySet<string> = new Set(
-  Object.values(factoryFunctions).map(compiledFunctionID),
+  Object.values(kabiroFunctions).map(compiledFunctionID),
 );
 export function compiledFunctionID(fn: unknown): string {
   const id = (fn as { serverFnMeta?: { id?: unknown } }).serverFnMeta?.id;

@@ -1,0 +1,114 @@
+import { describe, expect, test } from "bun:test";
+import { parseOtlpTraces, redactOtelText } from "./otel";
+
+describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
+  test("redactOtelText strips emails, IBANs, tokens, and query secrets", () => {
+    const cleaned = redactOtelText(
+      "User max@example.de with IBAN DE89370400440532013000 sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",
+    );
+    expect(cleaned).not.toContain("max@example.de");
+    expect(cleaned).not.toContain("DE89370400440532013000");
+    expect(cleaned).not.toContain("eyJhbGciOiJIUzI1NiJ9");
+    expect(cleaned).not.toContain("sk-live_1234567890abcdef");
+    expect(cleaned).not.toContain("secret123");
+    expect(cleaned).toContain("[redacted-email]");
+    expect(cleaned).toContain("[redacted-iban]");
+    expect(cleaned).toContain("Bearer [redacted-token]");
+    expect(cleaned).toContain("[redacted-key]");
+    expect(cleaned).toContain("?[redacted-query]");
+  });
+
+  test("routes GenAI spans to agentTraces and non-GenAI error spans to monitoring signals", () => {
+    const payload = {
+      resourceSpans: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "adac-assistant" } },
+              { key: "service.version", value: { stringValue: "v2.4" } },
+              { key: "deployment.environment.name", value: { stringValue: "production" } },
+            ],
+          },
+          scopeSpans: [
+            {
+              spans: [
+                {
+                  traceId: "aaa111",
+                  spanId: "s1",
+                  name: "agent.turn",
+                  startTimeUnixNano: "1700000000000000000",
+                  endTimeUnixNano: "1700000001250000000",
+                  attributes: [
+                    { key: "gen_ai.agent.name", value: { stringValue: "support-assistant" } },
+                    { key: "gen_ai.request.model", value: { stringValue: "gpt-6.1-sol" } },
+                    { key: "gen_ai.prompt.version", value: { stringValue: "prompt-v4" } },
+                    { key: "gen_ai.usage.input_tokens", value: { intValue: "140" } },
+                    { key: "gen_ai.usage.output_tokens", value: { intValue: "60" } },
+                    { key: "feedback.score", value: { doubleValue: 0.9 } },
+                    {
+                      key: "gen_ai.prompt",
+                      value: { stringValue: "Refund request from anna@example.de" },
+                    },
+                    {
+                      key: "gen_ai.completion",
+                      value: { stringValue: "Refunds are possible within 30 days." },
+                    },
+                  ],
+                },
+                {
+                  traceId: "aaa111",
+                  spanId: "s2",
+                  parentSpanId: "s1",
+                  name: "lookup-policy",
+                  startTimeUnixNano: "1700000000100000000",
+                  endTimeUnixNano: "1700000000320000000",
+                  attributes: [
+                    { key: "gen_ai.operation.name", value: { stringValue: "execute_tool" } },
+                    { key: "gen_ai.tool.name", value: { stringValue: "lookup-policy" } },
+                  ],
+                },
+                {
+                  traceId: "bbb222",
+                  spanId: "s3",
+                  name: "GET /api/checkout",
+                  startTimeUnixNano: "1700000000000000000",
+                  endTimeUnixNano: "1700000000500000000",
+                  status: { code: 2, message: "Upstream payment gateway 503" },
+                  attributes: [{ key: "http.route", value: { stringValue: "/api/checkout" } }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const withPayloads = parseOtlpTraces(payload, { capturePayloads: true });
+    expect(withPayloads.signals).toHaveLength(1);
+    expect(withPayloads.signals[0]?.title).toContain("Upstream payment gateway 503");
+
+    expect(withPayloads.agentTraces).toHaveLength(1);
+    const trace = withPayloads.agentTraces[0];
+    expect(trace).toMatchObject({
+      traceId: "aaa111",
+      entityName: "support-assistant",
+      status: "ok",
+      modelId: "gpt-6.1-sol",
+      durationMs: 1250,
+      inputTokens: 140,
+      outputTokens: 60,
+      environment: "production",
+      promptVersion: "prompt-v4",
+      feedbackScore: 0.9,
+    });
+    expect(trace?.inputText).toBe("Refund request from [redacted-email]");
+    expect(trace?.outputText).toBe("Refunds are possible within 30 days.");
+    expect(trace?.steps).toHaveLength(1);
+    expect(trace?.steps[0]?.kind).toBe("tool");
+
+    // When payload capture is disabled, no prompt or response text is persisted
+    const metadataOnly = parseOtlpTraces(payload, { capturePayloads: false });
+    expect(metadataOnly.agentTraces[0]?.inputText).not.toContain("Refund request");
+    expect(metadataOnly.agentTraces[0]?.outputText).toBe("");
+  });
+});

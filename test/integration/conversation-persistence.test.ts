@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createDatabase } from "#db/client";
-import { canonicalRequirementContent } from "#requirement-domain/requirement";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import {
   activateCodingContextIn,
   archiveContextIn,
@@ -81,7 +81,7 @@ async function withDatabase(
         VALUES(${approvalID},${ticketID},${revisionID},${userID})`;
       await transaction`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
         VALUES(${changeID},${projectID},${ticketID},${approvalID},
-          ${`factory/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'branch-pending',${userID})`;
+          ${`kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`},${"a".repeat(40)},'branch-pending',${userID})`;
     });
     const conversation = await database.client.begin((transaction) =>
       ensureConversationIn(transaction, projectID, ticketID, userID),
@@ -283,7 +283,7 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
           commandID: crypto.randomUUID(),
           createdBy: userID,
           kind: "research",
-          mode: "investigate",
+          mode: "plan",
           title: "Saved fallback",
         });
       }
@@ -291,7 +291,7 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
         await tx`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,conversation_id,created_by,input,input_digest,authority,state,created_at)
           VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${projectID},${ticketID},${conversationID},${userID},
             ${JSON.stringify({ kind: "project-message", contextId: inputContext, text })}::jsonb,
-            ${"a".repeat(64)},'{"mode":"investigate"}','completed',${new Date(1000 + index).toISOString()})`;
+            ${"a".repeat(64)},'{"mode":"plan"}','completed',${new Date(1000 + index).toISOString()})`;
       }
       await appendConversationEntry(tx, conversationID, {
         ...message("Ignore agent reply", userID, entryContext),
@@ -519,7 +519,7 @@ test("PostgreSQL ensure preserves personal lookup, no-Change mode and explicit m
     expect(personal).toMatchObject({
       projectId: projectID,
       ticketId: null,
-      mode: "investigate",
+      mode: "plan",
       version: 1,
     });
     expect(await findConversation(database, projectID, undefined, otherID)).toBeUndefined();
@@ -538,7 +538,7 @@ test("PostgreSQL ensure preserves personal lookup, no-Change mode and explicit m
       VALUES(${freshTicket},${projectID},'No Change',${userID})`;
     expect(
       await database.client.begin((tx) => ensureConversationIn(tx, projectID, freshTicket, userID)),
-    ).toMatchObject({ mode: "investigate" });
+    ).toMatchObject({ mode: "plan" });
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${otherID}`;
     await expect(
       database.client.begin((tx) => ensureConversationIn(tx, projectID, ticketID, otherID)),

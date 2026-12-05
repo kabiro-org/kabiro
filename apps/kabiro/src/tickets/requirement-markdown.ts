@@ -1,7 +1,8 @@
-import type { RequirementContent } from "#requirement-domain/content";
+import type { RequirementContent } from "#domain/requirement/content";
 
 const ACCEPTANCE_HEADING = /^#{1,3}\s+(?:acceptance\s+criteri(?:a|on)|akzeptanzkriterien)\s*$/i;
-const NON_GOAL_HEADING = /^#{1,3}\s+(?:out\s+of\s+scope|non[-\s]?goals?|exclusions?)\s*$/i;
+const NON_GOAL_HEADING =
+  /^#{1,3}\s+(?:out\s+of\s+scope|non[-\s]?goals?|exclusions?|nicht\s+im\s+umfang|außerhalb\s+des\s+umfangs|abgrenzung)\s*$/i;
 const ANY_SECTION_HEADING = /^#{1,3}\s+/;
 const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/;
 const CHECKBOX_ITEM = /^[-*+]\s+\[[ xX]\]\s+(.+)$/;
@@ -17,6 +18,7 @@ function normalizeLineItem(raw: string): string {
 export function composeRequirementMarkdown(
   requirement: RequirementContent,
   fallbackDescription = "",
+  headings?: { acceptanceCriteria?: string; outOfScope?: string },
 ): string {
   const parts: string[] = [];
   const summary = requirement.summary.trim() || fallbackDescription.trim();
@@ -24,12 +26,14 @@ export function composeRequirementMarkdown(
 
   const acceptance = requirement.acceptanceCriteria.map((item) => item.trim()).filter(Boolean);
   if (acceptance.length > 0) {
-    parts.push(`## Acceptance criteria\n${acceptance.map((item) => `- [ ] ${item}`).join("\n")}`);
+    const heading = headings?.acceptanceCriteria ?? "Acceptance criteria";
+    parts.push(`## ${heading}\n${acceptance.map((item) => `- [ ] ${item}`).join("\n")}`);
   }
 
   const nonGoals = requirement.nonGoals.map((item) => item.trim()).filter(Boolean);
   if (nonGoals.length > 0) {
-    parts.push(`## Out of scope\n${nonGoals.map((item) => `- ${item}`).join("\n")}`);
+    const heading = headings?.outOfScope ?? "Out of scope";
+    parts.push(`## ${heading}\n${nonGoals.map((item) => `- ${item}`).join("\n")}`);
   }
 
   return parts.join("\n\n");

@@ -1,4 +1,4 @@
-{{- $_ := required "substrate.workspaceConfigurationSecret is required: Factory has only native Substrate execution" .Values.substrate.workspaceConfigurationSecret }}
+{{- $_ := required "substrate.workspaceConfigurationSecret is required: Kabiro has only native Substrate execution" .Values.substrate.workspaceConfigurationSecret }}
 {{- $_ := required "substrate.provisionerTokenSecret is required for native Workspace provisioning" .Values.substrate.provisionerTokenSecret }}
 {{- with .Values.starterImages }}
 {{- if not (and (kindIs "map" .) (eq (len .) 3)) }}

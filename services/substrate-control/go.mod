@@ -1,4 +1,4 @@
-module github.com/kabiro-org/kabiro/services/substrate-control
+module kabiro.dev/services/substrate-control
 
 go 1.27.0
 

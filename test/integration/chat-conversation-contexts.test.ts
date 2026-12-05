@@ -114,12 +114,12 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
         createdBy: owned.userID,
         text: "Read the Project Wiki while Coding continues",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: "controlled-project-model" },
+      { mode: "plan", conversationVersion: 1, modelId: "controlled-project-model" },
       async (sql, record) => {
         await appendConversationEntry(sql, conversationID, {
           kind: "user-message",
           actor: "user",
-          mode: "investigate",
+          mode: "plan",
           body: record.command.kind === "project-message" ? record.command.text : "",
           payload: { turnId: record.id, commandId: record.commandId },
           contextId: fixtureValue(research.contextId, "research.contextId"),
@@ -241,7 +241,7 @@ test("the first Build creates its shared conversation before parallel research c
         createdBy: owned.userID,
         text: "Read only Project information",
       },
-      { mode: "investigate", modelId: "owned-research-model", conversationVersion: 1 },
+      { mode: "plan", modelId: "owned-research-model", conversationVersion: 1 },
     );
     const research = await store.claimPending(read.turn.id);
     if (!research?.ownerToken) throw new Error("Owned research lease missing");

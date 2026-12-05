@@ -1,17 +1,17 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { json } from "../../http";
-import { factoryRequestURL } from "../../request-origin";
-import type { FactoryApplication } from "../application";
+import { kabiroRequestURL } from "../../request-origin";
+import type { KabiroApplication } from "../application";
 
 import { protocolFailure } from "./failure";
 
-type HealthServices = Pick<FactoryApplication, "planningCacheURL" | "startupID" | "factoryOrigin">;
+type HealthServices = Pick<KabiroApplication, "planningCacheURL" | "startupID" | "kabiroOrigin">;
 export function createHealthProtocol(
   services: HealthServices,
   installationStateDirectory = process.env["KABIRO_STATE_DIRECTORY"] ?? "/var/lib/kabiro",
 ) {
-  const { planningCacheURL, startupID, factoryOrigin } = services;
+  const { planningCacheURL, startupID, kabiroOrigin } = services;
   const readyFile =
     process.env["KABIRO_READY_FILE"] ||
     resolve(installationStateDirectory, "kubernetes-ready.json");
@@ -33,7 +33,7 @@ export function createHealthProtocol(
   }
   return async (request: Request): Promise<Response> => {
     try {
-      const url = factoryRequestURL(request, factoryOrigin);
+      const url = kabiroRequestURL(request, kabiroOrigin);
       if (url.pathname === "/health/ready") {
         if (request.method !== "GET" && request.method !== "HEAD")
           return new Response(null, { status: 405 });
@@ -45,8 +45,8 @@ export function createHealthProtocol(
             return json({ ready: false }, 503, { "cache-control": "no-store" });
         }
         return json({ ready: true, planningCacheURL }, 200, {
-          "x-open-factory": "ready",
-          "x-open-factory-startup": startupID,
+          "x-open-kabiro": "ready",
+          "x-open-kabiro-startup": startupID,
           "cache-control": "no-store",
         });
       }

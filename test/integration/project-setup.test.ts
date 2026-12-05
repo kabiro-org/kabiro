@@ -1,15 +1,15 @@
 import { expect, test } from "bun:test";
 import { createForgejoClient } from "#forge/forge";
-import { isDesktopBackgroundKey } from "#interface-domain/background";
+import { isDesktopBackgroundKey } from "#domain/interface/background";
 import {
   assertRepositoryIntentMutable,
   createProjectSetupController,
 } from "../../apps/kabiro/src/setup/controller";
 import type { ImportCredential } from "../../apps/kabiro/src/setup/secrets";
-import { eventually, factoryProcess } from "../fixtures/factory-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 test("retained setup and ambiguous import recover without duplicate repositories with one application connection", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect(1);
   const manager = crypto.randomUUID();
   const contributor = crypto.randomUUID();
@@ -21,7 +21,7 @@ test("retained setup and ambiguous import recover without duplicate repositories
   let loseResponse = true;
   const forge = createForgejoClient({
     apiURL: "https://forge.test/api/v1/",
-    token: "factory-fixture",
+    token: "kabiro-fixture",
     fetch: async (_url, init) => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body));
@@ -58,7 +58,7 @@ test("retained setup and ambiguous import recover without duplicate repositories
   const controller = createProjectSetupController({
     database,
     forge,
-    forgeOwner: "factory",
+    forgeOwner: "kabiro",
     forgeOrigin: "https://forge.test",
     secrets: {
       configured: true,
@@ -125,7 +125,7 @@ test("retained setup and ambiguous import recover without duplicate repositories
     const restarted = createProjectSetupController({
       database,
       forge,
-      forgeOwner: "factory",
+      forgeOwner: "kabiro",
       forgeOrigin: "https://forge.test",
       secrets: {
         configured: true,
@@ -231,7 +231,7 @@ test("retained setup and ambiguous import recover without duplicate repositories
 }, 30_000);
 
 test("setup draft compare-and-swap keeps one winner under real row-lock contention", async () => {
-  const host = await factoryProcess();
+  const host = await kabiroProcess();
   const database = host.connect(4);
   const manager = crypto.randomUUID();
   const entered = Promise.withResolvers<void>();
@@ -334,7 +334,7 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
 }, 10_000);
 
 test("a rejected private import can start another setup without discarding or replaying the old intent", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect(1);
   const manager = crypto.randomUUID();
   const contributor = crypto.randomUUID();
@@ -373,7 +373,7 @@ test("a rejected private import can start another setup without discarding or re
   const controller = createProjectSetupController({
     database,
     forge,
-    forgeOwner: "factory",
+    forgeOwner: "kabiro",
     forgeOrigin: "https://forge.test",
     signingKey: "owned-recovery",
     importOrigins: ["https://github.com"],
@@ -467,7 +467,7 @@ test("a rejected private import can start another setup without discarding or re
 }, 30_000);
 
 test("an import URL outside the approved hosts is refused with its reason and keeps the draft editable", async () => {
-  const process = await factoryProcess();
+  const process = await kabiroProcess();
   const database = process.connect(1);
   const manager = crypto.randomUUID();
   const forge = createForgejoClient({
@@ -480,7 +480,7 @@ test("an import URL outside the approved hosts is refused with its reason and ke
   const controller = createProjectSetupController({
     database,
     forge,
-    forgeOwner: "factory",
+    forgeOwner: "kabiro",
     forgeOrigin: "https://forge.test",
     signingKey: "owned-refusal",
     importOrigins: ["https://github.com"],

@@ -11,9 +11,9 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 
-export const operation = factorySchema.table(
+export const operation = kabiroSchema.table(
   "operation",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -60,7 +60,7 @@ export const operation = factorySchema.table(
   ],
 );
 
-export const auditEvent = factorySchema.table(
+export const auditEvent = kabiroSchema.table(
   "audit_event",
   {
     id: uuid("id").primaryKey().notNull(),

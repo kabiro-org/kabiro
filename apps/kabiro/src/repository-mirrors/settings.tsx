@@ -1,6 +1,7 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import { FreshAuthentication } from "../access/fresh-authentication";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import { getRepositoryMirrorProjects } from "../server-functions/repository-mirrors";
 import { serverCall } from "../server-functions/result";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
@@ -89,22 +90,19 @@ export function RepositoryMirrorSettings(props: {
             when={state().projects.length}
             fallback={<p>{t("settingsOps.mirrorNoProjects")}</p>}
           >
-            <label class="control-field">
-              {t("settingsOps.scopeProject")}
-              <select
+            <div class="control-field">
+              <span class="text-sm font-medium">{t("settingsOps.scopeProject")}</span>
+              <ChoiceSelect
+                aria-label={t("settingsOps.scopeProject")}
                 value={state().selectedID}
-                onChange={(event) => {
-                  const selectedID = event.currentTarget.value;
+                options={state().projects.map((item) => ({ value: item.id, label: item.name }))}
+                onChange={(selectedID) => {
                   setProjectsState((current) =>
                     current.kind === "loaded" ? { ...current, selectedID } : current,
                   );
                 }}
-              >
-                <For each={state().projects}>
-                  {(item) => <option value={item.id}>{item.name}</option>}
-                </For>
-              </select>
-            </label>
+              />
+            </div>
             <Show when={state().selectedID} keyed>
               {(id) => <ProjectMirrors projectID={id} active={props.active} />}
             </Show>

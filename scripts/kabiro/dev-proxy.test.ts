@@ -10,7 +10,7 @@ const ClientSocket = WebSocket as typeof WebSocket & {
 };
 
 test("the actual dev config strips TypeScript, proxies authenticated commands and preserves origin fences for API and Zero", async () => {
-  const cache = await mkdtemp(resolve(tmpdir(), "factory-dev-proxy-"));
+  const cache = await mkdtemp(resolve(tmpdir(), "kabiro-dev-proxy-"));
   const previous = process.env["KABIRO_DEV_BACKEND_URL"];
   const previousBuild = process.env["KABIRO_BUILD_DIRECTORY"];
   await mkdir(resolve(cache, "server"));
@@ -18,7 +18,7 @@ test("the actual dev config strips TypeScript, proxies authenticated commands an
     resolve(cache, "server/entry.js"),
     `
     const getBootstrap = Object.assign(() => {}, { serverFnMeta: { id: "owned-fixture" } });
-    export const factoryFunctions = { getBootstrap };
+    export const kabiroFunctions = { getBootstrap };
     export const compiledFunctionID = (fn) => fn.serverFnMeta.id;
   `,
   );
@@ -74,7 +74,7 @@ test("the actual dev config strips TypeScript, proxies authenticated commands an
       ready: true,
       planningCacheURL: zero.url.origin,
     });
-    const source = await (await fetch(`${base}/src/factory-entry.tsx`)).text();
+    const source = await (await fetch(`${base}/src/kabiro-entry.tsx`)).text();
     expect(source).not.toContain("createSignal<Bootstrap>");
     const allowed = await fetch(`${base}/api/echo`, {
       method: "POST",
@@ -118,7 +118,7 @@ test("the actual dev config strips TypeScript, proxies authenticated commands an
       ).status,
     ).toBe(403);
     const echoed = Promise.withResolvers<string>();
-    socket = new ClientSocket(`${base.replace("http:", "ws:")}/__factory_zero/zero`, {
+    socket = new ClientSocket(`${base.replace("http:", "ws:")}/__kabiro_zero/zero`, {
       headers: { origin: base },
     });
     socket.onopen = () => fixtureValue(socket, "socket").send("owned-planning-mutation");
@@ -128,7 +128,7 @@ test("the actual dev config strips TypeScript, proxies authenticated commands an
     expect(planningOrigin).toBe(backendOrigin);
     socket.close();
     const denied = Promise.withResolvers<void>();
-    socket = new ClientSocket(`${base.replace("http:", "ws:")}/__factory_zero/zero`, {
+    socket = new ClientSocket(`${base.replace("http:", "ws:")}/__kabiro_zero/zero`, {
       headers: { origin: "https://foreign.invalid" },
     });
     socket.onopen = () => denied.reject(new Error("Foreign WebSocket origin was admitted"));

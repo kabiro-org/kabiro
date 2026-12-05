@@ -164,11 +164,11 @@ async function storageCheck(
         writeVerified: false,
       };
   requirePinnedImage(intent.image);
-  const namespace = `factory-storage-check-${intent.id.replaceAll("-", "")}`;
+  const namespace = `kabiro-storage-check-${intent.id.replaceAll("-", "")}`;
   const labels = {
     "app.kubernetes.io/managed-by": "kabiro",
-    "kabiro.org/runtime-owner": intent.id,
-    "kabiro.org/storage-check": intent.id,
+    "kabiro.dev/runtime-owner": intent.id,
+    "kabiro.dev/storage-check": intent.id,
   };
   let deadline = Date.now() + (input.timeoutMS ?? storageObservationTimeoutMS);
   const snapshots: unknown[] = [];
@@ -547,7 +547,7 @@ async function storageCheck(
               command: [
                 "/bin/sh",
                 "-c",
-                `set -eu; printf '%s' '${intent.id}' > /data/factory-storage-check; sync -d /data/factory-storage-check; test "$(cat /data/factory-storage-check)" = '${intent.id}'`,
+                `set -eu; printf '%s' '${intent.id}' > /data/kabiro-storage-check; sync -d /data/kabiro-storage-check; test "$(cat /data/kabiro-storage-check)" = '${intent.id}'`,
               ],
               securityContext: {
                 allowPrivilegeEscalation: false,

@@ -1,8 +1,8 @@
 import { and, eq, exists, sql as expression, inArray } from "drizzle-orm";
-import { candidateReviewResultInput } from "#conversation-domain/candidate-review";
 import { drizzleTransaction } from "#db/client";
 import { agentTurn, candidateReview, changeAgentSession, operation } from "#db/schema";
-import { nativeLifecycleWindowMS } from "#runtime-domain/timing";
+import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
+import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/transport-api";
 import { codingAllowanceDenial } from "../usage/api";
@@ -94,7 +94,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     // A completed Stop or another owner is not a new Stop request. Actual
     // revoked execution is fenced before asking the engine to settle.
     if (current) {
-      console.warn("[factory] Coding ownership renewal refused", {
+      console.warn("[kabiro] Coding ownership renewal refused", {
         turnID,
         changeID,
         ownerExpiresAt: current.ownerExpiresAt,
@@ -395,7 +395,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           lastObservedAt = performance.now();
           await recordNativeSkillLoads(
             database,
-            admission,
             turns,
             turnID,
             ownerToken,
@@ -458,7 +457,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               sessionID,
               intent,
               client,
-              summaryText: outcome.summary,
+              summaryText: undefined,
             });
             return;
           }

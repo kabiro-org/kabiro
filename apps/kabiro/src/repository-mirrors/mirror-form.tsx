@@ -1,6 +1,7 @@
 import { createUniqueId, Show } from "solid-js";
-import type { RepositoryMirror } from "#project-domain/repository-mirror";
+import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { describeMirrorStatus, formatMirrorTimestamp, type MirrorDraftState } from "./mirror-state";
 
 export function MirrorTargetCard(props: {
@@ -134,12 +135,11 @@ export function MirrorAddForm(props: {
         {t("settingsOps.mirrorTokenHelp")}
       </p>
       <label class="control-check">
-        <input
-          type="checkbox"
+        <Checkbox
           required
           checked={props.draft.confirmed}
           disabled={props.busy}
-          onChange={(event) => props.onChange({ confirmed: event.currentTarget.checked })}
+          onCheckedChange={(checked) => props.onChange({ confirmed: checked === true })}
         />
         {t("settingsOps.mirrorConfirmOverwrite")}
       </label>

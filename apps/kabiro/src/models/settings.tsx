@@ -24,8 +24,8 @@ export function ModelSettings(props: {
     if (props.systemManager)
       items.push({
         id: "system",
-        label: t("settingsCore.modelsScopeFactoryDefaults"),
-        hint: t("settingsCore.modelsScopeFactoryDefaultsHint"),
+        label: t("settingsCore.modelsScopeKabiroDefaults"),
+        hint: t("settingsCore.modelsScopeKabiroDefaultsHint"),
       });
     if (props.project && props.projectManager)
       items.push({
@@ -67,9 +67,9 @@ export function ModelSettings(props: {
   const authority = () =>
     activeScope() === "system"
       ? {
-          label: t("settingsCore.authorityFactoryAdmin"),
+          label: t("settingsCore.authorityKabiroAdmin"),
           tone: "system" as const,
-          detail: t("settingsCore.modelsAuthorityFactoryDetail"),
+          detail: t("settingsCore.modelsAuthorityKabiroDetail"),
         }
       : activeScope() === "project"
         ? {

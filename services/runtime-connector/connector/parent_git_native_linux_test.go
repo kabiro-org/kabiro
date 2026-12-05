@@ -13,15 +13,15 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/gitops"
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/internal/gitops"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 func TestNativeIntegrationAndPushKeepCredentialsOutsideSource(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires the owned root Linux Connector fixture")
 	}
-	root, err := os.MkdirTemp("", "factory-native-remote-proof-")
+	root, err := os.MkdirTemp("", "kabiro-native-remote-proof-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestNativeIntegrationAndPushKeepCredentialsOutsideSource(t *testing.T) {
 	developmentOwned = true
 	assignment := Assignment{WorkspaceFolder: workspace}
 	assignment.SetNativeActorUID("owned-native-actor")
-	message := Message{Action: "git-prepare-integration", OperationID: "owned-native-integration", ExpectedSHA: expected, MergeParentSHA: parent, RepositoryURL: server.URL + "/remote.git", Branch: "ticket", Username: "owned", Password: "owned-private-native-password", CommitMessage: "Integrate owned upstream", AuthorName: "Factory", AuthorEmail: "owned@example.invalid"}
+	message := Message{Action: "git-prepare-integration", OperationID: "owned-native-integration", ExpectedSHA: expected, MergeParentSHA: parent, RepositoryURL: server.URL + "/remote.git", Branch: "ticket", Username: "owned", Password: "owned-private-native-password", CommitMessage: "Integrate owned upstream", AuthorName: "Kabiro", AuthorEmail: "owned@example.invalid"}
 	result := handleParentOperation(context.Background(), assignment, message)
 	if result.Error != "" || !validCommitSHA(result.CommitSHA) {
 		t.Fatalf("native integration: %s", result.Error)

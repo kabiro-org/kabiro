@@ -1,4 +1,5 @@
-import { createEffect, createSignal } from "solid-js";
+import { bindDrag } from "@ui-sdk/core";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import { t } from "../i18n/client";
 
 const minimum = 168;
@@ -11,6 +12,8 @@ export function WikiNavigationResize(props: {
   workspace(): HTMLDivElement | undefined;
 }) {
   const [width, setWidth] = createSignal(initial);
+  let activeDrag: (() => void) | undefined;
+
   createEffect(
     () => props.projectID,
     (id) => {
@@ -26,6 +29,7 @@ export function WikiNavigationResize(props: {
   createEffect(width, (value) => {
     props.workspace()?.style.setProperty("--wiki-nav-width", `${value}px`);
   });
+
   function update(value: number) {
     const next = bounded(value);
     setWidth(next);
@@ -35,7 +39,9 @@ export function WikiNavigationResize(props: {
       /* Resizing remains available. */
     }
   }
-  let origin: { x: number; width: number } | undefined;
+
+  onCleanup(() => activeDrag?.());
+
   return (
     // biome-ignore lint/a11y/useSemanticElements: An adjustable window splitter is not a document rule.
     <div
@@ -49,18 +55,20 @@ export function WikiNavigationResize(props: {
       aria-valuenow={width()}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
-        origin = { x: event.clientX, width: width() };
-        event.currentTarget.setPointerCapture(event.pointerId);
         event.preventDefault();
-      }}
-      onPointerMove={(event) => {
-        if (origin) update(origin.width + event.clientX - origin.x);
-      }}
-      onPointerUp={() => {
-        origin = undefined;
-      }}
-      onLostPointerCapture={() => {
-        origin = undefined;
+        activeDrag?.();
+        const startWidth = width();
+        const startX = event.clientX;
+        activeDrag = bindDrag(event.currentTarget, event, {
+          cancelOnEscape: true,
+          onMove: (sample) => {
+            update(startWidth + sample.x - startX);
+          },
+          onEnd: (_endEvent, canceled) => {
+            activeDrag = undefined;
+            if (canceled) update(startWidth);
+          },
+        });
       }}
       onKeyDown={(event) => {
         const next =

@@ -157,9 +157,6 @@ export function createForgeBranches(transport: ForgeTransport) {
           .join(";"),
       });
     },
-    async deleteBranch(repository: ForgeRepository, branch: string) {
-      await transport.deleteOptional(`${repositoryPath(repository)}/branches/${segment(branch)}`);
-    },
   };
 }
 

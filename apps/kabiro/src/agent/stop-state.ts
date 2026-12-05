@@ -30,20 +30,6 @@ export const RETAINED_RUNTIME_STATES = [
   "pausing",
 ] as const;
 
-export type StopPhase = "requested" | "fenced" | "dispatched" | "confirmed" | "unconfirmed";
-
-export const STOP_PHASE_TRANSITIONS: Record<StopPhase, readonly StopPhase[]> = {
-  requested: ["fenced", "confirmed"],
-  fenced: ["dispatched", "confirmed", "unconfirmed"],
-  dispatched: ["confirmed", "unconfirmed"],
-  unconfirmed: ["dispatched", "confirmed", "unconfirmed"],
-  confirmed: [],
-};
-
-export function canTransitionStopPhase(from: StopPhase, to: StopPhase): boolean {
-  return STOP_PHASE_TRANSITIONS[from].includes(to);
-}
-
 export type StopCandidate = {
   attemptID: string;
   sessionID: string | null;

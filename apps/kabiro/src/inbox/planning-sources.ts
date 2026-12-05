@@ -11,7 +11,7 @@ import {
   ticketConversation,
   ticketDocumentRevision,
 } from "#db/schema";
-import type { AttentionCapability } from "#ticket-domain/attention";
+import type { AttentionCapability } from "#domain/ticket/attention";
 import {
   type AttentionSource,
   type InboxQueryContext,
@@ -74,13 +74,7 @@ export async function collectPlanningSources(
                 eq(newerEntry.conversationId, conversationEntry.conversationId),
                 gt(newerEntry.ordinal, conversationEntry.ordinal),
                 sql<boolean>`${newerEntry.payload}->>'contextId' is not distinct from ${conversationEntry.payload}->>'contextId'`,
-                or(
-                  inArray(newerEntry.kind, ["question", "requirement"]),
-                  and(
-                    eq(newerEntry.kind, "user-message"),
-                    sql<boolean>`coalesce(${newerEntry.payload}->>'intent','')!='project-research'`,
-                  ),
-                ),
+                inArray(newerEntry.kind, ["question", "requirement", "user-message"]),
               ),
             ),
         ),

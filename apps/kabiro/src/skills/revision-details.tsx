@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from "solid-js";
-import type { SkillRevision } from "#conversation-domain/skills";
+import type { SkillRevision } from "#domain/conversation/skills";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { t } from "../i18n/client";
 import { SettingsDialog } from "../ui/settings-dialog";

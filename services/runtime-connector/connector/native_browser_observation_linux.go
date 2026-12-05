@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 // The caller holds Source's read lock, inside the existing Parent Source fence.

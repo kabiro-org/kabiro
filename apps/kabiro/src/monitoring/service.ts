@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { monitoringChange, monitoringSave, monitoringView } from "#conversation-domain/monitoring";
+import { monitoringChange, monitoringSave, monitoringView } from "#domain/conversation/monitoring";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import type { createMonitoringController } from "./controller";

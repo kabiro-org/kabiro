@@ -1,5 +1,5 @@
-import type { RequirementContent } from "#requirement-domain/content";
-import { requirementContentInput } from "#requirement-domain/content";
+import type { RequirementContent } from "#domain/requirement/content";
+import { requirementContentInput } from "#domain/requirement/content";
 import type { RequirementRevision } from "../change/contracts";
 
 export function requirementContent(revision?: RequirementRevision): RequirementContent | undefined {

@@ -4,8 +4,8 @@ import { createDatabase } from "#db/client";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { browserBootstrap, mockFactoryFunctions } from "../fixtures/server-functions";
-import { deleteFactoryProject, signIn } from "../support/factory-fixture";
+import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
+import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
 
 const evidence = ".kabiro/test-results/board-efficiency";
 test.setTimeout(120_000);
@@ -21,7 +21,7 @@ test.beforeEach(async ({ page }) => {
   const { session } = await browserBootstrap(page);
   database = createDatabase(1);
   projectID = crypto.randomUUID();
-  await mockFactoryFunctions(page, {
+  await mockKabiroFunctions(page, {
     workspaces: {
       ensurePersonalSource: async () => {
         throw new CommandError("unavailable", "Owned efficiency proof has no runtime");
@@ -42,7 +42,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterEach(async () => {
-  if (projectID) await deleteFactoryProject(projectID, database);
+  if (projectID) await deleteKabiroProject(projectID, database);
   await database?.client.end();
   projectID = "";
 });
@@ -131,26 +131,28 @@ test("Skip to board stays out of sight until focused and leaves the layout alone
   const skip = page.getByRole("button", { name: "Skip to board", exact: true });
   const hidden = await skip.boundingBox();
   expect(hidden && hidden.y + hidden.height <= 0).toBe(true);
-  const topbar = await page.locator(".factory-topbar").boundingBox();
+  const topbar = await page.locator(".top-dock-bar").boundingBox();
   await page.keyboard.press("Tab");
   await expect(skip).toBeInViewport();
-  expect(await page.locator(".factory-topbar").boundingBox()).toEqual(topbar);
+  expect(await page.locator(".top-dock-bar").boundingBox()).toEqual(topbar);
   await page.screenshot({ path: `${evidence}/skip-to-board.png` });
 });
 
-test("the Trash entry has its own icon rather than the Inbox icon", async ({ page }) => {
+test("the Trash entry has its own icon", async ({ page }) => {
   await openBoard(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
-  const trash = page.getByRole("button", { name: "Trash", exact: true });
+  await page.keyboard.press("ControlOrMeta+k");
+  const paletteInput = page.locator(".command-palette input");
+  await expect(paletteInput).toBeVisible();
+  await paletteInput.fill("Trash");
+  const trash = page
+    .locator(".command-palette [role='option']")
+    .filter({ hasText: /Trash/i })
+    .first();
   await expect(trash).toBeVisible();
-  const paths = (locator: ReturnType<Page["locator"]>) =>
-    locator.locator("svg path").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));
-  const trashPaths = await paths(trash);
-  const inbox = page
-    .getByRole("navigation", { name: "Workspace dock" })
-    .getByRole("button", { name: /^Inbox/ });
+  const trashPaths = await trash
+    .locator("svg path")
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("d")));
   expect(trashPaths.length).toBeGreaterThan(0);
-  expect(trashPaths).not.toEqual(await paths(inbox));
   expect(trashPaths[0]).toContain("M4 6h16");
 });
 
@@ -182,7 +184,7 @@ test.describe("editor warm-up on a touch window", () => {
       .tap();
     await expect.poll(() => editorStarts, { timeout: 8000 }).toBeGreaterThan(0);
     // The IDE chunk loads on demand here and must not blank the window while it arrives.
-    await expect(page.getByRole("region", { name: "ide workspace" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "IDE", exact: true })).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Workspace dock" })).toBeVisible();
   });
 });

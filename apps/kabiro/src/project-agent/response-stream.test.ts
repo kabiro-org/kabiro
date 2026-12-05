@@ -97,3 +97,31 @@ test.each([
   expect(text).not.toContain("provider-key-secret");
   if (cause instanceof CommandError) expect(text).toContain("Project access changed");
 });
+
+test("progress events stream live and coalesce when consumers are slow", async () => {
+  const release = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  const stream = projectResponseStream(async (observer) => {
+    observer.admitted(turnId);
+    await ready.promise;
+    observer.progress?.(turnId, { phase: "searching", completedLookups: 0 });
+    observer.progress?.(turnId, { phase: "reading", completedLookups: 1 });
+    observer.progress?.(turnId, { phase: "reading", completedLookups: 2 });
+    await release.promise;
+    return conversation;
+  }, new AbortController().signal);
+  const reader = stream.getReader();
+  expect((await reader.read()).value).toEqual({ type: "admitted", turnId });
+  ready.resolve();
+  const seen = [];
+  release.resolve();
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    seen.push(chunk.value);
+  }
+  const progressEvents = seen.filter((event) => event.type === "progress");
+  expect(progressEvents.length).toBeGreaterThanOrEqual(1);
+  expect(progressEvents[0]).toMatchObject({ type: "progress", turnId });
+  expect(seen.at(-1)).toEqual({ type: "complete", conversation });
+});

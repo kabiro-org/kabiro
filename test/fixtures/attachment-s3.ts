@@ -23,7 +23,7 @@ export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup 
   if (parentOwnsCleanup && !resumeOwner)
     throw new Error("Parent-owned cleanup requires the parent's exact S3 identity");
   const id = resumeOwner ?? crypto.randomUUID();
-  const name = `factory-attachment-proof-${id}`;
+  const name = `kabiro-attachment-proof-${id}`;
   const directory = join(tmpdir(), name);
   console.info(`Owned attachment S3 intended: ${name}`);
   let key = `GK${randomBytes(16).toString("hex")}`;
@@ -115,7 +115,7 @@ export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup 
         "-e",
         `GARAGE_DEFAULT_SECRET_KEY=${secret}`,
         "-e",
-        "GARAGE_DEFAULT_BUCKET=factory-attachments",
+        "GARAGE_DEFAULT_BUCKET=kabiro-attachments",
         attachmentS3Image,
         "/garage",
         "server",
@@ -131,7 +131,7 @@ export async function ownedAttachmentS3(resumeOwner?: string, parentOwnsCleanup 
     const endpoint = `http://127.0.0.1:${port}`;
     const env = {
       KABIRO_OBJECT_S3_ENDPOINT: endpoint,
-      KABIRO_OBJECT_S3_BUCKET: "factory-attachments",
+      KABIRO_OBJECT_S3_BUCKET: "kabiro-attachments",
       KABIRO_OBJECT_S3_REGION: "garage",
       KABIRO_OBJECT_S3_ACCESS_KEY_ID: key,
       KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: secret,

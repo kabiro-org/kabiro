@@ -1,5 +1,5 @@
 import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
-import type { ReleaseSettingsView } from "#project-domain/release";
+import type { ReleaseSettingsView } from "#domain/project/release";
 import { plainErrorMessage } from "../command-error";
 import { t, tRich } from "../i18n/client";
 import { SettingsDialog } from "../ui/settings-dialog";

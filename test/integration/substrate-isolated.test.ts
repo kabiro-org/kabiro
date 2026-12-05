@@ -7,7 +7,7 @@ import {
   hashConnectorToken,
   runtimeConnectorTokens,
   runtimeIdentity,
-} from "#runtime-domain/identity";
+} from "#domain/runtime/identity";
 import {
   type NativeActor,
   nativeActor,
@@ -15,7 +15,7 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { parseSystemContract } from "#system-contract/system-contract";
+import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createDeliveryPromotion } from "../../apps/kabiro/src/delivery/promotion";
 import { retryPromotion } from "../../apps/kabiro/src/delivery/promotion-retry";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
@@ -111,16 +111,16 @@ async function isolatedFixture() {
     database: f.config.database,
     connection: f.config.connection,
     provisioner: { ...f.config.connection, tokenFile: "/owned-provisioner" },
-    editorPrincipal: "user:system:serviceaccount:owned:factory-control",
+    editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",
     connectorURL: f.config.connectorURL,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
     resources: { cpuMilli: 2000, memoryMiB: 4096 },
     profile: f.config.profile,
     runtime: f.config.runtime,
     workerSelector: {
-      "factory.runtime/profile": f.config.profile,
-      "kabiro.org/deployment": "owned-isolated",
+      "kabiro.runtime/profile": f.config.profile,
+      "kabiro.dev/deployment": "owned-isolated",
     },
     egressHosts: ["git.native.test"],
   };
@@ -551,10 +551,10 @@ test("native cold Parent handshake is admitted while its original Resume waits f
     const request = new Request("https://kabiro.test/internal/runtime-connect", {
       headers: {
         authorization: `Bearer ${tokens.parent}`,
-        "x-factory-runtime-attempt": attemptID,
-        "x-factory-runtime-generation": "1",
-        "x-factory-connector-role": "parent",
-        "x-factory-runtime-actor-uid": actor.metadata.uid,
+        "x-kabiro-runtime-attempt": attemptID,
+        "x-kabiro-runtime-generation": "1",
+        "x-kabiro-connector-role": "parent",
+        "x-kabiro-runtime-actor-uid": actor.metadata.uid,
       },
     });
     expect(f.hub.authorize(request, hashConnectorToken)).not.toBeNull();
@@ -613,10 +613,10 @@ test.each([
       const request = new Request("https://kabiro.test/internal/runtime-connect", {
         headers: {
           authorization: `Bearer ${tokens.parent}`,
-          "x-factory-runtime-attempt": attemptID,
-          "x-factory-runtime-generation": "1",
-          "x-factory-connector-role": "parent",
-          "x-factory-runtime-actor-uid": originalActor.metadata.uid,
+          "x-kabiro-runtime-attempt": attemptID,
+          "x-kabiro-runtime-generation": "1",
+          "x-kabiro-connector-role": "parent",
+          "x-kabiro-runtime-actor-uid": originalActor.metadata.uid,
         },
       });
       // Establish the exact admitted Source and successful control handshake
@@ -660,7 +660,7 @@ test.each([
       const actor = structuredClone(originalActor);
       if (scenario === "foreign Actor UID") {
         const unbound = new Request(request);
-        unbound.headers.set("x-factory-runtime-actor-uid", crypto.randomUUID());
+        unbound.headers.set("x-kabiro-runtime-actor-uid", crypto.randomUUID());
         expect(f.hub.authorize(unbound, hashConnectorToken)).toBeNull();
         expect(await authorize(unbound)).toBe(false);
         // A valid original token/header cannot admit a replacement observed
@@ -698,7 +698,7 @@ test.each([
         owned.objects(attemptID).set("Actor", actor);
         if (scenario === "checkpoint without original Resume dispatch") {
           // Keep the immutable initial dispatch intact. A newly observed
-          // checkpoint does not authorize a Resume that Factory never recorded.
+          // checkpoint does not authorize a Resume that Kabiro never recorded.
           await f.database.client`UPDATE kabiro.runtime_attempt
             SET checkpoint=${JSON.stringify(checkpoint)}::jsonb
             WHERE id=${attemptID}`;
@@ -830,8 +830,8 @@ test("native initial Staging retains original creates, serves only its bootstrap
       (originalTemplate["containers"] as { env: { value: string }[] }[])[0]?.env[0]?.value ??
         "null",
     );
-    const factoryCA = await Bun.file(owned.config.factoryCAFile).text();
-    expect(bootstrap.factoryCA).toBe(`${factoryCA.trimEnd()}\n${registryCA}`);
+    const kabiroCA = await Bun.file(owned.config.kabiroCAFile).text();
+    expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
     expect((originalTemplate["containers"] as { image: string }[])[0]?.image).toBe(originalImage);
     expect((await runtime.ensureStaging(f.projectID, f.userID))?.id).toBe(attemptID);
     expect(owned.counts().resumes).toBe(1);
@@ -858,8 +858,8 @@ test("native initial Staging retains original creates, serves only its bootstrap
     ).toEqual(intent);
     expect(await f.database.client`SELECT * FROM kabiro.development_workspace`).toEqual(workspaces);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
     if (previous === undefined) delete process.env["KABIRO_REGISTRY_CA_FILE"];
@@ -980,8 +980,8 @@ test("native publication binds one exact Forgejo job, publishes through admitted
     expect((await runtime.stop(attemptID))?.state).toBe("stopped");
     expect(owned.counts().deletes).toBe(1);
     expect([
-      ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-        to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+        to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
     if (previous.api === undefined) delete process.env["KABIRO_FORGEJO_API_URL"];
@@ -1207,8 +1207,8 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(owned.counts().deletes).toBe(1);
       expect(retiredBranches).toBe(1);
       expect([
-        ...(await f.database.client`SELECT to_regclass('factory.workspace_source') AS source,
-          to_regclass('factory.factorybox_worker') AS worker`),
+        ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
+          to_regclass('kabiro.kabirobox_worker') AS worker`),
       ]).toEqual([{ source: null, worker: null }]);
     } finally {
       await owned.dispose();

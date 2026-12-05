@@ -50,6 +50,6 @@ func MeasureStartupPhase(phase string, output io.Writer) func() {
 			DurationMS: time.Since(started).Milliseconds(),
 		}
 		encoded, _ := json.Marshal(measurement)
-		fmt.Fprintln(output, "factory-startup "+string(encoded))
+		fmt.Fprintln(output, "kabiro-startup "+string(encoded))
 	}
 }

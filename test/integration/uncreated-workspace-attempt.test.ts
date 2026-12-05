@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import { substrateFixture } from "../fixtures/substrate";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
@@ -12,7 +12,7 @@ test("controller fixtures retain a deterministic uncreated native binding and im
       createdBy: f.userID,
       parentHash: "a".repeat(64),
       childHash: "b".repeat(64),
-      connectorURL: "wss://owned.factory.invalid/internal/runtime-connect",
+      connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
     });
     expect(attemptID).toBe(runtimeIdentity(f.workspaceID, 1).attemptID);
     const [saved] = await f.database.client`
@@ -42,7 +42,7 @@ test("controller fixtures retain a deterministic uncreated native binding and im
         createdBy: f.userID,
         parentHash: "a".repeat(64),
         childHash: "b".repeat(64),
-        connectorURL: "wss://owned.factory.invalid/internal/runtime-connect",
+        connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
       }),
     ).rejects.toThrow("owned database and Workspace");
     expect(

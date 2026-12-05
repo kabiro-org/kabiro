@@ -136,11 +136,6 @@ export function captureTerminalOutcome(
     })),
     input.promptID,
     false,
-    {
-      prompt: input.text,
-      criteria: input.criteria,
-      ...(input.submissionPolicy === "native" ? { policy: "native" as const } : {}),
-    },
   );
   if (outcome.state === "pending") return null;
   const assistant = inputInterval(input, messages).find((message) => message.type === "assistant");

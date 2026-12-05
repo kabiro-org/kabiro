@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
+import {
+  appendConversationEntry,
+  ensureConversationIn,
+} from "../../apps/kabiro/src/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
-import { factoryProcess } from "../fixtures/factory-process";
-import { callFactoryFunction, conversationCommand } from "../fixtures/server-functions";
+import { kabiroProcess } from "../fixtures/kabiro-process";
+import { callKabiroFunction, conversationCommand } from "../fixtures/server-functions";
 
 async function until<T>(observe: () => Promise<T>, accepts: (value: T) => boolean) {
   const deadline = Date.now() + 45_000;
@@ -19,11 +22,11 @@ async function until<T>(observe: () => Promise<T>, accepts: (value: T) => boolea
     }
     await Bun.sleep(50);
   }
-  throw new Error("Owned Factory-process recovery timed out", { cause });
+  throw new Error("Owned Kabiro-process recovery timed out", { cause });
 }
 
-test("actual Factory startup recovers Project input and never replays dispatched inference after SIGKILL", async () => {
-  let isolated: Awaited<ReturnType<typeof factoryProcess>> | undefined;
+test("actual Kabiro startup recovers Project input and never replays dispatched inference after SIGKILL", async () => {
+  let isolated: Awaited<ReturnType<typeof kabiroProcess>> | undefined;
   let database: ReturnType<typeof createDatabase> | undefined;
   let controller: ReturnType<typeof createProjectAgentController> | undefined;
   const requests: string[] = [];
@@ -43,7 +46,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
         await release.promise;
       }
       const content = JSON.stringify({
-        output: { kind: "answer", message: "Owned Factory-process response", citations: [] },
+        output: { kind: "answer", message: "Owned Kabiro-process response", citations: [] },
       });
       const common = { id: "chatcmpl_owned_process", created: 1, model: body.model };
       if (!body.stream) {
@@ -69,7 +72,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
   });
 
   try {
-    isolated = await factoryProcess(undefined, {
+    isolated = await kabiroProcess(undefined, {
       KABIRO_MODEL_BASE_URL: `http://127.0.0.1:${model.port}/v1`,
       KABIRO_MODEL_API_KEY: "owned-process-model-not-a-secret",
       KABIRO_PROJECT_AGENT_MODEL: "changed-process-default",
@@ -94,9 +97,9 @@ test("actual Factory startup recovers Project input and never replays dispatched
       id, slug, name, repository_url, default_branch, actor_template_path, created_by
     ) VALUES (${projectID}, ${`owned-${id}`}, 'Owned process Project',
       'https://example.invalid/owned-process.git', 'main', '.kabiro/actor-template.json', ${actor.id})`;
-    controller = createProjectAgentController(ownedDatabase);
-    const conversation = await controller.setMode(projectID, undefined, "investigate", actor.id);
-    if (!conversation) throw new Error("Owned process Conversation missing");
+    const conversation = await ownedDatabase.client.begin((sql) =>
+      ensureConversationIn(sql, projectID, undefined, actor.id),
+    );
     await kill(initial);
     // Seed the admitted-before-dispatch crash window through the real atomic store.
     // This is retained-intent fixture setup, not a claim of a crash inside an HTTP admission.
@@ -113,7 +116,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
     const admitted = await store.admit(
       command,
       {
-        mode: "investigate",
+        mode: "plan",
         conversationVersion: conversation.version,
         modelId: "admitted-process-model",
       },
@@ -121,7 +124,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
         await appendConversationEntry(sql, conversation.id, {
           kind: "user-message",
           actor: "user",
-          mode: "investigate",
+          mode: "plan",
           body: command.text,
           payload: { commandId: command.commandId, turnId: turn.id },
           citations: [],
@@ -188,12 +191,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
     expect(Date.now()).toBeGreaterThanOrEqual(expiry);
     release.resolve();
     expect(requests).toHaveLength(2);
-    const historyResponse = await callFactoryFunction(
-      base,
-      "getConversation",
-      [projectID],
-      headers,
-    );
+    const historyResponse = await callKabiroFunction(base, "getConversation", [projectID], headers);
     expect(historyResponse).toMatchObject({ ok: true });
     const history = (await serverCall(Promise.resolve(historyResponse))) as {
       entries: Array<{ kind: string; body: string }>;
@@ -216,7 +214,7 @@ test("actual Factory startup recovers Project input and never replays dispatched
       "changed-process-default",
     ]);
     expect((await store.get(dispatched.id))?.state).toBe("uncertain");
-    console.log("Owned real Factory Project recovery passed", {
+    console.log("Owned real Kabiro Project recovery passed", {
       generations: processes.length,
       providerRequests: requests.length,
       naturalLeaseExpiry: true,

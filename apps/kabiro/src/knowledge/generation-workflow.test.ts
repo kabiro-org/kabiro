@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { WikiPageSnapshot } from "#knowledge-domain/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { knownModelRejection } from "../models/execution-policy";
 import { overviewHardLimit } from "./generation-prompts";
 import { generateWiki } from "./generation-workflow";
@@ -680,7 +680,7 @@ test.each([
 );
 
 test.each(["update", "no-op", "foreign-id", "identity-field", "checked-retry"])(
-  "existing Wiki writer keeps Factory-owned identity: %s",
+  "existing Wiki writer keeps Kabiro-owned identity: %s",
   async (scenario) => {
     const id = crypto.randomUUID();
     const page: WikiPageSnapshot = {

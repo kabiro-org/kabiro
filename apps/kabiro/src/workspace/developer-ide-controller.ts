@@ -1,6 +1,7 @@
 import { and, eq, sql as expression, inArray, isNull, ne } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, administrator, operation, projectMembership } from "#db/schema";
+import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace/developer-ide";
 import {
   createDeveloperIDEClient,
   type DeveloperIDEClient,
@@ -8,7 +9,6 @@ import {
   type DeveloperIDEObservation,
 } from "#runtime-kubernetes/developer-ide";
 import type { DeveloperIDEResources } from "#runtime-kubernetes/developer-ide-manifest";
-import { type DeveloperIDEState, developerIDEIdentity } from "#workspace-domain/developer-ide";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
@@ -266,7 +266,7 @@ export function createDeveloperIDEController(
             inArray(operation.state, ["create-intended", "preparing", "ready", "stop-intended"]),
           ),
         );
-      return (await row(userID, sql))?.state === "stop-intended" ? false : "unavailable";
+      return "unavailable";
     } finally {
       try {
         await sql`SELECT pg_advisory_unlock(hashtext(${key}))`;
@@ -287,13 +287,17 @@ export function createDeveloperIDEController(
     void (async () => {
       try {
         let deadline = now() + 150_000;
+        const readyDeadline = now() + 900_000;
+        let attempts = 0;
         do {
           worker.wakeup = false;
           let retry: boolean | "unavailable" = "unavailable";
+          let currentState: DeveloperIDEState | undefined;
           try {
             retry = await reconcile(userID);
             if (!retry && !worker.wakeup) return;
             const current = await row(userID);
+            currentState = current?.state;
             if (
               !current ||
               !["create-intended", "preparing", "stop-intended"].includes(current.state)
@@ -305,9 +309,16 @@ export function createDeveloperIDEController(
             // again instead of orphaning a healthy editor until a human Retry.
           }
           // A confirmed Pending Pod is still the same valid start, not an
-          // unavailable observation or permission to require a human restart.
-          if (retry === true) deadline = now() + 150_000;
-          await Bun.sleep(500);
+          // unavailable observation or permission to require a human restart,
+          // but remains bounded by a total readiness deadline.
+          if (retry === true) deadline = Math.min(readyDeadline, now() + 150_000);
+          if (worker.wakeup) {
+            attempts = 0;
+            continue;
+          }
+          attempts++;
+          const step = currentState === "stop-intended" ? 1_500 : 500;
+          await Bun.sleep(Math.min(5_000, step * attempts));
         } while (!closed && now() < deadline);
         if (!closed) {
           const timeoutFailure =

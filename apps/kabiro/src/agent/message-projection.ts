@@ -1,5 +1,4 @@
 import { type ActivityNavigation, activityNavigation } from "./activity-navigation";
-import { buildCompletionText } from "./build-completion";
 import { bounded, readableError } from "./native-errors";
 
 type ActivityStatus = "pending" | "streaming" | "running" | "completed" | "error";
@@ -118,16 +117,16 @@ function toolDetail(state: ProjectToolState, context: "tool" | "browser") {
   return null;
 }
 
-function isFactoryBootstrapMessage(message: { text: string; metadata?: Record<string, unknown> }) {
+function isKabiroBootstrapMessage(message: { text: string; metadata?: Record<string, unknown> }) {
   return (
-    message.metadata?.["factoryBootstrap"] === true ||
+    message.metadata?.["kabiroBootstrap"] === true ||
     (message.text.startsWith("Implement the approved ticket: ") &&
       message.text.includes("\nApproved specification:\n") &&
       (message.text.endsWith(
         "Do not commit or push; Kabiro does that after you finish successfully.",
       ) ||
         message.text.endsWith(
-          "Do not commit or push; the Factory does that after you finish successfully.",
+          "Do not commit or push; Kabiro does that after you finish successfully.",
         )))
   );
 }
@@ -150,7 +149,7 @@ export function projectMessages(
         if (admittedText === null) return [];
         if (
           admittedText === undefined &&
-          isFactoryBootstrapMessage({
+          isKabiroBootstrapMessage({
             text: message.text,
             ...(message.metadata ? { metadata: message.metadata } : {}),
           })
@@ -173,7 +172,7 @@ export function projectMessages(
           const ordinal =
             content.type === "text" ? textOrdinal++ : content.type === "tool" ? toolOrdinal++ : 0;
           if (content.type === "text" && content.text?.trim()) {
-            const text = buildCompletionText(content.text);
+            const text = content.text;
             return [
               {
                 id: `${message.id}:text:${ordinal}`,
@@ -187,7 +186,7 @@ export function projectMessages(
           if (content.type === "tool" && content.name && content.state && content.time) {
             const status = activityStatus(content.state.status);
             if (!status) return [];
-            const browserPrefix = "factory_browser_browser_";
+            const browserPrefix = "kabiro_browser_browser_";
             const browserAction = content.name.startsWith(browserPrefix)
               ? content.name.slice(browserPrefix.length)
               : undefined;

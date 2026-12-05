@@ -4,7 +4,7 @@ import type {
   changeAgentResumeInput,
   changeAgentStartInput,
   changeAgentStopConfirmationInput,
-} from "#conversation-domain/agent-turn";
+} from "#domain/conversation/agent-turn";
 import type { createAccessController } from "../access/api";
 import { agentActivityStream } from "./activity-stream";
 import type { newCodingConversationInput } from "./commands";

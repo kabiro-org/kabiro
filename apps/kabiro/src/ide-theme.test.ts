@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import {
-  factoryDarkTheme,
-  factoryTheme,
-  factoryThemeIDForMode,
-  parseFactoryThemeMessage,
-} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/factory-theme";
+  kabiroDarkTheme,
+  kabiroTheme,
+  kabiroThemeIDForMode,
+  parseKabiroThemeMessage,
+} from "../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
 import { luminance } from "../../../test/support/visual-contrast";
 
-test("Factory's light IDE gives active and inactive navigation icons readable contrast", () => {
-  const colors: Readonly<Record<string, string>> = factoryTheme.json.colors;
+test("Kabiro's light IDE gives active and inactive navigation icons readable contrast", () => {
+  const colors: Readonly<Record<string, string>> = kabiroTheme.json.colors;
   const light = (key: string) => {
     const value = colors[key];
     expect(value).toMatch(/^#[a-f0-9]{6}$/i);
@@ -25,7 +25,7 @@ test("Factory's light IDE gives active and inactive navigation icons readable co
 });
 
 test("line numbers meet text contrast on the editor and its highlighted line", () => {
-  const colors: Readonly<Record<string, string>> = factoryTheme.json.colors;
+  const colors: Readonly<Record<string, string>> = kabiroTheme.json.colors;
   const light = (key: string) => {
     const value = colors[key];
     expect(value).toMatch(/^#[a-f0-9]{6}$/i);
@@ -41,21 +41,21 @@ test("line numbers meet text contrast on the editor and its highlighted line", (
   }
 });
 
-test("Factory IDE themes use full upstream TextMate token palettes and semantic highlighting", () => {
-  expect(factoryTheme.json.semanticHighlighting).toBe(true);
-  expect(factoryTheme.json.tokenColors.length).toBeGreaterThan(100);
-  expect(Object.keys(factoryTheme.json.semanticTokenColors).length).toBeGreaterThan(10);
+test("Kabiro IDE themes use full upstream TextMate token palettes and semantic highlighting", () => {
+  expect(kabiroTheme.json.semanticHighlighting).toBe(true);
+  expect(kabiroTheme.json.tokenColors.length).toBeGreaterThan(100);
+  expect(Object.keys(kabiroTheme.json.semanticTokenColors).length).toBeGreaterThan(10);
 
-  expect(factoryDarkTheme.uiTheme).toBe("vs-dark");
-  expect(factoryDarkTheme.json.semanticHighlighting).toBe(true);
-  expect(factoryDarkTheme.json.tokenColors.length).toBeGreaterThan(100);
+  expect(kabiroDarkTheme.uiTheme).toBe("vs-dark");
+  expect(kabiroDarkTheme.json.semanticHighlighting).toBe(true);
+  expect(kabiroDarkTheme.json.tokenColors.length).toBeGreaterThan(100);
 });
 
-test("Factory IDE theme sync parses valid host theme messages and maps light/dark theme IDs", () => {
-  expect(parseFactoryThemeMessage({ type: "factory:set-theme", theme: "dark" })).toBe("dark");
-  expect(parseFactoryThemeMessage({ type: "factory:set-theme", theme: "light" })).toBe("light");
-  expect(parseFactoryThemeMessage({ type: "factory:set-theme", theme: "sepia" })).toBeUndefined();
-  expect(parseFactoryThemeMessage({ type: "other", theme: "dark" })).toBeUndefined();
-  expect(factoryThemeIDForMode("light")).toBe("factory-light");
-  expect(factoryThemeIDForMode("dark")).toBe("factory-dark");
+test("Kabiro IDE theme sync parses valid host theme messages and maps light/dark theme IDs", () => {
+  expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "dark" })).toBe("dark");
+  expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "light" })).toBe("light");
+  expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "sepia" })).toBeUndefined();
+  expect(parseKabiroThemeMessage({ type: "other", theme: "dark" })).toBeUndefined();
+  expect(kabiroThemeIDForMode("light")).toBe("kabiro-light");
+  expect(kabiroThemeIDForMode("dark")).toBe("kabiro-dark");
 });

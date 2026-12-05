@@ -4,7 +4,7 @@ import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
-import { releasePackageOwner } from "#project-domain/release";
+import { releasePackageOwner } from "#domain/project/release";
 import { releaseArgoProof } from "../fixtures/release-argo";
 import { fixtureValue } from "../fixtures/value";
 
@@ -36,7 +36,7 @@ test(
         "--name",
         container,
         "--label",
-        `factory.release-proof=${id}`,
+        `kabiro.release-proof=${id}`,
         "--volume",
         "/var/lib/gitea",
         "--volume",
@@ -70,10 +70,10 @@ test(
         "user",
         "create",
         "--username",
-        "factory-control",
+        "kabiro-control",
         "--random-password",
         "--email",
-        "control@factory.invalid",
+        "control@kabiro.invalid",
         "--admin",
         "--must-change-password=false",
       ]);
@@ -86,7 +86,7 @@ test(
         "user",
         "generate-access-token",
         "--username",
-        "factory-control",
+        "kabiro-control",
         "--token-name",
         "owned-release-proof",
         "--scopes",
@@ -110,7 +110,7 @@ test(
         expect(
           (await api("user/repos", "POST", { name, private: true, auto_init: true })).status,
         ).toBe(201);
-      const repository = { owner: "factory-control", name: "source" };
+      const repository = { owner: "kabiro-control", name: "source" };
       const forge = createForgejoClient({ apiURL: `${origin}/api/v1/`, token: adminToken });
       const head = await forge.getDefaultBranch(repository);
       const releaseURL = await adapter.ensureRelease(
@@ -138,15 +138,15 @@ test(
         "git-read",
       );
       expect(
-        (await api("repos/factory-control/source", "GET", undefined, gitToken.sha1)).status,
+        (await api("repos/kabiro-control/source", "GET", undefined, gitToken.sha1)).status,
       ).toBe(200);
       expect([403, 404]).toContain(
-        (await api("repos/factory-control/unrelated", "GET", undefined, gitToken.sha1)).status,
+        (await api("repos/kabiro-control/unrelated", "GET", undefined, gitToken.sha1)).status,
       );
       expect([401, 403, 404]).toContain(
         (
           await api(
-            "repos/factory-control/source/contents/no.txt",
+            "repos/kabiro-control/source/contents/no.txt",
             "POST",
             {
               content: Buffer.from("must not write").toString("base64"),
@@ -157,7 +157,7 @@ test(
         ).status,
       );
       const gitRead = await fetch(
-        `${origin}/factory-control/source.git/info/refs?service=git-upload-pack`,
+        `${origin}/kabiro-control/source.git/info/refs?service=git-upload-pack`,
         {
           headers: {
             authorization: `Basic ${Buffer.from(`project-git-reader:${gitToken.sha1}`).toString("base64")}`,
@@ -166,7 +166,7 @@ test(
       );
       expect(gitRead.status).toBe(200);
       const gitWrite = await fetch(
-        `${origin}/factory-control/source.git/info/refs?service=git-receive-pack`,
+        `${origin}/kabiro-control/source.git/info/refs?service=git-receive-pack`,
         {
           headers: {
             authorization: `Basic ${Buffer.from(`project-git-reader:${gitToken.sha1}`).toString("base64")}`,
@@ -266,7 +266,7 @@ test(
         adapter.manifest(otherOrg, "web", "1.0.0", "project-package-reader", reader.sha1),
       ).rejects.toThrow();
       expect([403, 404]).toContain(
-        (await api("repos/factory-control/source", "GET", undefined, reader.sha1)).status,
+        (await api("repos/kabiro-control/source", "GET", undefined, reader.sha1)).status,
       );
       const cachedBearer = await bearer("project-package-reader", reader.sha1, org, "pull");
       const pushBearer = await fetch(
@@ -325,16 +325,16 @@ test(
       expect([401, 403, 404]).toContain(stale.status);
       await adapter.revokeMachine(repository, org, "project-git-reader");
       expect([403, 404]).toContain(
-        (await api("repos/factory-control/source", "GET", undefined, gitToken.sha1)).status,
+        (await api("repos/kabiro-control/source", "GET", undefined, gitToken.sha1)).status,
       );
 
       // Exercise the actual pinned runner and native task attribution, not a synthetic run DTO.
       const attemptID = crypto.randomUUID();
-      const metadata = (await (await api("repos/factory-control/source")).json()) as {
+      const metadata = (await (await api("repos/kabiro-control/source")).json()) as {
         default_branch: string;
       };
       const original = (await (
-        await api("repos/factory-control/source/contents/README.md")
+        await api("repos/kabiro-control/source/contents/README.md")
       ).json()) as { sha: string };
       const probe = [
         "      - name: Allow native task observation",
@@ -346,9 +346,9 @@ test(
         "          node --input-type=module - <<'NODE'",
         `          const root = "http://host.orb.internal:${port}";`,
         "          const headers = {authorization: 'Bearer ' + process.env.OWNED_TASK_TOKEN, 'content-type': 'application/json'};",
-        "          const file = await fetch(root + '/api/v1/repos/factory-control/source/contents/README.md', {headers});",
-        `          const write = await fetch(root + '/api/v1/repos/factory-control/source/contents/README.md', {method:'PUT', headers, body:JSON.stringify({branch:${JSON.stringify(metadata.default_branch)},sha:${JSON.stringify(original.sha)},message:'owned permission probe',content:Buffer.from('must not enter protected main').toString('base64')})});`,
-        "          const tag = await fetch(root + '/api/v1/repos/factory-control/source/tags', {method:'POST',headers,body:JSON.stringify({tag_name:'v99.0.0',target:'" +
+        "          const file = await fetch(root + '/api/v1/repos/kabiro-control/source/contents/README.md', {headers});",
+        `          const write = await fetch(root + '/api/v1/repos/kabiro-control/source/contents/README.md', {method:'PUT', headers, body:JSON.stringify({branch:${JSON.stringify(metadata.default_branch)},sha:${JSON.stringify(original.sha)},message:'owned permission probe',content:Buffer.from('must not enter protected main').toString('base64')})});`,
+        "          const tag = await fetch(root + '/api/v1/repos/kabiro-control/source/tags', {method:'POST',headers,body:JSON.stringify({tag_name:'v99.0.0',target:'" +
           metadata.default_branch +
           "'})});",
         `          const pkg = await fetch(root + '/api/packages/${org}/generic/denied/0.0.0/denied.txt', {method:'PUT',headers,body:'must not publish'});`,
@@ -366,7 +366,7 @@ test(
       expect(
         (
           await api(
-            "repos/factory-control/source/contents/.forgejo/workflows/kabiro-release.yml",
+            "repos/kabiro-control/source/contents/.forgejo/workflows/kabiro-release.yml",
             "POST",
             {
               content: Buffer.from(workflow).toString("base64"),
@@ -426,7 +426,7 @@ test(
           "  workdir_parent: /tmp/kabiro-actions",
           "server:",
           "  connections:",
-          "    factory:",
+          "    kabiro:",
           `      url: http://host.orb.internal:${port}`,
           `      uuid: ${registration.uuid}`,
           `      token: ${registration.token}`,
@@ -446,7 +446,7 @@ test(
         "--name",
         runnerContainer,
         "--label",
-        `factory.release-proof=${id}`,
+        `kabiro.release-proof=${id}`,
         "--volume",
         `${directory}:/proof:ro`,
         "--volume",
@@ -507,12 +507,12 @@ test(
       expect([401, 403, 405]).toContain(denied.write);
       expect(denied.tag).toBe(422);
       expect(denied.tagMessage).toContain("user not allowed to create protected tag");
-      expect((await api("repos/factory-control/source/tags/v99.0.0")).status).toBe(404);
+      expect((await api("repos/kabiro-control/source/tags/v99.0.0")).status).toBe(404);
       expect((await forge.getDefaultBranch(repository)).headSha).toBe(source.headSha);
       expect([401, 403, 404]).toContain(denied.package);
       expect(observed?.commit_sha).toBe(source.headSha);
       expect(
-        JSON.parse(fixtureValue(observed, "observed").event_payload).inputs.factory_release_id,
+        JSON.parse(fixtureValue(observed, "observed").event_payload).inputs.kabiro_release_id,
       ).toBe(attemptID);
     } finally {
       if (runnerOwned) {
@@ -520,7 +520,7 @@ test(
           "docker",
           "inspect",
           "--format",
-          '{{index .Config.Labels "factory.release-proof"}}',
+          '{{index .Config.Labels "kabiro.release-proof"}}',
           runnerContainer,
         ]);
         expect(label).toBe(id);
@@ -531,7 +531,7 @@ test(
           "docker",
           "inspect",
           "--format",
-          '{{index .Config.Labels "factory.release-proof"}}',
+          '{{index .Config.Labels "kabiro.release-proof"}}',
           container,
         ]);
         expect(label).toBe(id);

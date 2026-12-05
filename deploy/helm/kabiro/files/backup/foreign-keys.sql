@@ -1,4 +1,4 @@
--- One row per foreign key in the auth and factory schemas: constraint|table|rows without a parent.
+-- One row per foreign key in the auth and kabiro schemas: constraint|table|rows without a parent.
 -- The server enforces the constraints on writes, but a bulk delete with triggers disabled leaves
 -- orphans that pg_restore rejects when it recreates the constraint. The backup Job warns about them,
 -- and restore-rehearsal.ts reads the same file before it backs anything up.

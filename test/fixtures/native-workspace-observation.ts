@@ -65,7 +65,7 @@ export function nativeWorkspaceObservation(value: unknown, selected: Selection) 
     atespace: row.atespace,
     actorName: row.actorName,
     actorVersion: actor.metadata.version,
-    factoryCreateIntendedAt: new Date(row.intendedAt).toISOString(),
+    kabiroCreateIntendedAt: new Date(row.intendedAt).toISOString(),
     actorCreateAttemptedAt: new Date(row.attemptedAt).toISOString(),
     actorObservedCreatedAt: actor.metadata.createTime,
     coldRestart: true,

@@ -38,7 +38,7 @@ async function installedTransports(root: string) {
     }
   }
   await visit(join(root, "node_modules"));
-  assert.ok(packages.size > 0, "Factory has no installed server-function transport");
+  assert.ok(packages.size > 0, "Kabiro has no installed server-function transport");
   return [...packages].sort();
 }
 

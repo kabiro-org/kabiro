@@ -1,4 +1,5 @@
-@layer theme, base, components, utilities;
+@import "@ui-sdk/core/layer.css";
+@layer ui-sdk, theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./ui/controls.css";
@@ -108,14 +109,6 @@
   }
 }
 
-@keyframes menu-in {
-  from {
-    opacity: 0;
-    translate: 0 var(--motion-enter-y);
-    scale: var(--motion-menu-scale);
-  }
-}
-
 @keyframes board-enter {
   from {
     opacity: 0;
@@ -127,14 +120,6 @@
   from {
     opacity: 0;
     translate: 0 var(--motion-window-y);
-    scale: var(--motion-window-scale);
-  }
-}
-
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    translate: var(--motion-enter-x) 0;
     scale: var(--motion-window-scale);
   }
 }
@@ -198,7 +183,7 @@
     color: var(--color-river-deep);
   }
 
-  :where(.factory-desktop) svg {
+  :where(.kabiro-desktop) svg {
     width: 1.05rem;
     height: 1.05rem;
     fill: none;
@@ -208,7 +193,7 @@
     stroke-linejoin: round;
   }
 
-  :where(.factory-desktop) a:focus-visible {
+  :where(.kabiro-desktop) a:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
@@ -274,20 +259,11 @@
     transform: none;
   }
 
-  /* Factory desktop & painting backdrop */
-  .factory-desktop {
-    --ink: var(--color-ink);
-    --muted-ink: var(--color-ink-muted);
+  /* Kabiro desktop & painting backdrop */
+  .kabiro-desktop {
     --hairline: var(--line-default);
-    --glass: var(--material-panel);
-    --glass-strong: var(--material-window);
-    --blue: var(--color-river-deep);
-    --blue-soft: var(--color-river-soft);
-    --red: var(--color-danger);
     --notices-inset: 0px;
     --desktop-gutter: 10px;
-    --desktop-rail-width: clamp(248px, 19.5vw, 276px);
-    --window-top: calc(var(--desktop-gutter) + var(--notices-inset));
     position: relative;
     overflow-x: clip;
     color: var(--color-ink);
@@ -295,7 +271,7 @@
     isolation: isolate;
   }
 
-  .factory-desktop[data-space] {
+  .kabiro-desktop[data-space] {
     --top-dock-height: 44px;
     display: flex;
     flex-direction: column;
@@ -322,7 +298,7 @@
     padding-top: var(--notices-inset);
   }
 
-  .factory-desktop:not([data-space]):has(> .workspace-window) {
+  .kabiro-desktop:not([data-space]):has(> .workspace-window) {
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -332,54 +308,6 @@
   }
 
   /* Shared shell & isolated component-fixture chrome */
-  .factory-topbar {
-    position: absolute;
-    z-index: var(--layer-topbar);
-    top: 0;
-    left: 0;
-    right: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    align-items: center;
-    height: var(--topbar-height);
-    padding: env(safe-area-inset-top, var(--space-0))
-      max(var(--space-4), env(safe-area-inset-right, var(--space-0))) 0
-      max(var(--space-4), env(safe-area-inset-left, var(--space-0)));
-    border: 0;
-  }
-
-  .factory-desktop:not([data-space]):has(> .workspace-window) > .factory-topbar {
-    position: relative;
-    flex: none;
-  }
-
-  .factory-topbar:has(.floating-menu) {
-    z-index: calc(var(--layer-modal) + 1);
-  }
-
-  .topbar-start,
-  .topbar-end {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1-5);
-    min-width: 0;
-  }
-
-  .topbar-end {
-    justify-self: end;
-  }
-
-  .icon-button,
-  .context-button,
-  .workspace-dock,
-  .new-ticket-button {
-    border: 1px solid var(--glass-border);
-    background: var(--material-chrome);
-    box-shadow: var(--shadow-control);
-    backdrop-filter: var(--backdrop-chrome);
-    -webkit-tap-highlight-color: transparent;
-  }
-
   .icon-button {
     position: relative;
     display: grid;
@@ -389,37 +317,14 @@
     min-height: 0;
     padding: 0;
     place-items: center;
+    border: 1px solid var(--glass-border);
     border-radius: 50%;
+    background: var(--material-chrome);
+    box-shadow: var(--shadow-control);
+    backdrop-filter: var(--backdrop-chrome);
+    -webkit-tap-highlight-color: transparent;
     flex: none;
     aspect-ratio: 1;
-  }
-
-  .context-button {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    height: 2.45rem;
-    max-width: min(33rem, 44vw);
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-md);
-  }
-
-  .workspace-dock {
-    display: flex;
-    align-items: center;
-    gap: var(--space-0-5);
-    padding: var(--space-1);
-    border-radius: var(--radius-md);
-  }
-
-  .workspace-dock button {
-    position: relative;
-    display: grid;
-    width: 2rem;
-    height: 1.9rem;
-    place-items: center;
-    border-radius: var(--radius-sm);
-    color: var(--color-ink-muted);
   }
 
   .bare-icon {
@@ -493,7 +398,7 @@
     display: none;
   }
 
-  .factory-desktop:not([data-space]):has(> .workspace-window) > .workspace-window {
+  .kabiro-desktop:not([data-space]):has(> .workspace-window) > .workspace-window {
     flex: 1;
     min-height: 0;
   }
@@ -501,10 +406,6 @@
   .workspace-window[data-closing="true"] {
     animation: window-out var(--duration-fast) var(--ease-exit) both;
     pointer-events: none;
-  }
-
-  .workspace-window:has(> .workspace-view-body > .workspace-sharing-controls) > .workspace-tabbar {
-    border-bottom-color: transparent;
   }
 
   .workspace-view-body {
@@ -529,15 +430,21 @@
     grid-template-rows: max-content minmax(0, 1fr);
   }
 
+  .workspace-window-agents .workspace-view-body,
   .workspace-window-inbox .workspace-view-body {
     grid-template-columns: 1fr;
   }
 
+  .agents-workspace,
   .runtime-workspace,
   .inbox-workspace {
     grid-column: 1 / -1;
     min-width: 0;
     min-height: 0;
+  }
+
+  .runtime-workspace,
+  .inbox-workspace {
     display: flex;
     flex-direction: column;
   }
@@ -601,8 +508,8 @@ main.loading[data-background] {
   background: var(--desktop-art) var(--desktop-art-position) / cover no-repeat fixed;
 }
 
-.factory-desktop::before,
-.factory-desktop::after,
+.kabiro-desktop::before,
+.kabiro-desktop::after,
 .loading::before,
 .loading::after,
 .signin::before,
@@ -613,7 +520,7 @@ main.loading[data-background] {
   pointer-events: none;
 }
 
-.factory-desktop::before,
+.kabiro-desktop::before,
 .loading::before,
 .signin::before {
   z-index: -2;
@@ -622,11 +529,11 @@ main.loading[data-background] {
   filter: var(--desktop-art-filter);
 }
 
-.factory-desktop::before {
+.kabiro-desktop::before {
   transform: scale(1.015);
 }
 
-.factory-desktop::after,
+.kabiro-desktop::after,
 .loading::after {
   z-index: -1;
   background: var(--desktop-art-scrim);
@@ -638,9 +545,8 @@ main.loading[data-background] {
 }
 
 @media (max-width: 760px) {
-  .factory-desktop {
+  .kabiro-desktop {
     --desktop-gutter: 10px;
-    --window-bottom: max(var(--space-2), env(safe-area-inset-bottom, 0px));
   }
 
   .signin::after {
@@ -658,17 +564,12 @@ main.loading[data-background] {
 }
 
 @media (max-width: 640px) {
-  .factory-desktop[data-space] {
+  .kabiro-desktop[data-space] {
     --top-dock-height: 40px;
   }
 }
 
 @media (pointer: coarse) {
-  .factory-desktop {
-    --workspace-tab-height: 44px;
-    --workspace-tab-close-size: 44px;
-  }
-
   .icon-button,
   .bare-icon {
     width: var(--touch-target);
@@ -677,9 +578,9 @@ main.loading[data-background] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .factory-desktop *,
-  .factory-desktop *::before,
-  .factory-desktop *::after {
+  .kabiro-desktop *,
+  .kabiro-desktop *::before,
+  .kabiro-desktop *::after {
     scroll-behavior: auto;
     transition-duration: var(--duration-reduced);
   }

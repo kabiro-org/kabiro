@@ -4,8 +4,8 @@ import { dirname } from "node:path/posix";
 import { and, desc, eq, inArray, ne, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, operation, workspaceSharedDocument } from "#db/schema";
-import { setupInspectionOutput } from "#project-domain/setup";
-import { parseSystemContract, type SystemContract } from "#system-contract/system-contract";
+import { setupInspectionOutput } from "#domain/project/setup";
+import { parseSystemContract, type SystemContract } from "#domain/system-contract/system-contract";
 import { CommandError } from "../command-error";
 import type { InitialSourceSeed } from "./source-initialization";
 

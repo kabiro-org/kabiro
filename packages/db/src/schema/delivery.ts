@@ -16,14 +16,14 @@ import {
 import { authUser } from "./auth";
 import { changeCommitSource, changeCommitState, changeState, verificationState } from "./enums";
 import { monitoringIncident, monitoringPolicy } from "./monitoring";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 import { operation } from "./operations";
 import { project } from "./projects";
 import { candidateReview } from "./review";
 import { runtimeAttempt } from "./runtime";
 import { requirementApproval, ticket } from "./tickets";
 
-export const change = factorySchema.table(
+export const change = kabiroSchema.table(
   "change",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -89,7 +89,7 @@ export const change = factorySchema.table(
     check("change_base_sha_check", sql`${table.baseSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`),
     check(
       "change_branch_name_check",
-      sql`${table.branchName} ~ '^factory/change-[0-9a-f]{12}$'::text`,
+      sql`${table.branchName} ~ '^kabiro/change-[0-9a-f]{12}$'::text`,
     ),
     check(
       "change_check",
@@ -99,7 +99,7 @@ export const change = factorySchema.table(
   ],
 );
 
-export const deliveryApproval = factorySchema.table(
+export const deliveryApproval = kabiroSchema.table(
   "delivery_approval",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -178,7 +178,7 @@ export const deliveryApproval = factorySchema.table(
   ],
 );
 
-export const changeCommitOperation = factorySchema.table(
+export const changeCommitOperation = kabiroSchema.table(
   "change_commit_operation",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -268,7 +268,7 @@ export const changeCommitOperation = factorySchema.table(
   ],
 );
 
-export const verification = factorySchema.table(
+export const verification = kabiroSchema.table(
   "verification",
   {
     id: uuid("id").primaryKey().notNull(),

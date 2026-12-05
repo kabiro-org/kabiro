@@ -6,7 +6,7 @@ test("MCP source aliases fit both engines and do not collide on shared UUID pref
   const name = "a".repeat(128);
   const first = mcpSourceAlias("faca0001-0000-4000-8000-000000000001", name);
   const second = mcpSourceAlias("faca0001-0000-4000-8000-000000000002", name);
-  expect(`factory_sources_${first}`.length).toBeLessThanOrEqual(64);
+  expect(`kabiro_sources_${first}`.length).toBeLessThanOrEqual(64);
   expect(first).not.toBe(second);
   expect(first).not.toBe(
     mcpSourceAlias("faca0001-0000-4000-8000-000000000001", `${name.slice(0, 127)}b`),
@@ -75,7 +75,7 @@ test("native Mastra receives approved MCP tool schemas and consumes their bounde
   });
   try {
     const result = await generateProjectResponse({
-      mode: "investigate",
+      mode: "plan",
       modelId: "owned-mcp-planning",
       connection: {
         baseURL: `http://127.0.0.1:${provider.port}/v1`,

@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { appRuntimeOrigin } from "../../apps/kabiro/src/runtime-origins";
-import { eventually } from "./factory-process";
+import { eventually } from "./kabiro-process";
 
 const ClientSocket = WebSocket as typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions): WebSocket;
@@ -114,7 +114,7 @@ export function ownedRuntimeTerminalURL(
   terminalID = "owned-browser-proof",
 ) {
   appRuntimeOrigin(base, attemptID, "ide");
-  const url = new URL(`/runtime/${attemptID}/ide/__factory/terminal/${terminalID}`, base);
+  const url = new URL(`/runtime/${attemptID}/ide/__kabiro/terminal/${terminalID}`, base);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }

@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { MCPAssignment } from "#conversation-domain/mcp-library";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { createMCPLibrary, mcpDigest } from "../../apps/kabiro/src/mcp/controller";
 import type { MCPSecret } from "../../apps/kabiro/src/mcp/secrets";
-import { factoryProcess } from "../fixtures/factory-process";
+import { kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
 test("MCP admission reads native writes and rolls back typed assignments in the caller's PostgreSQL transaction", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect(2);
   const library = createMCPLibrary(database);
   const userId = crypto.randomUUID();
@@ -56,7 +56,7 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
         createdBy: userId,
         text: "Owned transaction-only admission",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: "owned-no-inference" },
+      { mode: "plan", conversationVersion: 1, modelId: "owned-no-inference" },
     );
     const rollback = new Error("Owned MCP transaction rollback");
     async function admission(rollbackAfterWrite: boolean) {
@@ -113,7 +113,7 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
 });
 
 test("MCP saves fence replay digests and concurrent revisions without leaving partial rows", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const library = createMCPLibrary(database);
   const userId = crypto.randomUUID();
@@ -175,7 +175,7 @@ test("MCP saves fence replay digests and concurrent revisions without leaving pa
 });
 
 test("MCP credential recovery supersedes lost writes after base-key, epoch, disconnect or authority changes", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const stored = new Map<string, MCPSecret>();
   let requests = 0;
@@ -263,7 +263,7 @@ test("MCP credential recovery supersedes lost writes after base-key, epoch, disc
 });
 
 test("MCP library keeps private definitions private, grants exact read tools and fences changed or revoked access", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const manager = crypto.randomUUID();
   const author = crypto.randomUUID();
@@ -408,7 +408,7 @@ test("MCP library keeps private definitions private, grants exact read tools and
     await expect(call()).rejects.toThrow("not been granted");
     await library.grant(libraryId, project, manager, true, full.version + 1);
     const conversation = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,mode,created_by) VALUES(${conversation},${project},'investigate',${author})`;
+    await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,mode,created_by) VALUES(${conversation},${project},'plan',${author})`;
     await library.choose(
       {
         libraryId,
@@ -444,7 +444,7 @@ test("MCP library keeps private definitions private, grants exact read tools and
         createdBy: author,
         text: "Read this Project's issue",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: "owned-no-inference" },
+      { mode: "plan", conversationVersion: 1, modelId: "owned-no-inference" },
     );
     const assignments = await library.assignments(admitted.turn.id);
     expect(assignments).toHaveLength(1);
@@ -528,7 +528,7 @@ test("MCP library keeps private definitions private, grants exact read tools and
 });
 
 test("completed private Project turns do not expose personal MCP definitions and shared Ticket work retains exact revisions", async () => {
-  const fixture = await factoryProcess();
+  const fixture = await kabiroProcess();
   const database = fixture.connect();
   const manager = crypto.randomUUID();
   const author = crypto.randomUUID();
@@ -614,7 +614,7 @@ test("completed private Project turns do not expose personal MCP definitions and
         createdBy: author,
         text: "Inspect this owned source without inference",
       },
-      { mode: "investigate", conversationVersion: 1, modelId: "owned-no-inference" },
+      { mode: "plan", conversationVersion: 1, modelId: "owned-no-inference" },
     );
     const owner = await turns.claimPending(turn.id);
     if (!owner?.ownerToken) throw new Error("Owned revision turn lease missing");

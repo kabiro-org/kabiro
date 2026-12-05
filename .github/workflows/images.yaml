@@ -237,7 +237,7 @@ jobs:
             artifacts="$(jq -c --arg role "$role" --arg ref "$IMAGE_ROOT/$role@$digest" '. + {($role): $ref}' <<< "$artifacts")"
           done
           printf 'artifacts=%s\n' "$artifacts" >> "$GITHUB_OUTPUT"
-  factory:
+  kabiro:
     needs: [release, manifests]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.manifests.result == 'success' }}
     permissions:
@@ -263,7 +263,7 @@ jobs:
           ref: ${{ github.event.release.tag_name || inputs.release_tag }}
           persist-credentials: false
       - *install-cosign
-      - name: Build native Factory with exact runtime references
+      - name: Build native Kabiro with exact runtime references
         id: build
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -298,7 +298,7 @@ jobs:
           fi
           if [[ "$reuse" == true ]]; then
             release_require_revision "$image" "$REVISION"
-            echo "Reusing the Factory architecture image from an earlier attempt: $image"
+            echo "Reusing Kabiro architecture image from an earlier attempt: $image"
           else
             docker buildx create --use --driver-opt "image=$BUILDKIT_IMAGE"
             docker buildx build --platform "linux/$ARCH" \
@@ -311,7 +311,7 @@ jobs:
           fi
           digest="$(release_digest "$image")"
           printf 'ref=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
-      - name: Start the pushed Factory image
+      - name: Start the pushed Kabiro image
         env:
           IMAGE_REF: ${{ steps.build.outputs.ref }}
         run: |
@@ -332,7 +332,7 @@ jobs:
             "$IMAGE_REF" /proof/framework-image-proof.ts "$IMAGE_REF" \
             /proof/framework-transport-security.ts \
             > "$RUNNER_TEMP/framework-security-proof.json"
-      - name: Scan the Factory image for fixable critical vulnerabilities
+      - name: Scan Kabiro image for fixable critical vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         env:
           TRIVY_USERNAME: ${{ github.actor }}
@@ -355,7 +355,7 @@ jobs:
             ${{ runner.temp }}/framework-security-proof.json
             ${{ runner.temp }}/kabiro-security-scan.json
           if-no-files-found: error
-      - name: Sign the Factory architecture image
+      - name: Sign Kabiro architecture image
         env:
           IMAGE_REF: ${{ steps.build.outputs.ref }}
         run: |
@@ -363,15 +363,15 @@ jobs:
           source scripts/kabiro/release-lib.sh
           release_sign "$IMAGE_REF"
   distribution:
-    needs: [release, factory]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.factory.result == 'success' }}
+    needs: [release, kabiro]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.kabiro.result == 'success' }}
     permissions:
       contents: read
       packages: write
       id-token: write
     runs-on: ubuntu-24.04
     outputs:
-      factory: ${{ steps.publish.outputs.factory }}
+      kabiro: ${{ steps.publish.outputs.kabiro }}
     env:
       RELEASE: ${{ needs.release.outputs.version }}
       IMAGE_ROOT: ghcr.io/${{ github.repository }}
@@ -381,7 +381,7 @@ jobs:
           ref: ${{ github.event.release.tag_name || inputs.release_tag }}
           persist-credentials: false
       - *install-cosign
-      - name: Publish the Factory manifest
+      - name: Publish Kabiro manifest
         id: publish
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -393,9 +393,9 @@ jobs:
           image="$IMAGE_ROOT/kabiro:$RELEASE"
           digest="$(release_combine "$image" "$image-arm64" "$image-amd64")"
           release_sign "$IMAGE_ROOT/kabiro@$digest"
-          printf 'factory=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
+          printf 'kabiro=%s@%s\n' "$IMAGE_ROOT/kabiro" "$digest" >> "$GITHUB_OUTPUT"
           {
-            echo "### Factory $RELEASE"
+            echo "### Kabiro $RELEASE"
             echo
             echo 'Pin this digest in the Helm chart `image` value:'
             echo
@@ -413,7 +413,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       RELEASE: ${{ needs.release.outputs.version }}
-      KABIRO_IMAGE: ${{ needs.distribution.outputs.factory }}
+      KABIRO_IMAGE: ${{ needs.distribution.outputs.kabiro }}
       RUNTIME_ARTIFACTS: ${{ needs.manifests.outputs.artifacts }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -431,7 +431,7 @@ jobs:
           mkdir dist
           printf '%s\n' "$RUNTIME_ARTIFACTS" > "$RUNNER_TEMP/runtime-artifacts.json"
           mise exec -- bun scripts/release/package-chart.ts --version "$RELEASE" \
-            --factory-image "$KABIRO_IMAGE" --artifacts "$RUNNER_TEMP/runtime-artifacts.json" --output dist
+            --kabiro-image "$KABIRO_IMAGE" --artifacts "$RUNNER_TEMP/runtime-artifacts.json" --output dist
           mise exec -- helm lint "dist/kabiro-$RELEASE.tgz" \
             --set publicURL=https://kabiro.example --set forgejoPublicURL=https://git.kabiro.example \
             --set substrate.workspaceConfigurationSecret=native-workspaces \

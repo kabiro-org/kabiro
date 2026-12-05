@@ -4,10 +4,13 @@ import { dirname, relative, resolve } from "node:path";
 const generated = new Set([
   ".kabiro",
   ".git",
+  ".output",
+  ".tanstack",
   "node_modules",
   "dist",
   "coverage",
   "playwright-report",
+  "src-gen",
   "test-results",
 ]);
 
@@ -23,12 +26,40 @@ function documents(directory: string): string[] {
   });
 }
 
+function stripCode(document: string) {
+  const lines = document.split(/\r?\n/);
+  const kept: string[] = [];
+  let fence: { char: string; length: number } | undefined;
+  for (const line of lines) {
+    const match = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (match?.[1]) {
+      const marker = match[1];
+      if (!fence) {
+        fence = { char: marker[0] ?? "`", length: marker.length };
+        continue;
+      }
+      if (
+        marker[0] === fence.char &&
+        marker.length >= fence.length &&
+        /^\s*(`{3,}|~{3,})\s*$/.test(line)
+      ) {
+        fence = undefined;
+        continue;
+      }
+    }
+    if (!fence) kept.push(line.replace(/`[^`\n]+`/g, ""));
+  }
+  return { text: kept.join("\n"), balanced: fence === undefined };
+}
+
 function headings(document: string) {
+  const { text } = stripCode(document);
   const used = new Map<string, number>();
   const result = new Set<string>();
-  for (const [, heading] of document.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+  for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
     const base = (heading ?? "")
       .trim()
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s_-]/gu, "")
       .replace(/\s/g, "-");
@@ -39,30 +70,56 @@ function headings(document: string) {
   return result;
 }
 
+function safeDecode(value: string, context: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new Error(`${context}: malformed percent-encoding in ${value}`);
+  }
+}
+
 const root = resolve(import.meta.dir, "..");
 const paths = documents(root).sort();
+requireValid(paths.length > 0, "No Markdown documents found");
 let links = 0;
 for (const path of paths) {
   const name = relative(root, path);
   const document = readFileSync(path, "utf8");
-  requireValid((document.match(/^```/gm) ?? []).length % 2 === 0, `${name}: unbalanced fences`);
-  for (const [, asset] of document.matchAll(/\b(?:src|srcset)="([^"]+)"/g)) {
-    if (!asset || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(asset)) continue;
-    requireValid(
-      existsSync(resolve(dirname(path), decodeURIComponent(asset))),
-      `${name}: missing image ${asset}`,
-    );
+  const stripped = stripCode(document);
+  requireValid(stripped.balanced, `${name}: unbalanced fences`);
+  for (const [, attr, rawAsset] of stripped.text.matchAll(/\b(src|srcset)="([^"]+)"/g)) {
+    const candidates =
+      attr === "srcset"
+        ? (rawAsset ?? "").split(",").map((entry) => entry.trim().split(/\s+/)[0] ?? "")
+        : [rawAsset ?? ""];
+    for (const asset of candidates) {
+      if (!asset || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(asset)) continue;
+      requireValid(
+        existsSync(resolve(dirname(path), safeDecode(asset, name))),
+        `${name}: missing image ${asset}`,
+      );
+    }
   }
-  for (const [, raw] of document.matchAll(/\]\(([^)\n]+)\)/g)) {
-    const target = (raw ?? "").replace(/^<|>$/g, "");
-    if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-    const [file, fragment] = target.split("#");
-    const destination = file ? resolve(dirname(path), decodeURIComponent(file)) : path;
+  const linkTargets: string[] = [];
+  for (const [, raw] of stripped.text.matchAll(/\]\(([^)\n]+)\)/g)) {
+    const cleaned = (raw ?? "").trim().replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "");
+    linkTargets.push(cleaned.replace(/^<|>$/g, ""));
+  }
+  for (const [, raw] of stripped.text.matchAll(/^\[[^\]]+\]:\s*(\S+)/gm)) {
+    if (raw) linkTargets.push(raw.replace(/^<|>$/g, ""));
+  }
+  for (const target of linkTargets) {
+    if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target)) continue;
+    const hasHash = target.includes("#");
+    const [withoutHash, fragment = ""] = target.split("#");
+    const file = (withoutHash ?? "").split("?")[0] ?? "";
+    const destination = file ? resolve(dirname(path), safeDecode(file, name)) : path;
     requireValid(existsSync(destination), `${name}: missing ${target}`);
-    if (fragment) {
+    if (hasHash) {
+      requireValid(fragment.length > 0, `${name}: empty anchor fragment in ${target}`);
       requireValid(
         statSync(destination).isFile() &&
-          headings(readFileSync(destination, "utf8")).has(decodeURIComponent(fragment)),
+          headings(readFileSync(destination, "utf8")).has(safeDecode(fragment, name)),
         `${name}: missing anchor ${target}`,
       );
     }

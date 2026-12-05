@@ -2,10 +2,10 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
+import type { createChangeWriterController } from "../access/api";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import type { createRuntimeAccess } from "../access/runtime";
 import { workspaceAuthorityIn } from "../access/workspace";
-import type { createChangeWriterController } from "../access/writer-api";
 import { executeEditingCommand } from "../access/writer-command";
 import { CommandError } from "../command-error";
 import { json } from "../http";
@@ -151,7 +151,7 @@ export function createDeveloperIDERuntime(
       authorized: EditorAuthorization,
     ): Promise<Response | undefined> {
       const gitRoute = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
       );
       if (gitRoute?.[1] && gitRoute[2]) {
         if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -183,7 +183,7 @@ export function createDeveloperIDERuntime(
         );
       }
       const writer = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/writer(?:\/(activity|request|approve|release|idle-takeover))?$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/writer(?:\/(activity|request|approve|release|idle-takeover))?$/,
       );
       if (writer?.[1]) {
         const source = await workspace(writer[1], authorized.grant.userID);
@@ -248,7 +248,7 @@ export function createDeveloperIDERuntime(
         return new Response(null, { status: 405 });
       }
       const selection = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/,
       );
       if (selection?.[1]) {
         const workspaceID = selection[1];
@@ -282,7 +282,7 @@ export function createDeveloperIDERuntime(
         return json(await context(workspaceID, authorized.grant.userID), 202);
       }
       const operation = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/,
       );
       if (!operation?.[1] || !operation[2]) return undefined;
       const [, workspaceID, attemptID, resource, process, action, terminalID] = operation;
@@ -318,7 +318,7 @@ export function createDeveloperIDERuntime(
       authorized: EditorAuthorization,
     ): Promise<RuntimeSocketData | undefined> {
       const match = suffix.match(
-        /^\/__factory\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(?:terminal\/([a-zA-Z0-9_-]{1,64})|language\/(typescript|python))$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(?:terminal\/([a-zA-Z0-9_-]{1,64})|language\/(typescript|python))$/,
       );
       if (!match?.[1] || !match[2] || (!match[3] && !match[4])) return undefined;
       const [, workspaceID, attemptID, terminalID, language] = match;

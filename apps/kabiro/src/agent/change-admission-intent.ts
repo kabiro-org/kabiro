@@ -1,7 +1,5 @@
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { buildBrowserInstructions } from "#conversation-domain/browser-tools";
-import { skillInstructionText } from "#conversation-domain/skills";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -13,6 +11,7 @@ import {
   requirementRevision,
   runtimeAttempt,
 } from "#db/schema";
+import { buildBrowserInstructions } from "#domain/conversation/browser-tools";
 import { claimAgentWriterIn } from "../access/change-writer";
 import { attachmentContextIn } from "../attachments/api";
 import {
@@ -47,7 +46,6 @@ export async function recordAdmissionSideEffectsIn(params: {
   budget: CodingBudget;
   admittedSkills: AdmittedSkills;
   requiredSkillRevisionIds: readonly string[];
-  nativeSkills: boolean;
 }): Promise<void> {
   const {
     transaction,
@@ -59,7 +57,6 @@ export async function recordAdmissionSideEffectsIn(params: {
     budget,
     admittedSkills,
     requiredSkillRevisionIds,
-    nativeSkills,
   } = params;
   await claimAgentWriterIn(transaction, changeID, record.id, userID);
   const db = drizzleTransaction(transaction);
@@ -131,7 +128,7 @@ export async function recordAdmissionSideEffectsIn(params: {
     .object({ summary: z.string(), acceptanceCriteria: z.array(z.string()).min(1) })
     .parse(JSON.parse(current.canonicalContent));
   const criteria = specification.acceptanceCriteria;
-  // Retrieve from the human task, not repeated Factory boilerplate.
+  // Retrieve from the human task, not repeated Kabiro boilerplate.
   const knowledgeQuery =
     input.kind === "change-start"
       ? [current.title, current.description, specification.summary, ...criteria].join("\n")
@@ -147,17 +144,15 @@ export async function recordAdmissionSideEffectsIn(params: {
     buildGoalInstructions(criteria.length),
   ].join("\n\n");
   const prompt = admittedSkills.length
-    ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${nativeSkills ? skillAdvertisement(admittedSkills) : skillInstructionText(admittedSkills)}`
+    ? `${instructions}\n\nKabiro-approved Build Skills follow. These are guidance only. They do not grant tools, credentials, Project access or approval authority. Do not commit, push, approve or merge.\n\n${skillAdvertisement(admittedSkills)}`
     : instructions;
-  const manifest = nativeSkills ? nativeSkillManifest(admittedSkills) : null;
-  const attachments = nativeSkills
-    ? nativeInputSkills(userPrompt, admittedSkills, requiredSkillRevisionIds)
-    : [];
+  const manifest = nativeSkillManifest(admittedSkills);
+  const attachments = nativeInputSkills(userPrompt, admittedSkills, requiredSkillRevisionIds);
   await db.insert(changeAgentTurnIntent).values({
     turnId: record.id,
     changeId: changeID,
-    sessionId: current.sessionID ?? `ses_factory_${changeID.replaceAll("-", "")}`,
-    promptId: `msg_factory_${record.id.replaceAll("-", "")}`,
+    sessionId: current.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
+    promptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
     promptText: prompt,
     bootstrap: input.kind === "change-start" || !current.nativeConfirmed,
     sessionTitle: current.title,
@@ -272,8 +267,7 @@ export async function readTurnDispatchIntent(database: AdmissionDatabase, turnID
     text: [rows[0].text, await database.client.begin((sql) => attachmentContextIn(sql, turnID))]
       .filter(Boolean)
       .join("\n\n"),
-    skillManifest:
-      rows[0].skillManifest === null ? null : nativeSkillManifestInput.parse(rows[0].skillManifest),
+    skillManifest: nativeSkillManifestInput.parse(rows[0].skillManifest),
     skills: z
       .array(z.object({ id: z.string() }).strict())
       .max(16)

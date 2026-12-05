@@ -1,11 +1,12 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
-import type { ModelProbeResult } from "#conversation-domain/model-connection";
+import { createEffect, createSignal, Show, untrack } from "solid-js";
+import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import {
   type CodingReasoning,
   codingReasoningInput,
   type ModelSettingsView,
-} from "#conversation-domain/model-settings";
+} from "#domain/conversation/model-settings";
 import { t } from "../i18n/client";
+import { ChoiceSelect } from "../ui/select";
 import {
   availableModelsForRole,
   type Catalogue,
@@ -184,53 +185,42 @@ export function ModelRoleSettingsCard(props: {
             >
               {t("settingsCore.modelsConnectionLabel")}
             </label>
-            <select
+            <ChoiceSelect
               id={`${props.role}-connection`}
               class="w-full"
               value={draft().connectionID}
               disabled={props.disabled}
-              onChange={(event) =>
+              options={[
+                { value: "", label: t("settingsCore.modelsChooseConnection") },
+                ...props.data.connections
+                  .filter((entry) => entry.configured)
+                  .map((entry) => ({
+                    value: entry.connectionID,
+                    label: connectionLabel(entry),
+                  })),
+                ...props.data.deployment
+                  .filter(
+                    (entry) =>
+                      entry.configured &&
+                      !props.data.connections.some(
+                        (saved) => saved.connectionID === entry.connectionID && saved.configured,
+                      ),
+                  )
+                  .map((entry) => ({
+                    value: entry.connectionID,
+                    label: t("settingsCore.modelsDeploymentOption", {
+                      connection: connectionLabel(entry),
+                    }),
+                  })),
+              ]}
+              onChange={(value) =>
                 updateDraft({
-                  connectionID: event.currentTarget.value,
+                  connectionID: value,
                   model: "",
                   custom: false,
                 })
               }
-            >
-              <option value="" selected={!draft().connectionID}>
-                {t("settingsCore.modelsChooseConnection")}
-              </option>
-              <For each={props.data.connections.filter((entry) => entry.configured)}>
-                {(entry) => (
-                  <option
-                    value={entry.connectionID}
-                    selected={entry.connectionID === draft().connectionID}
-                  >
-                    {connectionLabel(entry)}
-                  </option>
-                )}
-              </For>
-              <For
-                each={props.data.deployment.filter(
-                  (entry) =>
-                    entry.configured &&
-                    !props.data.connections.some(
-                      (saved) => saved.connectionID === entry.connectionID && saved.configured,
-                    ),
-                )}
-              >
-                {(entry) => (
-                  <option
-                    value={entry.connectionID}
-                    selected={entry.connectionID === draft().connectionID}
-                  >
-                    {t("settingsCore.modelsDeploymentOption", {
-                      connection: connectionLabel(entry),
-                    })}
-                  </option>
-                )}
-              </For>
-            </select>
+            />
           </div>
           <div class="model-role grid gap-1.5 border-t-0 py-0">
             <label
@@ -239,50 +229,44 @@ export function ModelRoleSettingsCard(props: {
             >
               {t("settingsCore.modelsModelLabel")}
             </label>
-            <select
+            <ChoiceSelect
               id={`${props.role}-model`}
               class="w-full"
               value={draft().custom ? "__custom" : draft().model}
               disabled={props.disabled || !connection()}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
+              options={[
+                { value: "", label: t("settingsCore.modelsChooseModel") },
+                ...models().map((id) => ({ value: id, label: id })),
+                { value: "__custom", label: t("settingsCore.modelsOtherModelOption") },
+              ]}
+              onChange={(value) => {
                 updateDraft({
                   custom: value === "__custom",
                   model: value === "__custom" ? "" : value,
                 });
               }}
-            >
-              <option value="">{t("settingsCore.modelsChooseModel")}</option>
-              <For each={models()}>
-                {(id) => (
-                  <option value={id} selected={!draft().custom && draft().model === id}>
-                    {id}
-                  </option>
-                )}
-              </For>
-              <option value="__custom">{t("settingsCore.modelsOtherModelOption")}</option>
-            </select>
+            />
           </div>
           <Show when={props.role === "build" && connection()?.provider === "openai"}>
             <div class="model-role grid gap-1.5 border-t-0 py-0">
               <label for="coding-reasoning" class="grid gap-1 text-xs font-medium text-ink-muted">
                 {t("settingsCore.modelsReasoningLabel")}
               </label>
-              <select
+              <ChoiceSelect
                 id="coding-reasoning"
                 class="w-full"
                 value={draft().reasoning}
                 disabled={props.disabled}
-                onChange={(event) =>
+                options={codingReasoningInput.options.map((value) => ({
+                  value,
+                  label: localizedReasoningLabel(value),
+                }))}
+                onChange={(value) =>
                   updateDraft({
-                    reasoning: codingReasoningInput.parse(event.currentTarget.value),
+                    reasoning: codingReasoningInput.parse(value),
                   })
                 }
-              >
-                <For each={codingReasoningInput.options}>
-                  {(value) => <option value={value}>{localizedReasoningLabel(value)}</option>}
-                </For>
-              </select>
+              />
             </div>
           </Show>
         </div>

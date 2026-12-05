@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import postgres from "postgres";
-import { attachmentIDs, attachmentMarkdown } from "#conversation-domain/attachments";
+import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
 import { drizzleTransaction } from "#db/client";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
 import { attachmentDigest } from "../../apps/kabiro/src/attachments/objects";
@@ -436,7 +436,7 @@ test("attachment context pins authored sources to the exact turn and feedback so
         text: `Read the first reference.\n${attachmentMarkdown(first.file)}`,
       },
       authority: {
-        mode: "investigate",
+        mode: "plan",
         conversationVersion: 1,
         modelId: "no-model-call",
         skillRevisionIds: [],
@@ -461,14 +461,14 @@ test("attachment context pins authored sources to the exact turn and feedback so
     await sql.begin((transaction) => freezeAttachmentContextIn(transaction, record));
     const before = await sql.begin((transaction) => attachmentContextIn(transaction, record.id));
     await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-      VALUES(${crypto.randomUUID()},${conversationID},1,'user-message','user','investigate',${attachmentMarkdown(later.file)},${JSON.stringify({ contextId: contextID })}::jsonb,${f.userID})`;
+      VALUES(${crypto.randomUUID()},${conversationID},1,'user-message','user','plan',${attachmentMarkdown(later.file)},${JSON.stringify({ contextId: contextID })}::jsonb,${f.userID})`;
     for (const [ordinal, actor, file, context] of [
       [2, "user", isolated.file, crypto.randomUUID()],
       [3, "project-agent", assistant.file, contextID],
       [4, "user", isolated.file, null],
     ] as const)
       await sql`INSERT INTO kabiro.conversation_entry(id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'investigate',
+        VALUES(${crypto.randomUUID()},${conversationID},${ordinal},'user-message',${actor},'plan',
           ${attachmentMarkdown(file)},${JSON.stringify({ contextId: context })}::jsonb,${f.userID})`;
     expect(await sql.begin((transaction) => attachmentContextIn(transaction, record.id))).toBe(
       before,
@@ -543,7 +543,7 @@ test("Build context reads the approved requirement revision rather than the late
     await sql`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
       VALUES(${approvalID},${f.ticketID},${requirementID},${f.userID})`;
     await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
-      VALUES(${changeID},${f.projectID},${f.ticketID},${approvalID},'factory/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
+      VALUES(${changeID},${f.projectID},${f.ticketID},${approvalID},'kabiro/change-0123456789ab',${"a".repeat(40)},'branch-pending',${f.userID})`;
     const latest = attachmentMarkdown(newer.file);
     await sql`INSERT INTO kabiro.ticket_document_revision(id,ticket_id,ordinal,title,description,canonical_content,content_digest,input_digest,created_by)
       VALUES(${crypto.randomUUID()},${f.ticketID},1,'Unapproved edit','',${latest},${attachmentDigest(new TextEncoder().encode(latest))},${"b".repeat(64)},${f.userID})`;

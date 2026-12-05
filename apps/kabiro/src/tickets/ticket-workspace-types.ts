@@ -1,10 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
-import type { TicketBoardInput } from "#interface-domain/ticket-board";
-import type { DeliveryBlock } from "#interface-domain/ticket-progress";
-import type { RequirementContent } from "#requirement-domain/content";
-import { ticketDocumentInput } from "#requirement-domain/document";
-import type { TechnicalDesignContent } from "#requirement-domain/technical-design";
+import type { TicketBoardInput } from "#domain/interface/ticket-board";
+import type { DeliveryBlock } from "#domain/interface/ticket-progress";
+import type { RequirementContent } from "#domain/requirement/content";
+import { ticketDocumentInput } from "#domain/requirement/document";
+import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type {
   RequirementProposal,
   TechnicalDesignRevision,
@@ -117,7 +117,7 @@ export type TicketWorkspaceProps = {
     input: TicketDraft,
     ticketID: string,
   ): Promise<TicketDocumentSave | undefined>;
-  clarificationAction: { label: string; status: boolean };
+  clarificationAction: { label: string; status: boolean; working?: boolean | undefined };
   awaitingAnswer?: boolean;
   onFollowUp(): void;
   onOpenTicket(id: string): void;

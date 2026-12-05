@@ -9,7 +9,7 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
   const failure = plainFailureMessage(raw);
   if (
     !context ||
-    raw.startsWith("Factory Coding allowance paused subsequent inference.") ||
+    raw.startsWith("Kabiro Coding allowance paused subsequent inference.") ||
     raw.startsWith("Kabiro Coding allowance paused subsequent inference.")
   )
     return failure;

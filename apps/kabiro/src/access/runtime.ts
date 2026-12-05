@@ -28,7 +28,7 @@ function isCacheableAssetRequest(request: Request) {
   try {
     const { pathname } = new URL(request.url);
     if (
-      pathname.includes("/__factory/") ||
+      pathname.includes("/__kabiro/") ||
       pathname.startsWith("/api/") ||
       pathname.startsWith("/_server/")
     )

@@ -1,6 +1,6 @@
-import { and, asc, eq, gt, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lt, lte, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { monitoringIncident } from "#db/schema";
+import { monitoringIncident, projectAgentRun } from "#db/schema";
 import type { createAgentController } from "../agent/api";
 import type { createChangeController } from "../change/api";
 import { CommandError } from "../command-error";
@@ -15,7 +15,7 @@ import {
 } from "../models/api";
 import type { clarifyProjectInput } from "../project-agent/api";
 import { createSkillController } from "../skills/api";
-import { createUsageJournal } from "../usage/journal-api";
+import { createUsageJournal } from "../usage/api";
 import type { diagnoseMonitoringIncident } from "./diagnosis";
 import { createIncidentAutofix } from "./worker-autofix";
 import { createIncidentDiagnoser } from "./worker-diagnose";
@@ -76,6 +76,7 @@ export function createMonitoringWorker(
   let closing: Promise<void> | undefined;
   let sweeping = false;
   let sweepCursor: string | undefined;
+  let lastOtelPruneAt = 0;
 
   function project(projectId: string): Promise<void> {
     if (closed) return Promise.resolve();
@@ -176,6 +177,21 @@ export function createMonitoringWorker(
       sweepCursor = projects.at(-1)?.id;
       for (const row of projects)
         void project(row.id).catch(reportFailure("Monitoring project sweep"));
+
+      // Enforce 14-day retention on production OpenTelemetry traces every ~10 minutes.
+      const now = Date.now();
+      if (now - lastOtelPruneAt >= 10 * 60_000) {
+        lastOtelPruneAt = now;
+        await database.db
+          .delete(projectAgentRun)
+          .where(
+            and(
+              eq(projectAgentRun.source, "production"),
+              lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
+            ),
+          )
+          .catch(reportFailure("Production trace retention cleanup"));
+      }
     } finally {
       sweeping = false;
     }

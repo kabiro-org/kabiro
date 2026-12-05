@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, administrator, authUser, project, projectMembership } from "#db/schema";
-import { projectCapabilities } from "#project-domain/access";
+import { projectCapabilities } from "#domain/project/access";
 import { CommandError } from "../command-error";
 
 export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: string) {

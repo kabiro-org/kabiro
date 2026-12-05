@@ -15,7 +15,7 @@ const identitySchema = z
   .refine((value) => (value.uid === undefined) === (value.gid === undefined));
 
 // Only the source-development launcher supervises a host Docker service.
-// Installed Factory uses the same bootstrap protocol against its Kubernetes Service.
+// Installed Kabiro uses the same bootstrap protocol against its Kubernetes Service.
 export async function localOpenBao(stateDirectory: string) {
   const directory = resolve(await realpath(stateDirectory), "openbao");
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -49,7 +49,7 @@ export async function localOpenBao(stateDirectory: string) {
   // Older identities retain their original root profile. Do not silently chown
   // retained ciphertext or replace a retained container to adopt a new owner.
   const runtimeUser = `${identity.uid ?? 0}:${identity.gid ?? 0}`;
-  const container = `factory-openbao-${identity.owner}`;
+  const container = `kabiro-openbao-${identity.owner}`;
   const volume = `${container}-data`;
   async function command(args: string[], input?: string, env?: Record<string, string>) {
     const child = Bun.spawn(args, {
@@ -85,8 +85,8 @@ export async function localOpenBao(stateDirectory: string) {
       "inspect",
       "--format",
       kind === "container"
-        ? '{{index .Config.Labels "factory.openbao-owner"}}'
-        : '{{index .Labels "factory.openbao-owner"}}',
+        ? '{{index .Config.Labels "kabiro.openbao-owner"}}'
+        : '{{index .Labels "kabiro.openbao-owner"}}',
       name,
     );
     if (found !== identity.owner) throw new Error("OpenBao local ownership conflict");
@@ -132,13 +132,7 @@ export async function localOpenBao(stateDirectory: string) {
 
   async function start() {
     if (!(await owned("volume", volume))) {
-      await docker(
-        "volume",
-        "create",
-        "--label",
-        `factory.openbao-owner=${identity.owner}`,
-        volume,
-      );
+      await docker("volume", "create", "--label", `kabiro.openbao-owner=${identity.owner}`, volume);
       // Only a freshly created, exactly labelled volume receives initialization.
       // The service itself stays capability-free and reads its private host
       // configuration as the recorded owner, not root with DAC bypass grants.
@@ -211,7 +205,7 @@ export async function localOpenBao(stateDirectory: string) {
         "--name",
         container,
         "--label",
-        `factory.openbao-owner=${identity.owner}`,
+        `kabiro.openbao-owner=${identity.owner}`,
         "--user",
         runtimeUser,
         "--cap-drop",
@@ -242,7 +236,7 @@ export async function localOpenBao(stateDirectory: string) {
     return {
       KABIRO_OPENBAO_URL: address,
       KABIRO_OPENBAO_TOKEN_FILE: credentials.tokenFile,
-      KABIRO_OPENBAO_MOUNT: "factory",
+      KABIRO_OPENBAO_MOUNT: "kabiro",
       KABIRO_OPENBAO_CA_FILE: caFile,
     };
   }

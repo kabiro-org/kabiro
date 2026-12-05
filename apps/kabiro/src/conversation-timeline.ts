@@ -1,4 +1,4 @@
-import { supersedesClarification } from "#conversation-domain/clarification";
+import { supersedesClarification } from "#domain/conversation/clarification";
 
 export type ConversationTimelineItem<TEntry, TMessage> =
   | { kind: "conversation"; id: string; at: number; order: number; entry: TEntry }
@@ -31,7 +31,6 @@ export function conversationTimeline<
   }
   const displayedEntries = entries.filter(
     (entry) =>
-      entry.kind !== "mode-change" &&
       !(
         entry.kind === "question" &&
         !answered.has(entry.id) &&

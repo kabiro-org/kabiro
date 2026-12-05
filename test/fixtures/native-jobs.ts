@@ -1,15 +1,15 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { factorySigningSecret } from "#auth/signing-secret";
+import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { createDatabase } from "#db/client";
-import { runtimeConnectorTokens } from "#runtime-domain/identity";
+import { runtimeConnectorTokens } from "#domain/runtime/identity";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { type SystemContract, systemContract } from "#system-contract/system-contract";
+import { type SystemContract, systemContract } from "#domain/system-contract/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/runtime/substrate-isolated";
 import type { ProjectConfigurationReader } from "../../apps/kabiro/src/runtime/substrate-project-configuration";
@@ -20,7 +20,7 @@ import { nativeProjectTemplate } from "./native-project";
 
 type Database = ReturnType<typeof createDatabase>;
 
-// Real Factory Verification/Staging owners and baseline constraints with an
+// Real Kabiro Verification/Staging owners and baseline constraints with an
 // in-memory official-RPC peer. No native server, Actor, worker or model is used.
 // The peer only answers operations dispatched by the existing product owners;
 // this fixture never inserts an isolated Attempt or bypasses its owner trigger.
@@ -46,7 +46,7 @@ export async function nativeJobsFixture(
   if (forge.protocol !== "https:" || forge.port)
     throw Error("Controlled native jobs require their explicit Forge TLS origin");
   const declaration = systemContract.parse(contract);
-  const directory = await mkdtemp(join(tmpdir(), "factory-native-jobs-"));
+  const directory = await mkdtemp(join(tmpdir(), "kabiro-native-jobs-"));
   const ca = join(directory, "fixture-ca.pem");
   await writeFile(
     ca,
@@ -73,10 +73,10 @@ export async function nativeJobsFixture(
       tokenFile: join(directory, "unavailable-owner-token"),
     },
     connectorURL: `wss://${forge.host}/internal/runtime-connect`,
-    factoryCAFile: ca,
+    kabiroCAFile: ca,
     egressHosts: [forge.hostname],
   };
-  const secret = factorySigningSecret();
+  const secret = kabiroSigningSecret();
   const hub = new RuntimeHub(async () => {});
   const projectReads: { repository: string; revision: string; actorTemplatePath: string }[] = [];
   // The controlled repository has these same saved files at each exact fixture

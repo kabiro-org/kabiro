@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/workspacefiles"
+	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
 type bootstrap struct {
@@ -29,7 +29,7 @@ type bootstrap struct {
 	Source          workspacefiles.Initialization `json:"source"`
 	ParentToken     string                        `json:"parentToken"`
 	ChildToken      string                        `json:"childToken"`
-	FactoryCA       string                        `json:"factoryCA"`
+	KabiroCA       string                        `json:"kabiroCA"`
 }
 
 func readNativeRestored(b bootstrap, actorUID string) (sourceRestored, error) {
@@ -54,12 +54,12 @@ func selectNativeBootstrapTrust(b bootstrap, prepare bool) (string, error) {
 		return "", errors.New("native bootstrap trust requires its fixed private paths")
 	}
 	// Always read the native projection, never ambient SSL_CERT_FILE or a
-	// retained combined bundle. A cold boot must not accumulate old Factory CAs.
+	// retained combined bundle. A cold boot must not accumulate old Kabiro CAs.
 	trust, err := os.ReadFile(nativeBootstrapTrustProjection)
 	if err != nil {
 		return "", errors.New("native trust projection is unavailable")
 	}
-	return nativeBootstrapTrust(nativeBootstrapStateDirectory, trust, b.FactoryCA, prepare)
+	return nativeBootstrapTrust(nativeBootstrapStateDirectory, trust, b.KabiroCA, prepare)
 }
 
 func RunSubstrateParent(ctx context.Context) error {
@@ -101,7 +101,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return errors.New("native controller volume owner is unavailable")
 		}
 		// Native durable directories may initially be world-writable. Tighten
-		// only these fixed, root-owned Factory mounts before any entry grant.
+		// only these fixed, root-owned Kabiro mounts before any entry grant.
 		if err := os.Chmod(path, mode); err != nil {
 			return err
 		}
@@ -199,7 +199,7 @@ func publishNativeProjectTrust(private string) error {
 	return os.Rename(file.Name(), nativeProjectTrustFile)
 }
 
-// Only Factory control and Source operations live here. Substrate owns Project
+// Only Kabiro control and Source operations live here. Substrate owns Project
 // containers; this process never starts, supervises or stops a container daemon.
 func runNativeController(ctx context.Context, assignment Assignment, token string, source *nativeSourceOwner) error {
 	var ready atomic.Bool
@@ -222,7 +222,7 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 	fence := &parentSourceFence{}
 	handle := fence.Wrap(func(ctx context.Context, message Message) Message {
 		if message.Action == "source-drain" {
-			// Factory has already obtained Work's synchronous writer barrier.
+			// Kabiro has already obtained Work's synchronous writer barrier.
 			// The existing Parent fence also joins its own serialized Git work.
 			response := Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
 			if message.Data != message.OperationID {

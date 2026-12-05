@@ -1,15 +1,15 @@
-# Factory Starter
+# Kabiro Starter
 
 This application uses TanStack Start for Solid 2, Node.js 24, Better Auth and PostgreSQL.
-Factory supplies the approved environment and starts the Web app in the native `work` container.
+Kabiro supplies the approved environment and starts the Web app in the native `work` container.
 The generated `.kabiro/actor-template.json` uses the installation's published, immutable
 Starter images for its selected Linux arm64 or amd64 Substrate workers. No Docker daemon,
 Dev Container, Compose service discovery or runtime image build is involved.
 Start RC11 uses the fixed upstream server core 1.169.45. Installation repairs its missing
 request-scope export automatically, without changing the upstream implementation.
 Production bundles TanStack's declared dependency graph before Nitro packages the server.
-TypeScript 6 supplies both build checks and the `tsserver` API used by Factory's language tools.
-The exact Solid 2 and Start release candidates are pinned independently of Factory's own frontend.
+TypeScript 6 supplies both build checks and the `tsserver` API used by Kabiro's language tools.
+The exact Solid 2 and Start release candidates are pinned independently of Kabiro's own frontend.
 
 ```sh
 npm ci
@@ -28,7 +28,7 @@ Keep credentials out of source control.
 The ActorTemplate declares `work` and PostgreSQL as direct native containers sharing the Actor's
 loopback network. Only `work` mounts saved Source; PostgreSQL has its own durable data directory.
 The checkout is `project/` inside the Source mount. Preparation and Verification commands are
-relative to that checkout, not a hardcoded working directory. Factory admits Source before any
+relative to that checkout, not a hardcoded working directory. Kabiro admits Source before any
 Project entrypoint and starts the Web app through `.kabiro/system.json` after preparation succeeds.
 Every cold start runs `npm ci`, waits for a successful SQL query, then runs the existing migrations
 once. Only readiness is retried; migrations and application writes are not replayed on failure.
@@ -63,7 +63,7 @@ Project image-preparation feature; publication never changes an existing Project
   shared styles and page boundaries; `index.tsx` renders the session interface.
   Add routes there and use TanStack Router's typed `Link`, navigation and search-parameter APIs.
   Start generates `src/routeTree.gen.ts`; do not edit it manually.
-- `src/router.tsx` creates a fresh router per request. Factory's scoped Preview paths use
+- `src/router.tsx` creates a fresh router per request. Kabiro's scoped Preview paths use
   request-local URL rewriting rather than a fixed deployment prefix.
 - `src/web.tsx` contains the session interface, rendered on the server and hydrated in the browser.
   Server reads use async `createMemo`, `Loading` and `Errored`. Call Solid's `refresh` after a
@@ -77,7 +77,7 @@ Project image-preparation feature; publication never changes an existing Project
 - Better Auth owns the `/api/auth/*` server route; `/health` checks PostgreSQL.
   `src/services.server.ts` keeps the database and authentication configuration server-only.
   Other application access belongs in Server Functions rather than separate JSON routes.
-- `src/server.ts` wraps Start's fetch handler with validated Factory origin/path integration.
+- `src/server.ts` wraps Start's fetch handler with validated Kabiro origin/path integration.
   `src/client.tsx` hydrates Solid 2 and scopes native function requests to the same App address.
   `src/dev.ts` provides Vite's per-mount module graphs and HMR, not another application dispatcher.
 - `src/db/schema.ts` and `drizzle/` define the database and migrations.
@@ -94,7 +94,7 @@ Run `npm run build`, then `npm start`. Nitro emits the Node server in `.output/s
 public assets in `.output/public`; production does not start Vite. Its intermediate build
 files live under `.tanstack/`. Neither directory belongs in Project source.
 Page HTML and session responses are never cached. Hashed assets use immutable caching.
-Development and production both support Factory's scoped App and Preview addresses, including
+Development and production both support Kabiro's scoped App and Preview addresses, including
 deep links, client navigation and request-scoped session cookies.
 
 Better Auth's optional Solid/Start peer ranges still describe the Solid 1 integration.

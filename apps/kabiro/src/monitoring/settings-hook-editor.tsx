@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { t } from "../i18n/client";
+import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../icon";
 import type { MonitoringSettingsState } from "./settings-state";
 
@@ -86,10 +87,9 @@ export function MonitoringHookEditor(props: {
                   <For each={props.state.available()}>
                     {(source) => (
                       <label class="flex items-start gap-3 min-h-11 py-2 border-b border-line-subtle font-normal pointer-coarse:min-h-11">
-                        <input
-                          type="checkbox"
+                        <Checkbox
                           checked={props.state.selectedIds().includes(source.id)}
-                          onChange={() => props.state.toggleSource(source.id)}
+                          onCheckedChange={() => props.state.toggleSource(source.id)}
                         />
                         <span>
                           {props.state.sourceName(source.id)}
@@ -97,7 +97,7 @@ export function MonitoringHookEditor(props: {
                             {t("settingsOps.monitoringSourceScopeConnection", {
                               scope:
                                 source.scope === "system"
-                                  ? t("settingsOps.scopeFactory")
+                                  ? t("settingsOps.scopeKabiro")
                                   : t("settingsOps.scopeProject"),
                             })}
                           </small>
@@ -146,18 +146,33 @@ export function MonitoringHookEditor(props: {
             </fieldset>
             <section
               class="input-advanced grid gap-2 border-t border-line-subtle pt-3"
+              aria-label={t("settingsOps.monitoringOtelAria")}
+            >
+              <label class="control-check">
+                <Checkbox
+                  checked={activeDraft().input.captureOtelPayloads}
+                  onCheckedChange={(checked) =>
+                    props.state.change({ captureOtelPayloads: checked === true })
+                  }
+                />
+                <span>{t("settingsOps.monitoringCaptureOtelPayloads")}</span>
+              </label>
+              <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
+                {t("settingsOps.monitoringCaptureOtelPayloadsHelp")}
+              </p>
+            </section>
+            <section
+              class="input-advanced grid gap-2 border-t border-line-subtle pt-3"
               aria-label={t("settingsOps.monitoringAutoImplAria")}
             >
               <label class="control-check">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={props.state.automatic()}
                   disabled={!props.state.view()?.canDelegate && !props.state.automatic()}
-                  onChange={(event) =>
+                  onCheckedChange={(checked) =>
                     props.state.change({
-                      delegation: event.currentTarget.checked
-                        ? "application-fix-and-delivery"
-                        : "prepare-ticket",
+                      delegation:
+                        checked === true ? "application-fix-and-delivery" : "prepare-ticket",
                     })
                   }
                 />
@@ -176,13 +191,10 @@ export function MonitoringHookEditor(props: {
                   </p>
                 </Show>
                 <label class="control-check">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={current()?.confirmedBasis === props.state.basis()}
-                    onChange={(event) =>
-                      props.state.setConfirmedBasis(
-                        event.currentTarget.checked ? props.state.basis() : "",
-                      )
+                    onCheckedChange={(checked) =>
+                      props.state.setConfirmedBasis(checked === true ? props.state.basis() : "")
                     }
                   />
                   <span>{t("settingsOps.monitoringAutofixAuthorize")}</span>

@@ -6,7 +6,7 @@ import {
   type ReviewFeedback,
   type reviewRegion,
   type VisualReview,
-} from "#conversation-domain/visual-review";
+} from "#domain/conversation/visual-review";
 import { reviewTime } from "./playback";
 
 export const pendingCommand = z.discriminatedUnion("action", [
@@ -50,7 +50,7 @@ export type RestoredPendingCommand =
   | { status: "corrupt" };
 
 // Navigation state only. Preserve a draft and playhead when the Ticket view
-// unmounts to show another Factory tab; it never admits work or changes provenance.
+// unmounts to show another Kabiro tab; it never admits work or changes provenance.
 const retainedReviewViews = new Map<string, RetainedReviewView>();
 
 export function getRetainedReviewView(key: string): RetainedReviewView | undefined {
@@ -62,7 +62,7 @@ export function saveRetainedReviewView(key: string, value: RetainedReviewView): 
 }
 
 export function reviewCommandKey(userID: string, changeID: string): string {
-  return `factory:visual-review:${userID}:${changeID}:command`;
+  return `kabiro:visual-review:${userID}:${changeID}:command`;
 }
 
 export function reviewViewKey(

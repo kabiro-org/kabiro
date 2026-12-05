@@ -5,7 +5,7 @@ import { createServer } from "node:tls";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { createDatabase } from "#db/client";
-import { runtimeConnectorTokens, runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime/identity";
 import {
   createSubstrateControl,
   nativeActor,
@@ -14,22 +14,22 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { personalWorkspaceIdentity } from "#workspace-domain/workspace";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { createFactoryApplication } from "../../apps/kabiro/src/server/application";
-import { startFactoryLifecycle } from "../../apps/kabiro/src/server/lifecycle";
-import { startFactoryTransport } from "../../apps/kabiro/src/server/transport";
+import { createKabiroApplication } from "../../apps/kabiro/src/server/application";
+import { startKabiroLifecycle } from "../../apps/kabiro/src/server/lifecycle";
+import { startKabiroTransport } from "../../apps/kabiro/src/server/transport";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { ownedAttachmentS3 } from "../fixtures/attachment-s3";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization, ownedMCPAuthProvider } from "../fixtures/mcp-authorization";
 import { nativeGitHTTP } from "../fixtures/native-git-http";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { ownedRuntimeTerminal, runtimeAccessCookie } from "../fixtures/runtime-access";
 import { ownedRuntimeConfiguration } from "../fixtures/runtime-configuration";
 import { configuredRuntimeProjectFiles } from "../fixtures/runtime-project";
-import { callFactoryFunction } from "../fixtures/server-functions";
+import { callKabiroFunction } from "../fixtures/server-functions";
 import {
   starterActiveObservationSchema,
   starterNativeLifecycle,
@@ -50,8 +50,8 @@ const liveSchema = z.object({
   provisionerTokenFile: z.string(),
   wrongAudienceFile: z.string(),
   workloadImage: z.string().includes("@sha256:"),
-  factoryHostname: z.string(),
-  factoryPort: z.literal(443),
+  kabiroHostname: z.string(),
+  kabiroPort: z.literal(443),
   certFile: z.string(),
   keyFile: z.string(),
   directIngress: z.boolean().default(false),
@@ -60,7 +60,7 @@ const liveSchema = z.object({
   runtime: nativeRuntime,
 });
 
-test("fresh Workspace through authenticated FactoryApplication command: native provisioning, real checkout, parent/child readiness and cold lifecycle", async () => {
+test("fresh Workspace through authenticated KabiroApplication command: native provisioning, real checkout, parent/child readiness and cold lifecycle", async () => {
   const file = process.env["KABIRO_SUBSTRATE_WORKSPACES_NATIVE_FIXTURE"];
   if (!file) throw new Error("Explicit owned KABIRO_SUBSTRATE_WORKSPACES_NATIVE_FIXTURE required");
   const live = liveSchema.parse(await Bun.file(file).json());
@@ -130,7 +130,7 @@ process.exit(exit);
       .length;
   const reserve = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const port = reserve.port;
-  if (!port) throw new Error("Owned Factory listener address missing");
+  if (!port) throw new Error("Owned Kabiro listener address missing");
   await reserve.stop(true);
   const base = `http://127.0.0.1:${port}`;
   const configuration: SubstrateInstallationConfiguration = {
@@ -151,15 +151,15 @@ process.exit(exit);
       tokenFile: live.provisionerTokenFile,
     },
     editorPrincipal: `user:system:serviceaccount:${live.owner}:kabiro-substrate-control`,
-    connectorURL: `wss://${live.factoryHostname}/internal/runtime-connect`,
-    factoryCAFile: live.certFile,
+    connectorURL: `wss://${live.kabiroHostname}/internal/runtime-connect`,
+    kabiroCAFile: live.certFile,
     workloadImage: live.workloadImage,
     resources: { cpuMilli: 2000, memoryMiB: 2048 },
     profile: "nightly-20261109-975fb172241c",
     runtime: live.runtime,
     workerSelector: {
-      "factory.runtime/profile": "nightly-20261109-975fb172241c",
-      "kabiro.org/deployment": live.owner.slice("subadapter-".length),
+      "kabiro.runtime/profile": "nightly-20261109-975fb172241c",
+      "kabiro.dev/deployment": live.owner.slice("subadapter-".length),
     },
     egressHosts: [
       "auth.docker.io",
@@ -177,7 +177,7 @@ process.exit(exit);
     KABIRO_HOST: "127.0.0.1",
     KABIRO_PORT: String(port),
     KABIRO_BASE_URL: base,
-    KABIRO_STATE_DIRECTORY: `${live.directory}/factory-state-${projectID}`,
+    KABIRO_STATE_DIRECTORY: `${live.directory}/kabiro-state-${projectID}`,
     KABIRO_AUTH_SECRET: "native-workspace-owned-auth-secret-not-production",
     KABIRO_ADMIN_EMAIL: "native-admin@kabiro.local",
     KABIRO_ADMIN_PASSWORD: "owned-native-admin-password-not-production",
@@ -192,10 +192,10 @@ process.exit(exit);
   delete process.env["KABIRO_SUBSTRATE_OWNED_CONFIGURATION"];
   delete process.env["KABIRO_FORGEJO_ADMIN_TOKEN"];
   const database = createDatabase();
-  let application: Awaited<ReturnType<typeof createFactoryApplication>> | undefined;
+  let application: Awaited<ReturnType<typeof createKabiroApplication>> | undefined;
   let closeBackground: (() => Promise<void>) | undefined;
   let allowBackground = true;
-  let servers: ReturnType<typeof startFactoryTransport> = [];
+  let servers: ReturnType<typeof startKabiroTransport> = [];
   let closeRelay: (() => Promise<void>) | undefined;
   let attemptID: string | undefined;
   const extraAttemptIDs: string[] = [];
@@ -249,7 +249,7 @@ process.exit(exit);
     );
     if (await sourceBuild.exited) throw new Error("Actual Source service binary build failed");
     process.env["KABIRO_SOURCE_SERVICE_BINARY"] = sourceBinary;
-    application = await createFactoryApplication();
+    application = await createKabiroApplication();
     const app = application;
     const start = app.runtimeController.start;
     app.runtimeController.start = async function (
@@ -280,14 +280,14 @@ process.exit(exit);
         connections.push({ role: socket.data.role, at: Date.now() });
       open(socket);
     };
-    servers = startFactoryTransport(app);
-    closeBackground = startFactoryLifecycle(app, async () => allowBackground);
+    servers = startKabiroTransport(app);
+    closeBackground = startKabiroLifecycle(app, async () => allowBackground);
     if (!live.directIngress)
       closeRelay = await substrateTestTransport(
         `${live.directory}/relay/connection.sock`,
         address.port,
       );
-    const developer = await app.factoryAuth.createManagedUser({
+    const developer = await app.kabiroAuth.createManagedUser({
       name: "Native Developer",
       email: "native-developer@kabiro.local",
       password: "owned-native-developer-password",
@@ -369,7 +369,7 @@ process.exit(exit);
       .map((c) => c.split(";")[0])
       .join("; ");
     await expect(
-      serverCall(callFactoryFunction(base, "startPersonalWorkspace", [projectID])),
+      serverCall(callKabiroFunction(base, "startPersonalWorkspace", [projectID])),
     ).rejects.toThrow();
     const source = (operation: string, input: unknown, signal?: AbortSignal) =>
       fetch(`${base}/api/workspaces/${workspaceID}/source/${operation}`, {
@@ -379,7 +379,7 @@ process.exit(exit);
         ...(signal ? { signal } : {}),
       });
     const initialSource = await serverCall(
-      callFactoryFunction(base, "ensurePersonalSource", [projectID], { cookie }),
+      callKabiroFunction(base, "ensurePersonalSource", [projectID], { cookie }),
     );
     expect(initialSource).toMatchObject({ workspaceID, state: "ready" });
     expect(await database.client`SELECT id FROM kabiro.development_workspace`).toHaveLength(1);
@@ -528,7 +528,7 @@ process.exit(exit);
     expect(sourceView.state).toBe("ready");
     expect(sourceView.workspaceID).toBe(workspaceID);
     expect([
-      ...(await database.client`SELECT to_regclass('factory.workspace_source') AS source`),
+      ...(await database.client`SELECT to_regclass('kabiro.workspace_source') AS source`),
     ]).toEqual([{ source: null }]);
     const save = await source("write", {
       path: "owned-editor.txt",
@@ -698,17 +698,17 @@ process.exit(exit);
     }
     const headers = {
       authorization: `Bearer ${runtimeConnectorTokens(process.env["KABIRO_AUTH_SECRET"] ?? "", started.id, 1).parent}`,
-      "x-factory-runtime-attempt": started.id,
-      "x-factory-runtime-generation": "1",
-      "x-factory-connector-role": "parent",
-      "x-factory-runtime-actor-uid": originalUID,
+      "x-kabiro-runtime-attempt": started.id,
+      "x-kabiro-runtime-generation": "1",
+      "x-kabiro-connector-role": "parent",
+      "x-kabiro-runtime-actor-uid": originalUID,
     };
     const denied = async (changed: Record<string, string>) =>
       (await fetch(`${base}/internal/runtime-connect`, { headers: { ...headers, ...changed } }))
         .status;
-    expect(await denied({ "x-factory-runtime-actor-uid": crypto.randomUUID() })).toBe(401);
-    expect(await denied({ "x-factory-runtime-generation": "2" })).toBe(401);
-    expect(await denied({ "x-factory-connector-role": "child" })).toBe(401);
+    expect(await denied({ "x-kabiro-runtime-actor-uid": crypto.randomUUID() })).toBe(401);
+    expect(await denied({ "x-kabiro-runtime-generation": "2" })).toBe(401);
+    expect(await denied({ "x-kabiro-connector-role": "child" })).toBe(401);
     await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${projectID} AND user_id=${userID}`;
     expect(await denied({})).toBe(401);
     expect((await source("read", { path: "owned-editor.txt" })).status).toBe(403);
@@ -811,7 +811,7 @@ process.exit(exit);
     );
     // Same Project, a different personal Workspace. Start it through the same
     // authenticated product command while A sleeps; never copy a Source tree.
-    const otherDeveloper = await app.factoryAuth.createManagedUser({
+    const otherDeveloper = await app.kabiroAuth.createManagedUser({
       name: "Other native Developer",
       email: "native-other@kabiro.local",
       password: "owned-native-other-password",
@@ -918,7 +918,7 @@ process.exit(exit);
     );
     await expect(
       serverCall(
-        callFactoryFunction(base, "stopRuntimeAttempt", [otherAttempt.id], { cookie: otherCookie }),
+        callKabiroFunction(base, "stopRuntimeAttempt", [otherAttempt.id], { cookie: otherCookie }),
       ),
     ).rejects.toThrow("Use Pause compute");
     const otherPaused = await call(otherClient, "pauseWorkspace", {
@@ -1007,9 +1007,9 @@ process.exit(exit);
         WHERE workspace_id=${workspaceID}`;
     expect(resumedLease?.["owner"]).toBe("actor");
     expect(resumedLease).toEqual(leaseBeforePause[0]);
-    expect(await denied({ "x-factory-runtime-actor-uid": crypto.randomUUID() })).toBe(401);
-    expect(await denied({ "x-factory-runtime-generation": "2" })).toBe(401);
-    expect(await denied({ "x-factory-connector-role": "child" })).toBe(401);
+    expect(await denied({ "x-kabiro-runtime-actor-uid": crypto.randomUUID() })).toBe(401);
+    expect(await denied({ "x-kabiro-runtime-generation": "2" })).toBe(401);
+    expect(await denied({ "x-kabiro-connector-role": "child" })).toBe(401);
     const restoredTerminal = await ownedRuntimeTerminal(
       base,
       cookie,
@@ -1079,7 +1079,7 @@ process.exit(exit);
       await app.runtimeController.closeTerminal(started.id, "native-source-after");
     }
     expect([
-      ...(await database.client`SELECT to_regclass('factory.factorybox_worker') AS worker`),
+      ...(await database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     expect(
       await database.client`SELECT resources FROM kabiro.substrate_provision WHERE owner_id=${workspaceID} AND kind='workspace'`,
@@ -1103,7 +1103,7 @@ process.exit(exit);
         action: "git-prepare-commit",
         expectedSha: revision,
         commitMessage: "Owned native Git checkpoint",
-        authorName: "Factory",
+        authorName: "Kabiro",
         authorEmail: "owned@example.invalid",
       });
       const committed = z
@@ -1121,12 +1121,12 @@ process.exit(exit);
         action: "git-prepare-integration",
         expectedSha: committed,
         mergeParentSha: upstream,
-        repositoryUrl: `https://${live.factoryHostname}${remote.prefix}/remote.git`,
+        repositoryUrl: `https://${live.kabiroHostname}${remote.prefix}/remote.git`,
         username: remote.username,
         password: remote.password,
         branch: "ticket",
         commitMessage: "Owned native integration",
-        authorName: "Factory",
+        authorName: "Kabiro",
         authorEmail: "owned@example.invalid",
       };
       // Bun's pending .rejects matcher re-enters WebSocket callbacks. Await
@@ -1135,7 +1135,7 @@ process.exit(exit);
         .parentOperation(started.id, {
           ...integration,
           operationId: crypto.randomUUID(),
-          repositoryUrl: `https://${live.factoryHostname}${remote.prefix}/redirect.git`,
+          repositoryUrl: `https://${live.kabiroHostname}${remote.prefix}/redirect.git`,
         })
         .catch((error: unknown) => error);
       expect(refusedIntegration).toBeInstanceOf(Error);
@@ -1167,7 +1167,7 @@ process.exit(exit);
         .parentOperation(started.id, {
           ...push,
           operationId: crypto.randomUUID(),
-          repositoryUrl: `https://${live.factoryHostname}${remote.prefix}/redirect.git`,
+          repositoryUrl: `https://${live.kabiroHostname}${remote.prefix}/redirect.git`,
         })
         .catch((error: unknown) => error);
       expect(refusedPush).toBeInstanceOf(Error);
@@ -1234,7 +1234,7 @@ process.exit(exit);
       (row) => row.method === "DeleteActor" && row.phase === "dispatch",
     ).length;
     await expect(
-      serverCall(callFactoryFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
+      serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
     ).rejects.toThrow("Use Pause compute");
     expect(nativeActor.parse(await editor("GetActor", { actor: ref })).metadata.uid).toBe(
       originalUID,
@@ -1253,7 +1253,7 @@ process.exit(exit);
     ).toEqual(finalPaused);
     expect(await suspendCount()).toBe(finalSuspends);
     await expect(
-      serverCall(callFactoryFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
+      serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [started.id], { cookie })),
     ).rejects.toThrow("Use Pause compute");
     expect(
       (await rpcCalls()).filter((row) => row.method === "DeleteActor" && row.phase === "dispatch"),

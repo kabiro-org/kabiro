@@ -2,6 +2,7 @@ import { Portal } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   computeTooltipPlacement,
+  defaultTooltipTiming,
   resolveTooltipDelay,
   type TooltipSpeed,
   type TooltipWarmupState,
@@ -43,7 +44,10 @@ export function SmartTooltipHost() {
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
   let tooltipEl: HTMLDivElement | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTarget: HTMLElement | null = null;
+  let shownAnchorTop = 0;
+  let shownAnchorLeft = 0;
   let warmup: TooltipWarmupState = { active: false, lastHiddenAt: 0 };
 
   function clearTimer() {
@@ -54,8 +58,16 @@ export function SmartTooltipHost() {
     pendingTarget = null;
   }
 
+  function clearExitTimer() {
+    if (exitTimer !== undefined) {
+      clearTimeout(exitTimer);
+      exitTimer = undefined;
+    }
+  }
+
   function hide(recordWarmup = true) {
     clearTimer();
+    clearExitTimer();
     if (warmup.active && recordWarmup) {
       warmup = { active: false, lastHiddenAt: Date.now() };
     } else if (!recordWarmup) {
@@ -64,7 +76,18 @@ export function SmartTooltipHost() {
     if (active()) setActive(null);
   }
 
+  function scheduleHide(recordWarmup = true) {
+    clearTimer();
+    if (!active()) return;
+    if (exitTimer !== undefined) return;
+    exitTimer = setTimeout(() => {
+      exitTimer = undefined;
+      hide(recordWarmup);
+    }, defaultTooltipTiming.exitGraceMs);
+  }
+
   function showFor(element: HTMLElement, instant: boolean) {
+    clearExitTimer();
     if (!element.isConnected) {
       hide(false);
       return;
@@ -80,6 +103,8 @@ export function SmartTooltipHost() {
       hide(false);
       return;
     }
+    shownAnchorTop = anchor.top;
+    shownAnchorLeft = anchor.left;
     warmup = { active: true, lastHiddenAt: 0 };
     const initial = computeTooltipPlacement(
       anchor,
@@ -97,8 +122,11 @@ export function SmartTooltipHost() {
     });
     queueMicrotask(() => {
       if (!tooltipEl || !element.isConnected || active()?.element !== element) return;
+      const measuredRect = element.getBoundingClientRect();
+      shownAnchorTop = measuredRect.top;
+      shownAnchorLeft = measuredRect.left;
       const measured = computeTooltipPlacement(
-        element.getBoundingClientRect(),
+        measuredRect,
         { width: tooltipEl.offsetWidth, height: tooltipEl.offsetHeight },
         { width: window.innerWidth, height: window.innerHeight },
       );
@@ -111,6 +139,7 @@ export function SmartTooltipHost() {
   }
 
   function scheduleShow(element: HTMLElement) {
+    clearExitTimer();
     if (active()?.element === element) return;
     if (pendingTarget === element) return;
     clearTimer();
@@ -135,7 +164,7 @@ export function SmartTooltipHost() {
       if (event.pointerType === "touch") return;
       const target = tooltipTargetFrom(event.target);
       if (!target) {
-        if (active() || pendingTarget) hide(true);
+        if (active() || pendingTarget) scheduleHide(true);
         return;
       }
       scheduleShow(target);
@@ -152,7 +181,7 @@ export function SmartTooltipHost() {
         scheduleShow(next);
         return;
       }
-      hide(true);
+      scheduleHide(true);
     };
 
     const onFocusIn = (event: FocusEvent) => {
@@ -172,6 +201,26 @@ export function SmartTooltipHost() {
     };
 
     const onImmediateDismiss = () => hide(false);
+    const onScroll = (event: Event) => {
+      const current = active();
+      if (!current) {
+        if (pendingTarget) hide(false);
+        return;
+      }
+      const scrollTarget = event.target;
+      if (
+        scrollTarget instanceof Node &&
+        scrollTarget !== document &&
+        !scrollTarget.contains(current.element)
+      ) {
+        return;
+      }
+      const rect = current.element.getBoundingClientRect();
+      if (Math.abs(rect.top - shownAnchorTop) < 4 && Math.abs(rect.left - shownAnchorLeft) < 4) {
+        return;
+      }
+      hide(false);
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") hide(false);
     };
@@ -182,19 +231,20 @@ export function SmartTooltipHost() {
     document.addEventListener("focusin", onFocusIn, true);
     document.addEventListener("focusout", onFocusOut, true);
     document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", onImmediateDismiss, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onImmediateDismiss);
     window.addEventListener("blur", onImmediateDismiss);
 
     return () => {
       clearTimer();
+      clearExitTimer();
       document.removeEventListener("pointerover", onPointerOver, true);
       document.removeEventListener("pointerout", onPointerOut, true);
       document.removeEventListener("pointerdown", onImmediateDismiss, true);
       document.removeEventListener("focusin", onFocusIn, true);
       document.removeEventListener("focusout", onFocusOut, true);
       document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", onImmediateDismiss, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onImmediateDismiss);
       window.removeEventListener("blur", onImmediateDismiss);
     };
@@ -206,7 +256,7 @@ export function SmartTooltipHost() {
         <Portal>
           <div
             ref={tooltipEl}
-            class="factory-smart-tooltip pointer-events-none fixed z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"
+            class="kabiro-smart-tooltip pointer-events-none fixed z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"
             role="tooltip"
             data-side={tip().side}
             data-instant={tip().instant ? "true" : "false"}
@@ -215,12 +265,12 @@ export function SmartTooltipHost() {
               top: `${tip().top}px`,
             }}
           >
-            <span class="factory-smart-tooltip-label overflow-hidden text-ellipsis">
+            <span class="kabiro-smart-tooltip-label overflow-hidden text-ellipsis">
               {tip().text}
             </span>
             <Show when={tip().shortcuts.length > 0}>
               <span
-                class="factory-smart-tooltip-keys inline-flex items-center gap-0.5"
+                class="kabiro-smart-tooltip-keys inline-flex items-center gap-0.5"
                 aria-hidden="true"
               >
                 <For each={tip().shortcuts}>

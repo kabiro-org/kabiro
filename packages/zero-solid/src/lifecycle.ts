@@ -83,8 +83,8 @@ export function zeroStorageKey(
   identity: Pick<ZeroLifecycleIdentity, "cacheScope" | "schemaVersion" | "rotation">,
 ) {
   return identity.rotation
-    ? JSON.stringify([identity.cacheScope ?? "factory", identity.schemaVersion, identity.rotation])
-    : JSON.stringify([identity.cacheScope ?? "factory", identity.schemaVersion]);
+    ? JSON.stringify([identity.cacheScope ?? "kabiro", identity.schemaVersion, identity.rotation])
+    : JSON.stringify([identity.cacheScope ?? "kabiro", identity.schemaVersion]);
 }
 export interface ZeroLifecycleClient {
   readonly connection: Connection;

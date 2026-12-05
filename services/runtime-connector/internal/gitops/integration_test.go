@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) {

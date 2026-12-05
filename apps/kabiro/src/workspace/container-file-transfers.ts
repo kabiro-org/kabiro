@@ -2,7 +2,7 @@ import { and, eq, ne, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
-import { type WorkspaceTransferInput, workspaceTransferInput } from "#workspace-domain/files";
+import { type WorkspaceTransferInput, workspaceTransferInput } from "#domain/workspace/files";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
@@ -248,7 +248,7 @@ export function createContainerFileTransfers(deps: TransferDeps) {
           }),
         },
         async (send) => {
-          if (deps.isClosing()) throw new CommandError("unavailable", "Factory is stopping");
+          if (deps.isClosing()) throw new CommandError("unavailable", "Kabiro is stopping");
           send();
         },
       );

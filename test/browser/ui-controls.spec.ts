@@ -15,7 +15,7 @@ test.beforeAll(async () => {
     configFile: false,
     root: resolve("test/fixtures"),
     cacheDir: cache,
-    optimizeDeps: { entries: ["ui-controls.html"] },
+    optimizeDeps: { entries: ["ui-controls.html"], exclude: ["@ui-sdk/core"] },
     plugins: [tailwindcss(), solid({ ssr: false })],
     server: { host: "127.0.0.1", port: 0, hmr: false },
   });
@@ -90,7 +90,8 @@ for (const { width, desktop } of [
     ).toHaveText("Draft saved in this fixture.");
     await input.fill("Invoices");
     await expect(input).toHaveValue("Invoices");
-    await select.selectOption("automatic");
+    await select.click();
+    await page.getByRole("option", { name: "Automatic delivery", exact: true }).click();
     await expect(page.getByLabel("Selected delivery mode", { exact: true })).toHaveText(
       "automatic",
     );
@@ -158,7 +159,9 @@ test("touch controls keep adequate targets and text fields do not trigger mobile
   try {
     const page = await context.newPage();
     await page.goto(`${origin}/ui-controls.html`);
-    const controls = page.locator("button, select, input:not([type=checkbox]), .control-check");
+    const controls = page.locator(
+      "button:not([role=checkbox]), select, input:not([type=checkbox]), .control-check",
+    );
     for (const control of await controls.all())
       expect(
         await control.evaluate((element) => element.getBoundingClientRect().height),

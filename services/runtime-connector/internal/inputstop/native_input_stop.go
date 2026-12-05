@@ -20,7 +20,7 @@ var (
 )
 
 // Assignment is an exact metadata assignment, never a command, Project path,
-// provider configuration or Factory capability. The packaged SDK executor checks
+// provider configuration or Kabiro capability. The packaged SDK executor checks
 // Version against the installed server before touching the original Session.
 type Assignment struct {
 	StopID    string `json:"stopID"`

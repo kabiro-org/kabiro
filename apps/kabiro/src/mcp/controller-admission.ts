@@ -7,7 +7,7 @@ import {
   mcpTool,
   resolveMCPChoice,
   validateMCPSelection,
-} from "#conversation-domain/mcp-library";
+} from "#domain/conversation/mcp-library";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, type MCPProjectGrantRecord, mcpConnection, operation } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
@@ -90,7 +90,7 @@ export async function grantMCPConnection(
     if (entry.scope !== "system")
       throw new CommandError(
         "conflict",
-        "Only Factory-owned connections may be granted to other Projects",
+        "Only Kabiro-owned connections may be granted to other Projects",
       );
     await projectAuthorityIn(sql, userId, projectId, true);
     const [connection] = await db

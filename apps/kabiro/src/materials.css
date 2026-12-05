@@ -5,6 +5,7 @@
 
 :root[data-theme-switching="true"],
 :root[data-theme-switching="true"] [data-background] {
+  --duration-hitstop: 0s;
   --duration-fast: 0s;
   --duration-normal: 0s;
   --duration-slow: 0s;
@@ -16,6 +17,85 @@
     translate: 0 -6px;
     scale: var(--motion-menu-scale);
   }
+}
+
+@keyframes glass-impact-success {
+  0% {
+    scale: 0.94;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-success) 42%, transparent);
+  }
+  45% {
+    scale: 1.06;
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--color-success) 24%, transparent);
+  }
+  100% {
+    scale: 1;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes glass-impact-accent {
+  0% {
+    scale: 0.96;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-river-deep) 38%, transparent);
+  }
+  45% {
+    scale: 1.03;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-river-deep) 22%, transparent);
+  }
+  100% {
+    scale: 1;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes glass-impact-danger {
+  0% {
+    translate: 0 0;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-danger) 42%, transparent);
+  }
+  30% {
+    translate: -2px 0;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-danger) 24%, transparent);
+  }
+  65% {
+    translate: 2px 0;
+  }
+  100% {
+    translate: 0 0;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+[data-impact="success"] {
+  animation: glass-impact-success calc(var(--duration-hitstop) * 2.5) var(--ease-glass-spring);
+}
+
+[data-impact="accent"] {
+  animation: glass-impact-accent calc(var(--duration-hitstop) * 2.2) var(--ease-glass-spring);
+}
+
+[data-impact="danger"] {
+  animation: glass-impact-danger calc(var(--duration-hitstop) * 2.5) var(--ease-standard);
+}
+
+[data-exiting="true"] {
+  opacity: 0;
+  scale: 0.96;
+  pointer-events: none;
+  transition:
+    opacity 110ms var(--ease-standard),
+    scale 110ms var(--ease-standard);
+}
+
+.runtime-frame-state {
+  opacity: 1;
+  transition: opacity 140ms var(--ease-standard);
+}
+
+.runtime-frame-state[data-settled="true"] {
+  opacity: 0;
+  pointer-events: none;
 }
 
 /* Reusable Tailwind v4 Optical Surface Utilities */
@@ -92,14 +172,10 @@
   /* 1. Floating Popovers, Menus & Toolbars — elevated Liquid Glass with specular rim */
   .floating-menu,
   .ticket-action-menu,
-  .workspace-tab-menu,
   .specification-command-menu,
   .chat-skill-picker,
   .sync-notice,
-  .workspace-tabbar-actions > .copy-feedback-error,
-  .workspace-dock .dock-switcher,
   .runtime-context-popover,
-  .conversation-menu,
   .chat-object-picker,
   .chat-thread-switcher,
   .running-tasks-popover {
@@ -358,6 +434,19 @@
   ):is(:hover, :active, [data-glass-hover="true"]) {
     translate: none;
     scale: 1;
+  }
+
+  [data-impact] {
+    animation: none;
+  }
+
+  [data-exiting="true"] {
+    scale: 1;
+    transition-duration: 1ms;
+  }
+
+  .runtime-frame-state {
+    transition-duration: 1ms;
   }
 }
 

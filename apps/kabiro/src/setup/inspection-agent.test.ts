@@ -158,7 +158,7 @@ test("native setup inspection has a final-output step after sequential source re
       expect(JSON.stringify(body.messages)).toContain("source durableDir volume");
       expect(JSON.stringify(body.messages)).not.toContain("postCreateCommand");
       expect(JSON.stringify(body.messages)).toContain(
-        "Factory starts Coding and System Contract App commands",
+        "Kabiro starts Coding and System Contract App commands",
       );
       expect(JSON.stringify(body.messages)).toContain(
         "Setup readiness means a reproducible launch and Verification, not application/browser acceptance",
@@ -285,7 +285,7 @@ test("native setup inspection reserves its last admitted step for questions inst
     purpose: "A multi-service application needing human configuration choices",
     services: [],
     uncertainty: ["The bounded inspection has not read every service."],
-    questions: [{ id: "services", question: "Which application services should Factory start?" }],
+    questions: [{ id: "services", question: "Which application services should Kabiro start?" }],
     files: [],
   };
   const provider = Bun.serve({

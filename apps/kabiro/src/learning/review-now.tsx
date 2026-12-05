@@ -3,7 +3,7 @@ import {
   type LearningView,
   learningBatchSize,
   maxCalibrationGrades,
-} from "#conversation-domain/learning";
+} from "#domain/conversation/learning";
 import { formatNumber, formatPlural, t } from "../i18n/client";
 import { waitingDate } from "./work-chart";
 

@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
-import { eventually } from "../fixtures/factory-process";
+import { eventually } from "../fixtures/kabiro-process";
 
 test("automatic Stop observation ends without clearing the admission barrier or replaying work", async () => {
   const owned = await fixture();

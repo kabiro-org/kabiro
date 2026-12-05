@@ -1,5 +1,5 @@
 import { For, Show, untrack } from "solid-js";
-import { type AttachmentSummary, attachmentURL } from "#conversation-domain/attachments";
+import { type AttachmentSummary, attachmentURL } from "#domain/conversation/attachments";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Feedback } from "../ui/feedback";

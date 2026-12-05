@@ -1,10 +1,10 @@
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { developmentWorkspace, runtimeAttempt, substrateProvision } from "#db/schema";
-import { runtimeIdentity } from "#runtime-domain/identity";
+import { runtimeIdentity } from "#domain/runtime/identity";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import type { SystemContract } from "#system-contract/system-contract";
-import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#workspace-domain/workspace";
+import type { SystemContract } from "#domain/system-contract/system-contract";
+import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../command-error";

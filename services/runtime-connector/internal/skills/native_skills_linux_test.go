@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kabiro-org/kabiro/services/runtime-connector/internal/trust"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 )
 
 func TestNativeSkillsCommandCancelsDescendants(t *testing.T) {
@@ -105,7 +105,7 @@ func TestNativeSkillsOwnedControlFixture(t *testing.T) {
 	}
 	content := []byte("#!/bin/sh\nprintf 'owned skill\\n'\n")
 	digest := sha256.Sum256(content)
-	path := "factory-6ec64223-9bdd-49e2-85a0-0cfa1f9a13d1/scripts/check.sh"
+	path := "kabiro-6ec64223-9bdd-49e2-85a0-0cfa1f9a13d1/scripts/check.sh"
 	files := []struct {
 		Path       string `json:"path"`
 		Body       []byte `json:"body"`

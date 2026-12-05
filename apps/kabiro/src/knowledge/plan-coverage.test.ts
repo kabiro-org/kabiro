@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import type { WikiPageSnapshot } from "#knowledge-domain/generation";
+import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { generateWiki, wikiPlanReviewSchema } from "./generation-workflow";
 
 // Live generation 5bd8b45f-001f-4203-87ca-c6d643d49320, 2026-11-15.
 const selfNegatingLiveFinding =
-  "The current pages cover application development, tests and production behavior, but the overview is titled “Factory Starter” and presents the project as a generic starter. That framing is contradicted by the repository README’s project identity, “Factory Starter,” so no stale claim is established; however, with no proposed topics and no material changes to document, the plan does not call for any Wiki work. A useful Wiki should orient contributors to the existing guides, but the current overview already provides a short orientation and the other pages cover their reader tasks.";
+  "The current pages cover application development, tests and production behavior, but the overview is titled “Kabiro Starter” and presents the project as a generic starter. That framing is contradicted by the repository README’s project identity, “Kabiro Starter,” so no stale claim is established; however, with no proposed topics and no material changes to document, the plan does not call for any Wiki work. A useful Wiki should orient contributors to the existing guides, but the current overview already provides a short orientation and the other pages cover their reader tasks.";
 
 test.each([
   "missing-guide",

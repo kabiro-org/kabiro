@@ -35,7 +35,7 @@ test("exact extensionless README paths remain discoverable without admitting arb
   });
 });
 
-test("Planning can discover the root System Contract without exposing Factory private files", () => {
+test("Planning can discover the root System Contract without exposing Kabiro private files", () => {
   const paths = [
     ".kabiro/system.json",
     ".kabiro/assignment.json",

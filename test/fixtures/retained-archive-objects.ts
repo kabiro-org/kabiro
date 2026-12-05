@@ -18,14 +18,14 @@ export async function retainedArchiveObjects(namespace: string) {
   const deployment = await kubernetes([
     "get",
     "deployment",
-    "factory",
+    "kabiro",
     "-n",
     namespace,
     "-o",
     "json",
   ]);
   const env = deployment.spec.template.spec.containers.find(
-    (container: { name: string }) => container.name === "factory",
+    (container: { name: string }) => container.name === "kabiro",
   )?.env;
   const credentials: Record<string, string> = {};
   for (const name of ["KABIRO_OBJECT_S3_ACCESS_KEY_ID", "KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]) {
@@ -41,7 +41,7 @@ export async function retainedArchiveObjects(namespace: string) {
       "port-forward",
       "-n",
       namespace,
-      "service/factory-objects",
+      "service/kabiro-objects",
       ":3900",
       "--address=127.0.0.1",
     ],
@@ -78,7 +78,7 @@ export async function retainedArchiveObjects(namespace: string) {
   }
   const values = {
     ...credentials,
-    KABIRO_OBJECT_S3_BUCKET: "factory",
+    KABIRO_OBJECT_S3_BUCKET: "kabiro",
     KABIRO_OBJECT_S3_REGION: "garage",
     KABIRO_OBJECT_S3_ENDPOINT: `http://127.0.0.1:${port}`,
   };

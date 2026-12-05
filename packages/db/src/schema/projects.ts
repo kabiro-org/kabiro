@@ -11,11 +11,11 @@ import {
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { DesktopBackgroundKey } from "#interface-domain/background";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
 import { authUser } from "./auth";
-import { factorySchema } from "./namespaces";
+import { kabiroSchema } from "./namespaces";
 
-export const project = factorySchema.table(
+export const project = kabiroSchema.table(
   "project",
   {
     id: uuid("id").primaryKey().notNull(),
@@ -59,7 +59,7 @@ export const project = factorySchema.table(
   ],
 );
 
-export const projectMembership = factorySchema.table(
+export const projectMembership = kabiroSchema.table(
   "project_membership",
   {
     projectId: uuid("project_id").notNull(),
