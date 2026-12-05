@@ -240,6 +240,7 @@ export function TracesList(props: {
   runs: readonly ProjectAgentRunView[];
   hasMonitoringHook: boolean;
   onCreatedEval?: (() => Promise<void>) | undefined;
+  onReplayInChat?: ((agentId: string, prompt: string) => void) | undefined;
   onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }) {
@@ -247,6 +248,7 @@ export function TracesList(props: {
   const [versionFilter, setVersionFilter] = createSignal<string>("all");
   const [promotedIds, setPromotedIds] = createSignal<Record<string, boolean>>({});
   const [promotingId, setPromotingId] = createSignal<string | null>(null);
+  const [expandedRunId, setExpandedRunId] = createSignal<string | null>(null);
 
   const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
   const studioCount = createMemo(() => props.runs.filter((r) => r.source !== "production").length);
@@ -586,20 +588,104 @@ export function TracesList(props: {
                         {(err) => <p class="m-0 text-xs font-medium text-danger">{err()}</p>}
                       </Show>
                       <Show when={visibleSteps().length > 0}>
-                        <div class="flex flex-wrap gap-2 pt-1 font-mono text-[11px] text-ink-faint">
-                          <For each={visibleSteps()}>
-                            {(step) => (
-                              <span>
-                                {step.name} ({formatDuration(step.durationMs)})
+                        <div class="pt-1">
+                          <button
+                            type="button"
+                            class="inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent p-0 font-mono text-[11px] text-ink-faint transition-colors hover:text-ink"
+                            onClick={() =>
+                              setExpandedRunId(expandedRunId() === run.id ? null : run.id)
+                            }
+                          >
+                            <span>{expandedRunId() === run.id ? "▾" : "▸"}</span>
+                            <span>
+                              {t("desktop.agentsTraceWaterfallTitle")} ({visibleSteps().length})
+                            </span>
+                            <Show when={expandedRunId() !== run.id}>
+                              <span class="truncate text-ink-faint">
+                                ·{" "}
+                                {visibleSteps()
+                                  .slice(0, 3)
+                                  .map((s) => `${s.name} (${formatDuration(s.durationMs)})`)
+                                  .join(" → ")}
                               </span>
-                            )}
-                          </For>
+                            </Show>
+                          </button>
+                          <Show when={expandedRunId() === run.id}>
+                            <div class="mt-2 grid gap-1.5 border-l border-line-subtle pl-3">
+                              <For each={visibleSteps()}>
+                                {(step) => {
+                                  const totalMs = Math.max(
+                                    run.durationMs,
+                                    visibleSteps().reduce((sum, s) => sum + s.durationMs, 0),
+                                    1,
+                                  );
+                                  const widthPct = Math.max(
+                                    6,
+                                    Math.min(100, Math.round((step.durationMs / totalMs) * 100)),
+                                  );
+                                  const barTone =
+                                    step.status === "error"
+                                      ? "bg-[var(--color-danger)]"
+                                      : step.kind === "workflow-step"
+                                        ? "bg-[var(--color-success)]"
+                                        : step.kind === "sub-agent"
+                                          ? "bg-river-deep"
+                                          : step.kind === "tool"
+                                            ? "bg-ink-soft"
+                                            : "bg-river-deep/75";
+                                  return (
+                                    <div class="grid gap-0.5 py-0.5 text-[11px]">
+                                      <div class="grid grid-cols-[minmax(0,160px)_minmax(0,1fr)_auto] items-center gap-2.5 font-mono">
+                                        <span class="truncate font-medium text-ink">
+                                          {step.name}
+                                        </span>
+                                        <div class="h-2 overflow-hidden rounded-pill bg-code">
+                                          <div
+                                            class={`h-full rounded-pill ${barTone}`}
+                                            style={{ width: `${widthPct}%` }}
+                                          />
+                                        </div>
+                                        <span class="tabular-nums text-ink-faint">
+                                          {formatDuration(step.durationMs)}
+                                        </span>
+                                      </div>
+                                      <Show when={step.outputPreview || step.error}>
+                                        <span class="truncate font-mono text-[10.5px] text-ink-muted">
+                                          {step.error ?? step.outputPreview}
+                                        </span>
+                                      </Show>
+                                    </div>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </Show>
                         </div>
                       </Show>
                     </div>
 
-                    <Show when={props.agents.length > 0 || props.onInvestigateWithAI}>
-                      <div class="flex flex-none items-center gap-1">
+                    <Show
+                      when={
+                        props.agents.length > 0 || props.onReplayInChat || props.onInvestigateWithAI
+                      }
+                    >
+                      <div class="flex flex-none flex-wrap items-center gap-1">
+                        <Show
+                          when={props.onReplayInChat && props.agents.length > 0 && run.inputText}
+                        >
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink"
+                            onClick={() => {
+                              const targetAgentId = run.agentId ?? props.agents[0]?.id;
+                              if (targetAgentId) {
+                                props.onReplayInChat?.(targetAgentId, run.inputText);
+                              }
+                            }}
+                          >
+                            {t("desktop.agentsTraceReplayInChat")}
+                          </button>
+                        </Show>
                         <Show when={props.agents.length > 0}>
                           <button
                             type="button"
@@ -654,6 +740,7 @@ export function ActivityCatalogView(props: {
   runs: readonly ProjectAgentRunView[];
   hasMonitoringHook: boolean;
   onSelectAgent: (agentID: string) => void;
+  onReplayInChat?: ((agentID: string, prompt: string) => void) | undefined;
   onRefresh: () => Promise<void>;
   onInvestigateWithAI: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
@@ -706,6 +793,7 @@ export function ActivityCatalogView(props: {
               runs={props.runs}
               hasMonitoringHook={props.hasMonitoringHook}
               onCreatedEval={props.onRefresh}
+              onReplayInChat={props.onReplayInChat}
               onInvestigateWithAI={props.onInvestigateWithAI}
               onOpenSettings={props.onOpenSettings}
             />

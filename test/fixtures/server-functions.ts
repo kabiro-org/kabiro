@@ -144,6 +144,8 @@ const serviceFunctions = {
   },
   projectAgents: {
     getProjectAgentsStudio: "snapshot",
+    runProjectAgentWorkflow: "runWorkflow",
+    getProjectAgentEvalSummary: "evalSummary",
   },
   mcp: {
     getMCPLibrary: "get",

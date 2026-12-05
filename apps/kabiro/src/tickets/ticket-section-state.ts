@@ -1,4 +1,5 @@
 import { ticketProgress } from "#domain/interface/ticket-progress";
+import type { ProjectAgentEvalSummary } from "#domain/project/agents";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { type TranslationKey, t } from "../i18n/client";
 import { isActiveTurnState, technicalDesignStale } from "./ticket-state-helpers";
@@ -342,4 +343,35 @@ export function hasSuppressedTicketCheckAlert(
       details.promotionFailure ||
       details.cleanupError,
   );
+}
+
+export function formatAgentEvalGateLine(
+  summary: ProjectAgentEvalSummary | undefined,
+): { tone: "pass" | "fail" | "pending"; text: string } | undefined {
+  if (!summary || summary.total <= 0) return undefined;
+  if (summary.failed > 0) {
+    return {
+      tone: "fail",
+      text: t("tickets.checksAgentEvalsFailed", {
+        failed: summary.failed,
+        total: summary.total,
+      }),
+    };
+  }
+  if (summary.pending > 0) {
+    return {
+      tone: "pending",
+      text: t("tickets.checksAgentEvalsPending", {
+        pending: summary.pending,
+        total: summary.total,
+      }),
+    };
+  }
+  return {
+    tone: "pass",
+    text: t("tickets.checksAgentEvalsPassed", {
+      passed: summary.passed,
+      total: summary.total,
+    }),
+  };
 }

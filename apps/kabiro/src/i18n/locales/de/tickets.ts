@@ -376,6 +376,9 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   checksDetailImplementing:
     "Der Agent baut das freigegebene Konzept. Danach laufen automatisch Prüfungen und Auto-Review.",
   checksViewCiLogs: "CI-Logs ansehen",
+  checksAgentEvalsPassed: "Agent-Tests: {{ passed }}/{{ total }} bestanden",
+  checksAgentEvalsFailed: "Agent-Tests: {{ failed }} von {{ total }} fehlgeschlagen",
+  checksAgentEvalsPending: "Agent-Tests: {{ pending }} von {{ total }} noch offen",
   checksLastPrepIssue: "Letztes Setup-Problem: {{ issue }}",
   checksDelegationNote: "Automatisch veröffentlicht gemäß der Auto-Publish-Regel dieses Projekts.",
   checksFindingDefect: "Problem",

@@ -1,10 +1,15 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { CandidateReviewResult } from "#domain/conversation/candidate-review";
 import { deliveryCleanupProgress } from "#domain/interface/ticket-progress";
+import type { ProjectAgentEvalSummary } from "#domain/project/agents";
 import { t } from "../i18n/client";
 import { forgejoSsoURL } from "../source-review";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { checksWaitingForCapacity, localizePromotionState } from "./ticket-section-state";
+import {
+  checksWaitingForCapacity,
+  formatAgentEvalGateLine,
+  localizePromotionState,
+} from "./ticket-section-state";
 import { isActiveTurnState } from "./ticket-state-helpers";
 
 export type TicketCheckDetails = {
@@ -33,6 +38,7 @@ export type TicketCheckDetails = {
 
 export function TicketChecks(props: {
   details: TicketCheckDetails | undefined;
+  agentEvals?: ProjectAgentEvalSummary | undefined;
   building: boolean;
   preparing?: boolean | undefined;
   paused?: boolean | undefined;
@@ -255,6 +261,21 @@ export function TicketChecks(props: {
             </Show>
             <Show when={props.details?.deliveryPolicyId}>
               <p>{t("tickets.checksDelegationNote")}</p>
+            </Show>
+            <Show when={formatAgentEvalGateLine(props.agentEvals)}>
+              {(gate) => (
+                <p
+                  class={
+                    gate().tone === "fail"
+                      ? "font-medium text-danger"
+                      : gate().tone === "pass"
+                        ? "text-[var(--color-success)]"
+                        : "text-ink-muted"
+                  }
+                >
+                  {gate().text}
+                </p>
+              )}
             </Show>
             <For each={props.details?.reviewFindings}>
               {(finding) => (

@@ -67,6 +67,7 @@ export interface AgentStudioDetailProps {
   defaultModelId: string | null;
   availableModels: readonly string[];
   canPublishToRepo: boolean;
+  replayPrompt?: { id: string; text: string } | undefined;
   onBack: () => void;
   onToggleSidebar: () => void;
   onChanged: () => Promise<void>;
@@ -198,6 +199,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [threadId, setThreadId] = createSignal<string>("");
   const [turns, setTurns] = createSignal<ChatTurn[]>([]);
   const [chatInput, setChatInput] = createSignal("");
+  const [replayHintVisible, setReplayHintVisible] = createSignal(false);
   const [sending, setSending] = createSignal(false);
 
   // Inline Skill & Eval forms (collapsed by default when items exist)
@@ -339,6 +341,18 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         setThreadId(`thread-${crypto.randomUUID().slice(0, 8)}`);
         setTurns([]);
       }
+    },
+  );
+
+  createEffect(
+    () => props.replayPrompt?.id,
+    (replayId) => {
+      if (!replayId || !props.replayPrompt?.text) return;
+      setWorkbenchTab("chat");
+      setThreadId(`thread-${crypto.randomUUID().slice(0, 8)}`);
+      setTurns([]);
+      setChatInput(props.replayPrompt.text);
+      setReplayHintVisible(true);
     },
   );
 
@@ -496,6 +510,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
       { id: assistantTurnId, role: "assistant", content: "", steps: [] },
     ]);
     setChatInput("");
+    setReplayHintVisible(false);
     queueMicrotask(() => {
       if (chatScrollRef) chatScrollRef.scrollTop = chatScrollRef.scrollHeight;
     });
@@ -1663,6 +1678,20 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                       {t("desktop.agentsOpenSettings")}
                     </button>
                   </Show>
+                </div>
+              </Show>
+
+              <Show when={replayHintVisible()}>
+                <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/55 px-5 py-1.5 text-xs text-ink">
+                  <span>{t("desktop.agentsTraceReplayBanner")}</span>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                    aria-label="Dismiss replay notice"
+                    onClick={() => setReplayHintVisible(false)}
+                  >
+                    ×
+                  </button>
                 </div>
               </Show>
 

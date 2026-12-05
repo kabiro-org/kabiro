@@ -224,6 +224,101 @@ export const projectMcpOptionSchema = z.object({
 });
 export type ProjectMcpOption = z.infer<typeof projectMcpOptionSchema>;
 
+export const projectAgentWorkflowStepStateSchema = z.object({
+  nodeId: z.string(),
+  label: z.string(),
+  kind: repoWorkflowNodeSchema.shape.kind,
+  status: z.enum(["pending", "running", "ok", "suspended", "skipped", "error"]),
+  durationMs: z.number().int().nonnegative().optional(),
+  outputPreview: z.string().optional(),
+  suspendReason: z.string().optional(),
+});
+export type ProjectAgentWorkflowStepState = z.infer<typeof projectAgentWorkflowStepStateSchema>;
+
+export const projectAgentWorkflowRunInput = z.object({
+  workflowId: z.string().trim().min(1).max(160),
+  inputJson: z.string().max(16_000).default("{}"),
+  resumeNodeId: z.string().max(160).optional(),
+  resumeDecision: z.enum(["approve", "reject"]).optional(),
+  resumeNote: z.string().max(1000).optional(),
+  priorSteps: z.array(projectAgentWorkflowStepStateSchema).max(60).optional(),
+});
+export type ProjectAgentWorkflowRunInput = z.input<typeof projectAgentWorkflowRunInput>;
+
+export const projectAgentWorkflowRunResultSchema = z.object({
+  runId: z.string(),
+  workflowId: z.string(),
+  status: z.enum(["ok", "suspended", "error"]),
+  suspendedNodeId: z.string().nullable(),
+  steps: z.array(projectAgentWorkflowStepStateSchema),
+  outputText: z.string(),
+  durationMs: z.number().int().nonnegative(),
+});
+export type ProjectAgentWorkflowRunResult = z.infer<typeof projectAgentWorkflowRunResultSchema>;
+
+export const projectAgentEvalSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  passed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+});
+export type ProjectAgentEvalSummary = z.infer<typeof projectAgentEvalSummarySchema>;
+
+/** Safely evaluate a simple human-readable workflow branch label against JSON input (no eval()). */
+export function evaluateWorkflowBranchLabel(
+  label: string | undefined,
+  payload: Record<string, unknown>,
+): boolean | null {
+  if (!label) return null;
+  const trimmed = label.trim();
+  if (!trimmed || /^(?:default|fallback|else|auto-resolve)$/i.test(trimmed)) return null;
+
+  // Numeric comparison: e.g. "amountEur > 500", "> 500 EUR", "score <= 0.8"
+  const numCmp = trimmed.match(/^(?:([A-Za-z_]\w*)\s*)?(>=|<=|>|<|===?|!==?)\s*(-?\d+(?:\.\d+)?)/);
+  if (numCmp) {
+    const fieldHint = numCmp[1];
+    const op = numCmp[2];
+    const threshold = Number(numCmp[3]);
+    let candidate: number | undefined;
+    if (fieldHint && typeof payload[fieldHint] === "number") {
+      candidate = payload[fieldHint] as number;
+    } else {
+      for (const value of Object.values(payload)) {
+        if (typeof value === "number") {
+          candidate = value;
+          break;
+        }
+      }
+    }
+    if (candidate === undefined || !Number.isFinite(threshold)) return null;
+    if (op === ">") return candidate > threshold;
+    if (op === ">=") return candidate >= threshold;
+    if (op === "<") return candidate < threshold;
+    if (op === "<=") return candidate <= threshold;
+    if (op === "===" || op === "==") return candidate === threshold;
+    if (op === "!==" || op === "!=") return candidate !== threshold;
+  }
+
+  // String equality: e.g. "category === 'refund'" or "tier == vip"
+  const strCmp = trimmed.match(/^([A-Za-z_]\w*)\s*(===?|!==?)\s*['"]?([^'"]+)['"]?$/);
+  if (strCmp) {
+    const field = strCmp[1] ?? "";
+    const op = strCmp[2] ?? "===";
+    const expected = (strCmp[3] ?? "").trim().toLowerCase();
+    const actual = String(payload[field] ?? "")
+      .trim()
+      .toLowerCase();
+    return op.startsWith("!") ? actual !== expected : actual === expected;
+  }
+
+  // Keyword match against string payload values
+  const needle = trimmed.toLowerCase();
+  for (const value of Object.values(payload)) {
+    if (typeof value === "string" && value.toLowerCase().includes(needle)) return true;
+  }
+  return false;
+}
+
 export const projectAgentsStudioSnapshotSchema = z.object({
   projectId: z.uuid(),
   defaultModelId: z.string().nullable(),

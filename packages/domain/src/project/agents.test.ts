@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   discoverRepoTargetFolders,
+  evaluateWorkflowBranchLabel,
   generateMastraAgentFiles,
   isAgentSyncedWithRepo,
   isMastraCandidatePath,
@@ -224,5 +225,17 @@ export const onboardingWorkflow = createWorkflow({
       "billing-approval": "amountEur > 500",
       "draft-reply": "Default",
     });
+  });
+
+  test.each([
+    ["> 500 EUR", { amountEur: 780 }, true],
+    ["> 500 EUR", { amountEur: 120 }, false],
+    ["amountEur <= 500", { amountEur: 500 }, true],
+    ["category === 'refund'", { category: "refund" }, true],
+    ["category === 'refund'", { category: "billing" }, false],
+    ["Auto-resolve", { amountEur: 100 }, null],
+    ["Default", {}, null],
+  ] as const)("evaluates workflow branch label %s", (label, payload, expected) => {
+    expect(evaluateWorkflowBranchLabel(label, payload)).toBe(expected);
   });
 });

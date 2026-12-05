@@ -1,10 +1,20 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { RepoWorkflowNode, RepoWorkflowSummary } from "#domain/project/agents";
+import type {
+  ProjectAgentWorkflowRunResult,
+  ProjectAgentWorkflowStepState,
+  RepoWorkflowNode,
+  RepoWorkflowSummary,
+} from "#domain/project/agents";
+import { plainErrorMessage } from "../command-error";
 import { highlightedCode } from "../editor/client";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
+import { runProjectAgentWorkflow } from "../server-functions/project-agents";
+import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
+import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
 
 export function CodeSnippetBlock(props: {
@@ -116,9 +126,11 @@ function escapeHtml(raw: string): string {
 }
 
 export interface WorkflowGraphViewProps {
+  projectID?: string | undefined;
   workflows: readonly RepoWorkflowSummary[];
   selectedWorkflowId?: string | undefined;
   onSelectWorkflow?: ((workflowId: string) => void) | undefined;
+  onWorkflowRunCompleted?: (() => Promise<void>) | undefined;
   onBackToStudio?: (() => void) | undefined;
   onToggleSidebar?: (() => void) | undefined;
   onBuildWorkflow: () => void;
@@ -429,6 +441,14 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | undefined>(undefined);
   const [zoom, setZoom] = createSignal(0.92);
   const [inspectorOpen, setInspectorOpen] = createSignal(true);
+  const [inspectorTab, setInspectorTab] = createSignal<"code" | "run">("code");
+  const [runInputJson, setRunInputJson] = createSignal(
+    '{\n  "message": "I need a 780 EUR refund.",\n  "amountEur": 780\n}',
+  );
+  const [runResult, setRunResult] = createSignal<ProjectAgentWorkflowRunResult | null>(null);
+  const [runError, setRunError] = createSignal("");
+  const [runningWorkflow, setRunningWorkflow] = createSignal(false);
+  const [resumeNote, setResumeNote] = createSignal("");
   const [insertMenu, setInsertMenu] = createSignal<{
     edge: GraphEdge;
     x: number;
@@ -449,7 +469,59 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     setLocalWorkflowId(id);
     setSelectedNodeId(undefined);
     setInsertMenu(null);
+    setRunResult(null);
+    setRunError("");
     props.onSelectWorkflow?.(id);
+  }
+
+  const runStepByNodeId = createMemo(() => {
+    const map = new Map<string, ProjectAgentWorkflowStepState>();
+    for (const step of runResult()?.steps ?? []) {
+      map.set(step.nodeId, step);
+    }
+    return map;
+  });
+
+  async function executeWorkflowTest(resume?: { nodeId: string; decision: "approve" | "reject" }) {
+    const wf = activeWorkflow();
+    const projectID = props.projectID;
+    if (!wf || !projectID || runningWorkflow()) return;
+    setRunningWorkflow(true);
+    setRunError("");
+    try {
+      const result = await serverCall(
+        runProjectAgentWorkflow({
+          data: [
+            projectID,
+            {
+              workflowId: wf.id,
+              inputJson: runInputJson(),
+              ...(resume
+                ? {
+                    resumeNodeId: resume.nodeId,
+                    resumeDecision: resume.decision,
+                    resumeNote: resumeNote().trim() || undefined,
+                    priorSteps: runResult()?.steps,
+                  }
+                : {}),
+            },
+          ],
+        }),
+      );
+      setRunResult(result);
+      setResumeNote("");
+      if (result.suspendedNodeId) {
+        setSelectedNodeId(result.suspendedNodeId);
+      } else {
+        const endNode = wf.nodes.find((n) => n.kind === "end");
+        if (endNode) setSelectedNodeId(endNode.id);
+        await props.onWorkflowRunCompleted?.();
+      }
+    } catch (cause) {
+      setRunError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setRunningWorkflow(false);
+    }
   }
 
   const nodeLabelById = createMemo(() => {
@@ -845,15 +917,20 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       {(item) => {
                         const visual = nodeVisual(item.node.kind);
                         const isSelected = () => activeNode()?.id === item.node.id;
+                        const runStep = () => runStepByNodeId().get(item.node.id);
+                        const runStatus = () => runStep()?.status ?? "idle";
                         const footerText = () =>
-                          item.node.referencedAgentId
-                            ? `agent · ${item.node.referencedAgentId}`
-                            : item.node.description || visual.footerFallback;
+                          runStep()?.outputPreview
+                            ? runStep()?.outputPreview
+                            : item.node.referencedAgentId
+                              ? `agent · ${item.node.referencedAgentId}`
+                              : item.node.description || visual.footerFallback;
                         return (
                           <button
                             type="button"
                             data-selected={isSelected() ? "true" : "false"}
-                            class="group absolute flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line-subtle bg-card p-0 text-left shadow-card transition-all hover:border-line-strong hover:shadow-float data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_10px_28px_color-mix(in_srgb,var(--color-river-deep)_16%,transparent)] data-[selected=true]:ring-2 data-[selected=true]:ring-[color-mix(in_srgb,var(--color-river-deep)_20%,transparent)]"
+                            data-run-status={runStatus()}
+                            class="group absolute flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-line-subtle bg-card p-0 text-left shadow-card transition-all hover:border-line-strong hover:shadow-float data-[run-status=error]:border-danger data-[run-status=ok]:border-[color-mix(in_srgb,var(--color-success)_65%,var(--line-subtle))] data-[run-status=skipped]:opacity-40 data-[run-status=suspended]:border-[var(--color-warning)] data-[run-status=suspended]:ring-2 data-[run-status=suspended]:ring-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_10px_28px_color-mix(in_srgb,var(--color-river-deep)_16%,transparent)] data-[selected=true]:ring-2 data-[selected=true]:ring-[color-mix(in_srgb,var(--color-river-deep)_20%,transparent)]"
                             style={{
                               left: `${item.x}px`,
                               top: `${item.y}px`,
@@ -893,10 +970,37 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                                 </span>
                               </div>
 
-                              <Show when={visual.dotColor}>
-                                {(dot) => (
-                                  <span class={`size-1.5 flex-none rounded-full ${dot()}`} />
-                                )}
+                              <Show
+                                when={runStatus() !== "idle"}
+                                fallback={
+                                  <Show when={visual.dotColor}>
+                                    {(dot) => (
+                                      <span class={`size-1.5 flex-none rounded-full ${dot()}`} />
+                                    )}
+                                  </Show>
+                                }
+                              >
+                                <span
+                                  class={`flex-none rounded-pill px-1.5 py-0.5 font-mono text-[9.5px] font-semibold ${
+                                    runStatus() === "ok"
+                                      ? "bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] text-[var(--color-success)]"
+                                      : runStatus() === "suspended"
+                                        ? "bg-[color-mix(in_srgb,var(--color-warning)_22%,transparent)] text-ink"
+                                        : runStatus() === "error"
+                                          ? "bg-[color-mix(in_srgb,var(--color-danger)_18%,transparent)] text-danger"
+                                          : "bg-code text-ink-faint"
+                                  }`}
+                                >
+                                  {runStatus() === "ok"
+                                    ? `✓ ${runStep()?.durationMs ?? 0}ms`
+                                    : runStatus() === "suspended"
+                                      ? "⏸"
+                                      : runStatus() === "error"
+                                        ? "✕"
+                                        : runStatus() === "skipped"
+                                          ? t("desktop.agentsWorkflowRunSkipped")
+                                          : "…"}
+                                </span>
                               </Show>
                             </div>
 
@@ -1044,11 +1148,36 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
               >
                 {t("desktop.agentsWorkflowFitView")}
               </button>
+              <Show when={props.projectID}>
+                <button
+                  type="button"
+                  data-active={inspectorOpen() && inspectorTab() === "run" ? "true" : "false"}
+                  class="inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
+                  onClick={() => {
+                    if (inspectorOpen() && inspectorTab() === "run") {
+                      setInspectorOpen(false);
+                    } else {
+                      setInspectorTab("run");
+                      setInspectorOpen(true);
+                    }
+                  }}
+                >
+                  <Icon name="play" />
+                  <span>{t("desktop.agentsWorkflowTabRun")}</span>
+                </button>
+              </Show>
               <button
                 type="button"
-                data-active={inspectorOpen() ? "true" : "false"}
+                data-active={inspectorOpen() && inspectorTab() === "code" ? "true" : "false"}
                 class="inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
-                onClick={() => setInspectorOpen((open) => !open)}
+                onClick={() => {
+                  if (inspectorOpen() && inspectorTab() === "code") {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab("code");
+                    setInspectorOpen(true);
+                  }
+                }}
               >
                 <Icon name="ide" />
                 <span>{t("desktop.agentsWorkflowToggleCode")}</span>
@@ -1058,139 +1187,333 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
 
           <Show when={inspectorOpen()}>
             <aside
-              class="flex min-h-0 flex-col gap-4 overflow-hidden bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-5"
+              class="flex min-h-0 flex-col gap-3.5 overflow-hidden bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-5"
               aria-label={t("desktop.agentsWorkflowsNodeInspector")}
             >
-              <Show
-                when={activeNode()}
-                fallback={
-                  <p class="m-0 text-xs text-ink-muted">{t("desktop.agentsWorkflowsSelectNode")}</p>
-                }
-              >
-                {(node) => {
-                  const visual = () => nodeVisual(node().kind);
-                  const snippetLines = () => {
-                    const snippet = node().codeSnippet;
-                    return snippet ? snippet.replace(/\n$/, "").split("\n").length : 1;
-                  };
-                  const hlStart = () => node().line;
-                  const hlEnd = () =>
-                    node().line ? (node().line ?? 1) + Math.max(0, snippetLines() - 1) : undefined;
-                  return (
-                    <div class="flex min-h-0 flex-1 flex-col gap-3.5">
-                      <div class="flex flex-wrap items-start justify-between gap-3">
-                        <div class="flex min-w-0 items-start gap-2.5">
-                          <Show
-                            when={node().kind === "agent"}
-                            fallback={
-                              <span
-                                class={`mt-0.5 inline-grid size-8 flex-none place-items-center rounded-xl [&_svg]:size-4 ${visual().tile}`}
-                              >
-                                <Icon name={visual().icon} />
-                              </span>
-                            }
-                          >
-                            <AgentOrb
-                              seed={node().referencedAgentId ?? node().id}
-                              size={32}
-                              class="mt-0.5"
-                            />
-                          </Show>
-                          <div class="grid min-w-0 gap-0.5">
-                            <h2 class="m-0 font-sans text-base font-semibold leading-tight text-ink">
-                              {node().label}
-                            </h2>
-                            <Show
-                              when={node().description}
-                              fallback={
-                                <span class="text-xs text-ink-muted">{visual().label}</span>
-                              }
-                            >
-                              {(desc) => (
-                                <p class="m-0 text-xs leading-relaxed text-ink-muted">{desc()}</p>
-                              )}
-                            </Show>
-                          </div>
-                        </div>
+              <Show when={props.projectID}>
+                <div class="flex items-center justify-between gap-2 border-b border-line-subtle pb-3">
+                  <SettingsScopeTabs
+                    label={t("desktop.agentsWorkflowsNodeInspector")}
+                    value={inspectorTab()}
+                    options={[
+                      { id: "code", label: t("desktop.agentsWorkflowTabCode") },
+                      { id: "run", label: t("desktop.agentsWorkflowTabRun") },
+                    ]}
+                    onChange={(next) => setInspectorTab(next)}
+                  />
+                  <Show when={inspectorTab() === "run" && runResult()}>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink"
+                      onClick={() => {
+                        setRunResult(null);
+                        setRunError("");
+                      }}
+                    >
+                      {t("desktop.agentsWorkflowRunReset")}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
 
-                        {/* Single clear Primary CTA on the entire Workflow screen */}
-                        <Show when={node().kind !== "end"}>
+              <Show
+                when={inspectorTab() === "code"}
+                fallback={
+                  <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
+                    <label class="grid gap-1.5">
+                      <span class="text-xs font-medium text-ink-soft">
+                        {t("desktop.agentsWorkflowRunInputLabel")}
+                      </span>
+                      <textarea
+                        rows={4}
+                        class="w-full resize-y rounded-lg border border-line-subtle bg-card p-2.5 font-mono text-xs text-ink focus:border-line-accent focus:outline-none"
+                        value={runInputJson()}
+                        onInput={(e) => setRunInputJson(e.currentTarget.value)}
+                      />
+                    </label>
+
+                    <Show when={runError()}>
+                      {(err) => (
+                        <div
+                          class="rounded-md border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-xs text-ink"
+                          role="alert"
+                        >
+                          {err()}
+                        </div>
+                      )}
+                    </Show>
+
+                    {/* Live Suspend / Resume Approval Gate Card */}
+                    <Show
+                      when={runResult()?.status === "suspended" && runResult()?.suspendedNodeId}
+                      fallback={
+                        <div class="flex items-center justify-end">
                           <Button
                             type="button"
-                            class="primary-button h-7.5 flex-none px-3 text-xs"
-                            onClick={() => {
-                              const wf = activeWorkflow();
-                              props.onEditStepWithAI({
-                                title: `Update workflow step: ${node().label}`,
-                                prompt: `Update the workflow step "${node().label}" in ${wf?.path ?? "src/mastra/workflows/"}${node().line ? `:${node().line}` : ""} (workflow "${wf?.id ?? ""}"). Ask me what behavior, condition, or schema change I want for this step before editing.`,
-                              });
-                            }}
+                            class="primary-button h-8 px-3.5 text-xs"
+                            disabled={runningWorkflow()}
+                            onClick={() => void executeWorkflowTest()}
                           >
-                            <Icon name="agent" />
-                            <span>{t("desktop.agentsWorkflowEditStep")}</span>
+                            <Icon name="play" />
+                            <span>
+                              {runningWorkflow()
+                                ? t("desktop.agentsWorkflowRunRunning")
+                                : t("desktop.agentsWorkflowRunStart")}
+                            </span>
                           </Button>
-                        </Show>
-                      </div>
+                        </div>
+                      }
+                    >
+                      {(suspendedId) => {
+                        const suspendedStep = () => runStepByNodeId().get(suspendedId());
+                        return (
+                          <div class="grid gap-2.5 rounded-xl border border-[color-mix(in_srgb,var(--color-warning)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_10%,transparent)] p-3.5">
+                            <div class="grid gap-0.5">
+                              <span class="text-xs font-semibold text-ink">
+                                ⏸ {t("desktop.agentsWorkflowRunWaitingApproval")} ·{" "}
+                                {suspendedStep()?.label ?? suspendedId()}
+                              </span>
+                              <Show when={suspendedStep()?.suspendReason}>
+                                {(reason) => <span class="text-xs text-ink-muted">{reason()}</span>}
+                              </Show>
+                            </div>
+                            <Input
+                              class="h-8 text-xs"
+                              placeholder={t("desktop.agentsWorkflowRunNotePlaceholder")}
+                              value={resumeNote()}
+                              onValueChange={(value) => setResumeNote(value)}
+                            />
+                            <div class="flex items-center justify-end gap-2">
+                              <Button
+                                type="button"
+                                class="quiet-button h-7.5 px-2.5 text-xs text-danger"
+                                disabled={runningWorkflow()}
+                                onClick={() =>
+                                  void executeWorkflowTest({
+                                    nodeId: suspendedId(),
+                                    decision: "reject",
+                                  })
+                                }
+                              >
+                                {t("desktop.agentsWorkflowRunReject")}
+                              </Button>
+                              <Button
+                                type="button"
+                                class="primary-button h-7.5 px-3 text-xs"
+                                disabled={runningWorkflow()}
+                                onClick={() =>
+                                  void executeWorkflowTest({
+                                    nodeId: suspendedId(),
+                                    decision: "approve",
+                                  })
+                                }
+                              >
+                                <Icon name="check" />
+                                <span>{t("desktop.agentsWorkflowRunApprove")}</span>
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }}
+                    </Show>
 
-                      {/* Referenced Agent Cross-Link & Next Connections */}
-                      <Show
-                        when={
-                          (node().referencedAgentId && props.onOpenReferencedAgent) ||
-                          node().nextIds.length > 0
-                        }
-                      >
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <Show when={node().referencedAgentId && props.onOpenReferencedAgent}>
-                            <button
+                    {/* Live Step-by-Step Execution Timeline */}
+                    <Show when={runResult()}>
+                      {(res) => (
+                        <div class="grid gap-2 border-t border-line-subtle pt-3">
+                          <div class="flex items-center justify-between text-xs">
+                            <span class="font-semibold text-ink">
+                              {t("desktop.agentsTraceWaterfallTitle")}
+                            </span>
+                            <span class="font-mono text-[11px] tabular-nums text-ink-faint">
+                              {res().durationMs} ms
+                            </span>
+                          </div>
+                          <div class="divide-y divide-line-subtle border-y border-line-subtle">
+                            <For each={res().steps}>
+                              {(step) => (
+                                <button
+                                  type="button"
+                                  class="flex w-full cursor-pointer items-start justify-between gap-2 border-0 bg-transparent px-1 py-2 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
+                                  onClick={() => setSelectedNodeId(step.nodeId)}
+                                >
+                                  <div class="grid min-w-0 flex-1 gap-0.5">
+                                    <div class="flex items-center gap-1.5">
+                                      <span
+                                        class={`size-1.5 flex-none rounded-full ${
+                                          step.status === "ok"
+                                            ? "bg-[var(--color-success)]"
+                                            : step.status === "suspended"
+                                              ? "bg-[var(--color-warning)]"
+                                              : step.status === "error"
+                                                ? "bg-[var(--color-danger)]"
+                                                : "bg-ink-faint"
+                                        }`}
+                                      />
+                                      <span class="truncate text-xs font-medium text-ink">
+                                        {step.label}
+                                      </span>
+                                    </div>
+                                    <Show when={step.outputPreview}>
+                                      {(preview) => (
+                                        <span class="truncate pl-3 font-mono text-[10.5px] text-ink-muted">
+                                          {preview()}
+                                        </span>
+                                      )}
+                                    </Show>
+                                  </div>
+                                  <span class="flex-none font-mono text-[10.5px] tabular-nums text-ink-faint">
+                                    {step.status === "skipped"
+                                      ? t("desktop.agentsWorkflowRunSkipped")
+                                      : step.durationMs !== undefined
+                                        ? `${step.durationMs}ms`
+                                        : "—"}
+                                  </span>
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      )}
+                    </Show>
+                  </div>
+                }
+              >
+                <Show
+                  when={activeNode()}
+                  fallback={
+                    <p class="m-0 text-xs text-ink-muted">
+                      {t("desktop.agentsWorkflowsSelectNode")}
+                    </p>
+                  }
+                >
+                  {(node) => {
+                    const visual = () => nodeVisual(node().kind);
+                    const snippetLines = () => {
+                      const snippet = node().codeSnippet;
+                      return snippet ? snippet.replace(/\n$/, "").split("\n").length : 1;
+                    };
+                    const hlStart = () => node().line;
+                    const hlEnd = () =>
+                      node().line
+                        ? (node().line ?? 1) + Math.max(0, snippetLines() - 1)
+                        : undefined;
+                    return (
+                      <div class="flex min-h-0 flex-1 flex-col gap-3.5">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                          <div class="flex min-w-0 items-start gap-2.5">
+                            <Show
+                              when={node().kind === "agent"}
+                              fallback={
+                                <span
+                                  class={`mt-0.5 inline-grid size-8 flex-none place-items-center rounded-xl [&_svg]:size-4 ${visual().tile}`}
+                                >
+                                  <Icon name={visual().icon} />
+                                </span>
+                              }
+                            >
+                              <AgentOrb
+                                seed={node().referencedAgentId ?? node().id}
+                                size={32}
+                                class="mt-0.5"
+                              />
+                            </Show>
+                            <div class="grid min-w-0 gap-0.5">
+                              <h2 class="m-0 font-sans text-base font-semibold leading-tight text-ink">
+                                {node().label}
+                              </h2>
+                              <Show
+                                when={node().description}
+                                fallback={
+                                  <span class="text-xs text-ink-muted">{visual().label}</span>
+                                }
+                              >
+                                {(desc) => (
+                                  <p class="m-0 text-xs leading-relaxed text-ink-muted">{desc()}</p>
+                                )}
+                              </Show>
+                            </div>
+                          </div>
+
+                          {/* Single clear Primary CTA on the entire Workflow screen */}
+                          <Show when={node().kind !== "end"}>
+                            <Button
                               type="button"
-                              class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-accent py-1 pr-2.5 pl-1.5 text-xs font-medium text-river-deep transition-colors hover:bg-accent-strong"
+                              class="primary-button h-7.5 flex-none px-3 text-xs"
                               onClick={() => {
-                                const refId = node().referencedAgentId;
-                                if (refId) props.onOpenReferencedAgent?.(refId);
+                                const wf = activeWorkflow();
+                                props.onEditStepWithAI({
+                                  title: `Update workflow step: ${node().label}`,
+                                  prompt: `Update the workflow step "${node().label}" in ${wf?.path ?? "src/mastra/workflows/"}${node().line ? `:${node().line}` : ""} (workflow "${wf?.id ?? ""}"). Ask me what behavior, condition, or schema change I want for this step before editing.`,
+                                });
                               }}
                             >
-                              <AgentOrb seed={node().referencedAgentId ?? "agent"} size={16} />
-                              <span>
-                                {t("desktop.agentsWorkflowReferencedAgent")}:{" "}
-                                {node().referencedAgentId} →
-                              </span>
-                            </button>
+                              <Icon name="agent" />
+                              <span>{t("desktop.agentsWorkflowEditStep")}</span>
+                            </Button>
                           </Show>
-                          <For each={node().nextIds}>
-                            {(nextId) => (
+                        </div>
+
+                        {/* Referenced Agent Cross-Link & Next Connections */}
+                        <Show
+                          when={
+                            (node().referencedAgentId && props.onOpenReferencedAgent) ||
+                            node().nextIds.length > 0
+                          }
+                        >
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <Show when={node().referencedAgentId && props.onOpenReferencedAgent}>
                               <button
                                 type="button"
-                                class="cursor-pointer rounded-pill border border-line-subtle bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-ink-soft hover:border-line-accent hover:text-ink"
-                                onClick={() => setSelectedNodeId(nextId)}
+                                class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-accent py-1 pr-2.5 pl-1.5 text-xs font-medium text-river-deep transition-colors hover:bg-accent-strong"
+                                onClick={() => {
+                                  const refId = node().referencedAgentId;
+                                  if (refId) props.onOpenReferencedAgent?.(refId);
+                                }}
                               >
-                                → {nodeLabelById().get(nextId) ?? nextId}
+                                <AgentOrb seed={node().referencedAgentId ?? "agent"} size={16} />
+                                <span>
+                                  {t("desktop.agentsWorkflowReferencedAgent")}:{" "}
+                                  {node().referencedAgentId} →
+                                </span>
                               </button>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
+                            </Show>
+                            <For each={node().nextIds}>
+                              {(nextId) => (
+                                <button
+                                  type="button"
+                                  class="cursor-pointer rounded-pill border border-line-subtle bg-transparent px-2.5 py-0.5 font-mono text-[11px] text-ink-soft hover:border-line-accent hover:text-ink"
+                                  onClick={() => setSelectedNodeId(nextId)}
+                                >
+                                  → {nodeLabelById().get(nextId) ?? nextId}
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
 
-                      {/* Full-File Syntax-Highlighted Code Viewer scrolled to the active step */}
-                      <Show when={activeWorkflow()?.sourceCode ?? node().codeSnippet}>
-                        {(fullSource) => (
-                          <CodeSnippetBlock
-                            code={fullSource()}
-                            filePath={
-                              activeWorkflow()?.path
-                                ? `${activeWorkflow()?.path}${node().line ? `:${node().line}` : ""}`
-                                : undefined
-                            }
-                            startLine={activeWorkflow()?.sourceCode ? 1 : node().line}
-                            highlightStartLine={hlStart()}
-                            highlightEndLine={hlEnd()}
-                            language="typescript"
-                            onOpenIDE={props.onOpenIDE}
-                          />
-                        )}
-                      </Show>
-                    </div>
-                  );
-                }}
+                        {/* Full-File Syntax-Highlighted Code Viewer scrolled to the active step */}
+                        <Show when={activeWorkflow()?.sourceCode ?? node().codeSnippet}>
+                          {(fullSource) => (
+                            <CodeSnippetBlock
+                              code={fullSource()}
+                              filePath={
+                                activeWorkflow()?.path
+                                  ? `${activeWorkflow()?.path}${node().line ? `:${node().line}` : ""}`
+                                  : undefined
+                              }
+                              startLine={activeWorkflow()?.sourceCode ? 1 : node().line}
+                              highlightStartLine={hlStart()}
+                              highlightEndLine={hlEnd()}
+                              language="typescript"
+                              onOpenIDE={props.onOpenIDE}
+                            />
+                          )}
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </Show>
               </Show>
             </aside>
           </Show>

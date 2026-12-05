@@ -1,7 +1,10 @@
-import { For, Match, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { ProjectAgentEvalSummary } from "#domain/project/agents";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { type TranslationKey, t } from "../i18n/client";
 import { type ReviewActions, ReviewThreadStatus } from "../review/panel";
+import { getProjectAgentEvalSummary } from "../server-functions/project-agents";
+import { serverCall } from "../server-functions/result";
 import { sourceReviewURL } from "../source-review";
 import { Feedback, SaveFeedback } from "../ui/feedback";
 import { localizeTicketActionLabel, TicketActionBar } from "./ticket-action-bar";
@@ -172,6 +175,31 @@ export function TicketDocumentHeader(props: {
       implementationPreparing: props.actions.implementationPreparing(),
       openThreads: openThreads(),
     });
+  const [agentEvalSummary, setAgentEvalSummary] = createSignal<ProjectAgentEvalSummary | undefined>(
+    undefined,
+  );
+
+  createEffect(
+    () => (props.workspace.change ? props.workspace.projectID : undefined),
+    (projectID) => {
+      if (!projectID) {
+        setAgentEvalSummary(undefined);
+        return;
+      }
+      let active = true;
+      void serverCall(getProjectAgentEvalSummary({ data: [projectID] }))
+        .then((summary) => {
+          if (active) setAgentEvalSummary(summary);
+        })
+        .catch(() => {
+          if (active) setAgentEvalSummary(undefined);
+        });
+      return () => {
+        active = false;
+      };
+    },
+  );
+
   const checksFlags = () =>
     resolveTicketChecksFlags({
       workspace: props.workspace,
@@ -405,6 +433,7 @@ export function TicketDocumentHeader(props: {
                 >
                   <TicketChecks
                     details={props.workspace.delivery}
+                    agentEvals={agentEvalSummary()}
                     fallback={localizeLabel(props.actions.effectiveStatus(), STATUS_KEYS)}
                     alertsOnly={Boolean(props.workspace.userID)}
                     {...checksFlags()}

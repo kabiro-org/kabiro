@@ -280,6 +280,17 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await expect(page.getByRole("button", { name: "Run" })).toBeVisible();
   await page.waitForTimeout(200);
   await page.screenshot({ path: resolve(screenshotDir, "studio-tests-desktop.png") });
+
+  // Return to Traces and verify 1-click "Replay in chat" loads production prompt into Studio Chat
+  await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
+  await page
+    .getByRole("button", { name: /Replay in chat/i })
+    .first()
+    .click();
+  await expect(page.getByText(/Prompt loaded from trace/i)).toBeVisible();
+  await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toHaveValue(
+    /780 EUR refund/i,
+  );
 });
 
 test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({
@@ -431,6 +442,154 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
         canPublishToRepo: true,
         hasMonitoringHook: true,
       }),
+      runWorkflow: async (
+        _actorID: string,
+        _projectID: string,
+        input: { resumeNodeId?: string | undefined; resumeDecision?: string | undefined },
+      ) => {
+        if (input?.resumeNodeId === "approval-gate" && input?.resumeDecision === "approve") {
+          return {
+            runId: "run-approved-1",
+            workflowId: "customer-support",
+            status: "ok",
+            suspendedNodeId: null,
+            outputText: "Approved refund of 780 EUR and sent verified reply.",
+            durationMs: 284,
+            steps: [
+              {
+                nodeId: "start",
+                label: "Manual run",
+                kind: "start",
+                status: "ok",
+                durationMs: 4,
+                outputPreview: '{"amountEur":780}',
+              },
+              {
+                nodeId: "classify-ticket",
+                label: "classify-ticket",
+                kind: "tool",
+                status: "ok",
+                durationMs: 26,
+                outputPreview: "category=refund · 780 EUR",
+              },
+              {
+                nodeId: "fetch-order",
+                label: "fetch-order",
+                kind: "tool",
+                status: "ok",
+                durationMs: 44,
+                outputPreview: "Order #ORD-8912 · paid",
+              },
+              {
+                nodeId: "policy-lookup",
+                label: "policy-advisor",
+                kind: "agent",
+                status: "ok",
+                durationMs: 112,
+                outputPreview: "Eligible (>500 EUR requires finance)",
+              },
+              {
+                nodeId: "refund-branch",
+                label: "Refund amount?",
+                kind: "branch",
+                status: "ok",
+                durationMs: 8,
+                outputPreview: "Routed → > 500 EUR",
+              },
+              {
+                nodeId: "approval-gate",
+                label: "Billing approval",
+                kind: "suspend",
+                status: "ok",
+                durationMs: 14,
+                outputPreview: "Approved: Verified by Finance",
+              },
+              {
+                nodeId: "draft-reply",
+                label: "draft-reply",
+                kind: "agent",
+                status: "skipped",
+                outputPreview: "Branch not taken",
+              },
+              {
+                nodeId: "end",
+                label: "Resolved output",
+                kind: "end",
+                status: "ok",
+                durationMs: 6,
+                outputPreview: "Approved refund of 780 EUR",
+              },
+            ],
+          };
+        }
+        return {
+          runId: "run-suspended-1",
+          workflowId: "customer-support",
+          status: "suspended",
+          suspendedNodeId: "approval-gate",
+          outputText: "Paused for human approval.",
+          durationMs: 210,
+          steps: [
+            {
+              nodeId: "start",
+              label: "Manual run",
+              kind: "start",
+              status: "ok",
+              durationMs: 4,
+              outputPreview: '{"amountEur":780}',
+            },
+            {
+              nodeId: "classify-ticket",
+              label: "classify-ticket",
+              kind: "tool",
+              status: "ok",
+              durationMs: 26,
+              outputPreview: "category=refund · 780 EUR",
+            },
+            {
+              nodeId: "fetch-order",
+              label: "fetch-order",
+              kind: "tool",
+              status: "ok",
+              durationMs: 44,
+              outputPreview: "Order #ORD-8912 · paid",
+            },
+            {
+              nodeId: "policy-lookup",
+              label: "policy-advisor",
+              kind: "agent",
+              status: "ok",
+              durationMs: 112,
+              outputPreview: "Eligible (>500 EUR requires finance)",
+            },
+            {
+              nodeId: "refund-branch",
+              label: "Refund amount?",
+              kind: "branch",
+              status: "ok",
+              durationMs: 8,
+              outputPreview: "Routed → > 500 EUR",
+            },
+            {
+              nodeId: "approval-gate",
+              label: "Billing approval",
+              kind: "suspend",
+              status: "suspended",
+              durationMs: 12,
+              suspendReason: "Wait for finance sign-off",
+              outputPreview: "Paused at suspend() gate",
+            },
+            {
+              nodeId: "draft-reply",
+              label: "draft-reply",
+              kind: "agent",
+              status: "skipped",
+              outputPreview: "Branch not taken",
+            },
+            { nodeId: "end", label: "Resolved output", kind: "end", status: "pending" },
+          ],
+        };
+      },
     },
   });
 
@@ -454,7 +613,10 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
   await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-desktop.png") });
 
   // Open Wonderful-style 2-column "+" step insertion menu on an edge + full-width canvas mode
-  await page.getByRole("button", { name: /^Code$/i }).click();
+  await page
+    .getByRole("button", { name: /^Code$/i })
+    .last()
+    .click();
   await page
     .getByRole("button", { name: /Insert step between Manual run and classify-ticket/i })
     .click();
@@ -468,4 +630,30 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
     "data-selected",
     "true",
   );
+
+  // Live Interactive Workflow Runner: Run -> Pause at Suspend gate -> Approve & Resume -> Complete!
+  await page
+    .getByRole("button", { name: /^Test run$/i })
+    .first()
+    .click();
+  await page.getByRole("button", { name: /Run workflow/i }).click();
+  await expect(page.getByText(/Paused at approval gate/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Billing approval · Approval/i })).toHaveAttribute(
+    "data-run-status",
+    "suspended",
+  );
+  await expect(page.getByRole("button", { name: /^draft-reply · Agent/i })).toHaveAttribute(
+    "data-run-status",
+    "skipped",
+  );
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-suspended.png") });
+
+  await page.getByRole("button", { name: /Approve & resume/i }).click();
+  await expect(page.getByRole("button", { name: /^Resolved output · Output/i })).toHaveAttribute(
+    "data-run-status",
+    "ok",
+  );
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-completed.png") });
 });

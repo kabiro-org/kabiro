@@ -366,6 +366,9 @@ export const ticketsEn = {
   checksDetailImplementing:
     "The agent is building your approved spec. Automated checks and review run right after.",
   checksViewCiLogs: "View CI logs",
+  checksAgentEvalsPassed: "Agent tests: {{ passed }}/{{ total }} passed",
+  checksAgentEvalsFailed: "Agent tests: {{ failed }} of {{ total }} failed",
+  checksAgentEvalsPending: "Agent tests: {{ pending }} of {{ total }} not run yet",
   checksLastPrepIssue: "Last setup issue: {{ issue }}",
   checksDelegationNote: "Published automatically under your project's auto-publish policy.",
   checksFindingDefect: "Issue",

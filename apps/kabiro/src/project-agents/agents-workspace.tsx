@@ -61,6 +61,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   // Active item selection
   const [selectedAgentKey, setSelectedAgentKey] = createSignal<string | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = createSignal<string | undefined>(undefined);
+  const [replayPrompt, setReplayPrompt] = createSignal<{ id: string; text: string } | undefined>(
+    undefined,
+  );
   // Optional user override to show the project tree alongside an open Agent or Workflow
   const [sidebarPinnedOpen, setSidebarPinnedOpen] = createSignal(false);
 
@@ -700,8 +703,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       defaultModelId={snap().defaultModelId}
                       availableModels={snap().availableModels}
                       canPublishToRepo={snap().canPublishToRepo}
+                      replayPrompt={replayPrompt()}
                       onBack={() => {
                         setSelectedAgentKey(null);
+                        setReplayPrompt(undefined);
                         setSidebarPinnedOpen(false);
                       }}
                       onToggleSidebar={() => setSidebarPinnedOpen((v) => !v)}
@@ -731,9 +736,11 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
               {/* Workflows Section */}
               <Match when={section() === "workflows"}>
                 <WorkflowGraphView
+                  projectID={props.projectID}
                   workflows={snap().repoWorkflows}
                   selectedWorkflowId={selectedWorkflowId()}
                   onSelectWorkflow={(id) => setSelectedWorkflowId(id)}
+                  onWorkflowRunCompleted={refresh}
                   onBackToStudio={() => {
                     setSection("agents");
                     setSelectedAgentKey(null);
@@ -779,6 +786,10 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   runs={snap().runs}
                   hasMonitoringHook={snap().hasMonitoringHook}
                   onSelectAgent={(id) => openAgentBySlugOrId(id)}
+                  onReplayInChat={(agentID, prompt) => {
+                    setReplayPrompt({ id: crypto.randomUUID(), text: prompt });
+                    openAgentBySlugOrId(agentID);
+                  }}
                   onRefresh={refresh}
                   onInvestigateWithAI={props.onBuildWithOrchestrator}
                   onOpenSettings={props.onOpenSettings}
