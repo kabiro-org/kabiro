@@ -29,6 +29,8 @@ updates:
     directory: /services/substrate-control
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "go.ate.dev/substrate"
     groups:
       go-minor-patch:
         update-types:
@@ -59,6 +61,7 @@ updates:
       - dependency-name: "node"
         update-types:
           - version-update:semver-major
+      - dependency-name: "registry.k8s.io/kubectl"
     labels:
       - dependencies
       - docker
