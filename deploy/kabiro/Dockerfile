@@ -25,7 +25,7 @@ RUN apk add --no-cache build-base
 COPY scripts/kabiro/build-sqlite.sh /build-sqlite.sh
 RUN sh /build-sqlite.sh "$SQLITE_SOURCE" "$SQLITE_SHA256" /kabiro-sqlite
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS tools
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS tools
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git util-linux openssl \
   && rm -rf /var/lib/apt/lists/*
