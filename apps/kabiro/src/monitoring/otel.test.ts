@@ -111,4 +111,67 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
     expect(metadataOnly.agentTraces[0]?.inputText).not.toContain("Refund request");
     expect(metadataOnly.agentTraces[0]?.outputText).toBe("");
   });
+
+  test.each([
+    [
+      "agent execution error",
+      {
+        status: { code: 2, message: "Tool timeout contacting ERP" },
+        score: undefined,
+        expectedFragment: "Tool timeout contacting ERP",
+      },
+    ],
+    [
+      "low feedback score (< 0.5)",
+      {
+        status: { code: 1 },
+        score: 0.25,
+        expectedFragment: "Low feedback score (25%)",
+      },
+    ],
+  ] as const)(
+    "routes failing production GenAI traces into monitoring regression signals: %s",
+    (_label, scenario) => {
+      const parsed = parseOtlpTraces(
+        {
+          resourceSpans: [
+            {
+              resource: {
+                attributes: [
+                  { key: "deployment.environment.name", value: { stringValue: "production" } },
+                ],
+              },
+              scopeSpans: [
+                {
+                  spans: [
+                    {
+                      traceId: "reg-trace-1",
+                      spanId: "sp-1",
+                      name: "agent.run",
+                      startTimeUnixNano: "1700000000000000000",
+                      endTimeUnixNano: "1700000001000000000",
+                      status: scenario.status,
+                      attributes: [
+                        { key: "gen_ai.agent.name", value: { stringValue: "billing-agent" } },
+                        { key: "gen_ai.prompt.version", value: { stringValue: "v5" } },
+                        ...(scenario.score !== undefined
+                          ? [{ key: "feedback.score", value: { doubleValue: scenario.score } }]
+                          : []),
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        { capturePayloads: false },
+      );
+
+      expect(parsed.agentTraces).toHaveLength(1);
+      expect(parsed.signals).toHaveLength(1);
+      expect(parsed.signals[0]?.title).toContain("Agent regression: billing-agent (v5)");
+      expect(parsed.signals[0]?.title).toContain(scenario.expectedFragment);
+    },
+  );
 });

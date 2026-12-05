@@ -19,6 +19,7 @@ import { markdownHTML } from "../editor/client";
 import { formatTime, t } from "../i18n/client";
 import { Icon } from "../icon";
 import {
+  compareProjectAgentPrompt,
   createProjectAgentEval,
   deleteProjectAgent,
   deleteProjectAgentEval,
@@ -89,6 +90,12 @@ type ChatTurn = {
   tokens?: number | undefined;
   steps?: ProjectAgentRunStep[] | undefined;
   error?: string | undefined;
+  comparison?:
+    | {
+        published: { outputText: string; durationMs: number; tokens: number | null };
+        draft: { outputText: string; durationMs: number; tokens: number | null };
+      }
+    | undefined;
 };
 
 function errorText(cause: unknown): string {
@@ -200,6 +207,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [turns, setTurns] = createSignal<ChatTurn[]>([]);
   const [chatInput, setChatInput] = createSignal("");
   const [replayHintVisible, setReplayHintVisible] = createSignal(false);
+  const [compareMode, setCompareMode] = createSignal(false);
   const [sending, setSending] = createSignal(false);
 
   // Inline Skill & Eval forms (collapsed by default when items exist)
@@ -518,6 +526,37 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     try {
       const target = props.agent ?? (await props.onEnsureMaterialized());
       if (autosaveTimer) await persistNow(false);
+
+      if (compareMode() && props.repoAgent && !isPublished()) {
+        const compared = await serverCall(
+          compareProjectAgentPrompt({ data: [props.projectID, target.id, message] }),
+        );
+        setTurns((prev) =>
+          prev.map((item) =>
+            item.id === assistantTurnId
+              ? {
+                  ...item,
+                  content: compared.draft.outputText,
+                  durationMs: compared.draft.durationMs,
+                  tokens: compared.draft.tokens ?? undefined,
+                  comparison: {
+                    published: {
+                      outputText: compared.published.outputText,
+                      durationMs: compared.published.durationMs,
+                      tokens: compared.published.tokens,
+                    },
+                    draft: {
+                      outputText: compared.draft.outputText,
+                      durationMs: compared.draft.durationMs,
+                      tokens: compared.draft.tokens,
+                    },
+                  },
+                }
+              : item,
+          ),
+        );
+        return;
+      }
 
       const response = await fetch(
         `/api/project-agents/${encodeURIComponent(props.projectID)}/agents/${encodeURIComponent(target.id)}/chat/stream`,
@@ -1448,6 +1487,16 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
 
             <Show when={workbenchTab() === "chat"}>
               <div class="flex items-center gap-1.5">
+                <Show when={props.repoAgent && !isPublished()}>
+                  <button
+                    type="button"
+                    data-active={compareMode() ? "true" : "false"}
+                    class="cursor-pointer rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                    onClick={() => setCompareMode((v) => !v)}
+                  >
+                    {t("desktop.agentsChatCompareMain")}
+                  </button>
+                </Show>
                 <Show when={chatThreads().length > 1}>
                   <ChoiceSelect
                     aria-label={t("desktop.agentsChatThreadLabel")}
@@ -1747,16 +1796,62 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                               when={turn.role === "assistant"}
                               fallback={<p class="m-0 whitespace-pre-wrap">{turn.content}</p>}
                             >
-                              <Show when={turn.content}>
-                                <div
-                                  class={MARKDOWN_BODY_CLASS}
-                                  innerHTML={markdownHTML(turn.content)}
-                                />
-                              </Show>
-                              <Show when={!turn.content && !turn.error && sending()}>
-                                <span class="text-xs text-ink-muted">
-                                  {t("desktop.agentsChatSending")}
-                                </span>
+                              <Show
+                                when={turn.comparison}
+                                fallback={
+                                  <>
+                                    <Show when={turn.content}>
+                                      <div
+                                        class={MARKDOWN_BODY_CLASS}
+                                        innerHTML={markdownHTML(turn.content)}
+                                      />
+                                    </Show>
+                                    <Show when={!turn.content && !turn.error && sending()}>
+                                      <span class="text-xs text-ink-muted">
+                                        {t("desktop.agentsChatSending")}
+                                      </span>
+                                    </Show>
+                                  </>
+                                }
+                              >
+                                {(cmp) => (
+                                  <div class="grid gap-3 sm:grid-cols-2">
+                                    <div class="grid content-start gap-1.5 border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0">
+                                      <div class="flex items-center justify-between gap-2 text-[11px]">
+                                        <span class="font-semibold text-ink-muted">
+                                          {t("desktop.agentsChatComparePublished")}
+                                        </span>
+                                        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
+                                          {formatDuration(cmp().published.durationMs)}
+                                          {cmp().published.tokens !== null
+                                            ? ` · ${cmp().published.tokens} tok`
+                                            : ""}
+                                        </span>
+                                      </div>
+                                      <div
+                                        class={`${MARKDOWN_BODY_CLASS} text-xs`}
+                                        innerHTML={markdownHTML(cmp().published.outputText)}
+                                      />
+                                    </div>
+                                    <div class="grid content-start gap-1.5">
+                                      <div class="flex items-center justify-between gap-2 text-[11px]">
+                                        <span class="font-semibold text-river-deep">
+                                          {t("desktop.agentsChatCompareDraft")}
+                                        </span>
+                                        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
+                                          {formatDuration(cmp().draft.durationMs)}
+                                          {cmp().draft.tokens !== null
+                                            ? ` · ${cmp().draft.tokens} tok`
+                                            : ""}
+                                        </span>
+                                      </div>
+                                      <div
+                                        class={`${MARKDOWN_BODY_CLASS} text-xs`}
+                                        innerHTML={markdownHTML(cmp().draft.outputText)}
+                                      />
+                                    </div>
+                                  </div>
+                                )}
                               </Show>
                             </Show>
                             <Show when={turn.error}>

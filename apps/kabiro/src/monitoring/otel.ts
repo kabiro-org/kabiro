@@ -425,6 +425,42 @@ export function parseOtlpTraces(
       feedbackScore,
       steps,
     });
+
+    // Surface production agent errors or sharp quality drops into Kabiro's Monitoring Diagnosis loop
+    const isLowScore = feedbackScore !== null && feedbackScore < 0.5;
+    if (anyError || isLowScore) {
+      const reason = anyError
+        ? (errorMessage ?? "Agent execution error")
+        : `Low feedback score (${Math.round((feedbackScore ?? 0) * 100)}%)`;
+      const regTitle = redactOtelText(
+        `Agent regression: ${entityName}${promptVersion ? ` (${promptVersion})` : ""} — ${reason}`,
+      ).slice(0, 300);
+      const fingerprint = monitoringDigest([
+        "otel-agent",
+        entityName,
+        promptVersion ?? "",
+        anyError ? "error" : "low-score",
+      ]);
+      signals.push({
+        fingerprint,
+        title: regTitle,
+        reference: null,
+        context: JSON.stringify({
+          source: "opentelemetry-agent",
+          traceId,
+          agent: entityName,
+          ...(promptVersion ? { promptVersion } : {}),
+          ...(environment ? { environment } : {}),
+          ...(modelId ? { modelId } : {}),
+          ...(feedbackScore !== null ? { feedbackScore } : {}),
+          ...(errorMessage ? { error: errorMessage } : {}),
+          durationMs: totalDuration,
+          input: inputText.slice(0, 1_200),
+          ...(outputText ? { output: outputText.slice(0, 1_200) } : {}),
+        }).slice(0, 8_000),
+        ignored: false,
+      });
+    }
   }
 
   return { signals: signals.slice(0, 25), agentTraces: agentTraces.slice(0, 50) };

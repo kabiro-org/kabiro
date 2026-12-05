@@ -31,9 +31,15 @@ Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Subst
 <details>
 <summary><strong>5. Agents Studio &amp; Horizontal Workflow Canvas</strong> — author Mastra agents, run branching workflows with interactive Suspend / Resume, and replay production OTel traces</summary>
 <br>
-<img alt="Kabiro Agents Studio horizontal workflow canvas with live execution and approval gate" src="assets/screens/agents-workflow-light.jpg" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-workflow-dark.jpg">
+  <img alt="Kabiro Agents Studio horizontal workflow canvas with live execution and approval gate" src="assets/screens/agents-workflow-light.jpg" width="100%">
+</picture>
 <br><br>
-<img alt="Kabiro Agents Studio two-column agent document editor and live test chat" src="assets/screens/agents-studio-light.jpg" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-studio-dark.jpg">
+  <img alt="Kabiro Agents Studio two-column agent document editor and live test chat" src="assets/screens/agents-studio-light.jpg" width="100%">
+</picture>
 </details>
 
 ## Quickstart

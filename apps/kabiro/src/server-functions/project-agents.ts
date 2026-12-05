@@ -174,6 +174,19 @@ export const runProjectAgentWorkflow = createServerFn({ method: "POST" })
     ),
   );
 
+export const compareProjectAgentPrompt = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string, agentID: string, message: string]) => args)
+  .handler(async ({ data: [projectID, agentID, message] }) =>
+    kabiroWrite((context) =>
+      context.projectAgents.comparePrompt(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(agentID),
+        z.string().trim().min(1).max(8_000).parse(message),
+      ),
+    ),
+  );
+
 export const getProjectAgentEvalSummary = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
   .handler(async ({ data: [projectID] }) =>

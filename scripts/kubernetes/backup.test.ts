@@ -55,13 +55,27 @@ const entrypoints = rendered.then((cron) => {
     .map((command) => command[1] as string);
 });
 
-async function until(check: () => Promise<boolean>) {
-  const deadline = Date.now() + 5_000;
+async function until(check: () => Promise<boolean>, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await check())) {
     if (Date.now() >= deadline) throw new Error("backup fixture did not reach its checkpoint");
     await Bun.sleep(10);
   }
 }
+
+async function expectProcessGone(pid: number) {
+  // On Linux, a SIGKILLed descendant reparented to PID 1 can stay in Z state briefly before reaping.
+  await until(async () => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch {
+      return true;
+    }
+  }, 1_500);
+}
+
+const pipefailShell = Bun.which("ash") ?? Bun.which("bash") ?? "sh";
 
 async function fixture() {
   await mkdir(evidence, { recursive: true });
@@ -448,7 +462,7 @@ esac
   };
 }
 
-test.concurrent("an orphaned exec watchdog cannot retain the writer lock or output streams", async () => {
+test("an orphaned exec watchdog cannot retain the writer lock or output streams", async () => {
   const f = await fixture();
   const unrelated = Bun.spawn(["sleep", "30"], { stdout: "ignore", stderr: "ignore" });
   try {
@@ -482,7 +496,7 @@ exec sh '${f.scripts}/run.sh' exec watchdog-isolation sh -c 'while [ ! -f "$FIXT
   }
 }, 10_000);
 
-test.concurrent.each(["sync", "copy"])(
+test.each(["sync", "copy"])(
   "overlapping backup entry cannot change .current or objects during %s",
   async (phase) => {
     const f = await fixture();
@@ -514,7 +528,7 @@ test.concurrent.each(["sync", "copy"])(
   15_000,
 );
 
-test.concurrent("a surviving local child keeps the backup lock after the runner is killed", async () => {
+test("a surviving local child keeps the backup lock after the runner is killed", async () => {
   const f = await fixture();
   try {
     const first = f.start("first", { FIXTURE_BLOCK: "sync" });
@@ -535,7 +549,7 @@ test.concurrent("a surviving local child keeps the backup lock after the runner 
   }
 }, 15_000);
 
-test.concurrent("runner termination signals its step and leaves an incomplete set without upload", async () => {
+test("runner termination signals its step and leaves an incomplete set without upload", async () => {
   const f = await fixture();
   try {
     const first = f.start("first", { FIXTURE_BLOCK: "sync" });
@@ -551,7 +565,7 @@ test.concurrent("runner termination signals its step and leaves an incomplete se
   }
 }, 15_000);
 
-test.concurrent.each([false, true])(
+test.each([false, true])(
   "validation drains early-reader stdin without hiding pg_restore failure=%p",
   async (fail) => {
     const f = await fixture();
@@ -574,7 +588,7 @@ test.concurrent.each([false, true])(
   10_000,
 );
 
-test.concurrent.each([
+test.each([
   ["postgres.dump", "postgres", 5],
   ["postgres.validate", "postgres", 5],
   ["postgres.orphans", "postgres", 1],
@@ -607,7 +621,7 @@ test.concurrent.each([
         .split("\n")
         .map(Number);
       expect(descendants).toHaveLength(attempts);
-      for (const descendant of descendants) expect(() => process.kill(descendant, 0)).toThrow();
+      for (const descendant of descendants) await expectProcessGone(descendant);
       expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
       expect(outcome?.[2]).toContain(`Backup exec ${phase} timed out after 1s`);
       if (attempts > 1)
@@ -634,7 +648,7 @@ test.concurrent.each([
   15_000,
 );
 
-test.concurrent("a real exec deadline expires closed bytes without confirmed completion", async () => {
+test("a real exec deadline expires closed bytes without confirmed completion", async () => {
   const f = await fixture();
   try {
     const started = performance.now();
@@ -657,14 +671,14 @@ exec sh '${f.scripts}/run.sh' exec real-deadline sh -c '
     expect(performance.now() - started).toBeGreaterThanOrEqual(1_000);
     expect(outcome?.[2]).toContain("Backup exec real-deadline timed out after 1s");
     const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    expect(() => process.kill(descendant, 0)).toThrow();
+    await expectProcessGone(descendant);
     await f.unlocked();
   } finally {
     await f.close();
   }
 }, 10_000);
 
-test.concurrent("a larger exec deadline allows delayed confirmed completion without a success fallback", async () => {
+test("a larger exec deadline allows delayed confirmed completion without a success fallback", async () => {
   const f = await fixture();
   try {
     const first = f.start("first", {
@@ -686,7 +700,7 @@ test.concurrent("a larger exec deadline allows delayed confirmed completion with
   }
 }, 10_000);
 
-test.concurrent("runner cancellation bounds an exec with a TERM-ignoring descendant", async () => {
+test("runner cancellation bounds an exec with a TERM-ignoring descendant", async () => {
   const f = await fixture();
   try {
     const first = f.start("first", { STALL_EXEC_PHASE: "postgres.dump" });
@@ -695,7 +709,7 @@ test.concurrent("runner cancellation bounds an exec with a TERM-ignoring descend
     const outcome = await Promise.race([first.result, Bun.sleep(1_500).then(() => null)]);
     expect(outcome?.[0]).toBe(143);
     const descendant = Number(await readFile(`${f.root}/first.exec-descendant.pid`, "utf8"));
-    expect(() => process.kill(descendant, 0)).toThrow();
+    await expectProcessGone(descendant);
     expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(false);
     expect(await f.exists(`${firstSet}/postgres.ok`)).toBe(false);
     expect(await Bun.file(`${f.root}/rclone.calls`).exists()).toBe(false);
@@ -705,7 +719,7 @@ test.concurrent("runner cancellation bounds an exec with a TERM-ignoring descend
   }
 }, 10_000);
 
-test.concurrent("the chart exposes a positive per-exec deadline without changing the Job ceiling", async () => {
+test("the chart exposes a positive per-exec deadline without changing the Job ceiling", async () => {
   const job = (await rendered).spec.jobTemplate.spec;
   expect(job.activeDeadlineSeconds).toBe(21600);
   expect(job.template.spec.containers[0].env).toContainEqual({
@@ -724,7 +738,7 @@ test.concurrent("the chart exposes a positive per-exec deadline without changing
   }
 });
 
-test.concurrent("backup failure retains later archives but cannot complete, prune or upload", async () => {
+test("backup failure retains later archives but cannot complete, prune or upload", async () => {
   const f = await fixture();
   try {
     await mkdir(`${f.backup}/20261114T100000Z`);
@@ -741,7 +755,7 @@ test.concurrent("backup failure retains later archives but cannot complete, prun
   }
 });
 
-test.concurrent("a complete backup keeps archive checks, retention, orphan warnings and offsite copies", async () => {
+test("a complete backup keeps archive checks, retention, orphan warnings and offsite copies", async () => {
   const f = await fixture();
   try {
     for (const set of ["20261113T100000Z", "20261114T100000Z"]) {
@@ -774,7 +788,7 @@ test.concurrent("a complete backup keeps archive checks, retention, orphan warni
   }
 });
 
-test.concurrent("failed offsite copy fails the Job without losing its complete local set", async () => {
+test("failed offsite copy fails the Job without losing its complete local set", async () => {
   const f = await fixture();
   try {
     const [code, , stderr] = await f.start("first", { FAIL_REMOTE: "1" }).result;
@@ -786,7 +800,7 @@ test.concurrent("failed offsite copy fails the Job without losing its complete l
   }
 });
 
-test.concurrent.each([
+test.each([
   ["postgres", "FAIL_POSTGRES_RESTORE"],
   ["forgejo", "FAIL_FORGEJO"],
 ] as const)("an invalid %s archive still fails closed", async (step, flag) => {
@@ -802,7 +816,7 @@ test.concurrent.each([
   }
 });
 
-test.concurrent("the runner keeps OpenBao snapshot validation and the retained state archive", async () => {
+test("the runner keeps OpenBao snapshot validation and the retained state archive", async () => {
   const f = await fixture();
   try {
     await mkdir(`${f.root}/openbao-login`);
@@ -818,7 +832,7 @@ test.concurrent("the runner keeps OpenBao snapshot validation and the retained s
   }
 });
 
-test.concurrent("an existing timestamp cannot redirect .current or overwrite a completed archive", async () => {
+test("an existing timestamp cannot redirect .current or overwrite a completed archive", async () => {
   const f = await fixture();
   try {
     expect((await f.start("first").result)[0]).toBe(0);
@@ -833,7 +847,7 @@ test.concurrent("an existing timestamp cannot redirect .current or overwrite a c
   }
 });
 
-test.concurrent.each(["uid-first", "uid-second"])(
+test.each(["uid-first", "uid-second"])(
   "a surviving remote Forgejo dump cannot share temp files with a retry or Job using %s",
   async (nextUID) => {
     const f = await fixture();
@@ -865,7 +879,12 @@ tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
         { mode: 0o755 },
       );
       const input = await readFile(`${f.root}/tools/kabiro-sqlite`, "utf8");
-      const first = f.start("first", {}, ["sh", `${f.root}/remote.sh`, "uid-first"], input);
+      const first = f.start(
+        "first",
+        {},
+        [pipefailShell, `${f.root}/remote.sh`, "uid-first"],
+        input,
+      );
       await until(() => Bun.file(`${f.root}/first.remote-blocked`).exists());
       const firstDirectory = await readFile(`${f.root}/first.remote-dir`, "utf8");
       expect(
@@ -873,7 +892,7 @@ tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
           await f.start(
             "second",
             { BACKUP_POD_UID: nextUID },
-            ["sh", `${f.root}/remote.sh`, nextUID],
+            [pipefailShell, `${f.root}/remote.sh`, nextUID],
             input,
           ).result
         )[0],

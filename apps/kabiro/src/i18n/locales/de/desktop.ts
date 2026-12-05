@@ -529,6 +529,9 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   agentsTraceReplayInChat: "Im Chat nachstellen",
   agentsTraceReplayBanner:
     "Eingabe aus Trace geladen — drücke Senden, um sie mit deinem aktuellen Entwurf zu testen.",
+  agentsChatCompareMain: "Mit main vergleichen",
+  agentsChatComparePublished: "Veröffentlicht (main)",
+  agentsChatCompareDraft: "Aktueller Entwurf",
   agentsToolEditWithAi: "Tool mit KI ändern",
   agentsKnowledgeHint:
     "PDF, DOCX, Markdown, TXT, CSV oder JSON — wird sauber konvertiert und mit ins Repo übernommen.",

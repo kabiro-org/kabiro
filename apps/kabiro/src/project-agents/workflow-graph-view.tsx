@@ -6,124 +6,25 @@ import type {
   RepoWorkflowSummary,
 } from "#domain/project/agents";
 import { plainErrorMessage } from "../command-error";
-import { highlightedCode } from "../editor/client";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { runProjectAgentWorkflow } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
+import { CodeSnippetBlock } from "./code-snippet-block";
+import {
+  cubicPoint,
+  type GraphEdge,
+  layoutWorkflowHorizontalDAG,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+} from "./workflow-layout";
+import { WorkflowRunPanel } from "./workflow-run-panel";
 
-export function CodeSnippetBlock(props: {
-  code: string;
-  filePath?: string | undefined;
-  startLine?: number | undefined;
-  highlightStartLine?: number | undefined;
-  highlightEndLine?: number | undefined;
-  language?: string | undefined;
-  onOpenIDE?: (() => void) | undefined;
-}) {
-  const [copied, setCopied] = createSignal(false);
-  let scrollContainer: HTMLDivElement | undefined;
-
-  const lines = createMemo(() => props.code.replace(/\n$/, "").split("\n"));
-  const highlightedLines = createMemo(() => {
-    const lang = props.language ?? "typescript";
-    return lines().map((line) => highlightedCode(line, lang) ?? escapeHtml(line));
-  });
-
-  const baseLine = () => props.startLine ?? 1;
-
-  createEffect(
-    () => props.highlightStartLine,
-    (targetLine) => {
-      if (!targetLine || !scrollContainer) return;
-      queueMicrotask(() => {
-        const el = scrollContainer?.querySelector<HTMLElement>(`[data-line="${targetLine}"]`);
-        el?.scrollIntoView({ block: "center", behavior: "smooth" });
-      });
-    },
-  );
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(props.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      /* Clipboard unavailable in non-secure context. */
-    }
-  }
-
-  return (
-    <div class="code-viewer flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)]">
-      <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-2">
-        <span class="truncate font-mono text-[11px] font-medium text-ink-muted">
-          {props.filePath ?? props.language ?? "typescript"}
-        </span>
-        <div class="flex flex-none items-center gap-1">
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink"
-            onClick={() => void copyCode()}
-          >
-            {copied() ? `${t("desktop.agentsCodeCopied")} ✓` : t("desktop.agentsCodeCopy")}
-          </button>
-          <Show when={props.onOpenIDE}>
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-1 text-[11px] font-medium text-river-deep transition-colors hover:bg-code [&_svg]:size-3.5"
-              onClick={() => props.onOpenIDE?.()}
-            >
-              <Icon name="ide" />
-              <span>{t("desktop.agentsCodeOpenIde")}</span>
-            </button>
-          </Show>
-        </div>
-      </div>
-
-      <div
-        ref={scrollContainer}
-        class="min-h-0 flex-1 overflow-auto py-2.5 font-mono text-[12px] leading-[1.6]"
-      >
-        <For each={highlightedLines()}>
-          {(html, index) => {
-            const lineNum = () => baseLine() + index();
-            const isHighlighted = () =>
-              props.highlightStartLine !== undefined &&
-              lineNum() >= props.highlightStartLine &&
-              lineNum() <= (props.highlightEndLine ?? props.highlightStartLine);
-            return (
-              <div
-                data-line={lineNum()}
-                data-highlighted={isHighlighted() ? "true" : "false"}
-                class="grid grid-cols-[44px_minmax(0,1fr)] border-l-2 border-transparent px-2 hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[highlighted=true]:border-river-deep data-[highlighted=true]:bg-accent/55"
-              >
-                <span
-                  data-highlighted={isHighlighted() ? "true" : "false"}
-                  class="select-none pr-3 text-right text-[11px] text-ink-faint data-[highlighted=true]:font-semibold data-[highlighted=true]:text-river-deep"
-                >
-                  {lineNum()}
-                </span>
-                <code
-                  class="hljs bg-transparent! p-0! text-[12px] leading-[1.6] whitespace-pre"
-                  innerHTML={html || "&nbsp;"}
-                />
-              </div>
-            );
-          }}
-        </For>
-      </div>
-    </div>
-  );
-}
-
-function escapeHtml(raw: string): string {
-  return raw.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
+export { CodeSnippetBlock } from "./code-snippet-block";
 
 export interface WorkflowGraphViewProps {
   projectID?: string | undefined;
@@ -138,161 +39,6 @@ export interface WorkflowGraphViewProps {
   onOpenReferencedAgent?: ((agentId: string) => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: (() => void) | undefined;
-}
-
-const NODE_WIDTH = 248;
-const NODE_HEIGHT = 84;
-const LAYER_GAP_X = 348;
-const ROW_GAP_Y = 116;
-const PAD_X = 48;
-const PAD_Y = 48;
-
-type PositionedNode = {
-  node: RepoWorkflowNode;
-  x: number;
-  y: number;
-  layer: number;
-};
-
-type GraphEdge = {
-  id: string;
-  from: PositionedNode;
-  to: PositionedNode;
-  label?: string | undefined;
-};
-
-function cubicPoint(tVal: number, p0: number, p1: number, p2: number, p3: number): number {
-  const u = 1 - tVal;
-  return (
-    u * u * u * p0 + 3 * u * u * tVal * p1 + 3 * u * tVal * tVal * p2 + tVal * tVal * tVal * p3
-  );
-}
-
-function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]): {
-  positioned: PositionedNode[];
-  edges: GraphEdge[];
-  width: number;
-  height: number;
-} {
-  if (nodes.length === 0) return { positioned: [], edges: [], width: 480, height: 240 };
-
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const incoming = new Map<string, string[]>();
-  for (const n of nodes) incoming.set(n.id, []);
-  for (const n of nodes) {
-    for (const target of n.nextIds) {
-      if (nodeMap.has(target)) {
-        incoming.get(target)?.push(n.id);
-      }
-    }
-  }
-
-  // Longest-path topological layering (handles parallel fan-out + diamond joins cleanly)
-  const depthMap = new Map<string, number>();
-  const roots = nodes.filter((n) => (incoming.get(n.id)?.length ?? 0) === 0);
-  const startNodes =
-    roots.length > 0 ? roots : [nodes[0]].filter((n): n is RepoWorkflowNode => Boolean(n));
-
-  for (const root of startNodes) depthMap.set(root.id, 0);
-
-  const maxIterations = Math.max(nodes.length * 3, 12);
-  for (let iter = 0; iter < maxIterations; iter += 1) {
-    let changed = false;
-    for (const node of nodes) {
-      const currentDepth = depthMap.get(node.id);
-      if (currentDepth === undefined) continue;
-      for (const nextId of node.nextIds) {
-        if (!nodeMap.has(nextId) || nextId === node.id) continue;
-        const proposed = currentDepth + 1;
-        if (proposed > (depthMap.get(nextId) ?? -1) && proposed <= nodes.length) {
-          depthMap.set(nextId, proposed);
-          changed = true;
-        }
-      }
-    }
-    if (!changed) break;
-  }
-
-  let fallbackDepth = Math.max(0, ...depthMap.values());
-  for (const node of nodes) {
-    if (!depthMap.has(node.id)) {
-      fallbackDepth += 1;
-      depthMap.set(node.id, fallbackDepth);
-    }
-  }
-
-  const layers = new Map<number, RepoWorkflowNode[]>();
-  for (const node of nodes) {
-    const d = depthMap.get(node.id) ?? 0;
-    const list = layers.get(d) ?? [];
-    list.push(node);
-    layers.set(d, list);
-  }
-
-  const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
-  const maxRows = Math.max(1, ...sortedDepths.map((d) => layers.get(d)?.length ?? 1));
-  const canvasWidth = Math.max(
-    640,
-    PAD_X * 2 + (sortedDepths.length - 1) * LAYER_GAP_X + NODE_WIDTH,
-  );
-  const canvasHeight = Math.max(340, PAD_Y * 2 + (maxRows - 1) * ROW_GAP_Y + NODE_HEIGHT);
-
-  const positioned: PositionedNode[] = [];
-  const posById = new Map<string, PositionedNode>();
-
-  for (let colIdx = 0; colIdx < sortedDepths.length; colIdx += 1) {
-    const depth = sortedDepths[colIdx];
-    if (depth === undefined) continue;
-    const layerNodes = [...(layers.get(depth) ?? [])];
-
-    // Barycenter sort by predecessors' y to minimize edge crossings
-    if (colIdx > 0 && layerNodes.length > 1) {
-      layerNodes.sort((a, b) => {
-        const avgY = (id: string) => {
-          const preds = incoming.get(id) ?? [];
-          const ys = preds
-            .map((pid) => posById.get(pid)?.y)
-            .filter((v): v is number => v !== undefined);
-          return ys.length > 0 ? ys.reduce((acc, v) => acc + v, 0) / ys.length : 0;
-        };
-        return avgY(a.id) - avgY(b.id);
-      });
-    }
-
-    const totalColHeight = (layerNodes.length - 1) * ROW_GAP_Y + NODE_HEIGHT;
-    const startY = Math.max(PAD_Y, (canvasHeight - totalColHeight) / 2);
-    const x = PAD_X + colIdx * LAYER_GAP_X;
-
-    for (let rowIdx = 0; rowIdx < layerNodes.length; rowIdx += 1) {
-      const node = layerNodes[rowIdx];
-      if (!node) continue;
-      const item: PositionedNode = {
-        node,
-        x,
-        y: startY + rowIdx * ROW_GAP_Y,
-        layer: colIdx,
-      };
-      positioned.push(item);
-      posById.set(node.id, item);
-    }
-  }
-
-  const edges: GraphEdge[] = [];
-  for (const item of positioned) {
-    for (const nextId of item.node.nextIds) {
-      const target = posById.get(nextId);
-      if (target) {
-        edges.push({
-          id: `${item.node.id}->${target.node.id}`,
-          from: item,
-          to: target,
-          label: item.node.edgeLabels?.[nextId],
-        });
-      }
-    }
-  }
-
-  return { positioned, edges, width: canvasWidth, height: canvasHeight };
 }
 
 function nodeVisual(kind: RepoWorkflowNode["kind"]): {
@@ -553,7 +299,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     canvasScroller.scrollTo({ left: 0, top: 0 });
   }
 
-  // Auto-fit when switching workflows or toggling inspector width
   createEffect(
     () => `${activeWorkflow()?.id ?? ""}:${inspectorOpen()}`,
     () => {
@@ -561,7 +306,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     },
   );
 
-  // Close floating "+" step menu on Escape
   createEffect(
     () => Boolean(insertMenu()),
     (open) => {
@@ -574,7 +318,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     },
   );
 
-  // Drag-to-pan, Ctrl/Cmd+wheel zoom, and arrow-key node stepping on the workflow canvas
   createEffect(
     () => activeWorkflow()?.id,
     () => {
@@ -734,7 +477,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
           </Show>
         </div>
 
-        {/* Quiet secondary action in header so there is NEVER a double primary CTA */}
         <div class="flex flex-wrap items-center gap-1.5">
           <Button
             type="button"
@@ -779,7 +521,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
               inspectorOpen() ? "border-b border-line-subtle lg:border-r lg:border-b-0" : ""
             }`}
           >
-            {/* Airy Horizontal Dotted Canvas with Drag-to-Pan & Centered Bounding Box */}
             <div
               ref={canvasScroller}
               class={`min-h-0 flex-1 overflow-auto bg-[radial-gradient(circle,color-mix(in_srgb,var(--color-ink)_9%,transparent)_1px,transparent_1px)] [background-size:22px_22px] ${
@@ -802,7 +543,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       transform: `scale(${zoom()})`,
                     }}
                   >
-                    {/* Horizontal Cubic Bézier Edges + Port Anchor Dots */}
                     <svg
                       class="pointer-events-none absolute inset-0 overflow-visible"
                       width={graph().width}
@@ -819,7 +559,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                           const y1 = edge.from.y + NODE_HEIGHT / 2;
                           const x2 = edge.to.x;
                           const y2 = edge.to.y + NODE_HEIGHT / 2;
-                          const dx = Math.max(44, Math.abs(x2 - x1) * 0.48);
+                          const dx = Math.max(46, Math.abs(x2 - x1) * 0.48);
                           const isConnected = () =>
                             activeNode()?.id === edge.from.node.id ||
                             activeNode()?.id === edge.to.node.id;
@@ -861,7 +601,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       </For>
                     </svg>
 
-                    {/* Edge Condition Badges & Wonderful-style "+" Action Trigger Buttons */}
                     <For each={graph().edges}>
                       {(edge) => {
                         const x1 = edge.from.x + NODE_WIDTH;
@@ -912,7 +651,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       }}
                     </For>
 
-                    {/* Wonderful-style Two-Zone Horizontal Node Cards */}
                     <For each={graph().positioned}>
                       {(item) => {
                         const visual = nodeVisual(item.node.kind);
@@ -943,7 +681,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                               setInspectorOpen(true);
                             }}
                           >
-                            {/* Top White Header Strip */}
                             <div class="flex min-h-0 flex-1 items-center gap-2.5 px-3">
                               <Show
                                 when={item.node.kind === "agent"}
@@ -1004,7 +741,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                               </Show>
                             </div>
 
-                            {/* Bottom Recessed Tinted Footer Strip (Wonderful two-zone anatomy) */}
                             <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-1.5">
                               <span class="truncate rounded-xs border border-line-subtle/70 bg-card/75 px-1.5 py-0.5 font-mono text-[10px] text-ink-soft">
                                 {footerText()}
@@ -1015,7 +751,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       }}
                     </For>
 
-                    {/* Wonderful-style 2-Column "+" Step Insertion Popover directly on the Canvas */}
                     <Show when={insertMenu()}>
                       {(menu) => {
                         const clampedLeft = () =>
@@ -1115,7 +850,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
               </div>
             </div>
 
-            {/* Floating Liquid-Glass Canvas Dock (Zoom · Fit · Code Inspector Toggle) */}
             <div class="pointer-events-auto absolute bottom-4 left-1/2 z-10 inline-flex -translate-x-1/2 items-center gap-1 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_88%,transparent)] px-2 py-1 shadow-float backdrop-blur-md">
               <button
                 type="button"
@@ -1219,164 +953,19 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
               <Show
                 when={inspectorTab() === "code"}
                 fallback={
-                  <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
-                    <label class="grid gap-1.5">
-                      <span class="text-xs font-medium text-ink-soft">
-                        {t("desktop.agentsWorkflowRunInputLabel")}
-                      </span>
-                      <textarea
-                        rows={4}
-                        class="w-full resize-y rounded-lg border border-line-subtle bg-card p-2.5 font-mono text-xs text-ink focus:border-line-accent focus:outline-none"
-                        value={runInputJson()}
-                        onInput={(e) => setRunInputJson(e.currentTarget.value)}
-                      />
-                    </label>
-
-                    <Show when={runError()}>
-                      {(err) => (
-                        <div
-                          class="rounded-md border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-3 py-2 text-xs text-ink"
-                          role="alert"
-                        >
-                          {err()}
-                        </div>
-                      )}
-                    </Show>
-
-                    {/* Live Suspend / Resume Approval Gate Card */}
-                    <Show
-                      when={runResult()?.status === "suspended" && runResult()?.suspendedNodeId}
-                      fallback={
-                        <div class="flex items-center justify-end">
-                          <Button
-                            type="button"
-                            class="primary-button h-8 px-3.5 text-xs"
-                            disabled={runningWorkflow()}
-                            onClick={() => void executeWorkflowTest()}
-                          >
-                            <Icon name="play" />
-                            <span>
-                              {runningWorkflow()
-                                ? t("desktop.agentsWorkflowRunRunning")
-                                : t("desktop.agentsWorkflowRunStart")}
-                            </span>
-                          </Button>
-                        </div>
-                      }
-                    >
-                      {(suspendedId) => {
-                        const suspendedStep = () => runStepByNodeId().get(suspendedId());
-                        return (
-                          <div class="grid gap-2.5 rounded-xl border border-[color-mix(in_srgb,var(--color-warning)_45%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_10%,transparent)] p-3.5">
-                            <div class="grid gap-0.5">
-                              <span class="text-xs font-semibold text-ink">
-                                ⏸ {t("desktop.agentsWorkflowRunWaitingApproval")} ·{" "}
-                                {suspendedStep()?.label ?? suspendedId()}
-                              </span>
-                              <Show when={suspendedStep()?.suspendReason}>
-                                {(reason) => <span class="text-xs text-ink-muted">{reason()}</span>}
-                              </Show>
-                            </div>
-                            <Input
-                              class="h-8 text-xs"
-                              placeholder={t("desktop.agentsWorkflowRunNotePlaceholder")}
-                              value={resumeNote()}
-                              onValueChange={(value) => setResumeNote(value)}
-                            />
-                            <div class="flex items-center justify-end gap-2">
-                              <Button
-                                type="button"
-                                class="quiet-button h-7.5 px-2.5 text-xs text-danger"
-                                disabled={runningWorkflow()}
-                                onClick={() =>
-                                  void executeWorkflowTest({
-                                    nodeId: suspendedId(),
-                                    decision: "reject",
-                                  })
-                                }
-                              >
-                                {t("desktop.agentsWorkflowRunReject")}
-                              </Button>
-                              <Button
-                                type="button"
-                                class="primary-button h-7.5 px-3 text-xs"
-                                disabled={runningWorkflow()}
-                                onClick={() =>
-                                  void executeWorkflowTest({
-                                    nodeId: suspendedId(),
-                                    decision: "approve",
-                                  })
-                                }
-                              >
-                                <Icon name="check" />
-                                <span>{t("desktop.agentsWorkflowRunApprove")}</span>
-                              </Button>
-                            </div>
-                          </div>
-                        );
-                      }}
-                    </Show>
-
-                    {/* Live Step-by-Step Execution Timeline */}
-                    <Show when={runResult()}>
-                      {(res) => (
-                        <div class="grid gap-2 border-t border-line-subtle pt-3">
-                          <div class="flex items-center justify-between text-xs">
-                            <span class="font-semibold text-ink">
-                              {t("desktop.agentsTraceWaterfallTitle")}
-                            </span>
-                            <span class="font-mono text-[11px] tabular-nums text-ink-faint">
-                              {res().durationMs} ms
-                            </span>
-                          </div>
-                          <div class="divide-y divide-line-subtle border-y border-line-subtle">
-                            <For each={res().steps}>
-                              {(step) => (
-                                <button
-                                  type="button"
-                                  class="flex w-full cursor-pointer items-start justify-between gap-2 border-0 bg-transparent px-1 py-2 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
-                                  onClick={() => setSelectedNodeId(step.nodeId)}
-                                >
-                                  <div class="grid min-w-0 flex-1 gap-0.5">
-                                    <div class="flex items-center gap-1.5">
-                                      <span
-                                        class={`size-1.5 flex-none rounded-full ${
-                                          step.status === "ok"
-                                            ? "bg-[var(--color-success)]"
-                                            : step.status === "suspended"
-                                              ? "bg-[var(--color-warning)]"
-                                              : step.status === "error"
-                                                ? "bg-[var(--color-danger)]"
-                                                : "bg-ink-faint"
-                                        }`}
-                                      />
-                                      <span class="truncate text-xs font-medium text-ink">
-                                        {step.label}
-                                      </span>
-                                    </div>
-                                    <Show when={step.outputPreview}>
-                                      {(preview) => (
-                                        <span class="truncate pl-3 font-mono text-[10.5px] text-ink-muted">
-                                          {preview()}
-                                        </span>
-                                      )}
-                                    </Show>
-                                  </div>
-                                  <span class="flex-none font-mono text-[10.5px] tabular-nums text-ink-faint">
-                                    {step.status === "skipped"
-                                      ? t("desktop.agentsWorkflowRunSkipped")
-                                      : step.durationMs !== undefined
-                                        ? `${step.durationMs}ms`
-                                        : "—"}
-                                  </span>
-                                </button>
-                              )}
-                            </For>
-                          </div>
-                        </div>
-                      )}
-                    </Show>
-                  </div>
+                  <WorkflowRunPanel
+                    inputJson={runInputJson()}
+                    onInputJsonChange={setRunInputJson}
+                    running={runningWorkflow()}
+                    error={runError()}
+                    result={runResult()}
+                    stepByNodeId={runStepByNodeId()}
+                    resumeNote={resumeNote()}
+                    onResumeNoteChange={setResumeNote}
+                    onRun={() => void executeWorkflowTest()}
+                    onResume={(nodeId, decision) => void executeWorkflowTest({ nodeId, decision })}
+                    onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
+                  />
                 }
               >
                 <Show
@@ -1435,7 +1024,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                             </div>
                           </div>
 
-                          {/* Single clear Primary CTA on the entire Workflow screen */}
                           <Show when={node().kind !== "end"}>
                             <Button
                               type="button"
@@ -1454,7 +1042,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                           </Show>
                         </div>
 
-                        {/* Referenced Agent Cross-Link & Next Connections */}
                         <Show
                           when={
                             (node().referencedAgentId && props.onOpenReferencedAgent) ||
@@ -1492,7 +1079,6 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                           </div>
                         </Show>
 
-                        {/* Full-File Syntax-Highlighted Code Viewer scrolled to the active step */}
                         <Show when={activeWorkflow()?.sourceCode ?? node().codeSnippet}>
                           {(fullSource) => (
                             <CodeSnippetBlock

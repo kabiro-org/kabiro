@@ -263,6 +263,10 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await expect(page.getByText(/Test Customer Support Agent live/i)).toBeVisible();
   await expect(page.getByText(/Refund 780 EUR/i)).toHaveCount(0);
   await page.screenshot({ path: resolve(screenshotDir, "studio-agent-detail-clean.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-agent-detail-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
 
   await page.getByRole("button", { name: "← Studio" }).click();
   await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
@@ -648,6 +652,10 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
   );
   await page.waitForTimeout(200);
   await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-suspended.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-suspended-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
 
   await page.getByRole("button", { name: /Approve & resume/i }).click();
   await expect(page.getByRole("button", { name: /^Resolved output · Output/i })).toHaveAttribute(

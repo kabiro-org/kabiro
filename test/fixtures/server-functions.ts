@@ -145,6 +145,7 @@ const serviceFunctions = {
   projectAgents: {
     getProjectAgentsStudio: "snapshot",
     runProjectAgentWorkflow: "runWorkflow",
+    compareProjectAgentPrompt: "comparePrompt",
     getProjectAgentEvalSummary: "evalSummary",
   },
   mcp: {

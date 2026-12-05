@@ -524,6 +524,9 @@ export const desktopEn = {
   agentsTraceReplayInChat: "Replay in chat",
   agentsTraceReplayBanner:
     "Prompt loaded from trace — press Send to test against your current draft.",
+  agentsChatCompareMain: "Compare vs. main",
+  agentsChatComparePublished: "Published (main)",
+  agentsChatCompareDraft: "Current draft",
   agentsToolEditWithAi: "Edit tool with AI",
   agentsKnowledgeHint:
     "PDF, DOCX, Markdown, TXT, CSV, or JSON — converted to clean text and published with your agent.",
