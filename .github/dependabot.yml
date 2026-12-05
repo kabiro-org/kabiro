@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"
     labels:
       - dependencies
       - ci
@@ -12,6 +16,11 @@ updates:
     directory: /services/runtime-connector
     schedule:
       interval: weekly
+    groups:
+      go-minor-patch:
+        update-types:
+          - minor
+          - patch
     labels:
       - dependencies
       - go
@@ -20,6 +29,11 @@ updates:
     directory: /services/substrate-control
     schedule:
       interval: weekly
+    groups:
+      go-minor-patch:
+        update-types:
+          - minor
+          - patch
     labels:
       - dependencies
       - go
@@ -28,6 +42,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      npm-minor-patch:
+        update-types:
+          - minor
+          - patch
     labels:
       - dependencies
       - javascript
@@ -36,6 +55,10 @@ updates:
     directory: /deploy/kabiro
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "node"
+        update-types:
+          - version-update:semver-major
     labels:
       - dependencies
       - docker

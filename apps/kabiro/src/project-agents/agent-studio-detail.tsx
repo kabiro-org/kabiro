@@ -14,8 +14,6 @@ import {
   slugifyAgentName,
 } from "#domain/project/agents";
 import { plainErrorMessage } from "../command-error";
-import { MARKDOWN_BODY_CLASS } from "../conversation-components";
-import { markdownHTML } from "../editor/client";
 import { formatTime, t } from "../i18n/client";
 import { Icon } from "../icon";
 import {
@@ -39,6 +37,9 @@ import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
+import { AgentStudioChatPane, type AgentStudioChatTurn } from "./agent-studio-chat-pane";
+import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
+import { formatBytes } from "./format";
 
 export interface UnifiedAgentOption {
   key: string;
@@ -82,22 +83,6 @@ export interface AgentStudioDetailProps {
 
 type WorkbenchTab = "chat" | "evals";
 
-type ChatTurn = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  durationMs?: number | undefined;
-  tokens?: number | undefined;
-  steps?: ProjectAgentRunStep[] | undefined;
-  error?: string | undefined;
-  comparison?:
-    | {
-        published: { outputText: string; durationMs: number; tokens: number | null };
-        draft: { outputText: string; durationMs: number; tokens: number | null };
-      }
-    | undefined;
-};
-
 function errorText(cause: unknown): string {
   return plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 }
@@ -113,16 +98,6 @@ function fileToBase64(file: File): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error("Failed to read file."));
     reader.readAsDataURL(file);
   });
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-function formatDuration(ms: number): string {
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
-  return `${Math.round(ms)} ms`;
 }
 
 function lineDiff(before: string, after: string): Array<{ kind: "del" | "add"; text: string }> {
@@ -204,7 +179,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
 
   // Chat state
   const [threadId, setThreadId] = createSignal<string>("");
-  const [turns, setTurns] = createSignal<ChatTurn[]>([]);
+  const [turns, setTurns] = createSignal<AgentStudioChatTurn[]>([]);
   const [chatInput, setChatInput] = createSignal("");
   const [replayHintVisible, setReplayHintVisible] = createSignal(false);
   const [compareMode, setCompareMode] = createSignal(false);
@@ -319,7 +294,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
 
   function loadThreadTurns(tid: string) {
     const filtered = agentChatRuns().filter((r) => (r.threadId ?? "default") === tid);
-    const hydrated: ChatTurn[] = [];
+    const hydrated: AgentStudioChatTurn[] = [];
     for (const run of filtered) {
       hydrated.push({ id: `${run.id}-u`, role: "user", content: run.inputText });
       hydrated.push({
@@ -1528,433 +1503,46 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
           <Show
             when={workbenchTab() === "chat"}
             fallback={
-              /* TESTS WORKBENCH */
-              <div class="flex min-h-0 flex-1 flex-col">
-                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/50 px-5 py-2.5">
-                  <span class="text-xs text-ink-muted">
-                    {agentEvals().filter((e) => e.lastStatus === "pass").length}/
-                    {agentEvals().length} {t("desktop.agentsEvalsPass")}
-                  </span>
-                  <div class="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      class="quiet-button h-7.5 px-2.5 text-xs"
-                      disabled={generatingEvals() || runningEvals()}
-                      onClick={() => void generateEvals()}
-                    >
-                      <Icon name="agent" />
-                      <span>
-                        {generatingEvals()
-                          ? t("desktop.agentsEvalsGenerating")
-                          : t("desktop.agentsEvalsGenerate")}
-                      </span>
-                    </Button>
-                    <Button
-                      type="button"
-                      class="primary-button h-7.5 px-3 text-xs"
-                      disabled={runningEvals() || agentEvals().length === 0}
-                      onClick={() => void runEvals()}
-                    >
-                      <Icon name="play" />
-                      <span>
-                        {runningEvals()
-                          ? t("desktop.agentsEvalsRunning")
-                          : t("desktop.agentsEvalsRunAll")}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-
-                <div class="min-h-0 flex-1 overflow-y-auto p-5">
-                  <div class="grid gap-3">
-                    <Show
-                      when={agentEvals().length > 0}
-                      fallback={
-                        <p class="m-0 py-6 text-center text-xs text-ink-muted">
-                          {t("desktop.agentsEvalsEmpty")}
-                        </p>
-                      }
-                    >
-                      <For each={agentEvals()}>
-                        {(item) => (
-                          <article class="grid gap-1.5 rounded-lg border border-line-subtle bg-window p-3.5">
-                            <div class="flex items-center justify-between gap-2">
-                              <div class="flex flex-wrap items-center gap-2">
-                                <span
-                                  class={`rounded-pill px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                                    item.lastStatus === "pass"
-                                      ? "bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] text-ink"
-                                      : item.lastStatus === "fail"
-                                        ? "bg-[color-mix(in_srgb,var(--color-danger)_16%,transparent)] text-ink"
-                                        : "bg-card-subtle text-ink-muted"
-                                  }`}
-                                >
-                                  {item.lastStatus === "pass"
-                                    ? t("desktop.agentsEvalsPass")
-                                    : item.lastStatus === "fail"
-                                      ? t("desktop.agentsEvalsFail")
-                                      : t("desktop.agentsEvalsPending")}
-                                  {item.lastScore !== null
-                                    ? ` · ${Math.round(item.lastScore * 100)}%`
-                                    : ""}
-                                </span>
-                                <strong class="text-xs font-semibold text-ink">{item.name}</strong>
-                              </div>
-                              <Show when={props.agent}>
-                                <div class="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    class="cursor-pointer rounded-sm border border-line-subtle bg-card px-2 py-0.5 text-[11px] font-medium text-ink hover:border-line-accent"
-                                    disabled={runningEvals()}
-                                    onClick={() => void runEvals(item.id)}
-                                  >
-                                    {t("desktop.agentsEvalsRunOne")}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                                    aria-label={`Delete ${item.name}`}
-                                    onClick={() => void removeEval(item.id)}
-                                  >
-                                    ×
-                                  </button>
-                                </div>
-                              </Show>
-                            </div>
-                            <p class="m-0 text-xs text-ink-soft">
-                              <strong class="font-medium text-ink">
-                                {t("desktop.agentsEvalsPromptLabel")}:
-                              </strong>{" "}
-                              {item.prompt}
-                            </p>
-                            <p class="m-0 text-xs text-ink-muted">
-                              <strong class="font-medium text-ink-soft">
-                                {t("desktop.agentsEvalsExpectedLabel")}:
-                              </strong>{" "}
-                              {item.expected}
-                            </p>
-                            <Show when={item.lastReason}>
-                              {(reason) => (
-                                <p class="m-0 rounded-sm bg-card px-2.5 py-1.5 text-xs text-ink-soft">
-                                  {reason()}
-                                </p>
-                              )}
-                            </Show>
-                          </article>
-                        )}
-                      </For>
-                    </Show>
-
-                    <Show when={agentEvals().length > 0 && !evalFormOpen()}>
-                      <div class="flex justify-start">
-                        <Button
-                          type="button"
-                          class="quiet-button h-8 px-3 text-xs"
-                          onClick={() => setEvalFormOpen(true)}
-                        >
-                          <Icon name="plus" />
-                          <span>{t("desktop.agentsEvalsNewToggle")}</span>
-                        </Button>
-                      </div>
-                    </Show>
-
-                    <Show when={evalFormOpen() || agentEvals().length === 0}>
-                      <form
-                        class="grid gap-2 rounded-lg border border-line-subtle bg-window p-3.5"
-                        onSubmit={(e) => void addEval(e)}
-                      >
-                        <div class="flex items-center justify-between gap-2">
-                          <span class="text-xs font-semibold text-ink">
-                            {t("desktop.agentsEvalsAddTitle")}
-                          </span>
-                          <Show when={agentEvals().length > 0}>
-                            <button
-                              type="button"
-                              class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
-                              onClick={() => setEvalFormOpen(false)}
-                            >
-                              ×
-                            </button>
-                          </Show>
-                        </div>
-                        <Input
-                          class="h-8 text-xs"
-                          placeholder={t("desktop.agentsEvalsNamePlaceholder")}
-                          value={evalName()}
-                          onValueChange={(value) => setEvalName(value)}
-                        />
-                        <Input
-                          class="h-8 text-xs"
-                          placeholder={t("desktop.agentsEvalsPromptPlaceholder")}
-                          value={evalPrompt()}
-                          onValueChange={(value) => setEvalPrompt(value)}
-                        />
-                        <Input
-                          class="h-8 text-xs"
-                          placeholder={t("desktop.agentsEvalsExpectedPlaceholder")}
-                          value={evalExpected()}
-                          onValueChange={(value) => setEvalExpected(value)}
-                        />
-                        <div class="flex justify-end">
-                          <Button
-                            type="submit"
-                            class="primary-button h-7.5 px-3 text-xs"
-                            disabled={
-                              !evalName().trim() || !evalPrompt().trim() || !evalExpected().trim()
-                            }
-                          >
-                            {t("desktop.agentsEvalsAddButton")}
-                          </Button>
-                        </div>
-                      </form>
-                    </Show>
-                  </div>
-                </div>
-              </div>
+              <AgentStudioEvalsPane
+                evals={agentEvals()}
+                canManage={Boolean(props.agent)}
+                running={runningEvals()}
+                generating={generatingEvals()}
+                formOpen={evalFormOpen()}
+                onFormOpenChange={setEvalFormOpen}
+                evalName={evalName()}
+                onEvalNameChange={setEvalName}
+                evalPrompt={evalPrompt()}
+                onEvalPromptChange={setEvalPrompt}
+                evalExpected={evalExpected()}
+                onEvalExpectedChange={setEvalExpected}
+                onGenerate={() => void generateEvals()}
+                onRun={(evalID) => void runEvals(evalID)}
+                onDelete={(evalID) => void removeEval(evalID)}
+                onSubmitAdd={(event) => void addEval(event)}
+              />
             }
           >
-            {/* LIVE CHAT PLAYGROUND */}
-            <div class="flex min-h-0 flex-1 flex-col">
-              <Show when={!props.defaultModelId && !modelId()}>
-                <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/60 px-5 py-2 text-xs text-ink">
-                  <span>{t("desktop.agentsNoModelWarning")}</span>
-                  <Show when={props.onOpenSettings}>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent font-medium text-river-deep underline"
-                      onClick={() => props.onOpenSettings?.()}
-                    >
-                      {t("desktop.agentsOpenSettings")}
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-
-              <Show when={replayHintVisible()}>
-                <div class="flex items-center justify-between gap-2 border-b border-line-subtle bg-accent/55 px-5 py-1.5 text-xs text-ink">
-                  <span>{t("desktop.agentsTraceReplayBanner")}</span>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                    aria-label="Dismiss replay notice"
-                    onClick={() => setReplayHintVisible(false)}
-                  >
-                    ×
-                  </button>
-                </div>
-              </Show>
-
-              <div ref={chatScrollRef} class="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-                <Show
-                  when={turns().length > 0}
-                  fallback={
-                    <div class="mx-auto flex max-w-sm flex-col items-center gap-3.5 py-16 text-center">
-                      <AgentOrb seed={slugifyAgentName(name())} size={48} />
-                      <div class="grid gap-1">
-                        <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                          {t("desktop.agentsChatEmptyTitle", { name: name() })}
-                        </h2>
-                        <p class="m-0 text-xs leading-relaxed text-ink-muted">
-                          {t("desktop.agentsChatEmptyBody")}
-                        </p>
-                      </div>
-                      <Show when={agentEvals().length > 0}>
-                        <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                          <For each={agentEvals().slice(0, 3)}>
-                            {(sample) => (
-                              <button
-                                type="button"
-                                class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
-                                onClick={() => {
-                                  setChatInput(sample.prompt);
-                                  void sendChat();
-                                }}
-                              >
-                                {sample.prompt}
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </div>
-                  }
-                >
-                  <div class="mx-auto grid max-w-xl gap-3.5">
-                    <For each={turns()}>
-                      {(turn) => (
-                        <div
-                          class={`grid gap-1.5 ${turn.role === "user" ? "justify-items-end" : "justify-items-start"}`}
-                        >
-                          <div
-                            class={`max-w-[92%] rounded-lg px-3.5 py-2.5 text-sm leading-relaxed ${
-                              turn.role === "user"
-                                ? "bg-accent text-ink"
-                                : "border border-line-subtle bg-window text-ink"
-                            }`}
-                          >
-                            <Show
-                              when={turn.role === "assistant"}
-                              fallback={<p class="m-0 whitespace-pre-wrap">{turn.content}</p>}
-                            >
-                              <Show
-                                when={turn.comparison}
-                                fallback={
-                                  <>
-                                    <Show when={turn.content}>
-                                      <div
-                                        class={MARKDOWN_BODY_CLASS}
-                                        innerHTML={markdownHTML(turn.content)}
-                                      />
-                                    </Show>
-                                    <Show when={!turn.content && !turn.error && sending()}>
-                                      <span class="text-xs text-ink-muted">
-                                        {t("desktop.agentsChatSending")}
-                                      </span>
-                                    </Show>
-                                  </>
-                                }
-                              >
-                                {(cmp) => (
-                                  <div class="grid gap-3 sm:grid-cols-2">
-                                    <div class="grid content-start gap-1.5 border-b border-line-subtle pb-2.5 sm:border-r sm:border-b-0 sm:pr-3 sm:pb-0">
-                                      <div class="flex items-center justify-between gap-2 text-[11px]">
-                                        <span class="font-semibold text-ink-muted">
-                                          {t("desktop.agentsChatComparePublished")}
-                                        </span>
-                                        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-                                          {formatDuration(cmp().published.durationMs)}
-                                          {cmp().published.tokens !== null
-                                            ? ` · ${cmp().published.tokens} tok`
-                                            : ""}
-                                        </span>
-                                      </div>
-                                      <div
-                                        class={`${MARKDOWN_BODY_CLASS} text-xs`}
-                                        innerHTML={markdownHTML(cmp().published.outputText)}
-                                      />
-                                    </div>
-                                    <div class="grid content-start gap-1.5">
-                                      <div class="flex items-center justify-between gap-2 text-[11px]">
-                                        <span class="font-semibold text-river-deep">
-                                          {t("desktop.agentsChatCompareDraft")}
-                                        </span>
-                                        <span class="font-mono text-[10px] tabular-nums text-ink-faint">
-                                          {formatDuration(cmp().draft.durationMs)}
-                                          {cmp().draft.tokens !== null
-                                            ? ` · ${cmp().draft.tokens} tok`
-                                            : ""}
-                                        </span>
-                                      </div>
-                                      <div
-                                        class={`${MARKDOWN_BODY_CLASS} text-xs`}
-                                        innerHTML={markdownHTML(cmp().draft.outputText)}
-                                      />
-                                    </div>
-                                  </div>
-                                )}
-                              </Show>
-                            </Show>
-                            <Show when={turn.error}>
-                              {(err) => (
-                                <p class="m-0 mt-1 text-xs text-[var(--color-danger)]">{err()}</p>
-                              )}
-                            </Show>
-                          </div>
-
-                          {/* Tool call trace chips (skip redundant single model step) */}
-                          <Show
-                            when={
-                              turn.steps &&
-                              turn.steps.filter(
-                                (s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1,
-                              ).length > 0
-                            }
-                          >
-                            <div class="grid w-full max-w-[92%] gap-1">
-                              <For
-                                each={(turn.steps ?? []).filter(
-                                  (s) => s.kind !== "model" || (turn.steps?.length ?? 0) > 1,
-                                )}
-                              >
-                                {(step) => (
-                                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-window/80 px-2.5 py-1.5 font-mono text-[11px]">
-                                    <span class="flex items-center gap-1.5 font-semibold text-ink">
-                                      <span
-                                        class={`size-1.5 rounded-full ${
-                                          step.status === "ok"
-                                            ? "bg-[var(--color-success)]"
-                                            : "bg-[var(--color-danger)]"
-                                        }`}
-                                      />
-                                      {step.name}
-                                    </span>
-                                    <Show when={step.outputPreview}>
-                                      {(out) => (
-                                        <span class="max-w-[260px] truncate text-ink-muted">
-                                          {out()}
-                                        </span>
-                                      )}
-                                    </Show>
-                                    <span class="text-ink-faint">
-                                      {formatDuration(step.durationMs)}
-                                    </span>
-                                  </div>
-                                )}
-                              </For>
-                            </div>
-                          </Show>
-
-                          <Show when={turn.role === "assistant" && turn.durationMs !== undefined}>
-                            <div class="flex items-center gap-2 font-mono text-[10px] text-ink-faint">
-                              <span>{formatDuration(turn.durationMs ?? 0)}</span>
-                              <Show when={turn.tokens !== undefined}>
-                                <span>
-                                  ·{" "}
-                                  {t("desktop.agentsTracesTokensLabel", {
-                                    count: turn.tokens ?? 0,
-                                  })}
-                                </span>
-                              </Show>
-                            </div>
-                          </Show>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </div>
-
-              <form
-                class="border-t border-line-subtle bg-card px-4 py-3"
-                onSubmit={(e) => void sendChat(e)}
-              >
-                <div class="flex items-end gap-2">
-                  <textarea
-                    rows={2}
-                    class="max-h-32 min-h-[42px] flex-1 resize-none rounded-md border border-line-subtle bg-window px-3 py-2 text-sm text-ink focus:border-line-accent focus:outline-none"
-                    placeholder={t("desktop.agentsChatPlaceholder", { name: name() })}
-                    value={chatInput()}
-                    onInput={(e) => setChatInput(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        void sendChat();
-                      }
-                    }}
-                  />
-                  <Button
-                    type="submit"
-                    class="primary-button h-[42px] px-4 text-xs"
-                    disabled={sending() || !chatInput().trim()}
-                  >
-                    <Icon name="send" />
-                    <span>
-                      {sending() ? t("desktop.agentsChatSending") : t("desktop.agentsChatSend")}
-                    </span>
-                  </Button>
-                </div>
-              </form>
-            </div>
+            <AgentStudioChatPane
+              agentName={name()}
+              hasModel={Boolean(props.defaultModelId || modelId())}
+              replayHintVisible={replayHintVisible()}
+              onDismissReplayHint={() => setReplayHintVisible(false)}
+              turns={turns()}
+              starterEvals={agentEvals()}
+              chatInput={chatInput()}
+              onChatInputChange={setChatInput}
+              sending={sending()}
+              onSend={(event) => void sendChat(event)}
+              onTryStarter={(prompt) => {
+                setChatInput(prompt);
+                void sendChat();
+              }}
+              onOpenSettings={props.onOpenSettings}
+              scrollRef={(el) => {
+                chatScrollRef = el;
+              }}
+            />
           </Show>
         </div>
       </div>

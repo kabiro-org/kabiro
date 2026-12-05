@@ -16,6 +16,11 @@ import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import {
+  type WorkflowInsertActionItem,
+  type WorkflowInsertCategory,
+  WorkflowInsertMenu,
+} from "./workflow-insert-menu";
+import {
   cubicPoint,
   type GraphEdge,
   layoutWorkflowHorizontalDAG,
@@ -112,76 +117,6 @@ function nodeVisual(kind: RepoWorkflowNode["kind"]): {
   }
 }
 
-type InsertCategory = "actions" | "logic" | "human";
-
-type InsertActionItem = {
-  id: string;
-  category: InsertCategory;
-  label: () => string;
-  icon: IconName | "orb";
-  tile: string;
-  instruction: string;
-};
-
-const INSERT_ACTIONS: readonly InsertActionItem[] = [
-  {
-    id: "trigger-agent",
-    category: "actions",
-    label: () => t("desktop.agentsWorkflowAddTriggerAgent"),
-    icon: "orb",
-    tile: "",
-    instruction: "an agent step calling mastra.getAgent(...) to generate or classify a response",
-  },
-  {
-    id: "call-function",
-    category: "actions",
-    label: () => t("desktop.agentsWorkflowAddCallFunction"),
-    icon: "ide",
-    tile: "bg-code text-ink",
-    instruction: "a typed createStep function that transforms or validates data",
-  },
-  {
-    id: "use-mcp",
-    category: "actions",
-    label: () => t("desktop.agentsWorkflowAddUseMcp"),
-    icon: "link",
-    tile: "bg-accent text-river-deep",
-    instruction: "a tool step that calls a connected MCP server or external API",
-  },
-  {
-    id: "branch-condition",
-    category: "logic",
-    label: () => t("desktop.agentsWorkflowAddBranch"),
-    icon: "epic",
-    tile: "bg-[color-mix(in_srgb,var(--color-warning)_18%,transparent)] text-ink",
-    instruction: "a .branch(...) conditional router with explicit predicates for each path",
-  },
-  {
-    id: "parallel-steps",
-    category: "logic",
-    label: () => t("desktop.agentsWorkflowAddParallel"),
-    icon: "epic",
-    tile: "bg-accent text-river-deep",
-    instruction: "a .parallel([...]) fan-out running two independent steps concurrently",
-  },
-  {
-    id: "human-approval",
-    category: "human",
-    label: () => t("desktop.agentsWorkflowAddApproval"),
-    icon: "check",
-    tile: "bg-[color-mix(in_srgb,var(--color-warning)_20%,transparent)] text-ink",
-    instruction: "a human-in-the-loop approval gate using suspend() and resumeSchema",
-  },
-  {
-    id: "escalate-team",
-    category: "human",
-    label: () => t("desktop.agentsWorkflowAddEscalate"),
-    icon: "agent",
-    tile: "bg-accent-strong text-river-deep",
-    instruction: "an escalation handoff step that notifies a team or creates a follow-up ticket",
-  },
-];
-
 export function WorkflowGraphView(props: WorkflowGraphViewProps) {
   const [localWorkflowId, setLocalWorkflowId] = createSignal<string | undefined>(undefined);
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | undefined>(undefined);
@@ -200,7 +135,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     x: number;
     y: number;
   } | null>(null);
-  const [insertCategory, setInsertCategory] = createSignal<InsertCategory>("actions");
+  const [insertCategory, setInsertCategory] = createSignal<WorkflowInsertCategory>("actions");
   const [panning, setPanning] = createSignal(false);
 
   let canvasScroller: HTMLDivElement | undefined;
@@ -410,7 +345,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     return { total: nodes.length, agentCount };
   });
 
-  function triggerInsertAction(edge: GraphEdge, item: InsertActionItem) {
+  function triggerInsertAction(edge: GraphEdge, item: WorkflowInsertActionItem) {
     const wf = activeWorkflow();
     setInsertMenu(null);
     props.onEditStepWithAI({
@@ -755,93 +690,15 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                       {(menu) => {
                         const clampedLeft = () =>
                           Math.max(16, Math.min(menu().x - 16, graph().width - 388));
-                        const popoverTop = () => menu().y + 24;
                         return (
-                          <div
-                            data-insert-popover="true"
-                            role="dialog"
-                            aria-label="Add workflow step"
-                            class="absolute z-30 grid w-[372px] gap-1.5 rounded-2xl border border-line-strong bg-[rgb(var(--surface-rgb))] p-2 shadow-float"
-                            style={{
-                              left: `${clampedLeft()}px`,
-                              top: `${popoverTop()}px`,
-                            }}
-                          >
-                            <div class="border-b border-line-subtle px-2 pt-0.5 pb-1.5 font-mono text-[10.5px] text-ink-muted">
-                              {t("desktop.agentsWorkflowInsertBetween", {
-                                from: menu().edge.from.node.label,
-                                to: menu().edge.to.node.label,
-                              })}
-                            </div>
-                            <div class="grid grid-cols-[132px_minmax(0,1fr)] gap-1.5">
-                              <div class="grid content-start gap-0.5 border-r border-line-subtle pr-1.5">
-                                <For
-                                  each={[
-                                    {
-                                      id: "logic" as const,
-                                      label: () => t("desktop.agentsWorkflowAddCategoryLogic"),
-                                      icon: "epic" as const,
-                                    },
-                                    {
-                                      id: "actions" as const,
-                                      label: () => t("desktop.agentsWorkflowAddCategoryActions"),
-                                      icon: "play" as const,
-                                    },
-                                    {
-                                      id: "human" as const,
-                                      label: () => t("desktop.agentsWorkflowAddCategoryHuman"),
-                                      icon: "check" as const,
-                                    },
-                                  ]}
-                                >
-                                  {(cat) => {
-                                    const active = () => insertCategory() === cat.id;
-                                    return (
-                                      <button
-                                        type="button"
-                                        data-active={active() ? "true" : "false"}
-                                        class="flex w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink data-[active=true]:bg-accent data-[active=true]:font-semibold data-[active=true]:text-river-deep [&_svg]:size-3.5"
-                                        onClick={() => setInsertCategory(cat.id)}
-                                      >
-                                        <Icon name={cat.icon} />
-                                        <span class="truncate">{cat.label()}</span>
-                                      </button>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-
-                              <div class="grid content-start gap-0.5 pl-0.5">
-                                <For
-                                  each={INSERT_ACTIONS.filter(
-                                    (a) => a.category === insertCategory(),
-                                  )}
-                                >
-                                  {(action) => (
-                                    <button
-                                      type="button"
-                                      class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-xs font-medium text-ink transition-colors hover:bg-code"
-                                      onClick={() => triggerInsertAction(menu().edge, action)}
-                                    >
-                                      <Show
-                                        when={action.icon === "orb"}
-                                        fallback={
-                                          <span
-                                            class={`inline-grid size-5.5 flex-none place-items-center rounded-md [&_svg]:size-3 ${action.tile}`}
-                                          >
-                                            <Icon name={action.icon as IconName} />
-                                          </span>
-                                        }
-                                      >
-                                        <AgentOrb seed="workflow-new-agent" size={20} />
-                                      </Show>
-                                      <span class="truncate">{action.label()}</span>
-                                    </button>
-                                  )}
-                                </For>
-                              </div>
-                            </div>
-                          </div>
+                          <WorkflowInsertMenu
+                            edge={menu().edge}
+                            left={clampedLeft()}
+                            top={menu().y + 24}
+                            category={insertCategory()}
+                            onCategoryChange={setInsertCategory}
+                            onPickAction={(action) => triggerInsertAction(menu().edge, action)}
+                          />
                         );
                       }}
                     </Show>

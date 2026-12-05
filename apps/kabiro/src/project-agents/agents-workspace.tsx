@@ -278,7 +278,8 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     setSelectedAgentKey(null);
                   }}
                 >
-                  {t("desktop.agentsNavAgents")} ({unifiedAgents().length})
+                  {t("desktop.agentsNavAgents")}
+                  <Show when={unifiedAgents().length > 0}>{` (${unifiedAgents().length})`}</Show>
                 </button>
                 <button
                   type="button"
@@ -345,16 +346,25 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
             {/* WORKFLOWS TREE */}
             <section class="grid min-w-0 gap-0.5 max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-1 md:mb-5">
               <div class="flex min-w-0 items-center justify-between gap-2 px-2 max-md:hidden md:mb-1.5">
-                <button
-                  type="button"
-                  class="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase hover:text-ink"
-                  onClick={() => {
-                    setSection("workflows");
-                    setSelectedAgentKey(null);
-                  }}
+                <Show
+                  when={(snapshot()?.repoWorkflows.length ?? 0) > 0}
+                  fallback={
+                    <h3 class="m-0 min-w-0 truncate text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase">
+                      {t("desktop.agentsNavWorkflows")}
+                    </h3>
+                  }
                 >
-                  {t("desktop.agentsNavWorkflows")} ({snapshot()?.repoWorkflows.length ?? 0})
-                </button>
+                  <button
+                    type="button"
+                    class="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase hover:text-ink"
+                    onClick={() => {
+                      setSection("workflows");
+                      setSelectedAgentKey(null);
+                    }}
+                  >
+                    {t("desktop.agentsNavWorkflows")} ({snapshot()?.repoWorkflows.length ?? 0})
+                  </button>
+                </Show>
                 <button
                   type="button"
                   class="inline-grid size-5 flex-none cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-faint hover:bg-code hover:text-ink"

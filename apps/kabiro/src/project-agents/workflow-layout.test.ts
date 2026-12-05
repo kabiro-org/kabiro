@@ -6,6 +6,7 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
 } from "./workflow-layout";
+import { parseWorkspaceStepStdout } from "./workflow-workspace-exec";
 
 describe("workflow horizontal DAG layout", () => {
   test("returns default empty bounds for an empty workflow", () => {
@@ -67,5 +68,40 @@ describe("workflow horizontal DAG layout", () => {
     expect(cubicPoint(0, 10, 40, 60, 90)).toBe(10);
     expect(cubicPoint(1, 10, 40, 60, 90)).toBe(90);
     expect(cubicPoint(0.5, 0, 50, 50, 100)).toBe(50);
+  });
+
+  test.each([
+    {
+      name: "parses structured object output from workspace stdout",
+      stdout:
+        'some debug line\n__KABIRO_WF_STEP_RESULT__:{"found":true,"ok":true,"output":{"amount":740,"eligible":true}}\n',
+      expected: {
+        executed: true,
+        status: "ok",
+        outputPreview: 'Workspace: {"amount":740,"eligible":true}',
+        outputData: { amount: 740, eligible: true },
+      },
+    },
+    {
+      name: "parses runtime step error cleanly",
+      stdout: '__KABIRO_WF_STEP_RESULT__:{"found":true,"ok":false,"error":"Order not found"}\n',
+      expected: {
+        executed: true,
+        status: "error",
+        outputPreview: "Order not found",
+      },
+    },
+    {
+      name: "returns executed:false when step export is not found",
+      stdout: '__KABIRO_WF_STEP_RESULT__:{"found":false}\n',
+      expected: { executed: false },
+    },
+    {
+      name: "returns executed:false when stdout has no marker",
+      stdout: "unstructured output only\n",
+      expected: { executed: false },
+    },
+  ])("parseWorkspaceStepStdout: $name", ({ stdout, expected }) => {
+    expect(parseWorkspaceStepStdout(stdout)).toEqual(expected);
   });
 });

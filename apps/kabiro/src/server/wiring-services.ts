@@ -73,6 +73,8 @@ export async function wireServices({
     modelConnections: platform.modelConnections,
     mcpConnections: platform.mcpConnections,
     convertDocument: convertAttachment,
+    workspaceCommands: runtime.workspaceCommands,
+    runtimeHub: runtime.runtimeHub,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();

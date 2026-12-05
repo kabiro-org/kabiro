@@ -1,16 +1,7 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
+import { monitoringHook, projectAgent, projectAgentEval, projectAgentRun } from "#db/schema";
 import {
-  monitoringHook,
-  project,
-  projectAgent,
-  projectAgentEval,
-  projectAgentRun,
-} from "#db/schema";
-import {
-  discoverRepoTargetFolders,
-  generateMastraAgentFiles,
-  isMastraCandidatePath,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOCS,
   type ProjectAgentChatRequest,
@@ -26,12 +17,10 @@ import {
   type ProjectAgentWorkflowRunInput,
   type ProjectAgentWorkflowRunResult,
   type ProjectMcpOption,
-  parseMastraRepoFiles,
   projectAgentChatRequestInput,
   projectAgentCreateInput,
   projectAgentEvalCreateInput,
   projectAgentKnowledgeUploadInput,
-  projectAgentPublishBranch,
   projectAgentUpdateInput,
   slugifyAgentName,
 } from "#domain/project/agents";
@@ -41,6 +30,9 @@ import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
+import type { RuntimeHub } from "../runtime/transport-api";
+import type { createWorkspaceCommands } from "../workspace/api";
+import { createProjectAgentRepoSync } from "./repo-sync";
 import {
   executeProjectAgentChat,
   generateAgentEvalsWithModel,
@@ -48,6 +40,7 @@ import {
   type RuntimeToolBinding,
 } from "./runtime";
 import { executeProjectWorkflowRun } from "./workflow-runner";
+import { createWorkspaceStepExecutor } from "./workflow-workspace-exec";
 
 type AgentRow = typeof projectAgent.$inferSelect;
 type EvalRow = typeof projectAgentEval.$inferSelect;
@@ -155,6 +148,8 @@ export type ProjectAgentsControllerDependencies = {
   convertDocument?:
     | ((data: Uint8Array, mediaType: string) => Promise<{ text: string }>)
     | undefined;
+  workspaceCommands?: ReturnType<typeof createWorkspaceCommands> | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected"> | undefined;
 };
 
 export function createProjectAgentsController(dependencies: ProjectAgentsControllerDependencies) {
@@ -167,12 +162,14 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     mcpConnections,
     fallbackModelConnection,
     convertDocument,
+    workspaceCommands,
+    runtimeHub,
   } = dependencies;
 
-  function repositoryNameFromURL(rawUrl: string): string | null {
-    const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
-    return match?.[1] ?? null;
-  }
+  const executeWorkspaceStep =
+    workspaceCommands && runtimeHub
+      ? createWorkspaceStepExecutor({ database, workspaceCommands, runtimeHub })
+      : undefined;
 
   async function requireMember(userID: string, projectID: string) {
     return database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
@@ -237,47 +234,14 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     });
   }
 
-  async function inspectProjectRepository(projectID: string) {
-    const empty = {
-      mastraRoots: [] as string[],
-      repoTargetFolders: [] as string[],
-      repoAgents: [] as ReturnType<typeof parseMastraRepoFiles>["repoAgents"],
-      repoWorkflows: [] as ReturnType<typeof parseMastraRepoFiles>["repoWorkflows"],
-      repoTools: [] as ReturnType<typeof parseMastraRepoFiles>["repoTools"],
-    };
-    if (!forge || !forgeOwner) return empty;
-    const [proj] = await database.db
-      .select({ repositoryUrl: project.repositoryUrl })
-      .from(project)
-      .where(eq(project.id, projectID));
-    const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-    if (!repoName) return empty;
-
-    try {
-      const repository = { owner: forgeOwner, name: repoName };
-      const defaultBranch = await forge.getDefaultBranch(repository);
-      const entries = await forge.listFiles(repository, defaultBranch.headSha);
-      const repoTargetFolders = discoverRepoTargetFolders(entries.map((entry) => entry.path));
-      const candidateFiles = entries
-        .filter((entry) => isMastraCandidatePath(entry.path) && entry.size <= 128_000)
-        .slice(0, 100);
-      if (candidateFiles.length === 0) {
-        return { ...empty, repoTargetFolders };
-      }
-      const loaded = await Promise.all(
-        candidateFiles.map(async (entry) => ({
-          path: entry.path,
-          content:
-            (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-        })),
-      );
-      const parsed = parseMastraRepoFiles(loaded.filter((f) => f.content.length > 0));
-      return { ...parsed, repoTargetFolders };
-    } catch {
-      /* Repository may be initializing or unreachable; never block Studio. */
-      return empty;
-    }
-  }
+  const repoSync = createProjectAgentRepoSync({
+    database,
+    forge,
+    forgeOwner,
+    toAgentView,
+    listAvailableModels,
+  });
+  const inspectProjectRepository = repoSync.inspectProjectRepository;
 
   async function loadProjectMcpOptions(
     userID: string,
@@ -1015,90 +979,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       repoAgentId: string,
     ): Promise<ProjectAgentView> {
       await requireMember(userID, projectID);
-      const repoInfo = await inspectProjectRepository(projectID);
-      const target = repoInfo.repoAgents.find(
-        (candidate) => candidate.id === repoAgentId || candidate.name === repoAgentId,
-      );
-      if (!target) throw new CommandError("not-found", "Repository agent not found.");
-
-      const existingRows = await database.db
-        .select()
-        .from(projectAgent)
-        .where(eq(projectAgent.projectId, projectID));
-      const existing = existingRows.find(
-        (row) => row.slug === slugifyAgentName(target.id) || row.name === target.name,
-      );
-      if (existing) return toAgentView(existing);
-
-      const now = new Date();
-      const baseSlug = slugifyAgentName(target.id || target.name);
-      const existingSlugs = new Set(existingRows.map((r) => r.slug));
-      let slug = baseSlug;
-      let suffix = 2;
-      while (existingSlugs.has(slug)) {
-        slug = `${baseSlug.slice(0, 52)}-${suffix}`;
-        suffix += 1;
-      }
-
-      const rawModel = target.model?.includes("/")
-        ? target.model.split("/").slice(1).join("/")
-        : target.model;
-
-      const created = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [inserted] = await db
-          .insert(projectAgent)
-          .values({
-            id: crypto.randomUUID(),
-            projectId: projectID,
-            slug,
-            name: target.name,
-            description: target.description || `Imported from ${target.path}`,
-            instructions: target.instructions || target.instructionsPreview,
-            modelId: rawModel ?? null,
-            temperature: null,
-            memoryEnabled: true,
-            mcpConnectionIds: [],
-            subAgentIds: [],
-            skills: target.skills.map((s) => ({ ...s, id: crypto.randomUUID() })),
-            knowledgeDocs: target.knowledgeDocs.map((d) => ({
-              ...d,
-              id: crypto.randomUUID(),
-              addedAt: now.toISOString(),
-            })),
-            revisions: [
-              {
-                version: 1,
-                savedAt: now.toISOString(),
-                instructions: target.instructions || target.instructionsPreview,
-                modelId: rawModel ?? null,
-              },
-            ],
-            createdBy: userID,
-            createdAt: now,
-            updatedAt: now,
-          })
-          .returning();
-        if (!inserted) throw new CommandError("conflict", "Failed to import repository agent.");
-
-        for (const evalDef of target.evals) {
-          await db.insert(projectAgentEval).values({
-            id: crypto.randomUUID(),
-            projectId: projectID,
-            agentId: inserted.id,
-            name: evalDef.name,
-            prompt: evalDef.prompt,
-            expected: evalDef.expected,
-            lastStatus: "pending",
-            createdBy: userID,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        return inserted;
-      });
-
-      return toAgentView(created);
+      return repoSync.importRepoAgent(userID, projectID, repoAgentId);
     },
 
     async generateEvals(
@@ -1163,61 +1044,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       agentID: string,
     ): Promise<ProjectAgentView> {
       await requireMember(userID, projectID);
-      const [existing] = await database.db
-        .select()
-        .from(projectAgent)
-        .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
-      if (!existing) throw new CommandError("not-found", "Agent not found.");
-
-      const repoInfo = await inspectProjectRepository(projectID);
-      const match = repoInfo.repoAgents.find(
-        (candidate) =>
-          slugifyAgentName(candidate.id) === existing.slug || candidate.name === existing.name,
-      );
-      if (!match) {
-        throw new CommandError(
-          "not-found",
-          "Matching repository agent not found on default branch.",
-        );
-      }
-
-      const now = new Date();
-      const rawModel = match.model?.includes("/")
-        ? match.model.split("/").slice(1).join("/")
-        : match.model;
-      const nextInstructions = match.instructions || match.instructionsPreview;
-      const existingRevisions = existing.revisions ?? [];
-      const nextVersion = existingRevisions.reduce((max, rev) => Math.max(max, rev.version), 0) + 1;
-      const nextRevisions = [
-        ...existingRevisions,
-        {
-          version: nextVersion,
-          savedAt: now.toISOString(),
-          instructions: nextInstructions,
-          modelId: rawModel ?? existing.modelId,
-        },
-      ].slice(-20);
-
-      const [updated] = await database.db
-        .update(projectAgent)
-        .set({
-          name: match.name || existing.name,
-          description: match.description || existing.description,
-          instructions: nextInstructions,
-          modelId: rawModel ?? existing.modelId,
-          skills: match.skills.map((s) => ({ ...s, id: crypto.randomUUID() })),
-          knowledgeDocs: match.knowledgeDocs.map((d) => ({
-            ...d,
-            id: crypto.randomUUID(),
-            addedAt: now.toISOString(),
-          })),
-          revisions: nextRevisions,
-          updatedAt: now,
-        })
-        .where(eq(projectAgent.id, existing.id))
-        .returning();
-      if (!updated) throw new CommandError("conflict", "Failed to sync agent from repository.");
-      return toAgentView(updated);
+      return repoSync.syncFromRepo(projectID, agentID);
     },
 
     async publishToRepo(
@@ -1233,125 +1060,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
           "Developer or Project Manager permission is required to publish an agent to the repository.",
         );
       }
-      if (!forge || !forgeOwner) {
-        throw new CommandError("conflict", "Git repository integration is unavailable.");
-      }
-
-      const [proj] = await database.db
-        .select({ repositoryUrl: project.repositoryUrl })
-        .from(project)
-        .where(eq(project.id, projectID));
-      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-      if (!repoName) {
-        throw new CommandError("conflict", "Project repository is not initialized yet.");
-      }
-
-      const [agentRow] = await database.db
-        .select()
-        .from(projectAgent)
-        .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
-      if (!agentRow) throw new CommandError("not-found", "Agent not found.");
-
-      const evalRows = await database.db
-        .select()
-        .from(projectAgentEval)
-        .where(eq(projectAgentEval.agentId, agentRow.id))
-        .orderBy(asc(projectAgentEval.createdAt));
-
-      const repoInfo = await inspectProjectRepository(projectID);
-      const matchingRepoAgent = repoInfo.repoAgents.find(
-        (candidate) =>
-          slugifyAgentName(candidate.id) === agentRow.slug || candidate.name === agentRow.name,
-      );
-      const resolvedMastraRoot =
-        targetMastraRoot?.trim() ||
-        matchingRepoAgent?.mastraRoot ||
-        repoInfo.mastraRoots[0] ||
-        "src/mastra";
-
-      const { defaultModelId } = await listAvailableModels(projectID, userID);
-      const files = generateMastraAgentFiles({
-        mastraRoot: resolvedMastraRoot,
-        slug: agentRow.slug,
-        name: agentRow.name,
-        description: agentRow.description,
-        instructions: agentRow.instructions,
-        modelId: agentRow.modelId,
-        defaultModelId,
-        temperature: agentRow.temperature,
-        memoryEnabled: agentRow.memoryEnabled,
-        skills: agentRow.skills ?? [],
-        knowledgeDocs: agentRow.knowledgeDocs ?? [],
-        evals: evalRows.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
-      });
-
-      const repository = { owner: forgeOwner, name: repoName };
-      const defaultBranch = await forge.getDefaultBranch(repository);
-      const branchName = projectAgentPublishBranch(agentRow.slug);
-      const existingBranch = await forge.getBranch(repository, branchName);
-      if (!existingBranch) {
-        await forge.ensureBranch(repository, branchName, defaultBranch.headSha);
-      }
-
-      const commit = await forge.upsertFiles({
-        repository,
-        branch: branchName,
-        message: `Add/update project agent: ${agentRow.name}`,
-        files,
-      });
-
-      const pr = await forge.ensurePullRequest({
-        repository,
-        baseBranch: defaultBranch.name,
-        headBranch: branchName,
-        expectedHeadSha: commit.commitSha,
-        title: `Agent: ${agentRow.name}`,
-        body: [
-          `Published from Kabiro Agents Studio for **${agentRow.name}** (\`${agentRow.slug}\`).`,
-          "",
-          "Files:",
-          ...files.map((f) => `- \`${f.path}\``),
-        ].join("\n"),
-      });
-
-      const now = new Date();
-      const existingRevisions = agentRow.revisions ?? [];
-      const latestRev = existingRevisions.at(-1);
-      const nextVersion = existingRevisions.reduce((max, rev) => Math.max(max, rev.version), 0) + 1;
-      const nextRevisions =
-        !latestRev ||
-        latestRev.instructions !== agentRow.instructions ||
-        latestRev.modelId !== agentRow.modelId
-          ? [
-              ...existingRevisions,
-              {
-                version: nextVersion,
-                savedAt: now.toISOString(),
-                instructions: agentRow.instructions,
-                modelId: agentRow.modelId,
-              },
-            ].slice(-20)
-          : existingRevisions;
-
-      const [updated] = await database.db
-        .update(projectAgent)
-        .set({
-          publishedBranch: branchName,
-          publishedPrUrl: pr.url,
-          publishedAt: now,
-          revisions: nextRevisions,
-          updatedAt: now,
-        })
-        .where(eq(projectAgent.id, agentRow.id))
-        .returning();
-      if (!updated) throw new CommandError("conflict", "Failed to record published agent state.");
-
-      return {
-        agent: toAgentView(updated),
-        branch: branchName,
-        prUrl: pr.url,
-        filesWritten: files.map((f) => f.path),
-      };
+      return repoSync.publishToRepo(userID, projectID, agentID, targetMastraRoot);
     },
 
     async evalSummary(userID: string, projectID: string): Promise<ProjectAgentEvalSummary> {
@@ -1482,6 +1191,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         workflow,
         rawInput,
         resolveModel: resolveProjectModel,
+        executeWorkspaceStep,
       });
     },
   };

@@ -14,6 +14,7 @@ import {
 import { CommandError } from "../command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { executeProjectAgentChat } from "./runtime";
+import type { WorkspaceStepExecutor } from "./workflow-workspace-exec";
 
 export async function executeProjectWorkflowRun(input: {
   database: ReturnType<typeof createDatabase>;
@@ -26,6 +27,7 @@ export async function executeProjectWorkflowRun(input: {
     userID: string,
     preferredModelId?: string | null,
   ) => Promise<{ modelId: string; connection: ResolvedModelConnection }>;
+  executeWorkspaceStep?: WorkspaceStepExecutor | undefined;
 }): Promise<ProjectAgentWorkflowRunResult> {
   const parsedInput = projectAgentWorkflowRunInput.parse(input.rawInput);
   const startedAt = Date.now();
@@ -216,6 +218,47 @@ export async function executeProjectWorkflowRun(input: {
         durationMs: 6,
         outputPreview: summary.slice(0, 260),
       });
+    } else if (node.kind === "step" || node.kind === "tool") {
+      const workspaceResult = input.executeWorkspaceStep
+        ? await input.executeWorkspaceStep({
+            userID,
+            projectID,
+            workflowPath: workflow.path,
+            stepId: node.id,
+            stepLabel: node.label,
+            payload,
+          })
+        : { executed: false as const };
+
+      if (workspaceResult.executed) {
+        if (workspaceResult.outputData) {
+          payload = { ...payload, ...workspaceResult.outputData };
+        }
+        finalOutput = workspaceResult.outputPreview;
+        stepMap.set(node.id, {
+          nodeId: node.id,
+          label: node.label,
+          kind: node.kind,
+          status: workspaceResult.status,
+          durationMs: Math.max(14, Date.now() - stepStart),
+          outputPreview: workspaceResult.outputPreview,
+        });
+        if (workspaceResult.status === "error") {
+          finalStatus = "error";
+          break;
+        }
+      } else {
+        stepMap.set(node.id, {
+          nodeId: node.id,
+          label: node.label,
+          kind: node.kind,
+          status: "ok",
+          durationMs: Math.max(14, Date.now() - stepStart),
+          outputPreview: node.description
+            ? `${node.description} (simulated — start a project Workspace to run TypeScript live)`
+            : `Simulated ${node.label} (start a project Workspace to run TypeScript live)`,
+        });
+      }
     } else {
       stepMap.set(node.id, {
         nodeId: node.id,
