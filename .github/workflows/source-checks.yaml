@@ -44,7 +44,7 @@ jobs:
           set -euo pipefail
           go="$(mise exec -- bun -e 'console.log((await Bun.file("upstream.json").json()).go.version)')"
           printf 'go=%s\n' "$go" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version: ${{ steps.tools.outputs.go }}
           cache-dependency-path: |
