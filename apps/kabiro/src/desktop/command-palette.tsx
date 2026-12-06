@@ -47,6 +47,7 @@ export interface CommandPaletteProps {
   onSelectProject: (projectID: string) => void;
   onOpenBoard: () => void;
   onOpenAgents: () => void;
+  onOpenSystem: () => void;
   onOpenWiki: () => void;
   onOpenLiveApp: () => void;
   onOpenIDE: () => void;
@@ -228,6 +229,15 @@ export function CommandPalette(props: CommandPaletteProps) {
           icon: "agents",
           keywords: t("desktop.paletteKeywordsAgents"),
           run: props.onOpenAgents,
+        },
+        {
+          id: "space:system",
+          group: "Spaces",
+          label: t("desktop.system"),
+          meta: project.name,
+          icon: "system",
+          keywords: t("desktop.paletteKeywordsSystem"),
+          run: props.onOpenSystem,
         },
         {
           id: "space:wiki",

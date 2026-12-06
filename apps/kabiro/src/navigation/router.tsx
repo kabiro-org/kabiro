@@ -57,6 +57,12 @@ export function KabiroNavigationProvider(props: ParentProps) {
           params: { projectId: destination.projectID },
           replace,
         });
+      case "system":
+        return router.navigate({
+          to: "/projects/$projectId/system",
+          params: { projectId: destination.projectID },
+          replace,
+        });
       case "knowledge":
         return destination.pageID
           ? router.navigate({

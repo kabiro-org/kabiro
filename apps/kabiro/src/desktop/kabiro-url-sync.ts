@@ -121,6 +121,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     if (projectID && tab?.view === "ticket" && tab.ticketID)
       return { view: "ticket", projectID, ticketID: tab.ticketID };
     if (projectID && tab?.view === "agents") return { view: "agents", projectID };
+    if (projectID && tab?.view === "system") return { view: "system", projectID };
     if (projectID && tab?.view === "knowledge") {
       const pageID = dependencies.knowledge.selectedPageID();
       return { view: "knowledge", projectID, ...(pageID ? { pageID } : {}) };
@@ -207,6 +208,15 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
             id: `agents:${destination.projectID}`,
             view: "agents",
             label: "Agents",
+          },
+          false,
+        );
+      } else if (destination.view === "system") {
+        dependencies.openWorkspaceTab(
+          {
+            id: `system:${destination.projectID}`,
+            view: "system",
+            label: "System",
           },
           false,
         );

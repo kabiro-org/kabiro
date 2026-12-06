@@ -24,6 +24,7 @@ import type { createReviewService } from "../review/service";
 import type { createRuntimeService } from "../runtime/service";
 import type { createSetupService } from "../setup/service";
 import type { createSkillService } from "../skills/service";
+import type { createSystemTopologyController } from "../system-topology/controller";
 import type { createUsageService } from "../usage/service";
 import type { createWorkspaceService } from "../workspace/service";
 import type { ServerResult } from "./result";
@@ -58,6 +59,7 @@ export type KabiroServices = {
   agent: ReturnType<typeof createAgentService>;
   conversations: ReturnType<typeof createConversationService>;
   projectAgents: ReturnType<typeof createProjectAgentsController>;
+  systemTopology: ReturnType<typeof createSystemTopologyController>;
 };
 
 export type KabiroFunctionContext = KabiroServices & {

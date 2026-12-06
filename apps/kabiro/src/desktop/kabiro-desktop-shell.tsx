@@ -150,6 +150,14 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
   );
   useShortcut(
+    "s",
+    () => {
+      clearChord();
+      if (topDockModel.selectedProject()) topDockModel.openSystem(false);
+    },
+    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
+  );
+  useShortcut(
     "w",
     () => {
       clearChord();
@@ -244,6 +252,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           onSelectProject={(projectID) => shell.selectProject(projectID)}
           onOpenBoard={topDockModel.openHome}
           onOpenAgents={() => topDockModel.openAgents(false)}
+          onOpenSystem={() => topDockModel.openSystem(false)}
           onOpenWiki={() => topDockModel.openWiki(false)}
           onOpenLiveApp={() => topDockModel.openPreview(false)}
           onOpenIDE={() => topDockModel.openIDE(false)}

@@ -275,6 +275,41 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     openTab();
   }
 
+  function openSystemSpace(beside = false, companion?: SplitPaneSlot | null) {
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID) return;
+    const openTab = () =>
+      workspaceActions.openWorkspaceTab({
+        id: `system:${projectID}`,
+        view: "system",
+        label: t("desktop.system"),
+      });
+    if (beside && companion !== undefined) {
+      openTab();
+      windowState.setRuntimeSplit("none");
+      windowState.setTicketChatOpen(false);
+      windowState.setSecondaryPane(companion === "document" ? null : companion);
+      return;
+    }
+    if (beside && windowState.desktopSpace() !== "system") {
+      const currentSpace = windowState.desktopSpace();
+      const keepChat = currentSpace === "chat" || windowState.secondaryPane() === "chat";
+      const keepIDE = currentSpace === "my-ide" || windowState.secondaryPane() === "ide";
+      const keepPreview = currentSpace === "live-app" || windowState.secondaryPane() === "preview";
+      openTab();
+      if (keepChat) windowState.setSecondaryPane("chat");
+      else if (keepIDE) windowState.setSecondaryPane("ide");
+      else if (keepPreview) windowState.setSecondaryPane("preview");
+      else windowState.setSecondaryPane("board");
+      return;
+    }
+    windowState.setSecondaryPane(null);
+    windowState.setRuntimeSplit("none");
+    windowState.setPanesSwapped(false);
+    windowState.setTicketChatOpen(false);
+    openTab();
+  }
+
   async function openWikiSpace(beside = false, companion?: SplitPaneSlot | null) {
     if (beside && companion !== undefined) {
       await knowledge.open();
@@ -386,6 +421,8 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     ) => openOrchestrator(beside, options),
     openAgentsSpace: (beside = false, companion?: SplitPaneSlot | null) =>
       openAgentsSpace(beside, companion),
+    openSystemSpace: (beside = false, companion?: SplitPaneSlot | null) =>
+      openSystemSpace(beside, companion),
     planAgentWithOrchestrator: (input: { title?: string | undefined; prompt: string }) =>
       planAgentInTicketThread(input),
     openWikiSpace: (beside = false, companion?: SplitPaneSlot | null) =>
@@ -695,6 +732,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     openHome,
     openOrchestrator: (beside = true) => void openOrchestrator(beside, { toggle: true }),
     openAgents: (beside = false) => openAgentsSpace(beside),
+    openSystem: (beside = false) => openSystemSpace(beside),
     openWiki: (beside = false) => void openWikiSpace(beside),
     openIDE: (beside = false) => void openPersonalIDE(beside),
     openPreview: (beside = false) => void openLiveApp(beside),

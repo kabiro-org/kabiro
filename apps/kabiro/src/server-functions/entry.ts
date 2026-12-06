@@ -20,6 +20,7 @@ import * as review from "./review";
 import * as runtime from "./runtime";
 import * as setup from "./setup";
 import * as skills from "./skills";
+import * as systemTopology from "./system-topology";
 import * as tickets from "./tickets";
 import * as usage from "./usage";
 import * as workspaces from "./workspaces";
@@ -50,6 +51,7 @@ const authoredFunctions = {
   ...runtime,
   ...setup,
   ...skills,
+  ...systemTopology,
   ...tickets,
   ...usage,
   ...workspaces,

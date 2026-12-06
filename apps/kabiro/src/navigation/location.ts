@@ -3,6 +3,7 @@ export type KabiroLocation =
   | { view: "project"; projectID: string }
   | { view: "ticket"; projectID: string; ticketID: string }
   | { view: "agents"; projectID: string }
+  | { view: "system"; projectID: string }
   | { view: "knowledge"; projectID: string; pageID?: string }
   | { view: "inbox" }
   | { view: "settings"; projectID?: string }
@@ -28,6 +29,7 @@ export function kabiroLocation(path: string): KabiroLocation {
   if (parts.length === 2) return { view: "project", projectID };
   if (parts.length === 3 && resource === "settings") return { view: "settings", projectID };
   if (parts.length === 3 && resource === "agents") return { view: "agents", projectID };
+  if (parts.length === 3 && resource === "system") return { view: "system", projectID };
   if (parts.length === 3 && resource === "wiki") return { view: "knowledge", projectID };
   if (parts.length !== 4 || !id || !uuid.test(id)) return { view: "unavailable" };
   if (resource === "tickets") return { view: "ticket", projectID, ticketID: id };
@@ -47,6 +49,8 @@ export function kabiroPath(location: Exclude<KabiroLocation, { view: "unavailabl
       return `/projects/${location.projectID}/tickets/${location.ticketID}`;
     case "agents":
       return `/projects/${location.projectID}/agents`;
+    case "system":
+      return `/projects/${location.projectID}/system`;
     case "knowledge":
       return `/projects/${location.projectID}/wiki${location.pageID ? `/${location.pageID}` : ""}`;
     case "settings":

@@ -235,6 +235,7 @@ export function parseOtlpTraces(
       for (const span of spans) {
         if (!span.error) continue;
         const service = firstString(span.resourceAttrs, "service.name") ?? "app";
+        const version = firstString(span.resourceAttrs, "service.version");
         const env = firstString(
           span.resourceAttrs,
           "deployment.environment.name",
@@ -255,6 +256,7 @@ export function parseOtlpTraces(
           source: "opentelemetry",
           traceId,
           service,
+          ...(version ? { version } : {}),
           ...(env ? { environment: env } : {}),
           span: span.name,
           durationMs: span.durationMs,

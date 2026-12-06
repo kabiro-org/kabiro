@@ -4,6 +4,7 @@ import type { WorkspaceTab } from "../workspace-tabs";
 export type DesktopSpaceKind =
   | "board"
   | "agents"
+  | "system"
   | "wiki"
   | "live-app"
   | "my-ide"
@@ -41,6 +42,7 @@ function paneLabel(slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
     case "document":
       if (space === "ticket") return ticketLabel ?? t("desktop.ticket");
       if (space === "agents") return t("desktop.agents");
+      if (space === "system") return t("desktop.system");
       if (space === "wiki") return t("common.wiki");
       if (space === "settings") return t("common.settings");
       if (space === "trash") return t("common.trash");
@@ -55,6 +57,7 @@ function isDocumentSpace(space: DesktopSpaceKind): boolean {
   return (
     space === "ticket" ||
     space === "agents" ||
+    space === "system" ||
     space === "wiki" ||
     space === "settings" ||
     space === "trash" ||
@@ -94,6 +97,8 @@ export function resolveDesktopSpace(
   switch (activeTab.view) {
     case "agents":
       return "agents";
+    case "system":
+      return "system";
     case "knowledge":
       return "wiki";
     case "ide":

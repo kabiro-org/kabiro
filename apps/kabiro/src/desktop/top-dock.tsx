@@ -27,6 +27,7 @@ import type { SplitPaneSlot } from "./desktop-space-state";
 export type DockDragPayload =
   | { kind: "orchestrator" }
   | { kind: "agents" }
+  | { kind: "system" }
   | { kind: "wiki" }
   | { kind: "ide" }
   | { kind: "preview" }
@@ -121,10 +122,12 @@ export function TopDock(props: {
   const prefetchSettingsChunk = () => {
     void import("../settings-workspace").catch(() => {});
   };
-  const prefetchDockAppChunk = (id: "home" | "agents" | "wiki" | "ide" | "preview") => {
+  const prefetchDockAppChunk = (id: "home" | "agents" | "system" | "wiki" | "ide" | "preview") => {
     if (id === "ide") void loadDeveloperIDEWorkspace().catch(() => {});
     else if (id === "preview") void loadRuntimeWorkspace().catch(() => {});
     else if (id === "agents") void import("../project-agents/agents-workspace").catch(() => {});
+    else if (id === "system")
+      void import("../system-topology/system-canvas-workspace").catch(() => {});
   };
   const currentUser = () => model.userProfile?.() ?? model.bootstrap.session.user;
   const activeBackground = () => {
@@ -170,7 +173,7 @@ export function TopDock(props: {
   };
 
   const dockApps: ReadonlyArray<{
-    id: "home" | "agents" | "wiki" | "ide" | "preview";
+    id: "home" | "agents" | "system" | "wiki" | "ide" | "preview";
     label: () => string;
     tooltip: () => string;
     kbd: string;
@@ -200,6 +203,17 @@ export function TopDock(props: {
       disabled: () => !model.selectedProject(),
       drag: { kind: "agents" },
       onClick: (beside) => model.openAgents(beside),
+    },
+    {
+      id: "system",
+      label: () => t("desktop.system"),
+      tooltip: () => t("desktop.dockSystemTooltip"),
+      kbd: "G,S",
+      icon: "system",
+      active: () => model.space() === "system",
+      disabled: () => !model.selectedProject(),
+      drag: { kind: "system" },
+      onClick: (beside) => model.openSystem(beside),
     },
     {
       id: "wiki",

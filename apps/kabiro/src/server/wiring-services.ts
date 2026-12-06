@@ -23,6 +23,7 @@ import { createRuntimeService } from "../runtime/service";
 import { createServerFunctionEndpoint } from "../server-functions/endpoint";
 import { createSetupService } from "../setup/service";
 import { createStaticAssets } from "../static-assets";
+import { createSystemTopologyController } from "../system-topology/controller";
 import { createVoiceRoutes } from "../voice/routes";
 import { createVoiceStreamHandler } from "../voice/stream";
 import { createWorkspaceService } from "../workspace/service";
@@ -75,6 +76,12 @@ export async function wireServices({
     convertDocument: convertAttachment,
     workspaceCommands: runtime.workspaceCommands,
     runtimeHub: runtime.runtimeHub,
+  });
+  const systemTopologyController = createSystemTopologyController({
+    database,
+    forge: platform.forgeClient,
+    forgeOwner,
+    mcpConnections: platform.mcpConnections,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();
@@ -153,6 +160,7 @@ export async function wireServices({
         controller: product.projectAgentController,
       }),
       projectAgents: projectAgentsController,
+      systemTopology: systemTopologyController,
       tickets: createTicketService({
         database,
         access: platform.accessController,

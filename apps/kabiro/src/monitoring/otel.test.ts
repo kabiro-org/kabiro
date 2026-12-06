@@ -86,6 +86,11 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
     const withPayloads = parseOtlpTraces(payload, { capturePayloads: true });
     expect(withPayloads.signals).toHaveLength(1);
     expect(withPayloads.signals[0]?.title).toContain("Upstream payment gateway 503");
+    expect(JSON.parse(withPayloads.signals[0]?.context ?? "{}")).toMatchObject({
+      service: "adac-assistant",
+      version: "v2.4",
+      environment: "production",
+    });
 
     expect(withPayloads.agentTraces).toHaveLength(1);
     const trace = withPayloads.agentTraces[0];

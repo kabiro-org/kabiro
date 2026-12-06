@@ -1,0 +1,696 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  layoutSystemTopologyGraph,
+  SYSTEM_NODE_HEIGHT,
+  SYSTEM_NODE_WIDTH,
+  type SystemNodeHealth,
+  type SystemNodeKind,
+  type SystemTopologyNode,
+  type SystemTopologySnapshot,
+} from "#domain/project/system-topology";
+import { plainErrorMessage } from "../command-error";
+import { formatTime, t } from "../i18n/client";
+import { Icon, type IconName } from "../icon";
+import { AgentOrb } from "../project-agents/agent-orb";
+import { getProjectSystemTopology } from "../server-functions/system-topology";
+import { serverCall } from "../server-functions/result";
+import { Button } from "../ui/button";
+import { SettingsScopeTabs } from "../ui/settings-controls";
+
+export type SystemCanvasWorkspaceProps = {
+  projectID: string;
+  projectName: string;
+  active?: boolean | undefined;
+  onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
+  onOpenAgents?: (() => void) | undefined;
+  onOpenTicket?: ((ticketID: string) => void) | undefined;
+  onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+};
+
+function kindIcon(kind: SystemNodeKind): IconName {
+  switch (kind) {
+    case "release":
+      return "check";
+    case "service":
+      return "ide";
+    case "workflow":
+      return "epic";
+    case "datastore":
+      return "knowledge";
+    case "mcp":
+      return "link";
+    default:
+      return "agent";
+  }
+}
+
+function kindLabel(kind: SystemNodeKind): string {
+  switch (kind) {
+    case "release":
+      return t("desktop.systemKindRelease");
+    case "service":
+      return t("desktop.systemKindService");
+    case "agent":
+      return t("desktop.systemKindAgent");
+    case "workflow":
+      return t("desktop.systemKindWorkflow");
+    case "datastore":
+      return t("desktop.systemKindDatastore");
+    case "mcp":
+      return t("desktop.systemKindMcp");
+  }
+}
+
+function healthDotClass(health: SystemNodeHealth): string {
+  if (health === "healthy") return "bg-[var(--color-success)]";
+  if (health === "error") return "bg-[var(--color-danger)]";
+  if (health === "degraded") return "bg-[var(--color-warning)]";
+  return "bg-ink-faint";
+}
+
+function healthLabel(health: SystemNodeHealth): string {
+  if (health === "healthy") return t("desktop.systemHealthHealthy");
+  if (health === "error") return t("desktop.systemHealthError");
+  if (health === "degraded") return t("desktop.systemHealthDegraded");
+  return t("desktop.systemHealthObserved");
+}
+
+function formatMs(ms: number): string {
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
+}
+
+export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
+  const [snapshot, setSnapshot] = createSignal<SystemTopologySnapshot | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal("");
+  const [envFilter, setEnvFilter] = createSignal<string>("all");
+  const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
+  const [zoom, setZoom] = createSignal(1);
+  const [pan, setPan] = createSignal({ x: 0, y: 0 });
+
+  let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
+  let canvasRef: HTMLDivElement | undefined;
+
+  async function loadSnapshot() {
+    setLoading(true);
+    setError("");
+    try {
+      const next = await serverCall(getProjectSystemTopology({ data: [props.projectID] }));
+      setSnapshot(next);
+      if (selectedNodeId() && !next.nodes.some((n) => n.id === selectedNodeId())) {
+        setSelectedNodeId(null);
+      }
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  createEffect(
+    () => [props.projectID, props.active] as const,
+    ([id, active]) => {
+      if (!id || active === false) return;
+      void loadSnapshot();
+    },
+  );
+
+  const filteredNodes = createMemo(() => {
+    const snap = snapshot();
+    if (!snap) return [];
+    const env = envFilter();
+    if (env === "all") return snap.nodes;
+    return snap.nodes.filter(
+      (node) =>
+        !node.environment ||
+        node.environment === env ||
+        node.kind === "release" ||
+        node.kind === "datastore" ||
+        node.kind === "mcp",
+    );
+  });
+
+  const filteredEdges = createMemo(() => {
+    const snap = snapshot();
+    if (!snap) return [];
+    const allowed = new Set(filteredNodes().map((n) => n.id));
+    return snap.edges.filter((edge) => allowed.has(edge.from) && allowed.has(edge.to));
+  });
+
+  const graph = createMemo(() => layoutSystemTopologyGraph(filteredNodes(), filteredEdges()));
+
+  const selectedNode = createMemo<SystemTopologyNode | undefined>(() => {
+    const id = selectedNodeId();
+    if (!id) return undefined;
+    return filteredNodes().find((n) => n.id === id);
+  });
+
+  const connectedNodeIds = createMemo(() => {
+    const id = selectedNodeId();
+    const set = new Set<string>();
+    if (!id) return set;
+    set.add(id);
+    for (const edge of filteredEdges()) {
+      if (edge.from === id) set.add(edge.to);
+      if (edge.to === id) set.add(edge.from);
+    }
+    return set;
+  });
+
+  const onWindowPointerMove = (event: PointerEvent) => {
+    if (!dragStart) return;
+    setPan({
+      x: dragStart.panX + (event.clientX - dragStart.x),
+      y: dragStart.panY + (event.clientY - dragStart.y),
+    });
+  };
+  const onWindowPointerUp = () => {
+    dragStart = null;
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", onWindowPointerUp);
+    onCleanup(() => {
+      window.removeEventListener("pointermove", onWindowPointerMove);
+      window.removeEventListener("pointerup", onWindowPointerUp);
+    });
+  }
+
+  function resetViewport() {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }
+
+  function stepNode(delta: number) {
+    const list = graph().positioned;
+    if (list.length === 0) return;
+    const idx = list.findIndex((item) => item.node.id === selectedNodeId());
+    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    const next = list[nextIdx];
+    if (next) setSelectedNodeId(next.node.id);
+  }
+
+  return (
+    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
+      {/* Top Bar */}
+      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle px-6 py-3">
+        <div class="flex min-w-0 flex-wrap items-center gap-3">
+          <div class="grid gap-0.5">
+            <div class="flex items-center gap-2">
+              <h1 class="m-0 font-sans text-base font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {t("desktop.systemTitle")}
+              </h1>
+              <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted">
+                {t("desktop.systemModeObserved")}
+              </span>
+            </div>
+            <Show when={snapshot()}>
+              {(snap) => (
+                <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
+                  <span>
+                    {snap().summary.totalNodes} {t("desktop.systemStatComponents")}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {snap().summary.productionTraces} {t("desktop.systemStatTraces")}
+                  </span>
+                  <Show when={snap().summary.openIncidents > 0}>
+                    <span>·</span>
+                    <span class="font-medium text-danger">
+                      {snap().summary.openIncidents} {t("desktop.systemStatIncidents")}
+                    </span>
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
+
+          <Show when={(snapshot()?.environments.length ?? 0) > 0}>
+            <SettingsScopeTabs
+              label={t("desktop.systemEnvFilter")}
+              value={envFilter()}
+              options={[
+                { id: "all", label: t("desktop.systemEnvAll") },
+                ...(snapshot()?.environments ?? []).map((env) => ({ id: env, label: env })),
+              ]}
+              onChange={(next) => setEnvFilter(next)}
+            />
+          </Show>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            class="quiet-button h-8 px-2.5 text-xs"
+            disabled={loading()}
+            onClick={() => void loadSnapshot()}
+          >
+            <Icon name="refresh" />
+            <span>{t("desktop.systemRefresh")}</span>
+          </Button>
+          <Show when={props.onOpenSettings && !snapshot()?.hasMonitoringHook}>
+            <Button
+              type="button"
+              class="quiet-button h-8 px-3 text-xs"
+              onClick={() => props.onOpenSettings?.("monitoring")}
+            >
+              <Icon name="settings" />
+              <span>{t("desktop.systemConnectOtel")}</span>
+            </Button>
+          </Show>
+          <Button
+            type="button"
+            class="primary-button h-8 px-3 text-xs"
+            onClick={() =>
+              props.onBuildWithOrchestrator({
+                title: t("desktop.systemAddComponentTitle"),
+                prompt: t("desktop.systemAddComponentPrompt", { project: props.projectName }),
+              })
+            }
+          >
+            <Icon name="plus" />
+            <span>{t("desktop.systemAddComponent")}</span>
+          </Button>
+        </div>
+      </header>
+
+      <Show when={error()}>
+        {(msg) => (
+          <div class="border-b border-line-danger bg-danger-surface px-6 py-2 text-xs text-danger">
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      {/* Main Split: 2D Railway-style Topology Canvas + Right Inspector */}
+      <div
+        class={`grid min-h-0 flex-1 ${
+          selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+        }`}
+      >
+        <div
+          ref={canvasRef}
+          role="application"
+          aria-label={t("desktop.systemTitle")}
+          tabindex={0}
+          class="relative min-h-0 overflow-hidden bg-[radial-gradient(circle_at_1px_1px,color-mix(in_srgb,var(--color-ink)_10%,transparent)_1px,transparent_0)] [background-size:22px_22px] select-none focus:outline-none"
+          onPointerDown={(event) => {
+            if ((event.target as HTMLElement).closest("[data-system-node],[data-canvas-dock]")) {
+              return;
+            }
+            dragStart = {
+              x: event.clientX,
+              y: event.clientY,
+              panX: pan().x,
+              panY: pan().y,
+            };
+          }}
+          onWheel={(event) => {
+            if (!event.ctrlKey && !event.metaKey) return;
+            event.preventDefault();
+            setZoom((z) =>
+              Math.max(0.55, Math.min(1.6, Number((z - event.deltaY * 0.0015).toFixed(2)))),
+            );
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+              event.preventDefault();
+              stepNode(1);
+            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+              event.preventDefault();
+              stepNode(-1);
+            } else if (event.key === "Escape") {
+              setSelectedNodeId(null);
+            }
+          }}
+        >
+          <Show
+            when={!loading() || snapshot()}
+            fallback={
+              <div class="grid h-full place-items-center text-xs text-ink-muted">
+                {t("desktop.systemLoading")}
+              </div>
+            }
+          >
+            <Show
+              when={graph().positioned.length > 0}
+              fallback={
+                <div class="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+                  <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
+                  <Show when={props.onOpenSettings}>
+                    <Button
+                      type="button"
+                      class="quiet-button h-8 px-3 text-xs"
+                      onClick={() => props.onOpenSettings?.("monitoring")}
+                    >
+                      <Icon name="settings" />
+                      <span>{t("desktop.systemConnectOtel")}</span>
+                    </Button>
+                  </Show>
+                </div>
+              }
+            >
+              <div
+                class="origin-top-left transition-transform duration-75 ease-out"
+                style={{
+                  width: `${graph().width}px`,
+                  height: `${graph().height}px`,
+                  transform: `translate(${pan().x}px, ${pan().y}px) scale(${zoom()})`,
+                }}
+              >
+                {/* Directional Pipes */}
+                <svg
+                  class="pointer-events-none absolute inset-0"
+                  width={graph().width}
+                  height={graph().height}
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <marker
+                      id="system-edge-arrow"
+                      markerWidth="7"
+                      markerHeight="7"
+                      refX="6"
+                      refY="3.5"
+                      orient="auto"
+                    >
+                      <path
+                        d="M 0 0.7 L 6 3.5 L 0 6.3"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.3"
+                      />
+                    </marker>
+                  </defs>
+                  <For each={graph().edges}>
+                    {(item) => {
+                      const highlighted = () => {
+                        const sel = selectedNodeId();
+                        return Boolean(sel && (item.edge.from === sel || item.edge.to === sel));
+                      };
+                      return (
+                        <path
+                          d={item.path}
+                          fill="none"
+                          data-highlighted={highlighted() ? "true" : "false"}
+                          class="text-line-strong transition-colors data-[highlighted=true]:text-river-deep"
+                          stroke="currentColor"
+                          stroke-width={highlighted() ? "2" : "1.4"}
+                          marker-end="url(#system-edge-arrow)"
+                        />
+                      );
+                    }}
+                  </For>
+                </svg>
+
+                {/* Two-Zone Topology Nodes */}
+                <For each={graph().positioned}>
+                  {(item) => {
+                    const selected = () => selectedNodeId() === item.node.id;
+                    const dimmed = () =>
+                      Boolean(selectedNodeId() && !connectedNodeIds().has(item.node.id));
+                    return (
+                      <button
+                        type="button"
+                        data-system-node={item.node.id}
+                        data-selected={selected() ? "true" : "false"}
+                        data-dimmed={dimmed() ? "true" : "false"}
+                        class="absolute grid cursor-pointer overflow-hidden rounded-xl border border-line-subtle bg-card p-0 text-left shadow-control transition-all hover:border-line-accent data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20"
+                        style={{
+                          left: `${item.x}px`,
+                          top: `${item.y}px`,
+                          width: `${SYSTEM_NODE_WIDTH}px`,
+                          height: `${SYSTEM_NODE_HEIGHT}px`,
+                        }}
+                        onClick={() => setSelectedNodeId(selected() ? null : item.node.id)}
+                      >
+                        {/* Top Zone: Identity + Health */}
+                        <div class="flex min-w-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
+                          <div class="flex min-w-0 items-center gap-2">
+                            <Show
+                              when={item.node.kind === "agent"}
+                              fallback={
+                                <span class="inline-grid size-6 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-3.5">
+                                  <Icon name={kindIcon(item.node.kind)} />
+                                </span>
+                              }
+                            >
+                              <AgentOrb seed={item.node.label.toLowerCase()} size={22} />
+                            </Show>
+                            <div class="grid min-w-0">
+                              <strong class="truncate text-xs font-semibold text-ink">
+                                {item.node.label}
+                              </strong>
+                              <span class="truncate text-[10.5px] text-ink-faint">
+                                {kindLabel(item.node.kind)}
+                              </span>
+                            </div>
+                          </div>
+                          <span
+                            class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
+                            title={healthLabel(item.node.health)}
+                          />
+                        </div>
+
+                        {/* Bottom Zone: Version / OTLP Telemetry Strip */}
+                        <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-window/65 px-3 py-1.5 font-mono text-[10.5px] text-ink-muted">
+                          <span class="truncate">
+                            {item.node.version
+                              ? item.node.version
+                              : item.node.subtitle || kindLabel(item.node.kind)}
+                          </span>
+                          <span class="flex-none tabular-nums">
+                            {item.node.metrics.openIncidents > 0
+                              ? `${item.node.metrics.openIncidents} err`
+                              : item.node.metrics.avgDurationMs !== null
+                                ? formatMs(item.node.metrics.avgDurationMs)
+                                : item.node.environment || item.node.source}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+          </Show>
+
+          {/* Floating Bottom-Left Zoom Dock */}
+          <div
+            data-canvas-dock="true"
+            class="absolute bottom-4 left-4 z-10 inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-[rgb(var(--surface-rgb))]/92 px-2 py-1 shadow-control backdrop-blur-md"
+          >
+            <button
+              type="button"
+              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
+              aria-label="Zoom out"
+              onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.12).toFixed(2))))}
+            >
+              −
+            </button>
+            <span class="min-w-[40px] text-center font-mono text-[11px] tabular-nums text-ink-muted">
+              {Math.round(zoom() * 100)}%
+            </span>
+            <button
+              type="button"
+              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
+              aria-label="Zoom in"
+              onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
+              onClick={resetViewport}
+            >
+              {t("desktop.systemZoomReset")}
+            </button>
+          </div>
+        </div>
+
+        {/* Right Hairline Inspector Drawer */}
+        <Show when={selectedNode()}>
+          {(node) => (
+            <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card lg:border-t-0 lg:border-l">
+              <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <Show
+                    when={node().kind === "agent"}
+                    fallback={
+                      <span class="inline-grid size-7 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-4">
+                        <Icon name={kindIcon(node().kind)} />
+                      </span>
+                    }
+                  >
+                    <AgentOrb seed={node().label.toLowerCase()} size={26} />
+                  </Show>
+                  <div class="grid min-w-0">
+                    <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+                      {node().label}
+                    </h2>
+                    <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                      <span class={`size-1.5 rounded-full ${healthDotClass(node().health)}`} />
+                      <span>{healthLabel(node().health)}</span>
+                      <span>·</span>
+                      <span>{kindLabel(node().kind)}</span>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
+                  aria-label="Close inspector"
+                  onClick={() => setSelectedNodeId(null)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <div class="grid gap-4">
+                  {/* Metadata Grid */}
+                  <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
+                    <div>
+                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldVersion")}</dt>
+                      <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                        {node().version || "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
+                      <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                        {node().environment || "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldLatency")}</dt>
+                      <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                        {node().metrics.avgDurationMs !== null
+                          ? formatMs(node().metrics.avgDurationMs ?? 0)
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
+                      <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                        {node().metrics.runs > 0
+                          ? `${node().metrics.runs} (${node().metrics.errors} err)`
+                          : "—"}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <Show when={node().repoPath}>
+                    {(path) => (
+                      <div class="grid gap-1 border-b border-line-subtle pb-4">
+                        <span class="text-[11px] text-ink-faint">
+                          {t("desktop.systemFieldSource")}
+                        </span>
+                        <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                          {path()}
+                        </code>
+                      </div>
+                    )}
+                  </Show>
+
+                  {/* Recent OTLP Incidents */}
+                  <Show when={node().recentIncidents.length > 0}>
+                    <div class="grid gap-2 border-b border-line-subtle pb-4">
+                      <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                        {t("desktop.systemRecentIncidents")}
+                      </span>
+                      <div class="divide-y divide-line-subtle">
+                        <For each={node().recentIncidents}>
+                          {(inc) => (
+                            <div class="grid gap-1 py-2 text-xs">
+                              <div class="flex items-start justify-between gap-2">
+                                <span class="font-medium text-ink">{inc.title}</span>
+                                <span class="font-mono text-[10px] text-ink-faint">
+                                  {formatTime(inc.createdAt)}
+                                </span>
+                              </div>
+                              <Show when={inc.route || inc.version}>
+                                <span class="font-mono text-[10.5px] text-ink-muted">
+                                  {[inc.version, inc.route].filter(Boolean).join(" · ")}
+                                </span>
+                              </Show>
+                              <Show when={inc.ticketId && props.onOpenTicket}>
+                                <button
+                                  type="button"
+                                  class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                                  onClick={() => inc.ticketId && props.onOpenTicket?.(inc.ticketId)}
+                                >
+                                  {t("desktop.systemOpenTicket")} →
+                                </button>
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
+
+                  {/* Contextual Actions */}
+                  <div class="grid gap-2">
+                    <Show
+                      when={
+                        (node().kind === "agent" || node().kind === "workflow") &&
+                        props.onOpenAgents
+                      }
+                    >
+                      <Button
+                        type="button"
+                        class="quiet-button h-8 justify-center text-xs"
+                        onClick={() => props.onOpenAgents?.()}
+                      >
+                        <Icon name="agents" />
+                        <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                      </Button>
+                    </Show>
+                    <Show when={node().kind === "release" && props.onOpenSettings}>
+                      <Button
+                        type="button"
+                        class="quiet-button h-8 justify-center text-xs"
+                        onClick={() => props.onOpenSettings?.("releases")}
+                      >
+                        <Icon name="settings" />
+                        <span>{t("desktop.systemOpenReleases")}</span>
+                      </Button>
+                    </Show>
+                    <Button
+                      type="button"
+                      class="quiet-button h-8 justify-center text-xs"
+                      onClick={() =>
+                        props.onBuildWithOrchestrator({
+                          title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
+                          prompt: [
+                            `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
+                            node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
+                            node().version ? `Observed version: \`${node().version}\`` : "",
+                            node().recentIncidents.length > 0
+                              ? `Recent incidents:\n${node()
+                                  .recentIncidents.map((i) => `- ${i.title}`)
+                                  .join("\n")}`
+                              : "",
+                            "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
+                          ]
+                            .filter(Boolean)
+                            .join("\n\n"),
+                        })
+                      }
+                    >
+                      <Icon name="agent" />
+                      <span>{t("desktop.systemInspectWithAi")}</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}

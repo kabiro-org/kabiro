@@ -37,6 +37,7 @@ export type IconName =
   | "send"
   | "preview"
   | "settings"
+  | "system"
   | "search"
   | "stop"
   | "ticket";
@@ -93,6 +94,12 @@ export function Icon(props: { name: IconName }) {
           <circle cx="6" cy="18" r="2.5" />
           <circle cx="18" cy="18" r="2.5" />
           <path d="M10.7 8.2 7.3 15.8m6-7.6 3.4 7.6M8.5 18h7" />
+        </Match>
+        <Match when={props.name === "system"}>
+          <rect x="3" y="4" width="6" height="6" rx="1.5" />
+          <rect x="15" y="4" width="6" height="6" rx="1.5" />
+          <rect x="9" y="14" width="6" height="6" rx="1.5" />
+          <path d="M9 7h6M6 10v2.5a1.5 1.5 0 0 0 1.5 1.5H12M18 10v2.5a1.5 1.5 0 0 1-1.5 1.5H12" />
         </Match>
         <Match when={props.name === "chevron"}>
           <path d="m8 10 4 4 4-4" />

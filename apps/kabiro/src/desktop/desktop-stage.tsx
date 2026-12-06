@@ -365,6 +365,13 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
       applyDesiredLeft(plan.desiredLeft);
       return;
     }
+    if (payload.kind === "system") {
+      if (space() === "system" && positionExistingPane("document", side)) return;
+      const plan = planSplitDrop(before, "document", side);
+      doc.openSystemSpace(true, plan.companion);
+      applyDesiredLeft(plan.desiredLeft);
+      return;
+    }
     if (payload.kind === "wiki") {
       if (space() === "wiki" && positionExistingPane("document", side)) return;
       const plan = planSplitDrop(before, "document", side);
@@ -392,6 +399,8 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
         return ticketRef();
       case "agents":
         return t("desktop.agentsProjectTitle", { project: projectName() });
+      case "system":
+        return t("desktop.systemProjectTitle", { project: projectName() });
       case "wiki":
         return t("desktop.wikiProjectTitle", { project: projectName() });
       case "settings":
@@ -413,6 +422,8 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
         return "ticket" as const;
       case "agents":
         return "agents" as const;
+      case "system":
+        return "system" as const;
       case "wiki":
         return "knowledge" as const;
       case "settings":

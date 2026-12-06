@@ -319,6 +319,21 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toHaveValue(
     /780 EUR refund/i,
   );
+
+  // 5. Open top-level System Topology Canvas and verify Observed OTLP node + inspector
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "System topology" })).toBeVisible();
+  const agentNode = page.locator('[data-system-node="agent:customer-support-agent"]');
+  await expect(agentNode).toBeVisible();
+  await expect(agentNode).toContainText("prompt-v2");
+  await agentNode.click();
+  await expect(page.getByRole("button", { name: "Open in Agents Studio" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Inspect or change with AI" })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
 });
 
 test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({

@@ -322,17 +322,6 @@ export function SettingsWorkspace(props: {
   const label = (value: Category, scope: Scope = selection().scope) => byId[value].label(scope);
 
   const groups = () => [
-    {
-      id: "ai-tools",
-      scope: (props.project ? "project" : props.systemManager ? "system" : "personal") as Scope,
-      label: t("settingsCore.navGroupAiAgents"),
-      categories: [
-        "skills",
-        "mcp",
-        ...(canSeeModels() ? (["models"] as Category[]) : []),
-        ...(props.project || props.systemManager ? (["usage", "limits"] as Category[]) : []),
-      ] as Category[],
-    },
     ...(props.project
       ? [
           {
@@ -340,15 +329,25 @@ export function SettingsWorkspace(props: {
             scope: "project" as const,
             label: t("settingsCore.navGroupProject", { name: props.project.name }),
             categories: [
-              ...(props.developer || canManage() ? (["environment"] as Category[]) : []),
+              ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
               "monitoring",
               "releases",
               ...(canManage() ? (["people"] as Category[]) : []),
-              ...(props.developer || canManage() ? (["setup"] as Category[]) : []),
             ] as Category[],
           },
         ]
       : []),
+    {
+      id: "ai-tools",
+      scope: (props.project ? "project" : props.systemManager ? "system" : "personal") as Scope,
+      label: t("settingsCore.navGroupAiAgents"),
+      categories: [
+        ...(canSeeModels() ? (["models"] as Category[]) : []),
+        "mcp",
+        "skills",
+        ...(props.project || props.systemManager ? (["usage", "limits"] as Category[]) : []),
+      ] as Category[],
+    },
     {
       id: "account",
       scope: "personal" as const,

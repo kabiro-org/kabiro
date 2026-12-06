@@ -25,6 +25,9 @@ const KnowledgeWorkspace = lazy(async () => ({
 const AgentsWorkspace = lazy(async () => ({
   default: (await import("../project-agents/agents-workspace")).AgentsWorkspace,
 }));
+const SystemCanvasWorkspace = lazy(async () => ({
+  default: (await import("../system-topology/system-canvas-workspace")).SystemCanvasWorkspace,
+}));
 
 export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
   const model = untrack(() => props.model);
@@ -322,6 +325,26 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                   const target = model.ideTargets().find((entry) => !entry.changeId);
                   if (target) void model.openIDETarget(target);
                 }}
+              />
+            )}
+          </Show>
+        </Match>
+        <Match when={model.workspaceView() === "system"}>
+          <Show when={model.selectedProjectID()} keyed>
+            {(projectID) => (
+              <SystemCanvasWorkspace
+                projectID={projectID}
+                projectName={model.selectedProject()?.name ?? t("desktop.project")}
+                onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
+                onOpenAgents={() => model.openAgentsSpace(false)}
+                onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
+                onOpenSettings={(category) =>
+                  model.openSettings(
+                    category === "monitoring"
+                      ? { scope: "project", category: "monitoring" }
+                      : undefined,
+                  )
+                }
               />
             )}
           </Show>
