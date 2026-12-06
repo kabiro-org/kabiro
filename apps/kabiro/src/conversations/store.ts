@@ -1,6 +1,5 @@
 import { and, asc, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { ConversationMode, sourceCitationInput } from "#domain/conversation/conversation";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -11,6 +10,11 @@ import {
   ticket,
   ticketConversation,
 } from "#db/schema";
+import type {
+  ConversationMode,
+  NonTicketConversationSpace,
+  sourceCitationInput,
+} from "#domain/conversation/conversation";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { contextIn } from "./contexts";
@@ -21,6 +25,7 @@ export type ConversationRow = {
   id: string;
   projectId: string;
   ticketId: string | null;
+  space: NonTicketConversationSpace;
   mode: ConversationMode;
   version: number;
   contextId?: string | undefined;
@@ -46,6 +51,7 @@ const conversationFields = {
   id: ticketConversation.id,
   projectId: ticketConversation.projectId,
   ticketId: ticketConversation.ticketId,
+  space: ticketConversation.space,
   mode: ticketConversation.mode,
   version: ticketConversation.version,
 };
@@ -69,8 +75,10 @@ export async function ensureConversationIn(
   projectID: string,
   ticketID: string | undefined,
   userID: string,
+  space?: NonTicketConversationSpace,
 ): Promise<ConversationRow> {
   const db = drizzleTransaction(transaction);
+  const resolvedSpace: NonTicketConversationSpace = ticketID ? "project" : (space ?? "project");
   // All Ticket work takes the Ticket before membership and Conversation locks.
   // Research can share this read lock; Coding's short exclusive transition waits.
   if (ticketID) {
@@ -89,7 +97,7 @@ export async function ensureConversationIn(
   }
   await projectAuthorityIn(transaction, userID, projectID);
   await db.execute(
-    sql<void>`SELECT pg_advisory_xact_lock(hashtext(${`conversation:${projectID}:${ticketID ?? userID}`}))`,
+    sql<void>`SELECT pg_advisory_xact_lock(hashtext(${`conversation:${projectID}:${ticketID ?? `${resolvedSpace}:${userID}`}`}))`,
   );
   const [existing] = await db
     .select({
@@ -102,7 +110,11 @@ export async function ensureConversationIn(
         eq(ticketConversation.projectId, projectID),
         ticketID
           ? eq(ticketConversation.ticketId, ticketID)
-          : and(isNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, userID)),
+          : and(
+              isNull(ticketConversation.ticketId),
+              eq(ticketConversation.createdBy, userID),
+              eq(ticketConversation.space, resolvedSpace),
+            ),
       ),
     )
     .limit(1);
@@ -154,6 +166,7 @@ export async function ensureConversationIn(
       id: crypto.randomUUID(),
       projectId: projectID,
       ticketId: ticketID ?? null,
+      space: resolvedSpace,
       createdBy: userID,
       mode: codingChange ? "build" : "plan",
     })
@@ -227,7 +240,9 @@ export async function findConversation(
   projectID: string,
   ticketID: string | undefined,
   userID: string,
+  space?: NonTicketConversationSpace,
 ): Promise<ConversationRow | undefined> {
+  const resolvedSpace: NonTicketConversationSpace = ticketID ? "project" : (space ?? "project");
   const rows = await drizzleTransaction(database.client)
     .select(conversationFields)
     .from(ticketConversation)
@@ -236,7 +251,11 @@ export async function findConversation(
         eq(ticketConversation.projectId, projectID),
         ticketID
           ? eq(ticketConversation.ticketId, ticketID)
-          : and(isNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, userID)),
+          : and(
+              isNull(ticketConversation.ticketId),
+              eq(ticketConversation.createdBy, userID),
+              eq(ticketConversation.space, resolvedSpace),
+            ),
       ),
     )
     .limit(1);

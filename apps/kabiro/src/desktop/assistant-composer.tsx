@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import type { StudioFocus } from "#domain/conversation/conversation";
 import { AgentBlockers } from "../agent/configuration";
 import { buildAgentHint, buildAgentStatus } from "../agent-view-state";
 import { composerKeyDown, resizeComposer } from "../assistant-interaction";
@@ -12,10 +13,11 @@ import { ChatSkillPicker } from "../skills/chat-picker";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
 import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { activeIDEFile } from "./ide-coding-bridge";
+import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { ChatObjectPicker, insertTicketIntoComposer } from "./orchestrator-objects";
+import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
 const OUTBOX_STORAGE_KEY = "kabiro:chat-outbox:v1";
@@ -29,7 +31,8 @@ const COMPOSER_TEXTAREA_CLASS =
 const COMPOSER_PRIMARY_BUTTON_CLASS =
   "agent-control primary inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2 border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] rounded-pill text-ink-inverse bg-river-deep [background-image:var(--material-primary-sheen)] shadow-primary text-xs transition-[background,transform,opacity] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45 [&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11";
 
-type QueuedMap = Record<string, ReadonlyArray<{ id: string; text: string }>>;
+type QueuedItem = { id: string; text: string; studioFocus?: StudioFocus | undefined };
+type QueuedMap = Record<string, ReadonlyArray<QueuedItem>>;
 
 function readPersistedOutbox(): QueuedMap {
   try {
@@ -41,7 +44,7 @@ function readPersistedOutbox(): QueuedMap {
     for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
       if (!Array.isArray(list)) continue;
       const valid = list.filter(
-        (item): item is { id: string; text: string } =>
+        (item): item is QueuedItem =>
           Boolean(item) &&
           typeof item === "object" &&
           typeof (item as { id?: unknown }).id === "string" &&
@@ -517,13 +520,14 @@ function ConversationComposerForm(props: {
       const batch = queuedByThread()[key] ?? [];
       if (batch.length === 0) return;
       const combinedText = batch.map((item) => item.text).join("\n\n");
+      const queuedFocus = batch[batch.length - 1]?.studioFocus;
       setDispatchingQueue(true);
       setQueuedByThread((previous) => ({
         ...previous,
         [key]: (previous[key] ?? []).slice(batch.length),
       }));
       void props.model
-        .sendProjectMessage(combinedText)
+        .sendProjectMessage(combinedText, queuedFocus)
         .then((sent) => {
           if (sent === false) {
             setQueuedByThread((previous) => ({
@@ -560,9 +564,17 @@ function ConversationComposerForm(props: {
         const queuedText = input ? readAttachmentContent(input).trim() : "";
         if (!queuedText) return;
         const key = threadKey();
+        const currentFocus = props.model.activeStudioFocus?.();
         setQueuedByThread((previous) => ({
           ...previous,
-          [key]: [...(previous[key] ?? []), { id: crypto.randomUUID(), text: queuedText }],
+          [key]: [
+            ...(previous[key] ?? []),
+            {
+              id: crypto.randomUUID(),
+              text: queuedText,
+              ...(currentFocus ? { studioFocus: currentFocus } : {}),
+            },
+          ],
         }));
         form.reset();
         if (input) {
@@ -590,6 +602,13 @@ function ConversationComposerForm(props: {
 
   return (
     <>
+      <Show when={!props.model.assistantTicketID() && props.model.activeStudioFocus?.()}>
+        {(focus) => (
+          <div class="flex items-center gap-1.5 px-3 pt-2.5 pb-0">
+            <StudioFocusChip focus={focus()} onClear={() => props.model.clearStudioFocus?.()} />
+          </div>
+        )}
+      </Show>
       <Show when={queuedMessages().length > 0}>
         <div
           class="chat-queued-strip grid gap-1 mb-1.5 py-1.5 px-2.5 border border-line-accent rounded-sm bg-[color-mix(in_srgb,var(--material-accent)_65%,var(--material-card))]"
@@ -875,7 +894,7 @@ export function AssistantComposer(props: {
           )}
         </Show>
 
-        <div class="assistant-context-row flex items-center justify-between flex-nowrap gap-1 [&:not(:has(>*))]:hidden has-[.agent-configuration-note]:flex-wrap [&>.agent-configuration-note]:basis-full [&>.agent-configuration-note]:order-3">
+        <div class="assistant-context-row mb-2 flex w-full flex-col gap-1.5 [&:not(:has(>*))]:hidden">
           <AgentBlockers
             projectID={props.model.selectedProjectID()}
             mode={props.model.conversationMode()}

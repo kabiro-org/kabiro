@@ -1,5 +1,113 @@
+import { createHmac } from "node:crypto";
 import type { ProjectAgentRunStepRecord } from "#db/schema";
+import type { ObservedOtelEdge, ObservedOtelService } from "#domain/project/system-topology";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
+
+export function deriveDeployOtelToken(input: {
+  signingKey: string;
+  projectId: string;
+  hookId: string;
+  hookVersion: number;
+}): string {
+  return createHmac("sha256", input.signingKey)
+    .update(`kabiro-deploy-otel-v1:${input.projectId}:${input.hookId}:${input.hookVersion}`)
+    .digest("base64url");
+}
+
+export type OtelServiceTopologyDelta = {
+  services: ObservedOtelService[];
+  edges: ObservedOtelEdge[];
+};
+
+const MAX_OBSERVED_SERVICES = 64;
+const MAX_OBSERVED_EDGES = 128;
+const OBSERVED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+
+export function mergeObservedOtelTopology(
+  existing: OtelServiceTopologyDelta | undefined,
+  delta: OtelServiceTopologyDelta,
+  nowMs = Date.now(),
+): OtelServiceTopologyDelta {
+  const cutoff = nowMs - OBSERVED_TTL_MS;
+  const serviceMap = new Map<string, ObservedOtelService>();
+  const edgeMap = new Map<string, ObservedOtelEdge>();
+
+  for (const s of existing?.services ?? []) {
+    const ts = Date.parse(s.lastSeenAt);
+    if (Number.isFinite(ts) && ts < cutoff) continue;
+    serviceMap.set(`${s.name.toLowerCase()}::${(s.environment ?? "").toLowerCase()}`, { ...s });
+  }
+  for (const s of delta.services) {
+    const key = `${s.name.toLowerCase()}::${(s.environment ?? "").toLowerCase()}`;
+    const prev = serviceMap.get(key);
+    if (!prev) {
+      serviceMap.set(key, { ...s });
+    } else {
+      const totalRuns = Math.min(100_000, prev.runs + s.runs);
+      const weightedMs =
+        totalRuns > 0
+          ? Math.round((prev.avgDurationMs * prev.runs + s.avgDurationMs * s.runs) / totalRuns)
+          : s.avgDurationMs;
+      serviceMap.set(key, {
+        name: s.name,
+        version: s.version ?? prev.version,
+        environment: s.environment ?? prev.environment,
+        runs: totalRuns,
+        errors: Math.min(100_000, prev.errors + s.errors),
+        avgDurationMs: weightedMs,
+        lastSeenAt: s.lastSeenAt,
+      });
+    }
+  }
+
+  for (const e of existing?.edges ?? []) {
+    const ts = Date.parse(e.lastSeenAt);
+    if (Number.isFinite(ts) && ts < cutoff) continue;
+    edgeMap.set(`${e.fromService.toLowerCase()}->${e.targetKind}:${e.toTarget.toLowerCase()}`, {
+      ...e,
+    });
+  }
+  for (const e of delta.edges) {
+    const key = `${e.fromService.toLowerCase()}->${e.targetKind}:${e.toTarget.toLowerCase()}`;
+    const prev = edgeMap.get(key);
+    if (!prev) {
+      edgeMap.set(key, { ...e });
+    } else {
+      const totalCount = Math.min(100_000, prev.count + e.count);
+      const weightedMs =
+        totalCount > 0
+          ? Math.round((prev.avgDurationMs * prev.count + e.avgDurationMs * e.count) / totalCount)
+          : e.avgDurationMs;
+      edgeMap.set(key, {
+        fromService: e.fromService,
+        toTarget: e.toTarget,
+        targetKind: e.targetKind,
+        kind: e.kind,
+        label: e.label ?? prev.label,
+        count: totalCount,
+        errors: Math.min(100_000, prev.errors + e.errors),
+        avgDurationMs: weightedMs,
+        lastSeenAt: e.lastSeenAt,
+      });
+    }
+  }
+
+  const services = [...serviceMap.values()]
+    .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
+    .slice(0, MAX_OBSERVED_SERVICES);
+  const edges = [...edgeMap.values()]
+    .sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt))
+    .slice(0, MAX_OBSERVED_EDGES);
+
+  return { services, edges };
+}
+
+function normalizeDatastoreLabel(rawSystem: string): string {
+  const lower = rawSystem.trim().toLowerCase();
+  if (lower.includes("postgres") || lower === "pg") return "postgres";
+  if (lower.includes("redis") || lower.includes("valkey")) return "redis";
+  return lower.slice(0, 60);
+}
 
 export type OtelAgentTrace = {
   traceId: string;
@@ -159,7 +267,11 @@ type ParsedSpan = {
 export function parseOtlpTraces(
   payload: unknown,
   options: { capturePayloads: boolean },
-): { signals: MonitoringSignal[]; agentTraces: OtelAgentTrace[] } {
+): {
+  signals: MonitoringSignal[];
+  agentTraces: OtelAgentTrace[];
+  serviceTelemetry: OtelServiceTopologyDelta;
+} {
   const root = asRecord(payload);
   if (!root || !Array.isArray(root["resourceSpans"])) {
     throw new Error("Send an OpenTelemetry OTLP/HTTP JSON payload with resourceSpans");
@@ -465,7 +577,188 @@ export function parseOtlpTraces(
     }
   }
 
-  return { signals: signals.slice(0, 25), agentTraces: agentTraces.slice(0, 50) };
+  const nowIso = new Date().toISOString();
+  const svcAgg = new Map<
+    string,
+    {
+      name: string;
+      version?: string | undefined;
+      environment?: string | undefined;
+      runs: number;
+      errors: number;
+      durationSum: number;
+    }
+  >();
+  const edgeAgg = new Map<
+    string,
+    {
+      fromService: string;
+      toTarget: string;
+      targetKind: "service" | "datastore";
+      kind: "calls" | "uses";
+      label: string;
+      count: number;
+      errors: number;
+      durationSum: number;
+    }
+  >();
+
+  const recordEdge = (input: {
+    fromService: string;
+    toTarget: string;
+    targetKind: "service" | "datastore";
+    kind: "calls" | "uses";
+    label: string;
+    durationMs: number;
+    error: boolean;
+  }) => {
+    if (
+      !input.fromService ||
+      !input.toTarget ||
+      (input.targetKind === "service" &&
+        input.fromService.toLowerCase() === input.toTarget.toLowerCase())
+    ) {
+      return;
+    }
+    const key = `${input.fromService.toLowerCase()}->${input.targetKind}:${input.toTarget.toLowerCase()}`;
+    const prev = edgeAgg.get(key) ?? {
+      fromService: input.fromService,
+      toTarget: input.toTarget,
+      targetKind: input.targetKind,
+      kind: input.kind,
+      label: input.label,
+      count: 0,
+      errors: 0,
+      durationSum: 0,
+    };
+    prev.count += 1;
+    if (input.error) prev.errors += 1;
+    prev.durationSum += input.durationMs;
+    edgeAgg.set(key, prev);
+  };
+
+  for (const [, spans] of byTrace) {
+    const spanById = new Map(spans.map((s) => [s.spanId, s]));
+    const seenServiceInTrace = new Set<string>();
+
+    for (const span of spans) {
+      const svc = firstString(span.resourceAttrs, "service.name");
+      if (!svc) continue;
+      const version = firstString(span.resourceAttrs, "service.version") ?? undefined;
+      const env =
+        firstString(span.resourceAttrs, "deployment.environment.name", "deployment.environment") ??
+        undefined;
+
+      // Record per-service health & latency from root/entry spans (or once per service per trace)
+      const svcKey = `${svc.toLowerCase()}::${(env ?? "").toLowerCase()}`;
+      const parent = span.parentSpanId ? spanById.get(span.parentSpanId) : undefined;
+      const parentSvc = parent ? firstString(parent.resourceAttrs, "service.name") : null;
+      const isServiceEntry = !parent || parentSvc !== svc;
+      if (isServiceEntry || !seenServiceInTrace.has(svcKey)) {
+        seenServiceInTrace.add(svcKey);
+        const entry = svcAgg.get(svcKey) ?? {
+          name: svc,
+          version,
+          environment: env,
+          runs: 0,
+          errors: 0,
+          durationSum: 0,
+        };
+        entry.runs += 1;
+        if (span.error) entry.errors += 1;
+        entry.durationSum += span.durationMs;
+        if (version) entry.version = version;
+        if (env) entry.environment = env;
+        svcAgg.set(svcKey, entry);
+      }
+
+      // Cross-service parent -> child span edge
+      if (parentSvc && parentSvc.toLowerCase() !== svc.toLowerCase()) {
+        recordEdge({
+          fromService: parentSvc,
+          toTarget: svc,
+          targetKind: "service",
+          kind: "calls",
+          label: "calls",
+          durationMs: span.durationMs,
+          error: span.error,
+        });
+      }
+
+      // Standard OTel database semantic convention edge
+      const dbSystem = firstString(span.attrs, "db.system.name", "db.system");
+      if (dbSystem) {
+        const normalizedDb = normalizeDatastoreLabel(dbSystem);
+        recordEdge({
+          fromService: svc,
+          toTarget: normalizedDb,
+          targetKind: "datastore",
+          kind: "uses",
+          label: dbSystem,
+          durationMs: span.durationMs,
+          error: span.error,
+        });
+      }
+
+      // Standard OTel messaging semantic convention edge
+      const msgSystem = firstString(span.attrs, "messaging.system");
+      if (msgSystem) {
+        const normalizedQueue = normalizeDatastoreLabel(msgSystem);
+        recordEdge({
+          fromService: svc,
+          toTarget: normalizedQueue,
+          targetKind: "datastore",
+          kind: "uses",
+          label: msgSystem,
+          durationMs: span.durationMs,
+          error: span.error,
+        });
+      }
+
+      // Explicit peer.service edge (when callee isn't already linked via child span)
+      const peerService = firstString(span.attrs, "peer.service");
+      if (peerService && peerService.toLowerCase() !== svc.toLowerCase()) {
+        recordEdge({
+          fromService: svc,
+          toTarget: peerService,
+          targetKind: "service",
+          kind: "calls",
+          label: "calls",
+          durationMs: span.durationMs,
+          error: span.error,
+        });
+      }
+    }
+  }
+
+  const serviceTelemetry: OtelServiceTopologyDelta = {
+    services: [...svcAgg.values()].slice(0, MAX_OBSERVED_SERVICES).map((s) => ({
+      name: s.name,
+      ...(s.version ? { version: s.version } : {}),
+      ...(s.environment ? { environment: s.environment } : {}),
+      runs: s.runs,
+      errors: s.errors,
+      avgDurationMs: s.runs > 0 ? Math.round(s.durationSum / s.runs) : 0,
+      lastSeenAt: nowIso,
+    })),
+    edges: [...edgeAgg.values()].slice(0, MAX_OBSERVED_EDGES).map((e) => ({
+      fromService: e.fromService,
+      toTarget: e.toTarget,
+      targetKind: e.targetKind,
+      kind: e.kind,
+      label: e.label,
+      count: e.count,
+      errors: e.errors,
+      avgDurationMs: e.count > 0 ? Math.round(e.durationSum / e.count) : 0,
+      lastSeenAt: nowIso,
+    })),
+  };
+
+  return {
+    signals: signals.slice(0, 25),
+    agentTraces: agentTraces.slice(0, 50),
+    serviceTelemetry,
+  };
 }
 
 function extractEventContent(spans: readonly ParsedSpan[], ...eventNames: string[]): string | null {

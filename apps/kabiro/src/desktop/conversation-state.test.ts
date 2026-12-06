@@ -351,3 +351,34 @@ test("liveProgress publishes updates, tracks activeStreamTurnId and clears when 
     owned.dispose();
   }
 });
+
+test("createConversationSelection isolates project, system, and agents studio scopes", () => {
+  const owned = createRoot((dispose) => {
+    const [project] = createSignal<string | undefined>("project-1");
+    const [ticket] = createSignal<string | undefined>(undefined);
+    const [space, setSpace] = createSignal<"project" | "system" | "agents">("project");
+    const selection = createConversationSelection("user-1", project, ticket, space);
+    return { dispose, selection, setSpace };
+  });
+  try {
+    expect(untrack(owned.selection.scope)).toBe("project-1:none");
+    owned.selection.setSelections({ [untrack(owned.selection.scope)]: "ctx-main" });
+
+    owned.setSpace("system");
+    expect(untrack(owned.selection.scope)).toBe("project-1:space:system");
+    expect(untrack(owned.selection.selected)).toBeUndefined();
+    owned.selection.setSelections((prev) => ({
+      ...prev,
+      [untrack(owned.selection.scope)]: "ctx-sys",
+    }));
+
+    owned.setSpace("agents");
+    expect(untrack(owned.selection.scope)).toBe("project-1:space:agents");
+    expect(untrack(owned.selection.selected)).toBeUndefined();
+
+    owned.setSpace("project");
+    expect(untrack(owned.selection.selected)).toBe("ctx-main");
+  } finally {
+    owned.dispose();
+  }
+});

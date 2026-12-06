@@ -417,7 +417,9 @@ test("Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Previ
         (c.input["actorTemplate"] as MockResource).metadata.name ===
           `browser-${grant.sessionID.replaceAll("-", "")}`,
     );
-    expect((browserCreate?.input["actorTemplate"] as MockResource).resources?.limits).toEqual({
+    expect(
+      (browserCreate?.input["actorTemplate"] as MockResource | undefined)?.resources?.limits,
+    ).toEqual({
       cpuMillicores: "2000",
       memoryBytes: String(2560 * 1024 ** 2),
     });
@@ -432,7 +434,9 @@ test("Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Previ
         (c.input["actorTemplate"] as MockResource).metadata.name ===
           `browser-${previewId!.replaceAll("-", "")}`,
     );
-    expect((previewCreate?.input["actorTemplate"] as MockResource).resources?.limits).toEqual({
+    expect(
+      (previewCreate?.input["actorTemplate"] as MockResource | undefined)?.resources?.limits,
+    ).toEqual({
       cpuMillicores: "1500",
       memoryBytes: String(1536 * 1024 ** 2),
     });
@@ -483,7 +487,8 @@ test("Pattern 3 E2E: Host burst overcommit lets burstable desktops reserve soft 
           `browser-${grant.sessionID.replaceAll("-", "")}`,
     );
     expect(
-      (browserCreate?.input["actorTemplate"] as MockResource).resources?.limits?.memoryBytes,
+      (browserCreate?.input["actorTemplate"] as MockResource | undefined)?.resources?.limits
+        ?.memoryBytes,
     ).toBe(String(1536 * 1024 ** 2));
 
     // Concurrent Preview Desktop exceeds remaining 256 MiB -> rejected with ComputeCapacityError

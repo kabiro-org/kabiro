@@ -136,7 +136,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsShareProposeDesc: "v{{ version }} als separate gemeinsame Kopie zur Prüfung vorschlagen.",
   skillsShareProposedBtn: "Teilen vorgeschlagen",
   skillsShareBtn: "Skill teilen",
-  skillsShareDialogSubtitle: "v{{ version }} zur Prüfung vorschlagen.",
   skillsShareDialogBody:
     "Schlage v{{ version }} zur Prüfung vor. Bei Annahme wird eine separate gemeinsame Kopie erstellt, ohne deine anderen privaten Versionen zu teilen oder die Kopie zu aktivieren.",
   skillsShareScopeAria: "Freigabebereich für {{ name }}",
@@ -348,7 +347,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpShareDesc:
     "Schlage die angezeigte Version zur Prüfung vor. Deine Zugangsdaten bleiben privat.",
   mcpShareBtn: "Definition teilen",
-  mcpShareDialogSubtitle: "Die angezeigte Version zur Prüfung vorschlagen.",
   mcpShareDialogBody:
     "Schlage die angezeigte Version zur Prüfung vor. Deine Zugangsdaten und andere private Versionen bleiben privat.",
   mcpProposeSharedDefinitionBtn: "Gemeinsame Definition vorschlagen",
@@ -553,8 +551,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseArtifactUnconfigured:
     "Für die Veröffentlichung von Artefakten müssen der Git-Server-Administrator und der verschlüsselte Zugangsdatenspeicher konfiguriert sein.",
   releaseDeveloperRequired: "Zum Veröffentlichen sind Entwicklerrechte erforderlich.",
-  releasePublishDialogTitle: "Version veröffentlichen",
-  releasePublishDialogSubtitle: "Zuletzt veröffentlicht: {{ version }}",
   releaseVersionLabel: "Version",
   releaseSuggestedBumpsAria: "Vorgeschlagene Versionssprünge",
   releaseBumpPatch: "Patch {{ version }}",
@@ -646,8 +642,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   releaseRevokeGrantAria: "{{ name }} widerrufen",
   releaseRevokeBtn: "Widerrufen",
   releaseCreateAccessTitle: "Lesezugriff erstellen",
-  releaseCreateAccessSubtitle:
-    "Erstelle separate Lese-Zugangsdaten für einen externen Verbraucher.",
   releaseAccessNameLabel: "Zugriffsname",
   releaseAccessNamePlaceholder: "Produktions-Image-Leser",
   releaseReadScopeLabel: "Lesebereich",

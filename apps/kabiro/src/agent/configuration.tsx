@@ -71,46 +71,52 @@ export function AgentBlockers(props: {
       return t("workspace.agentAssignedSkillUnavailable");
     return undefined;
   };
+  const turnFailure = () =>
+    !blocked() &&
+    props.turn?.engine === "mastra" &&
+    ["uncertain", "failed", "stopped"].includes(props.turn.state)
+      ? projectFailureNotice(props.turn)
+      : undefined;
+
   return (
     <>
-      <Show
-        when={
-          props.turn?.engine === "mastra" &&
-          ["uncertain", "failed", "stopped"].includes(props.turn.state)
-        }
-      >
-        <p
-          class="agent-configuration-note mt-1.5 mb-0 mx-0 py-2 px-3 border border-line-danger rounded-xs text-danger bg-danger-surface text-xs leading-[var(--leading-body)]"
-          role="alert"
-        >
-          {props.turn ? projectFailureNotice(props.turn) : ""}
-        </p>
-      </Show>
       <Show when={blocked() || error()}>
-        <p
-          class="agent-configuration-note mt-1.5 mb-0 mx-0 py-2 px-3 border border-line-danger rounded-xs text-danger bg-danger-surface text-xs leading-[var(--leading-body)]"
+        <div
+          class="agent-configuration-note flex w-full flex-col gap-2 rounded-[8px] border border-line-subtle bg-card/90 px-3.5 py-2.5 text-xs shadow-control"
           role={blocked() ? "status" : "alert"}
         >
-          {blocked() ?? error()}
-        </p>
-      </Show>
-      <Show when={blocked() || error()}>
-        <div class="agent-configuration-actions flex flex-wrap gap-2 mt-2">
-          <button
-            type="button"
-            class="quiet-button"
-            onClick={() => setRefresh((value) => value + 1)}
+          <p
+            class={`m-0 leading-[var(--leading-body)] ${error() ? "text-danger" : "text-ink-soft"}`}
           >
-            {t("common.retry")}
-          </button>
-          <button
-            type="button"
-            class="quiet-button"
-            onClick={(event) => props.onSettings(event.currentTarget)}
-          >
-            {t("workspace.agentOpenSettings")}
-          </button>
+            {blocked() ?? error()}
+          </p>
+          <div class="agent-configuration-actions flex items-center justify-end gap-2">
+            <button
+              type="button"
+              class="quiet-button h-7 px-2.5 text-xs"
+              onClick={() => setRefresh((value) => value + 1)}
+            >
+              {t("common.retry")}
+            </button>
+            <button
+              type="button"
+              class="primary-button h-7 px-3 text-xs"
+              onClick={(event) => props.onSettings(event.currentTarget)}
+            >
+              {t("workspace.agentOpenSettings")}
+            </button>
+          </div>
         </div>
+      </Show>
+      <Show when={turnFailure()}>
+        {(msg) => (
+          <p
+            class="agent-configuration-note m-0 w-full rounded-[8px] border border-line-danger bg-danger-surface px-3.5 py-2 text-xs leading-[var(--leading-body)] text-danger"
+            role="alert"
+          >
+            {msg()}
+          </p>
+        )}
       </Show>
     </>
   );

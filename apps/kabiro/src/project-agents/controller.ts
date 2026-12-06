@@ -149,7 +149,7 @@ export type ProjectAgentsControllerDependencies = {
     | ((data: Uint8Array, mediaType: string) => Promise<{ text: string }>)
     | undefined;
   workspaceCommands?: ReturnType<typeof createWorkspaceCommands> | undefined;
-  runtimeHub?: Pick<RuntimeHub, "connected"> | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
 };
 
 export function createProjectAgentsController(dependencies: ProjectAgentsControllerDependencies) {
@@ -238,6 +238,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     database,
     forge,
     forgeOwner,
+    runtimeHub,
     toAgentView,
     listAvailableModels,
   });
@@ -398,7 +399,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             .limit(1),
           listAvailableModels(projectID, userID),
           loadProjectMcpOptions(userID, projectID),
-          inspectProjectRepository(projectID),
+          inspectProjectRepository(projectID, authority.develop ? userID : undefined),
         ]);
 
       return {

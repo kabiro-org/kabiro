@@ -25,7 +25,9 @@ export type ReadScope = {
     | "knowledge"
     | "inputs"
     | "sources"
-    | "releases";
+    | "releases"
+    | "system"
+    | "agents";
   resourceId: string;
 };
 type ReadSource = ReadScope | "inbox" | null;

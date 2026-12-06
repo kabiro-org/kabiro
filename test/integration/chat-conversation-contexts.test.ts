@@ -3,7 +3,10 @@ import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agent/conversation-contexts";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
-import { appendConversationEntry } from "../../apps/kabiro/src/conversations/store";
+import {
+  appendConversationEntry,
+  ensureConversationIn,
+} from "../../apps/kabiro/src/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { persistProjectOutput } from "../../apps/kabiro/src/project-agent/effects";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
@@ -291,6 +294,91 @@ test("adding conversations cannot invalidate an already admitted unversioned Cod
     expect(await store.validateExecution(owner.id, owner.ownerToken)).toBe(true);
     expect((await store.get(owner.id))?.command.conversationId).toBeNull();
     expect(await project.get(owned.projectID, owned.ticketID, owned.userID)).toBeNull();
+  } finally {
+    await owned.dispose();
+  }
+});
+
+test("conversation_space isolates project, system, and agents studio conversations per user", async () => {
+  const owned = await fixture();
+  try {
+    const projectConv = await owned.database.client.begin((tx) =>
+      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "project"),
+    );
+    const systemConv = await owned.database.client.begin((tx) =>
+      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "system"),
+    );
+    const agentsConv = await owned.database.client.begin((tx) =>
+      ensureConversationIn(tx, owned.projectID, undefined, owned.userID, "agents"),
+    );
+
+    expect(new Set([projectConv.id, systemConv.id, agentsConv.id]).size).toBe(3);
+    expect(projectConv.space).toBe("project");
+    expect(systemConv.space).toBe("system");
+    expect(agentsConv.space).toBe("agents");
+
+    await owned.database.client.begin(async (tx) => {
+      await appendConversationEntry(tx, projectConv.id, {
+        kind: "user-message",
+        actor: "user",
+        mode: "plan",
+        body: "Main project message",
+        payload: {},
+        citations: [],
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        createdBy: owned.userID,
+      });
+      await appendConversationEntry(tx, systemConv.id, {
+        kind: "user-message",
+        actor: "user",
+        mode: "plan",
+        body: "Why is orders-api slow?",
+        payload: {
+          studioFocus: {
+            studio: "system",
+            kind: "service",
+            id: "service:orders-api",
+            label: "orders-api",
+          },
+        },
+        citations: [],
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        createdBy: owned.userID,
+      });
+    });
+
+    const controller = createProjectAgentController(owned.database);
+    const mainView = await controller.get(
+      owned.projectID,
+      undefined,
+      owned.userID,
+      undefined,
+      "project",
+    );
+    const systemView = await controller.get(
+      owned.projectID,
+      undefined,
+      owned.userID,
+      undefined,
+      "system",
+    );
+    const agentsView = await controller.get(
+      owned.projectID,
+      undefined,
+      owned.userID,
+      undefined,
+      "agents",
+    );
+
+    expect(mainView?.entries.map((e) => e.body)).toEqual(["Main project message"]);
+    expect(systemView?.entries.map((e) => e.body)).toEqual(["Why is orders-api slow?"]);
+    expect(systemView?.entries[0]?.payload["studioFocus"]).toMatchObject({
+      studio: "system",
+      label: "orders-api",
+    });
+    expect(agentsView?.entries).toEqual([]);
   } finally {
     await owned.dispose();
   }

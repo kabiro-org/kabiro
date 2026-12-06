@@ -61,6 +61,12 @@ export const conversationEntryKind = kabiroSchema.enum("conversation_entry_kind"
 
 export const conversationMode = kabiroSchema.enum("conversation_mode", ["plan", "build"]);
 
+export const conversationSpace = kabiroSchema.enum("conversation_space", [
+  "project",
+  "system",
+  "agents",
+]);
+
 export const workspaceKind = kabiroSchema.enum("development_workspace_kind", [
   "personal",
   "ticket",

@@ -16,7 +16,12 @@ import {
 import type { SourceCitation } from "#domain/conversation/conversation";
 import { authUser } from "./auth";
 import { change } from "./delivery";
-import { conversationActor, conversationEntryKind, conversationMode } from "./enums";
+import {
+  conversationActor,
+  conversationEntryKind,
+  conversationMode,
+  conversationSpace,
+} from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { requirementRevision, ticket } from "./tickets";
@@ -159,6 +164,7 @@ export const ticketConversation = kabiroSchema.table(
     id: uuid("id").primaryKey().notNull(),
     projectId: uuid("project_id").notNull(),
     ticketId: uuid("ticket_id"),
+    space: conversationSpace("space").default("project").notNull(),
     mode: conversationMode("mode").default("plan").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     createdBy: uuid("created_by").notNull(),
@@ -168,7 +174,12 @@ export const ticketConversation = kabiroSchema.table(
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("ticket_conversation_project_draft_uidx")
-      .using("btree", table.projectId.asc().nullsLast(), table.createdBy.asc().nullsLast())
+      .using(
+        "btree",
+        table.projectId.asc().nullsLast(),
+        table.createdBy.asc().nullsLast(),
+        table.space.asc().nullsLast(),
+      )
       .where(sql`(${table.ticketId} IS NULL)`),
     uniqueIndex("ticket_conversation_ticket_uidx")
       .using("btree", table.ticketId.asc().nullsLast())
@@ -194,5 +205,9 @@ export const ticketConversation = kabiroSchema.table(
       name: "ticket_conversation_ticket_id_project_id_fkey",
     }).onDelete("restrict"),
     check("ticket_conversation_version_check", sql`${table.version} > 0`),
+    check(
+      "ticket_conversation_space_check",
+      sql`(${table.ticketId} IS NULL) OR (${table.space} = 'project'::conversation_space)`,
+    ),
   ],
 );

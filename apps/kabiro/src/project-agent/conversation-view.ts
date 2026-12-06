@@ -1,3 +1,4 @@
+import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import type { createAccessController } from "../access/api";
 import { type createUsageObservations, readTurnObservation } from "../agent/turns-api";
@@ -80,9 +81,10 @@ export async function createResearchContext(
   ticketID: string | undefined,
   userID: string,
   commandID: string,
+  space?: NonTicketConversationSpace,
 ) {
   return database.client.begin(async (tx) => {
-    const root = await ensureConversationIn(tx, projectID, ticketID, userID);
+    const root = await ensureConversationIn(tx, projectID, ticketID, userID, space);
     await lockConversation(tx, root.id);
     const previous = await contextCommandIn(tx, {
       conversationID: root.id,

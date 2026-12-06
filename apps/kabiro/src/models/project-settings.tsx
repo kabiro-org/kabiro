@@ -265,7 +265,7 @@ export function ProjectModelSettings(props: {
                                 type="button"
                                 class="quiet-button"
                                 disabled={busy()}
-                                aria-expanded={permissionsRole() === role}
+                                aria-expanded={permissionsRole() === role ? "true" : "false"}
                                 onClick={() =>
                                   setPermissionsRole((prev) => (prev === role ? undefined : role))
                                 }

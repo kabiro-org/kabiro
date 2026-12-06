@@ -178,3 +178,28 @@ test("recent workerBroadcast entries stay pinned in core context with ticketId a
     summary: "missing REDIS_URL",
   });
 });
+
+test("studioFocus rides as frozenStudio and entry provenance without polluting user message text", () => {
+  const focus = {
+    studio: "system" as const,
+    kind: "service" as const,
+    id: "service:orders-api",
+    label: "orders-api",
+    subtitle: "v1.4.2 · 1 err",
+  };
+  const turn = entry(1, {
+    actor: "user",
+    kind: "user-message",
+    body: "Why is orders-api throwing 503 errors?",
+    payload: { studioFocus: focus },
+  });
+  const data = JSON.parse(
+    projectModelContext({
+      prompt: turn.body,
+      history: [turn],
+      inputEntryId: turn.id,
+    }),
+  );
+  expect(data.frozenStudio).toEqual(focus);
+  expect(data.currentInput.text).toBe("Why is orders-api throwing 503 errors?");
+});

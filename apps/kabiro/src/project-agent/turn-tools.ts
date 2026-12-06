@@ -13,6 +13,7 @@ import type { LearningSourceArtifact } from "../learning/api";
 import { connectKabiroMCP, mcpSourceTools } from "../mcp/api";
 import { mcpDigest } from "../mcp/library-api";
 import { readResearch, searchResearch } from "./research";
+import { projectStudioTools } from "./studio-tools";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-types";
 
 export type ProjectTurnCommand = Extract<
@@ -236,16 +237,25 @@ export async function assembleTurnTools(
   });
 
   try {
-    const canReadCode =
-      deps.knowledge !== undefined &&
-      (await access.canDevelop(command.createdBy, command.projectId));
+    const canInspectStudio = await access.canDevelop(command.createdBy, command.projectId);
+    const canReadCode = deps.knowledge !== undefined && canInspectStudio;
+    const studioTools = canInspectStudio
+      ? projectStudioTools(database, {
+          projectID: command.projectId,
+          authorize: async () => {
+            await authorizeExecution();
+            await access.requireDevelopment(command.createdBy, command.projectId);
+          },
+          signal,
+        })
+      : [];
     const attachmentContext = await database.client.begin((tx) =>
       attachmentContextIn(tx, owner.id),
     );
     const mcpTools = await resolveMcpTools(deps, owner.id, token, command, signal);
 
     return {
-      kabiroTools: kabiroMCP.tools,
+      kabiroTools: [...kabiroMCP.tools, ...studioTools],
       attachmentContext,
       attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
         const result = await attachmentTools.call(owner.id, token, call);

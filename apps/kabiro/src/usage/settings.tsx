@@ -566,7 +566,9 @@ export function UsageSettings(props: {
                           type="button"
                           class={pillClass(!customCapOpen() && policy().codingUSD === preset)}
                           disabled={disabled()}
-                          aria-pressed={!customCapOpen() && policy().codingUSD === preset}
+                          aria-pressed={
+                            !customCapOpen() && policy().codingUSD === preset ? "true" : "false"
+                          }
                           onClick={() => {
                             setCustomCapOpen(false);
                             setPolicy((prev) => ({ ...prev, codingUSD: preset }));
@@ -580,7 +582,7 @@ export function UsageSettings(props: {
                       type="button"
                       class={pillClass(customCapOpen())}
                       disabled={disabled()}
-                      aria-pressed={customCapOpen()}
+                      aria-pressed={customCapOpen() ? "true" : "false"}
                       onClick={() => setCustomCapOpen(true)}
                     >
                       {t("settingsCore.usageCapCustom")}
@@ -686,7 +688,7 @@ export function UsageSettings(props: {
                         return (
                           <button
                             type="button"
-                            aria-pressed={selected()}
+                            aria-pressed={selected() ? "true" : "false"}
                             disabled={disabled()}
                             class={presetCardClass(selected())}
                             onClick={() =>
@@ -733,7 +735,7 @@ export function UsageSettings(props: {
                         return (
                           <button
                             type="button"
-                            aria-pressed={selected()}
+                            aria-pressed={selected() ? "true" : "false"}
                             disabled={disabled()}
                             class={presetCardClass(selected())}
                             onClick={() =>
@@ -776,7 +778,11 @@ export function UsageSettings(props: {
                               !customSandboxesOpen() && policy().sandboxes === preset,
                             )}
                             disabled={disabled()}
-                            aria-pressed={!customSandboxesOpen() && policy().sandboxes === preset}
+                            aria-pressed={
+                              !customSandboxesOpen() && policy().sandboxes === preset
+                                ? "true"
+                                : "false"
+                            }
                             onClick={() => {
                               setCustomSandboxesOpen(false);
                               setPolicy((prev) => ({ ...prev, sandboxes: preset }));
@@ -790,7 +796,7 @@ export function UsageSettings(props: {
                         type="button"
                         class={pillClass(customSandboxesOpen())}
                         disabled={disabled()}
-                        aria-pressed={customSandboxesOpen()}
+                        aria-pressed={customSandboxesOpen() ? "true" : "false"}
                         onClick={() => setCustomSandboxesOpen(true)}
                       >
                         {t("settingsCore.usageCapCustom")}

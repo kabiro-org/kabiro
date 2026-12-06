@@ -250,32 +250,43 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(prodPlan.state).toBe("plan_ready");
     expect(prodPlan.planHash).toBeTruthy();
 
-    // Developer cannot approve production deploy; Project Manager can
+    // Synthesized dry-run preview MUST NOT be approvable or faked as a live deployment
     await expect(
-      deployTargets.approveAndApply(developerOnly, projectID, prodPlan.id, prodPlan.planHash ?? ""),
-    ).rejects.toThrow(/Project Manager approval/i);
+      deployTargets.approveAndApply(manager, projectID, prodPlan.id, prodPlan.planHash ?? ""),
+    ).rejects.toThrow(/dry-run preview/i);
 
-    const applied = await deployTargets.approveAndApply(
-      manager,
-      projectID,
-      prodPlan.id,
-      prodPlan.planHash ?? "",
-    );
-    expect(applied.promotion.state).toBe("succeeded");
-    expect(applied.target.lastReleaseVersion).toBe(prodPlan.releaseVersion);
-
-    // 9. Stage 3 isolated Pulumi runner: real plan with drift + uncertain apply recovery + succeeded apply with liveUrls
+    // 9. Stage 3 isolated Pulumi runner: secret merge, PM-only production gate, real OTLP Bearer token, uncertain recovery & liveUrls
     await database.client`UPDATE kabiro.project SET repository_url = 'http://forge.local/kabiro/demo.git' WHERE id = ${projectID}`;
+    const openBaoMem = new Map<
+      string,
+      { providerToken?: string | undefined; runtimeSecrets: Array<{ name: string; value: string }> }
+    >();
+    let capturedOtelEndpoint: string | null = null;
+    let capturedOtelToken: string | null = null;
     let applyMode: "uncertain" | "ok" = "uncertain";
     const isolatedRunnerTargets = createDeployTargetsController({
       database,
       kabiroOrigin: "https://kabiro.local",
+      runtimeSecret: "test-signing-key",
+      secrets: {
+        configured: true,
+        async read(key) {
+          return openBaoMem.get(key);
+        },
+        async create(key, value) {
+          openBaoMem.set(key, value);
+        },
+      },
       runner: {
         configured: true,
         mode: "kubernetes-pod",
         async execute(req) {
           if (req.mode === "plan") {
-            expect(req.otelEndpoint).toContain("/api/monitoring/hooks/");
+            expect(req.otelEndpoint).toContain("/hooks/monitoring/");
+            expect(req.otelEndpoint).toEndWith("/v1/traces");
+            expect(req.otelToken).toBeTruthy();
+            capturedOtelEndpoint = req.otelEndpoint;
+            capturedOtelToken = req.otelToken;
             return {
               status: "ok",
               executionMode: "kubernetes-pod",
@@ -334,6 +345,49 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       },
     });
 
+    // Editing runtimeSecrets preserves existing providerToken in OpenBao and removeSecretKeys deletes cleanly
+    const secretTarget = await isolatedRunnerTargets.save(manager, projectID, {
+      name: "Prod Live",
+      provider: "hetzner",
+      environment: "production",
+      providerToken: "hcloud-initial-token",
+      runtimeSecrets: [
+        { name: "KEEP_KEY", value: "keep-val" },
+        { name: "DROP_KEY", value: "drop-val" },
+      ],
+      stackConfig: { region: "fsn1" },
+    });
+    const updatedSecretTarget = await isolatedRunnerTargets.save(manager, projectID, {
+      id: secretTarget.id,
+      name: "Prod Live",
+      provider: "hetzner",
+      environment: "production",
+      runtimeSecrets: [{ name: "ADDED_KEY", value: "added-val" }],
+      removeSecretKeys: ["DROP_KEY"],
+      stackConfig: { region: "nbg1" },
+    });
+    expect(updatedSecretTarget.hasProviderSecret).toBe(true);
+    expect(updatedSecretTarget.secretKeys).toEqual(["ADDED_KEY", "KEEP_KEY"]);
+    expect(updatedSecretTarget.stackConfig).toEqual({ region: "nbg1" });
+    const latestSecret = [...openBaoMem.values()].at(-1);
+    expect(latestSecret?.providerToken).toBe("hcloud-initial-token");
+
+    // Developer cannot approve a real live production deploy; PM can
+    const liveProdPlan = await isolatedRunnerTargets.plan(
+      developerOnly,
+      projectID,
+      updatedSecretTarget.id,
+    );
+    expect(liveProdPlan.plan?.engine).toBe("pulumi");
+    await expect(
+      isolatedRunnerTargets.approveAndApply(
+        developerOnly,
+        projectID,
+        liveProdPlan.id,
+        liveProdPlan.planHash ?? "",
+      ),
+    ).rejects.toThrow(/Project Manager approval/i);
+
     const stagingTarget = await isolatedRunnerTargets.save(manager, projectID, {
       name: "Staging EU",
       provider: "kubernetes",
@@ -344,6 +398,73 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(pulumiPlan.plan?.engine).toBe("pulumi");
     expect(pulumiPlan.plan?.driftDetected).toBe(true);
     expect(pulumiPlan.logs).toContain("pulumi refresh + preview ok");
+
+    // Verify auto-wired OTLP Bearer token authenticates live traces and lights up System Studio topology
+    const otelEndpointUrl: string | null = capturedOtelEndpoint;
+    const otelBearerToken: string | null = capturedOtelToken;
+    expect(otelEndpointUrl).toBeTruthy();
+    expect(otelBearerToken).toBeTruthy();
+    if (!otelEndpointUrl || !otelBearerToken) {
+      throw new Error("Expected auto-wired OTLP endpoint and token");
+    }
+    const liveOtelRes = await routes.intake(
+      new Request(otelEndpointUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${otelBearerToken}`,
+        },
+        body: JSON.stringify({
+          resourceSpans: [
+            {
+              resource: {
+                attributes: [
+                  { key: "service.name", value: { stringValue: "checkout-api" } },
+                  { key: "service.version", value: { stringValue: "2.1.0" } },
+                  { key: "deployment.environment.name", value: { stringValue: "staging" } },
+                ],
+              },
+              scopeSpans: [
+                {
+                  spans: [
+                    {
+                      traceId: "live-topo-1",
+                      spanId: "s-root",
+                      name: "GET /health",
+                      startTimeUnixNano: "1700000000000000000",
+                      endTimeUnixNano: "1700000000024000000",
+                      status: { code: 1 },
+                    },
+                    {
+                      traceId: "live-topo-1",
+                      spanId: "s-db",
+                      parentSpanId: "s-root",
+                      name: "SELECT 1",
+                      startTimeUnixNano: "1700000000002000000",
+                      endTimeUnixNano: "1700000000006000000",
+                      status: { code: 1 },
+                      attributes: [{ key: "db.system", value: { stringValue: "postgresql" } }],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+    );
+    expect(liveOtelRes?.status).toBe(200);
+    const liveTopoSnap = await topology.snapshot(developerOnly, projectID);
+    expect(liveTopoSnap.nodes.find((n) => n.id === "service:checkout-api")).toMatchObject({
+      health: "healthy",
+      version: "2.1.0",
+      environment: "staging",
+    });
+    expect(
+      liveTopoSnap.edges.find(
+        (e) => e.from === "service:checkout-api" && e.to === "datastore:postgres",
+      ),
+    ).toBeDefined();
 
     // Developer can apply staging; uncertain apply MUST NOT mark target deployed
     const uncertainApply = await isolatedRunnerTargets.approveAndApply(
@@ -395,31 +516,7 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(savedLayout.saved).toBe(true);
     const afterLayoutSnap = await topology.snapshot(developerOnly, projectID);
     expect(afterLayoutSnap.nodePositions["agent:support-assistant"]).toEqual({ x: 310, y: 140 });
-
-    await topology.saveBlueprint(developerOnly, projectID, [
-      {
-        id: "bp:postgres-1",
-        catalogId: "postgres",
-        kind: "datastore",
-        name: "Primary Postgres",
-        size: "medium",
-        port: 5432,
-        connectsTo: [],
-      },
-      {
-        id: "bp:web-1",
-        catalogId: "web-service",
-        kind: "service",
-        name: "Storefront API",
-        port: 3000,
-        replicas: 2,
-        connectsTo: ["bp:postgres-1"],
-      },
-    ]);
-    const bpSnap = await topology.snapshot(developerOnly, projectID);
-    expect(bpSnap.blueprintComponents).toHaveLength(2);
-    expect(bpSnap.nodes.some((n) => n.id === "bp:postgres-1")).toBe(true);
-    expect(bpSnap.edges.some((e) => e.from === "bp:web-1" && e.to === "bp:postgres-1")).toBe(true);
+    expect(afterLayoutSnap.workspaceOverlayPaths).toEqual([]);
   } finally {
     await database.client.end();
   }

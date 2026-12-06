@@ -358,7 +358,19 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
               <AgentsWorkspace
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
-                onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
+                onBuildWithOrchestrator={(input) =>
+                  void model.openStudioOrchestrator({
+                    focus: {
+                      studio: "agents",
+                      kind: "agent",
+                      id: input.title,
+                      label: input.title,
+                    },
+                    message: input.prompt,
+                    autoSend: false,
+                  })
+                }
+                onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
                 onOpenSettings={() => model.openSettings()}
                 onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
                 onOpenPreview={() => model.openPreviewSpace()}
@@ -378,7 +390,21 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
                 projectSlug={model.selectedProject()?.slug}
                 initialTab={model.systemInitialTab()}
-                onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
+                orchestratorOpen={model.secondaryPane() === "chat"}
+                onFocusForOrchestrator={(focus) => model.setActiveStudioFocus(focus)}
+                onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
+                onBuildWithOrchestrator={(input) =>
+                  void model.openStudioOrchestrator({
+                    focus: {
+                      studio: "system",
+                      kind: "topology",
+                      id: "system-topology",
+                      label: input.title,
+                    },
+                    message: input.prompt,
+                    autoSend: false,
+                  })
+                }
                 onOpenAgents={() => model.openAgentsSpace(false)}
                 onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
                 onOpenSettings={() => model.openSettings()}

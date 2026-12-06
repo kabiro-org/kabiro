@@ -166,15 +166,14 @@ function EnvironmentDocument(
     });
     if (
       preview.kind !== "open" ||
-      preview.result.kind !== "ready" ||
+      preview.result.kind !== "preview" ||
       !preview.result.entries.length
     ) {
       return false;
     }
-    setVariables((items) => mergeImportedVariables(items, preview.result.entries));
-    setDraftNotice(
-      t("settingsCore.envQuickPastedNotice", { count: preview.result.entries.length }),
-    );
+    const entries = preview.result.entries;
+    setVariables((items) => mergeImportedVariables(items, entries));
+    setDraftNotice(t("settingsCore.envQuickPastedNotice", { count: entries.length }));
     return true;
   }
   function removeVariable(index: number) {

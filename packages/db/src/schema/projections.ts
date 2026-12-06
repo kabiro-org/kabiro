@@ -53,7 +53,7 @@ export const readVersion = kabiroSchema.table(
     ),
     check(
       "read_version_scope_check",
-      sql`${table.scope} = ANY (ARRAY['lifecycle'::text, 'ticket'::text, 'conversation'::text, 'review'::text, 'inbox'::text, 'knowledge'::text, 'inputs'::text, 'sources'::text, 'releases'::text])`,
+      sql`${table.scope} = ANY (ARRAY['lifecycle'::text, 'ticket'::text, 'conversation'::text, 'review'::text, 'inbox'::text, 'knowledge'::text, 'inputs'::text, 'sources'::text, 'releases'::text, 'system'::text, 'agents'::text])`,
     ),
   ],
 );

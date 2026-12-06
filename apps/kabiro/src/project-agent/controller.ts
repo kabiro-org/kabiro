@@ -1,6 +1,11 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import type { DatabaseTransaction } from "#db/client";
-import type { InterviewAnswer, PlanningIntent } from "#domain/conversation/conversation";
+import type {
+  InterviewAnswer,
+  NonTicketConversationSpace,
+  PlanningIntent,
+  StudioFocus,
+} from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import { createAccessController } from "../access/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -229,9 +234,15 @@ export function createProjectAgentController(
     },
     confirmEpic: createEpicConfirmation(database),
     recover: () => recovery.recoverAll(),
-    async get(projectID: string, ticketID: string | undefined, userID: string, contextID?: string) {
+    async get(
+      projectID: string,
+      ticketID: string | undefined,
+      userID: string,
+      contextID?: string,
+      space?: NonTicketConversationSpace,
+    ) {
       await access.requireProject(userID, projectID);
-      const root = await findConversation(database, projectID, ticketID, userID);
+      const root = await findConversation(database, projectID, ticketID, userID, space);
       if (!root) return null;
       const full = await readConversation(database, root.id);
       return view(
@@ -250,9 +261,17 @@ export function createProjectAgentController(
       ticketID: string | undefined,
       userID: string,
       commandID: string,
+      space?: NonTicketConversationSpace,
     ) {
-      const id = await createResearchContext(database, projectID, ticketID, userID, commandID);
-      return this.get(projectID, ticketID, userID, id);
+      const id = await createResearchContext(
+        database,
+        projectID,
+        ticketID,
+        userID,
+        commandID,
+        space,
+      );
+      return this.get(projectID, ticketID, userID, id, space);
     },
     async message(
       projectID: string,
@@ -263,6 +282,8 @@ export function createProjectAgentController(
       intent?: PlanningIntent,
       observer?: ProjectResponseObserver,
       contextID?: string,
+      space?: NonTicketConversationSpace,
+      studioFocus?: StudioFocus,
     ) {
       let sourceCommit: string | undefined;
       if (intent === "full-planning" || intent === "technical-planning") {
@@ -296,6 +317,8 @@ export function createProjectAgentController(
         ticketId: ticketID ?? null,
         createdBy: userID,
         text,
+        ...(space ? { space } : {}),
+        ...(studioFocus ? { studioFocus } : {}),
         ...(intent ? { intent } : {}),
         ...(sourceCommit ? { sourceCommit } : {}),
         ...(contextID ? { contextId: contextID } : {}),
@@ -317,6 +340,7 @@ export function createProjectAgentController(
       userID: string,
       commandID: string,
       contextID?: string,
+      space?: NonTicketConversationSpace,
     ) {
       const { turn } = await admitProjectTurn(admissionDeps, {
         kind: "project-answer",
@@ -326,6 +350,7 @@ export function createProjectAgentController(
         createdBy: userID,
         questionEntryId: questionEntryID,
         answer,
+        ...(space ? { space } : {}),
         ...(contextID ? { contextId: contextID } : {}),
       });
       await respond(turn);
@@ -343,9 +368,10 @@ export function createProjectAgentController(
       userID: string,
       observer: ProjectResponseObserver,
       signal: AbortSignal,
+      space?: NonTicketConversationSpace,
     ) {
       await access.requireProject(userID, projectID);
-      const root = await findConversation(database, projectID, ticketID, userID);
+      const root = await findConversation(database, projectID, ticketID, userID, space);
       if (!root) throw new CommandError("not-found", "Conversation not found");
       const full = await readConversation(database, root.id);
       const resolvedContextID =
@@ -413,9 +439,10 @@ export function createProjectAgentController(
       ticketID: string | undefined,
       contextID: string | undefined,
       userID: string,
+      space?: NonTicketConversationSpace,
     ) {
       await access.requireProject(userID, projectID);
-      const root = await findConversation(database, projectID, ticketID, userID);
+      const root = await findConversation(database, projectID, ticketID, userID, space);
       if (!root) throw new CommandError("not-found", "Conversation not found");
       const full = await readConversation(database, root.id);
       const resolvedContextID =

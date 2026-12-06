@@ -3,11 +3,14 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  buildReleaseArtifactEnv,
   type DeployPlanAction,
   type DeployPlanDiff,
   type DeployPlanResource,
+  type DeployReleaseArtifactRef,
   type DeployTargetView,
   deployPlanDiffSchema,
+  type StoredRunnerHandle,
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
 import {
@@ -24,6 +27,7 @@ const OUTPUTS_BEGIN = "__KABIRO_PULUMI_OUTPUTS_BEGIN__";
 const OUTPUTS_END = "__KABIRO_PULUMI_OUTPUTS_END__";
 const REFRESH_BEGIN = "__KABIRO_PULUMI_REFRESH_BEGIN__";
 const REFRESH_END = "__KABIRO_PULUMI_REFRESH_END__";
+const GARAGE_AWS_PROFILE = "kabiro-state";
 
 export type DeployRunnerRequest = {
   mode: "plan" | "apply";
@@ -33,6 +37,11 @@ export type DeployRunnerRequest = {
   target: DeployTargetView;
   commitSha: string;
   releaseVersion: string;
+  releaseArtifacts?: readonly DeployReleaseArtifactRef[] | undefined;
+  registryHost?: string | undefined;
+  packageOwner?: string | undefined;
+  registryPullUsername?: string | undefined;
+  registryPullToken?: string | undefined;
   repositoryCloneUrl: string;
   credentials: StoredDeployTargetSecret | undefined;
   otelEndpoint: string | null;
@@ -61,27 +70,52 @@ export type DeployRunnerResult =
       executionMode: "kubernetes-pod" | "local-pulumi";
     };
 
+export type DeployRunnerStartResult =
+  | {
+      status: "started";
+      handle: StoredRunnerHandle;
+      executionMode: "kubernetes-pod";
+    }
+  | DeployRunnerResult;
+
+export type DeployRunnerPollResult =
+  | { status: "running"; phase?: string; logs?: string }
+  | DeployRunnerResult;
+
 export type DeployExecutionRunner = {
   readonly configured: boolean;
   readonly mode: "kubernetes-pod" | "local-pulumi" | "disabled";
   execute(request: DeployRunnerRequest): Promise<DeployRunnerResult>;
+  start?(request: DeployRunnerRequest): Promise<DeployRunnerStartResult>;
+  poll?(
+    handle: StoredRunnerHandle,
+    context: {
+      target: Pick<DeployTargetView, "id" | "environment" | "stateBackendMode" | "stateBackendUrl">;
+      projectId: string;
+      releaseVersion: string;
+      secretsToScrub?: readonly string[];
+    },
+  ): Promise<DeployRunnerPollResult>;
 };
 
 export type PulumiStateBackendResolution = {
   backendUrl: string;
   env: Record<string, string>;
+  files: Record<string, string>;
   secretsToScrub: string[];
 };
 
 /**
  * Resolves the Pulumi state backend URL: external URL under Advanced,
- * or automatic encrypted Kabiro Garage S3 bucket by default.
+ * or automatic encrypted Kabiro Garage S3 bucket using an isolated AWS profile
+ * file so Garage credentials NEVER collide with AWS OIDC/Token target env vars.
  */
 export function resolvePulumiStateBackend(
   input: {
     projectId: string;
     target: Pick<DeployTargetView, "id" | "stateBackendMode" | "stateBackendUrl">;
     runtimeSecret: string;
+    secretMountDir?: string;
   },
   env: Record<string, string | undefined> = process.env,
 ): PulumiStateBackendResolution {
@@ -94,26 +128,39 @@ export function resolvePulumiStateBackend(
     PULUMI_SKIP_UPDATE_CHECK: "true",
     PULUMI_AUTOMATION_API_SKIP_VERSION_CHECK: "true",
   };
+  const files: Record<string, string> = {};
   const secretsToScrub: string[] = [passphrase];
 
   if (input.target.stateBackendMode === "external" && input.target.stateBackendUrl) {
     return {
       backendUrl: input.target.stateBackendUrl,
       env: baseEnv,
+      files,
       secretsToScrub,
     };
   }
 
-  const bucket = env["KABIRO_OBJECT_S3_BUCKET"]?.trim();
-  const endpoint = env["KABIRO_OBJECT_S3_ENDPOINT"]?.trim();
-  const region = env["KABIRO_OBJECT_S3_REGION"]?.trim() || "garage";
-  const accessKey = env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]?.trim();
-  const secretKey = env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]?.trim();
+  // Prefer dedicated scoped Pulumi state bucket credentials if configured, falling back to Garage S3.
+  const bucket =
+    env["KABIRO_PULUMI_STATE_S3_BUCKET"]?.trim() || env["KABIRO_OBJECT_S3_BUCKET"]?.trim();
+  const endpoint =
+    env["KABIRO_PULUMI_STATE_S3_ENDPOINT"]?.trim() || env["KABIRO_OBJECT_S3_ENDPOINT"]?.trim();
+  const region =
+    env["KABIRO_PULUMI_STATE_S3_REGION"]?.trim() ||
+    env["KABIRO_OBJECT_S3_REGION"]?.trim() ||
+    "garage";
+  const accessKey =
+    env["KABIRO_PULUMI_STATE_S3_ACCESS_KEY_ID"]?.trim() ||
+    env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]?.trim();
+  const secretKey =
+    env["KABIRO_PULUMI_STATE_S3_SECRET_ACCESS_KEY"]?.trim() ||
+    env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]?.trim();
 
   if (!bucket || !endpoint) {
     return {
       backendUrl: `file:///tmp/kabiro-pulumi-state/${input.projectId}/${input.target.id}`,
       env: baseEnv,
+      files,
       secretsToScrub,
     };
   }
@@ -121,19 +168,23 @@ export function resolvePulumiStateBackend(
   const parsed = new URL(endpoint);
   const disableSSL = parsed.protocol === "http:" ? "true" : "false";
   const endpointHost = parsed.host;
-  const backendUrl = `s3://${bucket}/pulumi-state/${input.projectId}/${input.target.id}?endpoint=${encodeURIComponent(endpointHost)}&region=${encodeURIComponent(region)}&s3ForcePathStyle=true&disableSSL=${disableSSL}`;
+  const profileParam = accessKey && secretKey ? `&awssdk=v2&profile=${GARAGE_AWS_PROFILE}` : "";
+  const backendUrl = `s3://${bucket}/pulumi-state/${input.projectId}/${input.target.id}?endpoint=${encodeURIComponent(endpointHost)}&region=${encodeURIComponent(region)}&s3ForcePathStyle=true&disableSSL=${disableSSL}${profileParam}`;
 
-  if (accessKey) {
-    baseEnv["AWS_ACCESS_KEY_ID"] = accessKey;
-    secretsToScrub.push(accessKey);
+  if (accessKey && secretKey) {
+    const mountDir = input.secretMountDir ?? "/run/kabiro-deploy";
+    files["state-aws-credentials"] = [
+      `[${GARAGE_AWS_PROFILE}]`,
+      `aws_access_key_id = ${accessKey}`,
+      `aws_secret_access_key = ${secretKey}`,
+      `region = ${region}`,
+      "",
+    ].join("\n");
+    baseEnv["AWS_SHARED_CREDENTIALS_FILE"] = `${mountDir}/state-aws-credentials`;
+    secretsToScrub.push(accessKey, secretKey);
   }
-  if (secretKey) {
-    baseEnv["AWS_SECRET_ACCESS_KEY"] = secretKey;
-    secretsToScrub.push(secretKey);
-  }
-  baseEnv["AWS_REGION"] = region;
 
-  return { backendUrl, env: baseEnv, secretsToScrub };
+  return { backendUrl, env: baseEnv, files, secretsToScrub };
 }
 
 const RESERVED_ENV_KEYS = new Set([
@@ -147,6 +198,7 @@ const RESERVED_ENV_KEYS = new Set([
   "LD_LIBRARY_PATH",
   "PULUMI_CONFIG_PASSPHRASE",
   "KUBECONFIG",
+  "AWS_SHARED_CREDENTIALS_FILE",
 ]);
 
 /**
@@ -161,12 +213,16 @@ export function buildRunnerEnvironment(input: {
   env: Record<string, string>;
   files: Record<string, string>;
   secretsToScrub: string[];
+  stackConfigEntries: Array<{ key: string; envVar: string }>;
+  secretConfigEntries: Array<{ key: string; envVar: string }>;
   needsOidcProjection: boolean;
   oidcAudience?: string;
 } {
   const { request, stateBackend, secretMountDir } = input;
+  const otelHeaders = request.otelToken ? `Authorization=Bearer ${request.otelToken}` : undefined;
   const env: Record<string, string> = {
     ...stateBackend.env,
+    ...buildReleaseArtifactEnv(request.releaseArtifacts ?? []),
     PULUMI_BACKEND_URL: stateBackend.backendUrl,
     KABIRO_PROJECT_SLUG: request.projectSlug,
     KABIRO_ENVIRONMENT: request.target.environment,
@@ -174,12 +230,27 @@ export function buildRunnerEnvironment(input: {
     KABIRO_COMMIT_SHA: request.commitSha,
     KABIRO_STACK_NAME: request.target.stackName,
     KABIRO_WORKING_DIR: request.target.workingDir || "infra",
-    ...(request.otelEndpoint ? { KABIRO_OTEL_ENDPOINT: request.otelEndpoint } : {}),
+    ...(request.registryHost ? { KABIRO_REGISTRY_HOST: request.registryHost } : {}),
+    ...(request.packageOwner ? { KABIRO_PACKAGE_OWNER: request.packageOwner } : {}),
+    ...(request.registryPullUsername
+      ? { REGISTRY_PULL_USERNAME: request.registryPullUsername }
+      : {}),
+    ...(request.registryPullToken ? { REGISTRY_PULL_TOKEN: request.registryPullToken } : {}),
+    ...(request.otelEndpoint
+      ? {
+          KABIRO_OTEL_ENDPOINT: request.otelEndpoint,
+          OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: request.otelEndpoint,
+          OTEL_EXPORTER_OTLP_ENDPOINT: request.otelEndpoint.replace(/\/v1\/traces\/?$/, ""),
+        }
+      : {}),
     ...(request.otelToken ? { KABIRO_OTEL_TOKEN: request.otelToken } : {}),
+    ...(otelHeaders ? { OTEL_EXPORTER_OTLP_HEADERS: otelHeaders } : {}),
   };
-  const files: Record<string, string> = {};
+  const files: Record<string, string> = { ...(stateBackend.files ?? {}) };
   const secretsToScrub: string[] = [...stateBackend.secretsToScrub];
   if (request.otelToken) secretsToScrub.push(request.otelToken);
+  if (otelHeaders) secretsToScrub.push(otelHeaders);
+  if (request.registryPullToken) secretsToScrub.push(request.registryPullToken);
 
   let needsOidcProjection = false;
   let oidcAudience: string | undefined;
@@ -227,8 +298,41 @@ export function buildRunnerEnvironment(input: {
     if (request.target.authMode === "oidc" && request.target.oidcRoleArn) {
       needsOidcProjection = !oidcJwt;
       oidcAudience = "https://iam.googleapis.com";
-      env["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"] = request.target.oidcRoleArn;
+      const [partA, partB] = request.target.oidcRoleArn.split("|").map((s) => s.trim());
+      const hasPoolProvider = Boolean(partA?.includes("workloadIdentityPools/"));
+      const poolProvider = hasPoolProvider ? partA : undefined;
+      const serviceAccountEmail = hasPoolProvider ? partB : partA;
+      if (serviceAccountEmail) {
+        env["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"] = serviceAccountEmail;
+      }
       env["KABIRO_OIDC_TOKEN_FILE"] = oidcTokenPath;
+      if (poolProvider) {
+        const audience = poolProvider.startsWith("//iam.googleapis.com/")
+          ? poolProvider
+          : `//iam.googleapis.com/${poolProvider.replace(/^\/+/, "")}`;
+        oidcAudience = audience;
+        files["gcp-wif-credentials.json"] = JSON.stringify(
+          {
+            universe_domain: "googleapis.com",
+            type: "external_account",
+            audience,
+            subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+            token_url: "https://sts.googleapis.com/v1/token",
+            credential_source: {
+              file: oidcTokenPath,
+              format: { type: "text" },
+            },
+            ...(serviceAccountEmail
+              ? {
+                  service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(serviceAccountEmail)}:generateAccessToken`,
+                }
+              : {}),
+          },
+          null,
+          2,
+        );
+        env["GOOGLE_APPLICATION_CREDENTIALS"] = `${secretMountDir}/gcp-wif-credentials.json`;
+      }
     } else if (providerToken) {
       files["gcp-credentials.json"] = providerToken;
       env["GOOGLE_APPLICATION_CREDENTIALS"] = `${secretMountDir}/gcp-credentials.json`;
@@ -255,10 +359,23 @@ export function buildRunnerEnvironment(input: {
     }
   }
 
+  const stackConfigEntries: Array<{ key: string; envVar: string }> = [];
+  let cfgIdx = 0;
+  for (const [cfgKey, cfgVal] of Object.entries(request.target.stackConfig ?? {})) {
+    const cleanKey = cfgKey.trim();
+    if (!cleanKey || cfgVal === undefined) continue;
+    const envVar = `KABIRO_STACK_CFG_${cfgIdx++}`;
+    env[envVar] = cfgVal;
+    stackConfigEntries.push({ key: cleanKey, envVar });
+  }
+
+  const secretConfigEntries: Array<{ key: string; envVar: string }> = [];
   for (const secret of request.credentials?.runtimeSecrets ?? []) {
     if (!secret.name || !secret.value) continue;
     secretsToScrub.push(secret.value);
-    env[`KABIRO_TARGET_SECRET_${secret.name}`] = secret.value;
+    const envVar = `KABIRO_TARGET_SECRET_${secret.name}`;
+    env[envVar] = secret.value;
+    secretConfigEntries.push({ key: secret.name.toLowerCase(), envVar });
     if (!RESERVED_ENV_KEYS.has(secret.name) && !(secret.name in env)) {
       env[secret.name] = secret.value;
     }
@@ -268,6 +385,8 @@ export function buildRunnerEnvironment(input: {
     env,
     files,
     secretsToScrub,
+    stackConfigEntries,
+    secretConfigEntries,
     needsOidcProjection,
     ...(oidcAudience ? { oidcAudience } : {}),
   };
@@ -349,9 +468,8 @@ function extractMarkedSection(text: string, beginMarker: string, endMarker: stri
 }
 
 /**
- * Parses Pulumi CLI JSON output (`pulumi preview --json` / `pulumi up --json` +
- * optional `pulumi refresh --json` + `pulumi stack output --json`) into Kabiro's
- * engine-agnostic DeployPlanDiff contract.
+ * Parses Pulumi CLI JSON output (`pulumi preview --refresh --json` / `pulumi up --refresh --json` +
+ * optional refresh section + `pulumi stack output --json`) into Kabiro's DeployPlanDiff contract.
  */
 export function parsePulumiExecutionOutput(input: {
   rawLogs: string;
@@ -361,6 +479,7 @@ export function parsePulumiExecutionOutput(input: {
   const planRaw = extractMarkedSection(input.rawLogs, JSON_BEGIN, JSON_END) ?? input.rawLogs.trim();
   const outputsRaw = extractMarkedSection(input.rawLogs, OUTPUTS_BEGIN, OUTPUTS_END);
 
+  let refreshed = false;
   let driftDetected = false;
   if (refreshRaw) {
     try {
@@ -368,17 +487,15 @@ export function parsePulumiExecutionOutput(input: {
         changeSummary?: Record<string, number>;
         steps?: Array<{ op?: string }>;
       };
+      refreshed = true;
       const cs = parsedRefresh.changeSummary ?? {};
       if ((cs["update"] ?? 0) > 0 || (cs["delete"] ?? 0) > 0 || (cs["replace"] ?? 0) > 0) {
         driftDetected = true;
       } else if (Array.isArray(parsedRefresh.steps)) {
-        driftDetected = parsedRefresh.steps.some((s) => {
-          const action = normalizePulumiOp(s.op);
-          return action !== "same";
-        });
+        driftDetected = parsedRefresh.steps.some((s) => normalizePulumiOp(s.op) !== "same");
       }
     } catch {
-      /* refresh output may be empty on first deploy */
+      refreshed = false;
     }
   }
 
@@ -399,6 +516,7 @@ export function parsePulumiExecutionOutput(input: {
     if (jsonStart !== -1 && jsonEnd > jsonStart) {
       try {
         parsedPlan = JSON.parse(planRaw.slice(jsonStart, jsonEnd + 1));
+        if (!refreshRaw) refreshed = true;
       } catch {
         parsedPlan = {};
       }
@@ -416,6 +534,9 @@ export function parsePulumiExecutionOutput(input: {
       "pulumi:Resource";
     if (!urn || type === "pulumi:pulumi:Stack") continue;
     const action = normalizePulumiOp(step.op);
+    if (step.op === "refresh" && action !== "same") {
+      driftDetected = true;
+    }
     resources.push({
       urn: urn.slice(0, 300),
       type: type.slice(0, 160),
@@ -444,7 +565,7 @@ export function parsePulumiExecutionOutput(input: {
   const liveUrls = extractUrlsFromOutputs(outputs);
   const plan = deployPlanDiffSchema.parse({
     engine: "pulumi",
-    refreshed: true,
+    refreshed,
     driftDetected,
     resources: resources.slice(0, 200),
     summary: summarizeDeployPlan(resources),
@@ -460,11 +581,25 @@ function buildRunnerShellScript(input: {
   commitSha: string;
   workingDir: string;
   stackName: string;
+  stackConfigEntries?: ReadonlyArray<{ key: string; envVar: string }>;
+  secretConfigEntries?: ReadonlyArray<{ key: string; envVar: string }>;
 }): string {
+  // Never run mutating `pulumi refresh --yes` during read-only preview (`plan`)!
   const actionCmd =
     input.mode === "plan"
-      ? "pulumi preview --json --non-interactive --suppress-outputs"
-      : "pulumi up --yes --json --non-interactive --suppress-outputs";
+      ? "pulumi preview --refresh --json --non-interactive --suppress-outputs"
+      : "pulumi up --yes --refresh --json --non-interactive --suppress-outputs";
+
+  const configLines: string[] = [
+    ...(input.stackConfigEntries ?? []).map(
+      (entry) =>
+        `pulumi config set ${JSON.stringify(entry.key)} "$${entry.envVar}" --non-interactive >/dev/null`,
+    ),
+    ...(input.secretConfigEntries ?? []).map(
+      (entry) =>
+        `printf '%s' "$${entry.envVar}" | pulumi config set --secret ${JSON.stringify(entry.key)} --non-interactive >/dev/null`,
+    ),
+  ];
 
   return [
     "set -euo pipefail",
@@ -478,11 +613,19 @@ function buildRunnerShellScript(input: {
     'if [ -f "package.json" ]; then',
     "  if command -v bun >/dev/null 2>&1; then bun install --no-progress >/dev/null; else npm ci --no-audit --no-fund >/dev/null 2>&1 || npm install --no-audit --no-fund >/dev/null; fi",
     "fi",
+    'case "$PULUMI_BACKEND_URL" in file://*) mkdir -p "' +
+      "$" +
+      '{PULUMI_BACKEND_URL#file://}" ;; esac',
     'pulumi login "$PULUMI_BACKEND_URL" >/dev/null',
     `pulumi stack select ${JSON.stringify(input.stackName)} --create --non-interactive >/dev/null`,
-    `echo "${REFRESH_BEGIN}"`,
-    "pulumi refresh --yes --json --non-interactive || true",
-    `echo "${REFRESH_END}"`,
+    ...configLines,
+    ...(input.mode === "plan"
+      ? [
+          `echo "${REFRESH_BEGIN}"`,
+          "pulumi refresh --preview-only --json --non-interactive 2>/dev/null || true",
+          `echo "${REFRESH_END}"`,
+        ]
+      : []),
     `echo "${JSON_BEGIN}"`,
     actionCmd,
     `echo "${JSON_END}"`,
@@ -508,6 +651,8 @@ export function renderDeployRunnerPodResources(input: {
   repositoryCloneUrl: string;
   env: Record<string, string>;
   files: Record<string, string>;
+  stackConfigEntries?: ReadonlyArray<{ key: string; envVar: string }>;
+  secretConfigEntries?: ReadonlyArray<{ key: string; envVar: string }>;
   needsOidcProjection: boolean;
   oidcAudience?: string;
 }) {
@@ -515,7 +660,7 @@ export function renderDeployRunnerPodResources(input: {
     .replace(/[^a-z0-9]/gi, "")
     .toLowerCase()
     .slice(0, 12);
-  const namespace = `kabiro-deploy-${shortId}`;
+  const namespace = `kabiro-deploy-${input.mode}-${shortId}`;
   const secretName = `deploy-creds-${shortId}`;
   const podName = `pulumi-${input.mode}-${shortId}`;
 
@@ -532,6 +677,8 @@ export function renderDeployRunnerPodResources(input: {
     commitSha: input.commitSha,
     workingDir: input.workingDir,
     stackName: input.stackName,
+    ...(input.stackConfigEntries ? { stackConfigEntries: input.stackConfigEntries } : {}),
+    ...(input.secretConfigEntries ? { secretConfigEntries: input.secretConfigEntries } : {}),
   });
 
   const secretStringData: Record<string, string> = {
@@ -630,7 +777,13 @@ export function renderDeployRunnerPodResources(input: {
           image: input.image,
           imagePullPolicy: "IfNotPresent",
           command: ["/bin/sh", "-c", script],
-          env: [{ name: "HOME", value: "/home/pulumi" }],
+          env: [
+            { name: "HOME", value: "/home/pulumi" },
+            { name: "PULUMI_HOME", value: "/home/pulumi/.pulumi" },
+            { name: "NPM_CONFIG_CACHE", value: "/tmp/.npm" },
+            { name: "XDG_CONFIG_HOME", value: "/home/pulumi/.config" },
+            { name: "XDG_CACHE_HOME", value: "/tmp/.cache" },
+          ],
           envFrom: [{ secretRef: { name: secretName } }],
           securityContext: {
             readOnlyRootFilesystem: true,
@@ -651,21 +804,31 @@ export function renderDeployRunnerPodResources(input: {
   return { namespace, podName, secretName, manifests };
 }
 
-async function executeInIsolatedKubernetesPod(
+async function deleteRunnerNamespace(
+  k8s: typeof inClusterKubernetesRequest,
+  namespace: string,
+): Promise<void> {
+  try {
+    await k8s("DELETE", `/api/v1/namespaces/${namespace}`, undefined, { timeoutMS: 15_000 });
+  } catch {
+    /* Namespace garbage collection will finish asynchronously */
+  }
+}
+
+async function startIsolatedKubernetesPod(
   request: DeployRunnerRequest,
   options: {
     image: string;
     runtimeSecret: string;
     k8sRequest?: typeof inClusterKubernetesRequest;
-    pollIntervalMs?: number;
-    maxWaitMs?: number;
   },
-): Promise<DeployRunnerResult> {
+): Promise<DeployRunnerStartResult> {
   const k8s = options.k8sRequest ?? inClusterKubernetesRequest;
   const stateBackend = resolvePulumiStateBackend({
     projectId: request.projectId,
     target: request.target,
     runtimeSecret: options.runtimeSecret,
+    secretMountDir: "/run/kabiro-deploy",
   });
   const built = buildRunnerEnvironment({
     request,
@@ -684,6 +847,8 @@ async function executeInIsolatedKubernetesPod(
     repositoryCloneUrl: request.repositoryCloneUrl,
     env: built.env,
     files: built.files,
+    stackConfigEntries: built.stackConfigEntries,
+    secretConfigEntries: built.secretConfigEntries,
     needsOidcProjection: built.needsOidcProjection,
     ...(built.oidcAudience ? { oidcAudience: built.oidcAudience } : {}),
   });
@@ -700,6 +865,7 @@ async function executeInIsolatedKubernetesPod(
             : `/api/v1/namespaces/${rendered.namespace}/pods`;
       const res = await k8s("POST", path, resource, { timeoutMS: 15_000 });
       if (res.status < 200 || res.status >= 300) {
+        if (createdNamespace) await deleteRunnerNamespace(k8s, rendered.namespace);
         return {
           status: request.mode === "apply" ? "uncertain" : "failed",
           error: `Runner setup failed (${kind}: HTTP ${res.status}).`,
@@ -710,50 +876,131 @@ async function executeInIsolatedKubernetesPod(
       if (kind === "Namespace") createdNamespace = true;
     }
 
-    const deadline = Date.now() + (options.maxWaitMs ?? DEFAULT_DEADLINE_SECONDS * 1000);
-    const pollMs = options.pollIntervalMs ?? 1_500;
-    let phase = "Pending";
+    const now = Date.now();
+    return {
+      status: "started",
+      executionMode: "kubernetes-pod",
+      handle: {
+        namespace: rendered.namespace,
+        podName: rendered.podName,
+        mode: request.mode,
+        startedAt: new Date(now).toISOString(),
+        deadlineAt: new Date(now + DEFAULT_DEADLINE_SECONDS * 1000).toISOString(),
+      },
+    };
+  } catch (err) {
+    if (createdNamespace) await deleteRunnerNamespace(k8s, rendered.namespace);
+    const message = err instanceof Error ? err.message : "Runner communication error";
+    return {
+      status: request.mode === "apply" ? "uncertain" : "failed",
+      error:
+        request.mode === "apply"
+          ? `Lost contact while starting deployment runner (${message}). Refresh state before retrying.`
+          : `Deployment preview runner failed to start (${message}).`,
+      logs: "",
+      executionMode: "kubernetes-pod",
+    };
+  }
+}
 
-    while (Date.now() < deadline) {
-      const podRes = await k8s(
-        "GET",
-        `/api/v1/namespaces/${rendered.namespace}/pods/${rendered.podName}`,
-        undefined,
-        { timeoutMS: 10_000 },
-      );
-      if (podRes.status >= 200 && podRes.status < 300) {
-        const parsed = JSON.parse(podRes.body) as { status?: { phase?: string } };
-        phase = parsed.status?.phase ?? "Pending";
-        if (phase === "Succeeded" || phase === "Failed") break;
+async function pollIsolatedKubernetesPod(
+  handle: StoredRunnerHandle,
+  context: {
+    target: Pick<DeployTargetView, "id" | "environment" | "stateBackendMode" | "stateBackendUrl">;
+    projectId: string;
+    releaseVersion: string;
+    secretsToScrub?: readonly string[];
+  },
+  options: {
+    runtimeSecret: string;
+    k8sRequest?: typeof inClusterKubernetesRequest;
+  },
+): Promise<DeployRunnerPollResult> {
+  const k8s = options.k8sRequest ?? inClusterKubernetesRequest;
+  const stateBackend = resolvePulumiStateBackend({
+    projectId: context.projectId,
+    target: context.target,
+    runtimeSecret: options.runtimeSecret,
+    secretMountDir: "/run/kabiro-deploy",
+  });
+  const secretsToScrub = [...stateBackend.secretsToScrub, ...(context.secretsToScrub ?? [])];
+
+  try {
+    const podRes = await k8s(
+      "GET",
+      `/api/v1/namespaces/${handle.namespace}/pods/${handle.podName}`,
+      undefined,
+      { timeoutMS: 10_000 },
+    );
+
+    if (podRes.status === 404) {
+      return {
+        status: handle.mode === "apply" ? "uncertain" : "failed",
+        error:
+          handle.mode === "apply"
+            ? "Deployment runner pod is no longer present. Refresh state to verify live resources."
+            : "Deployment preview pod disappeared before completing.",
+        logs: "",
+        executionMode: "kubernetes-pod",
+      };
+    }
+
+    if (podRes.status < 200 || podRes.status >= 300) {
+      return { status: "running" };
+    }
+
+    const parsed = JSON.parse(podRes.body) as { status?: { phase?: string } };
+    const phase = parsed.status?.phase ?? "Pending";
+
+    const timedOut = Date.now() >= new Date(handle.deadlineAt).getTime();
+    if (phase !== "Succeeded" && phase !== "Failed" && !timedOut) {
+      let liveLogs = "";
+      try {
+        const liveLogRes = await k8s(
+          "GET",
+          `/api/v1/namespaces/${handle.namespace}/pods/${handle.podName}/log?tailLines=200`,
+          undefined,
+          { timeoutMS: 5_000 },
+        );
+        if (liveLogRes.status >= 200 && liveLogRes.status < 300 && liveLogRes.body) {
+          liveLogs = scrubRunnerLogs(liveLogRes.body, secretsToScrub);
+        }
+      } catch {
+        /* Container may still be starting / pulling image */
       }
-      await new Promise((r) => setTimeout(r, pollMs));
+      return {
+        status: "running",
+        phase,
+        ...(liveLogs ? { logs: liveLogs } : {}),
+      };
     }
 
     const logRes = await k8s(
       "GET",
-      `/api/v1/namespaces/${rendered.namespace}/pods/${rendered.podName}/log`,
+      `/api/v1/namespaces/${handle.namespace}/pods/${handle.podName}/log`,
       undefined,
       { timeoutMS: 15_000 },
     );
     const rawLogs = logRes.status >= 200 && logRes.status < 300 ? logRes.body : "";
-    const scrubbedLogs = scrubRunnerLogs(rawLogs, built.secretsToScrub);
+    const scrubbedLogs = scrubRunnerLogs(rawLogs, secretsToScrub);
+    await deleteRunnerNamespace(k8s, handle.namespace);
 
     if (phase === "Succeeded") {
-      const parsed = parsePulumiExecutionOutput({
+      const output = parsePulumiExecutionOutput({
         rawLogs,
         fallbackOutputs: {
-          deployedVersion: request.releaseVersion,
-          environment: request.target.environment,
+          deployedVersion: context.releaseVersion,
+          environment: context.target.environment,
           stateBackend:
-            request.target.stateBackendMode === "external"
-              ? (request.target.stateBackendUrl ?? "external")
+            context.target.stateBackendMode === "external"
+              ? (context.target.stateBackendUrl ?? "external")
               : "kabiro-garage-encrypted",
         },
       });
       return {
         status: "ok",
-        plan: parsed.plan,
-        liveUrls: parsed.liveUrls,
+        plan: output.plan,
+        liveUrls: output.liveUrls,
         logs: scrubbedLogs,
         executionMode: "kubernetes-pod",
       };
@@ -761,9 +1008,9 @@ async function executeInIsolatedKubernetesPod(
 
     if (phase !== "Failed") {
       return {
-        status: request.mode === "apply" ? "uncertain" : "failed",
+        status: handle.mode === "apply" ? "uncertain" : "failed",
         error:
-          request.mode === "apply"
+          handle.mode === "apply"
             ? "Deployment runner timed out before confirming completion. Refresh state to verify live resources."
             : "Deployment preview runner timed out.",
         logs: scrubbedLogs,
@@ -773,31 +1020,67 @@ async function executeInIsolatedKubernetesPod(
 
     return {
       status: "failed",
-      error: `Pulumi ${request.mode} exited with an error in the isolated runner.`,
+      error: `Pulumi ${handle.mode} exited with an error in the isolated runner.`,
       logs: scrubbedLogs,
       executionMode: "kubernetes-pod",
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Runner communication error";
     return {
-      status: request.mode === "apply" ? "uncertain" : "failed",
+      status: handle.mode === "apply" ? "uncertain" : "failed",
       error:
-        request.mode === "apply"
+        handle.mode === "apply"
           ? `Lost contact with deployment runner (${message}). Refresh state before retrying.`
           : `Deployment preview failed (${message}).`,
       logs: "",
       executionMode: "kubernetes-pod",
     };
-  } finally {
-    if (createdNamespace) {
-      try {
-        await k8s("DELETE", `/api/v1/namespaces/${rendered.namespace}`, undefined, {
-          timeoutMS: 15_000,
-        });
-      } catch {
-        /* Namespace garbage collection will finish asynchronously */
-      }
-    }
+  }
+}
+
+async function executeInIsolatedKubernetesPod(
+  request: DeployRunnerRequest,
+  options: {
+    image: string;
+    runtimeSecret: string;
+    k8sRequest?: typeof inClusterKubernetesRequest;
+    pollIntervalMs?: number;
+    maxWaitMs?: number;
+  },
+): Promise<DeployRunnerResult> {
+  const started = await startIsolatedKubernetesPod(request, options);
+  if (started.status !== "started") return started;
+
+  const deadline = options.maxWaitMs
+    ? Date.now() + options.maxWaitMs
+    : new Date(started.handle.deadlineAt).getTime();
+  const pollMs = options.pollIntervalMs ?? 1_500;
+  const secretsToScrub: string[] = [];
+  if (request.credentials?.providerToken) secretsToScrub.push(request.credentials.providerToken);
+  if (request.otelToken) secretsToScrub.push(request.otelToken);
+  if (request.oidcToken) secretsToScrub.push(request.oidcToken);
+  for (const s of request.credentials?.runtimeSecrets ?? []) {
+    if (s.value) secretsToScrub.push(s.value);
+  }
+
+  const handle: StoredRunnerHandle = {
+    ...started.handle,
+    deadlineAt: new Date(deadline).toISOString(),
+  };
+
+  for (;;) {
+    const poll = await pollIsolatedKubernetesPod(
+      handle,
+      {
+        target: request.target,
+        projectId: request.projectId,
+        releaseVersion: request.releaseVersion,
+        secretsToScrub,
+      },
+      options,
+    );
+    if (poll.status !== "running") return poll;
+    await new Promise((r) => setTimeout(r, pollMs));
   }
 }
 
@@ -811,6 +1094,7 @@ async function executeLocalPulumiCli(
     projectId: request.projectId,
     target: request.target,
     runtimeSecret: options.runtimeSecret,
+    secretMountDir: secretsDir,
   });
   const built = buildRunnerEnvironment({
     request,
@@ -831,6 +1115,8 @@ async function executeLocalPulumiCli(
       commitSha: request.commitSha,
       workingDir: request.target.workingDir || "infra",
       stackName: request.target.stackName,
+      stackConfigEntries: built.stackConfigEntries,
+      secretConfigEntries: built.secretConfigEntries,
     });
 
     const proc = Bun.spawn(["/bin/sh", "-c", script], {
@@ -924,15 +1210,17 @@ export function createPulumiDeployRunner(options: {
   }
 
   if (runnerImage && (isInClusterKubernetes(env) || options.k8sRequest)) {
+    const podOpts = {
+      image: runnerImage,
+      runtimeSecret: options.runtimeSecret,
+      ...(options.k8sRequest ? { k8sRequest: options.k8sRequest } : {}),
+    };
     return {
       configured: true,
       mode: "kubernetes-pod",
-      execute: (request) =>
-        executeInIsolatedKubernetesPod(request, {
-          image: runnerImage,
-          runtimeSecret: options.runtimeSecret,
-          ...(options.k8sRequest ? { k8sRequest: options.k8sRequest } : {}),
-        }),
+      execute: (request) => executeInIsolatedKubernetesPod(request, podOpts),
+      start: (request) => startIsolatedKubernetesPod(request, podOpts),
+      poll: (handle, ctx) => pollIsolatedKubernetesPod(handle, ctx, podOpts),
     };
   }
 

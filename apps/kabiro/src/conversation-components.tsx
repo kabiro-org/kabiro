@@ -5,14 +5,13 @@ import {
   type InterviewQuestion,
   interviewAnswerInput,
   interviewQuestionInput,
+  studioFocusInput,
 } from "#domain/conversation/conversation";
 import { requirementContentInput } from "#domain/requirement/content";
 import type { AgentMessage } from "./agent/contracts";
 import { composerKeyDown, resizeComposer } from "./assistant-interaction";
 import { attachmentText, readAttachmentContent } from "./attachments/composer";
 import { TextareaAttachments } from "./attachments/ui";
-import { Checkbox } from "./ui/checkbox";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import {
   activeActivity,
   activityGroupState,
@@ -20,11 +19,14 @@ import {
   activityStatus,
 } from "./conversation-activity";
 import { diffSpecProposals, type SpecProposalSnapshot } from "./conversation-proposal-diff";
+import { StudioFocusChip } from "./desktop/studio-focus-chip";
 import { markdownHTML } from "./editor/client";
 import { formatPlural, formatTime, t } from "./i18n/client";
 import { Icon } from "./icon";
 import { interviewOptions, splitInlineCode } from "./interview-options";
 import type { ConversationEntry } from "./project-agent/contracts";
+import { Checkbox } from "./ui/checkbox";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
 import { CopyButton } from "./ui/feedback";
 
 export const MARKDOWN_BODY_CLASS =
@@ -1025,6 +1027,7 @@ export function ConversationEntryCard(props: {
   );
   const isUser = entry.actor === "user";
   if (isUser) {
+    const parsedFocus = studioFocusInput.safeParse(entry.payload?.["studioFocus"]);
     return (
       <article
         class={`${USER_BUBBLE_BASE}${props.grouped ? " is-grouped mt-1" : " mt-2"}`}
@@ -1035,6 +1038,9 @@ export function ConversationEntryCard(props: {
         <small class="sr-only">
           {entry.kind === "answer" ? t("common.chatYourAnswer") : t("common.chatActorYou")}
         </small>
+        <Show when={parsedFocus.success ? parsedFocus.data : undefined}>
+          {(focus) => <StudioFocusChip focus={focus()} inline />}
+        </Show>
         <div class={USER_MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
         <MessageCopy text={entry.body} scope={entry.id} user />
       </article>

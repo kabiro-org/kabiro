@@ -72,7 +72,7 @@ export function ReleasePublishPanel(props: {
                     : "primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
                 }
                 disabled={props.state.busy()}
-                aria-expanded={publishOpen()}
+                aria-expanded={publishOpen() ? "true" : "false"}
                 onClick={() => {
                   if (publishOpen()) {
                     props.state.setDialog({ kind: "none" });

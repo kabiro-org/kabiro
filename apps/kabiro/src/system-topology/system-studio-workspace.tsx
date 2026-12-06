@@ -1,13 +1,35 @@
-import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { StudioFocus } from "#domain/conversation/conversation";
+import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
+import type { SystemTopologySnapshot } from "#domain/project/system-topology";
 import { DeployTargetSettings } from "../deploy-targets/settings";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { listProjectDeployTargets } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
 import { getProjectSystemTopology } from "../server-functions/system-topology";
+import { observeKabiroRead } from "../zero/reads";
 import { SystemCanvasWorkspace, type SystemStudioTab } from "./system-canvas-workspace";
 import { SystemReleasesPanel } from "./system-releases-panel";
 import { SystemSignalsPanel } from "./system-signals-panel";
+
+export type SystemDeployData = {
+  targets: DeployTargetView[];
+  promotions: DeployPromotionView[];
+  canManage: boolean;
+  secretStoreConfigured: boolean;
+  runnerConfigured: boolean;
+  runnerMode: "kubernetes-pod" | "local-pulumi" | "disabled";
+  oidcIssuerUrl: string | null;
+  oidcPublicHttpsReady: boolean;
+};
+
+export type StudioOrchestratorHandoff = {
+  focus: StudioFocus;
+  message?: string | undefined;
+  mode?: "build" | "plan" | undefined;
+  autoSend?: boolean | undefined;
+};
 
 export type SystemStudioWorkspaceProps = {
   projectID: string;
@@ -15,6 +37,9 @@ export type SystemStudioWorkspaceProps = {
   projectSlug?: string | undefined;
   initialTab?: SystemStudioTab | undefined;
   active?: boolean | undefined;
+  orchestratorOpen?: boolean | undefined;
+  onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
+  onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
   onOpenAgents?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
@@ -40,8 +65,9 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(props.initialTab ?? "topology");
   const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
   const [autoOpenNewTarget, setAutoOpenNewTarget] = createSignal(false);
-  const [refreshTrigger, setRefreshTrigger] = createSignal(0);
-  const [counts, setCounts] = createSignal({ openIncidents: 0, targets: 0, releases: 0 });
+  const [topology, setTopology] = createSignal<SystemTopologySnapshot | null>(null);
+  const [deployData, setDeployData] = createSignal<SystemDeployData | null>(null);
+  const [loading, setLoading] = createSignal(true);
 
   createEffect(
     () => props.initialTab,
@@ -50,30 +76,61 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     },
   );
 
-  async function refreshCounts() {
+  async function refreshAll(silent = false) {
     if (!props.projectID) return;
+    if (!silent) setLoading(true);
     try {
-      const [topo, deployData] = await Promise.all([
+      const [topo, deploy] = await Promise.all([
         serverCall(getProjectSystemTopology({ data: [props.projectID] })).catch(() => null),
         serverCall(listProjectDeployTargets({ data: [props.projectID] })).catch(() => null),
       ]);
-      setCounts({
-        openIncidents: topo?.summary.openIncidents ?? 0,
-        targets: deployData?.targets.length ?? 0,
-        releases: topo?.releases.length ?? 0,
-      });
-    } catch {
-      /* Tab counts are supplemental and must never block the Studio */
+      if (topo) setTopology(topo);
+      if (deploy) setDeployData(deploy);
+    } finally {
+      if (!silent) setLoading(false);
     }
   }
 
   createEffect(
-    () => [props.projectID, props.active, refreshTrigger()] as const,
+    () => [props.projectID, props.active] as const,
     ([id, active]) => {
       if (!id || active === false) return;
-      void refreshCounts();
+      void refreshAll(false);
     },
   );
+
+  // Zero reactivity: instant updates whenever targets, promotions, OTLP topology, releases, or workspace turns change!
+  observeKabiroRead(
+    () =>
+      props.projectID && props.active !== false
+        ? { projectId: props.projectID, scope: "system", resourceId: props.projectID }
+        : null,
+    async () => {
+      await refreshAll(true);
+    },
+  );
+
+  // Keep lightweight 2.5s pod-log stream refresh ONLY while a runner pod is actively planning/applying
+  const hasActivePromotion = createMemo(() =>
+    (deployData()?.promotions ?? []).some((p) => p.state === "planning" || p.state === "applying"),
+  );
+
+  createEffect(
+    () => `${props.active !== false ? "1" : "0"}:${hasActivePromotion() ? "1" : "0"}`,
+    () => {
+      if (props.active === false || !hasActivePromotion()) return;
+      const timer = setInterval(() => {
+        void refreshAll(true);
+      }, 2_500);
+      return () => clearInterval(timer);
+    },
+  );
+
+  const counts = createMemo(() => ({
+    openIncidents: topology()?.summary.openIncidents ?? 0,
+    targets: deployData()?.targets.length ?? 0,
+    releases: topology()?.releases.length ?? 0,
+  }));
 
   function tabBadge(id: SystemStudioTab): { count: number; danger: boolean } | null {
     const c = counts();
@@ -83,11 +140,12 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     return null;
   }
 
-  /** Vercel / Linear-style flush 44px underline tabs rendered inline inside the single top bar. */
   const renderTabBar = () => (
     <nav
       aria-label={t("desktop.systemNavAria")}
-      class="flex h-11 flex-none items-stretch gap-5 overflow-x-auto"
+      class={`flex h-11 min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] ${
+        props.orchestratorOpen ? "gap-3.5" : "gap-5"
+      }`}
     >
       <For each={TABS}>
         {(tab) => {
@@ -125,7 +183,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   );
 
   return (
-    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
+    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
       <Switch>
         <Match when={activeTab() === "topology"}>
           <SystemCanvasWorkspace
@@ -135,7 +193,13 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             headerNav={renderTabBar()}
             active={props.active !== false && activeTab() === "topology"}
             selectedTargetId={selectedTargetId()}
-            refreshTrigger={refreshTrigger()}
+            sharedTopology={topology()}
+            sharedDeployData={deployData()}
+            sharedLoading={loading()}
+            orchestratorOpen={props.orchestratorOpen}
+            onFocusForOrchestrator={props.onFocusForOrchestrator}
+            onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
+            onRefresh={() => refreshAll(false)}
             onNavigateTab={(tab) => {
               if (tab === "targets" && counts().targets === 0) {
                 setAutoOpenNewTarget(true);
@@ -153,9 +217,12 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             projectID={props.projectID}
             headerNav={renderTabBar()}
             active={props.active !== false && activeTab() === "releases"}
+            sharedTopology={topology()}
+            sharedDeployData={deployData()}
+            onRefresh={() => refreshAll(false)}
             onPlanReady={(targetID) => {
               setSelectedTargetId(targetID);
-              setRefreshTrigger((n) => n + 1);
+              void refreshAll(true);
               setActiveTab("topology");
             }}
           />
@@ -167,6 +234,8 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             projectName={props.projectName}
             headerNav={renderTabBar()}
             active={props.active !== false && activeTab() === "signals"}
+            sharedIncidents={topology()?.recentIncidents}
+            onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
             onOpenMCP={() => props.onOpenSettings?.()}
             onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
             onBuildWithOrchestrator={props.onBuildWithOrchestrator}
@@ -180,8 +249,10 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             headerNav={renderTabBar()}
             active={props.active !== false && activeTab() === "targets"}
             autoOpenNew={autoOpenNewTarget()}
+            sharedDeployData={deployData()}
+            sharedLoading={loading()}
             onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
-            onTargetsChanged={() => setRefreshTrigger((n) => n + 1)}
+            onTargetsChanged={() => void refreshAll(true)}
           />
         </Match>
       </Switch>

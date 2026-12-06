@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  generateBlueprintPulumiFiles,
   layoutSystemTopologyGraph,
   parsePulumiInfraResources,
   SYSTEM_COMPONENT_CATALOG,
@@ -10,7 +9,7 @@ import {
 } from "./system-topology";
 
 describe("system topology synthesis & layout", () => {
-  test("synthesizes repo services, datastores, Mastra agents/workflows, MCPs, release, and OTLP health", () => {
+  test("synthesizes repo services, datastores, Mastra agents/workflows, MCPs, release, and OTLP health honestly", () => {
     const snap = synthesizeSystemTopology({
       projectId: "proj-1",
       projectName: "Billing Portal",
@@ -118,11 +117,17 @@ describe("system topology synthesis & layout", () => {
       metrics: { runs: 1, errors: 0, avgDurationMs: 420, avgScorePct: 92 },
     });
 
-    expect(snap.nodes.some((n) => n.id === "datastore:postgres")).toBe(true);
+    // Repo-guessed datastores must stay "unknown" (never falsely marked "healthy" without telemetry)
+    const postgres = snap.nodes.find((n) => n.id === "datastore:postgres");
+    expect(postgres?.health).toBe("unknown");
+
     expect(snap.nodes.some((n) => n.id === "release:1.4.2")).toBe(true);
-    expect(snap.edges.some((e) => e.from === "agent:refund-agent" && e.to === "mcp:mcp-1")).toBe(
-      true,
-    );
+
+    // Explicit agent->MCP edge is non-inferred; heuristic primaryService->postgres edge is flagged inferred
+    const mcpEdge = snap.edges.find((e) => e.from === "agent:refund-agent" && e.to === "mcp:mcp-1");
+    expect(mcpEdge?.inferred).toBeUndefined();
+    const dbEdge = snap.edges.find((e) => e.to === "datastore:postgres");
+    expect(dbEdge?.inferred).toBe(true);
 
     const layout = layoutSystemTopologyGraph(snap.nodes, snap.edges);
     expect(layout.positioned.length).toBe(snap.nodes.length);
@@ -192,22 +197,27 @@ describe("system topology synthesis & layout", () => {
     expect(snap.nodes.find((n) => n.id === "agent:helper")?.health).toBe(expectedHealth);
   });
 
-  test("parsePulumiInfraResources extracts services, datastores, dependsOn edges, and layout honors custom positions", () => {
+  test("parsePulumiInfraResources extracts distinct dependsOn edges even when multiple resources share the same Pulumi type", () => {
     const parsed = parsePulumiInfraResources([
       {
         path: "infra/index.ts",
         content: [
-          'const primaryDb = new aws.rds.Instance("orders-postgres", { engine: "postgres" });',
-          'const apiSvc = new aws.ecs.Service("orders-api", { desiredCount: 2 }, { dependsOn: [primaryDb] });',
+          'const primaryDb = new k8s.apps.v1.StatefulSet("orders-postgres", { spec: {} });',
+          'const cache = new k8s.apps.v1.StatefulSet("orders-redis", { spec: {} });',
+          'const apiSvc = new k8s.apps.v1.Deployment("orders-api", { spec: {} }, { dependsOn: [primaryDb] });',
+          'const workerSvc = new k8s.apps.v1.Deployment("orders-worker", { spec: {} }, { dependsOn: [cache] });',
         ].join("\n"),
       },
     ]);
     expect(parsed.nodes.map((n) => `${n.kind}:${n.label}`)).toEqual([
       "datastore:orders-postgres",
+      "datastore:orders-redis",
       "service:orders-api",
+      "service:orders-worker",
     ]);
     expect(parsed.edges).toEqual([
       { from: "service:orders-api", to: "datastore:orders-postgres", label: "dependsOn" },
+      { from: "service:orders-worker", to: "datastore:orders-redis", label: "dependsOn" },
     ]);
     expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
 
@@ -235,64 +245,89 @@ describe("system topology synthesis & layout", () => {
     expect(dbPos?.y).toBe(180);
   });
 
-  test.each([
-    { provider: "hetzner" as const, expectedPkg: "@pulumi/hcloud", expectedCtor: "hcloud.Server" },
-    { provider: "aws" as const, expectedPkg: "@pulumi/aws", expectedCtor: "aws.rds.Instance" },
-    {
-      provider: "kubernetes" as const,
-      expectedPkg: "@pulumi/kubernetes",
-      expectedCtor: "k8s.apps.v1.Deployment",
-    },
-    {
-      provider: "cloudflare" as const,
-      expectedPkg: "@pulumi/cloudflare",
-      expectedCtor: "cloudflare.WorkersScript",
-    },
-    {
-      provider: "gcp" as const,
-      expectedPkg: "@pulumi/gcp",
-      expectedCtor: "gcp.sql.DatabaseInstance",
-    },
-    {
-      provider: "azure" as const,
-      expectedPkg: "@pulumi/azure-native",
-      expectedCtor: "azure.app.ContainerApp",
-    },
-  ])(
-    "generateBlueprintPulumiFiles emits real Pulumi TypeScript for $provider with wired dependencies",
-    ({ provider, expectedPkg, expectedCtor }) => {
-      const files = generateBlueprintPulumiFiles({
-        projectSlug: "shop",
-        provider,
-        components: [
-          {
-            id: "bp:db",
-            catalogId: "postgres",
-            kind: "datastore",
-            name: "Orders DB",
-            size: "medium",
-            connectsTo: [],
-          },
-          {
-            id: "bp:api",
-            catalogId: "web-service",
-            kind: "service",
-            name: "Orders API",
-            port: 3000,
-            replicas: 2,
-            connectsTo: ["bp:db"],
-          },
-        ],
-      });
-      expect(files.map((f) => f.path)).toEqual([
-        "infra/Pulumi.yaml",
-        "infra/package.json",
-        "infra/index.ts",
-      ]);
-      expect(files[1]?.content).toContain(expectedPkg);
-      expect(files[2]?.content).toContain(expectedCtor);
-      expect(files[2]?.content).toContain("dependsOn: [ordersDB]");
-      expect(files[2]?.content).toContain("KABIRO_OTEL_ENDPOINT");
-    },
-  );
+  test("marks uncommitted Personal Workspace infra files as source='workspace' overlay nodes", () => {
+    const infraCode = [
+      'import * as hcloud from "@pulumi/hcloud";',
+      'export const ordersDb = new hcloud.Server("orders-postgres", {});',
+      'export const ordersApi = new hcloud.Server("orders-api", {}, { dependsOn: [ordersDb] });',
+    ].join("\n");
+
+    const snap = synthesizeSystemTopology({
+      projectId: "proj-1",
+      projectName: "Shop",
+      hasMonitoringHook: false,
+      repoPaths: ["infra/index.ts"],
+      repoFiles: [{ path: "infra/index.ts", content: infraCode }],
+      workspaceOverlayPaths: ["infra/index.ts"],
+      studioAgents: [],
+      productionRuns: [],
+      incidents: [],
+      mcps: [],
+      latestRelease: null,
+    });
+    expect(snap.workspaceOverlayPaths).toEqual(["infra/index.ts"]);
+    const apiNode = snap.nodes.find((n) => n.id === "service:orders-api");
+    const dbNode = snap.nodes.find((n) => n.id === "datastore:orders-postgres");
+    expect(apiNode?.source).toBe("workspace");
+    expect(dbNode?.source).toBe("workspace");
+    expect(
+      snap.edges.find(
+        (e) => e.from === "service:orders-api" && e.to === "datastore:orders-postgres",
+      ),
+    ).toMatchObject({ label: "dependsOn" });
+  });
+
+  test("overlays live healthy OTLP observedServices and observedEdges onto topology nodes & datastores", () => {
+    const snap = synthesizeSystemTopology({
+      projectId: "proj-live",
+      projectName: "Shop",
+      hasMonitoringHook: true,
+      repoPaths: ["apps/web-api/index.ts", "packages/db/migrations/0001.sql"],
+      repoFiles: [],
+      observedServices: [
+        {
+          name: "web-api",
+          version: "1.4.2",
+          environment: "production",
+          runs: 42,
+          errors: 0,
+          avgDurationMs: 18,
+          lastSeenAt: "2026-12-06T12:00:00.000Z",
+        },
+      ],
+      observedEdges: [
+        {
+          fromService: "web-api",
+          toTarget: "postgres",
+          targetKind: "datastore",
+          kind: "uses",
+          label: "postgresql",
+          count: 42,
+          errors: 0,
+          avgDurationMs: 4,
+          lastSeenAt: "2026-12-06T12:00:00.000Z",
+        },
+      ],
+      studioAgents: [],
+      productionRuns: [],
+      incidents: [],
+      mcps: [],
+      latestRelease: null,
+    });
+
+    const web = snap.nodes.find((n) => n.id === "service:web-api");
+    expect(web).toMatchObject({
+      health: "healthy",
+      version: "1.4.2",
+      environment: "production",
+      metrics: { runs: 42, errors: 0, avgDurationMs: 18 },
+    });
+    const pg = snap.nodes.find((n) => n.id === "datastore:postgres");
+    expect(pg?.health).toBe("healthy");
+    const dbEdge = snap.edges.find(
+      (e) => e.from === "service:web-api" && e.to === "datastore:postgres",
+    );
+    expect(dbEdge?.inferred).toBeUndefined();
+    expect(dbEdge?.label).toBe("postgresql · 4 ms");
+  });
 });

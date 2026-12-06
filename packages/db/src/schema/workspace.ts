@@ -5,6 +5,7 @@ import {
   check,
   customType,
   foreignKey,
+  index,
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
@@ -164,7 +165,10 @@ export const workspaceSharedDocument = kabiroSchema.table(
 export const workspaceCodingSession = kabiroSchema.table(
   "workspace_coding_session",
   {
-    workspaceId: uuid("workspace_id").primaryKey().notNull(),
+    id: uuid("id").primaryKey().notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    space: text("space").$type<"ide" | "system" | "agents">().default("ide").notNull(),
+    title: text("title").default("").notNull(),
     runtimeAttemptId: uuid("runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id").notNull(),
     state: text("state").$type<"idle" | "working" | "failed">().default("idle").notNull(),
@@ -173,9 +177,21 @@ export const workspaceCodingSession = kabiroSchema.table(
     modelConnection: jsonb("model_connection"),
     codingReasoning: text("coding_reasoning"),
     lastError: text("last_error"),
+    lastCheckpointTree: text("last_checkpoint_tree"),
+    cachedMessages: jsonb("cached_messages")
+      .$type<Array<Record<string, unknown>>>()
+      .default([])
+      .notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("workspace_coding_session_workspace_space_idx").using(
+      "btree",
+      table.workspaceId.asc().nullsLast(),
+      table.space.asc().nullsLast(),
+      table.updatedAt.desc().nullsLast(),
+    ),
     foreignKey({
       columns: [table.workspaceId],
       foreignColumns: [developmentWorkspace.id],
@@ -189,6 +205,10 @@ export const workspaceCodingSession = kabiroSchema.table(
     check(
       "workspace_coding_session_state_check",
       sql`${table.state} = ANY (ARRAY['idle'::text, 'working'::text, 'failed'::text])`,
+    ),
+    check(
+      "workspace_coding_session_space_check",
+      sql`${table.space} = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text])`,
     ),
     check(
       "workspace_coding_session_session_id_check",

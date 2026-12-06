@@ -1,4 +1,4 @@
-import { and, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
+import { and, desc, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -83,7 +83,9 @@ export function createModelRelay(
             eq(workspaceCodingSession.runtimeAttemptId, attemptID),
             eq(workspaceCodingSession.state, "working"),
           ),
-        );
+        )
+        .orderBy(desc(workspaceCodingSession.updatedAt))
+        .limit(1);
       if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
       let payload: Awaited<ReturnType<typeof readModelRequest>>;
       try {
@@ -102,20 +104,55 @@ export function createModelRelay(
         const provider = "provider" in resolved ? resolved.provider : "openai";
         if (!resolved.baseURL || !resolved.apiKey)
           return json({ error: "Kabiro model relay is not configured" }, 503);
-        const response = await fetch(`${resolved.baseURL.replace(/\/$/, "")}/${suffix}`, {
+        let upstreamBody: BodyInit = payload.body;
+        let parsedBodyForRetry: Record<string, unknown> | undefined;
+        if (
+          (personalSession.modelId && payload.model !== personalSession.modelId) ||
+          suffix === "chat/completions"
+        ) {
+          const rawText = await payload.body.text();
+          const parsedBody = JSON.parse(rawText) as Record<string, unknown>;
+          if (personalSession.modelId) parsedBody["model"] = personalSession.modelId;
+          parsedBodyForRetry = parsedBody;
+          upstreamBody = JSON.stringify(parsedBody);
+        }
+        const upstreamURL = `${resolved.baseURL.replace(/\/$/, "")}/${suffix}`;
+        const upstreamHeaders = {
+          ...(provider === "anthropic"
+            ? { "x-api-key": resolved.apiKey, "anthropic-version": "2023-06-01" }
+            : { authorization: `Bearer ${resolved.apiKey}` }),
+          "content-type": "application/json",
+        };
+        let response = await fetch(upstreamURL, {
           method: "POST",
-          headers: {
-            ...(provider === "anthropic"
-              ? { "x-api-key": resolved.apiKey, "anthropic-version": "2023-06-01" }
-              : { authorization: `Bearer ${resolved.apiKey}` }),
-            "content-type": "application/json",
-          },
-          body: payload.body,
+          headers: upstreamHeaders,
+          body: upstreamBody,
           signal: request.signal,
           redirect: "error",
         });
+        if (!response.ok && response.status === 400 && parsedBodyForRetry) {
+          const errText = await response.text().catch(() => "");
+          if (errText.includes("reasoning_effort") && errText.includes("'none'")) {
+            parsedBodyForRetry["reasoning_effort"] = "none";
+            response = await fetch(upstreamURL, {
+              method: "POST",
+              headers: upstreamHeaders,
+              body: JSON.stringify(parsedBodyForRetry),
+              signal: request.signal,
+              redirect: "error",
+            });
+          } else {
+            console.error(
+              `[kabiro] Personal model relay 400 (${suffix}, model=${personalSession.modelId ?? payload.model}): ${errText.slice(0, 300)}`,
+            );
+            return json({ error: "Model provider rejected the request" }, 400);
+          }
+        }
         if (!response.ok) {
-          await response.body?.cancel();
+          const errText = await response.text().catch(() => "");
+          console.error(
+            `[kabiro] Personal model relay ${response.status} (${suffix}, model=${personalSession.modelId ?? payload.model}): ${errText.slice(0, 300)}`,
+          );
           return json(
             {
               error:

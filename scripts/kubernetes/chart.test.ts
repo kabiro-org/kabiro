@@ -484,6 +484,9 @@ test.concurrent("all standard service images retain the maintained exact upstrea
     expect(workload?.spec?.template?.spec.containers[0]?.image).toBe(image);
     expect(image).toMatch(/@sha256:[a-f0-9]{64}$/);
   }
+  const config = all.find((resource) => resource.metadata.name === "portable-config")?.data;
+  expect(config?.["KABIRO_PULUMI_RUNNER_IMAGE"]).toBe(imagePins.deployRunner);
+  expect(imagePins.deployRunner).toMatch(/@sha256:[a-f0-9]{64}$/);
 });
 
 test.concurrent("the chart provides one private persistent file store without operator S3 configuration", async () => {

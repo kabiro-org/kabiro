@@ -1,4 +1,11 @@
-import { createHash, createSign, generateKeyPairSync, type KeyObject } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createSign,
+  generateKeyPairSync,
+  type KeyObject,
+} from "node:crypto";
+import type { DeployOidcKeyStore } from "./openbao";
 
 export type DeployOidcDiscoveryDocument = {
   issuer: string;
@@ -16,6 +23,8 @@ export type DeployOidcJwksDocument = {
 export type KabiroDeployOidcIssuer = {
   readonly issuerUrl: string;
   readonly publicHttpsReady: boolean;
+  ensureInitialized(): Promise<void>;
+  rotateKeys(): Promise<{ kid: string }>;
   subjectForTarget(input: { projectSlug: string; targetSlug: string; environment: string }): string;
   discoveryDocument(): DeployOidcDiscoveryDocument;
   jwksDocument(): DeployOidcJwksDocument;
@@ -28,6 +37,8 @@ export type KabiroDeployOidcIssuer = {
     expiresInSeconds?: number;
   }): string;
 };
+
+const OIDC_KEY_SECRET_PATH = "deploy-oidc/signing-key";
 
 function base64Url(input: Buffer | string): string {
   return Buffer.from(input)
@@ -49,47 +60,119 @@ function isPublicHttpsOrigin(origin: string): boolean {
   }
 }
 
+type KeyMaterial = {
+  privateKey: KeyObject;
+  privateKeyPem: string;
+  publicJwk: Record<string, unknown>;
+  previousPublicJwk?: Record<string, unknown> | undefined;
+  kid: string;
+};
+
+function generateFreshKeyMaterial(previousPublicJwk?: Record<string, unknown>): KeyMaterial {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+  });
+  const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const rawJwk = publicKey.export({ format: "jwk" }) as Record<string, unknown>;
+  const kid = createHash("sha256")
+    .update(`${String(rawJwk["n"] ?? "")}.${String(rawJwk["e"] ?? "")}`)
+    .digest("base64url")
+    .slice(0, 16);
+  return {
+    privateKey,
+    privateKeyPem,
+    kid,
+    publicJwk: {
+      ...rawJwk,
+      kid,
+      use: "sig",
+      alg: "RS256",
+    },
+    ...(previousPublicJwk ? { previousPublicJwk } : {}),
+  };
+}
+
 export function createKabiroDeployOidcIssuer(options: {
   kabiroOrigin: string;
+  keyStore?: DeployOidcKeyStore | undefined;
 }): KabiroDeployOidcIssuer {
   const cleanOrigin = options.kabiroOrigin.replace(/\/+$/, "");
   const issuerUrl = `${cleanOrigin}/api/deploy-oidc`;
   const publicHttpsReady = isPublicHttpsOrigin(cleanOrigin);
+  const keyStore = options.keyStore;
 
-  let cachedKeys:
-    | {
-        privateKey: KeyObject;
-        publicJwk: Record<string, unknown>;
-        kid: string;
-      }
-    | undefined;
+  let cachedKeys: KeyMaterial | undefined;
+  let initPromise: Promise<void> | undefined;
 
-  function ensureKeys() {
+  function ensureKeysSync(): KeyMaterial {
     if (cachedKeys) return cachedKeys;
-    const { privateKey, publicKey } = generateKeyPairSync("rsa", {
-      modulusLength: 2048,
-    });
-    const rawJwk = publicKey.export({ format: "jwk" }) as Record<string, unknown>;
-    const kid = createHash("sha256")
-      .update(`${String(rawJwk["n"] ?? "")}.${String(rawJwk["e"] ?? "")}`)
-      .digest("base64url")
-      .slice(0, 16);
-    cachedKeys = {
-      privateKey,
-      kid,
-      publicJwk: {
-        ...rawJwk,
-        kid,
-        use: "sig",
-        alg: "RS256",
-      },
-    };
+    cachedKeys = generateFreshKeyMaterial();
     return cachedKeys;
+  }
+
+  async function ensureInitialized(): Promise<void> {
+    if (cachedKeys) return;
+    if (!keyStore?.configured) {
+      ensureKeysSync();
+      return;
+    }
+    if (!initPromise) {
+      initPromise = (async () => {
+        try {
+          const persisted = await keyStore.read(OIDC_KEY_SECRET_PATH);
+          if (persisted?.privateKeyPem && persisted.publicJwk && persisted.kid) {
+            cachedKeys = {
+              privateKey: createPrivateKey(persisted.privateKeyPem),
+              privateKeyPem: persisted.privateKeyPem,
+              kid: persisted.kid,
+              publicJwk: persisted.publicJwk,
+              ...(persisted.previousPublicJwk
+                ? { previousPublicJwk: persisted.previousPublicJwk }
+                : {}),
+            };
+            return;
+          }
+          const fresh = generateFreshKeyMaterial();
+          await keyStore.create(OIDC_KEY_SECRET_PATH, {
+            kid: fresh.kid,
+            privateKeyPem: fresh.privateKeyPem,
+            publicJwk: fresh.publicJwk,
+            createdAt: new Date().toISOString(),
+          });
+          cachedKeys = fresh;
+        } catch {
+          // Graceful fallback to process-local RS256 key if OpenBao is temporarily unreachable.
+          ensureKeysSync();
+        } finally {
+          initPromise = undefined;
+        }
+      })();
+    }
+    await initPromise;
+  }
+
+  async function rotateKeys(): Promise<{ kid: string }> {
+    await ensureInitialized();
+    const prev = cachedKeys?.publicJwk;
+    const fresh = generateFreshKeyMaterial(prev);
+    if (keyStore?.configured) {
+      await keyStore.create(OIDC_KEY_SECRET_PATH, {
+        kid: fresh.kid,
+        privateKeyPem: fresh.privateKeyPem,
+        publicJwk: fresh.publicJwk,
+        ...(fresh.previousPublicJwk ? { previousPublicJwk: fresh.previousPublicJwk } : {}),
+        createdAt: new Date().toISOString(),
+      });
+    }
+    cachedKeys = fresh;
+    return { kid: fresh.kid };
   }
 
   return {
     issuerUrl,
     publicHttpsReady,
+    ensureInitialized,
+    rotateKeys,
     subjectForTarget({ projectSlug, targetSlug, environment }) {
       return `project:${projectSlug}:target:${targetSlug}:env:${environment}`;
     },
@@ -115,11 +198,13 @@ export function createKabiroDeployOidcIssuer(options: {
       };
     },
     jwksDocument() {
-      const { publicJwk } = ensureKeys();
-      return { keys: [publicJwk] };
+      const { publicJwk, previousPublicJwk } = ensureKeysSync();
+      return {
+        keys: previousPublicJwk ? [publicJwk, previousPublicJwk] : [publicJwk],
+      };
     },
     mintRunnerToken(input) {
-      const { privateKey, kid } = ensureKeys();
+      const { privateKey, kid } = ensureKeysSync();
       const now = Math.floor(Date.now() / 1000);
       const ttl = Math.max(60, Math.min(3600, input.expiresInSeconds ?? 900));
       const header = { alg: "RS256", typ: "JWT", kid };
@@ -135,7 +220,9 @@ export function createKabiroDeployOidcIssuer(options: {
         kabiro_target_id: input.targetId,
         kabiro_environment: input.environment,
       };
-      const signingInput = `${base64Url(JSON.stringify(header))}.${base64Url(JSON.stringify(payload))}`;
+      const encodedHeader = base64Url(JSON.stringify(header));
+      const encodedPayload = base64Url(JSON.stringify(payload));
+      const signingInput = `${encodedHeader}.${encodedPayload}`;
       const signer = createSign("RSA-SHA256");
       signer.update(signingInput);
       signer.end();

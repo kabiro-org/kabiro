@@ -1,78 +1,51 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { monitoringHook, operation, project, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
   canonicalDeployPlanPayload,
-  type DeployExecutionMode,
-  type DeployPlanDiff,
   type DeployPlanResource,
   type DeployPromotionState,
   type DeployPromotionView,
-  type DeployTargetAuthMode,
+  type DeployReleaseArtifactRef,
   type DeployTargetConnectionTestResult,
-  type DeployTargetEnvironment,
-  type DeployTargetProvider,
   type DeployTargetSaveInput,
+  type DeployTargetVerifyDraftInput,
   type DeployTargetView,
   deployPlanDiffSchema,
   deployTargetSaveInput,
   deployTargetSlug,
+  deployTargetVerifyDraftInput,
   generatePulumiStarterFiles,
+  type StoredPromotionPayload,
+  type StoredTargetPayload,
+  storedPromotionPayloadSchema,
+  storedPromotionResultSchema,
+  storedTargetPayloadSchema,
+  storedTargetResultSchema,
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
+import { releaseArtifact, releasePackageOwner } from "#domain/project/release";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { deriveDeployOtelToken } from "../monitoring/api";
+import { runDeployTargetConnectionTest } from "./connection-test";
 import { createKabiroDeployOidcIssuer, type KabiroDeployOidcIssuer } from "./oidc";
-import { createOpenBaoDeployTargetSecrets, type DeployTargetSecretsStore } from "./openbao";
-import { createPulumiDeployRunner, type DeployExecutionRunner } from "./pulumi-runner";
+import {
+  createOpenBaoDeployTargetSecrets,
+  type DeployTargetSecretsStore,
+  type StoredDeployTargetSecret,
+} from "./openbao";
+import {
+  createPulumiDeployRunner,
+  type DeployExecutionRunner,
+  type DeployRunnerResult,
+} from "./pulumi-runner";
 
 const TARGET_KIND = "deploy.target";
 const PROMOTION_KIND = "deploy.promotion";
-
-type TargetPayload = {
-  name: string;
-  slug: string;
-  provider: DeployTargetProvider;
-  environment: DeployTargetEnvironment;
-  stackName: string;
-  workingDir: string;
-  authMode: DeployTargetAuthMode;
-  oidcRoleArn: string | null;
-  hasProviderSecret: boolean;
-  secretKeys: string[];
-  secretRevisionId: string | null;
-  stateBackendUrl: string | null;
-  externalSecretRefs: string[];
-};
-
-type TargetResult = {
-  lastReleaseVersion?: string | null;
-  lastCommitSha?: string | null;
-  lastDeployedAt?: string | null;
-  liveUrls?: string[];
-};
-
-type PromotionPayload = {
-  targetId: string;
-  releaseId: string | null;
-  releaseVersion: string;
-  commitSha: string;
-  executionMode?: DeployExecutionMode;
-  planHash: string | null;
-  plan: DeployPlanDiff | null;
-  plannedBy: string | null;
-  approvedBy: string | null;
-  approvedAt: string | null;
-};
-
-type PromotionResult = {
-  liveUrls?: string[];
-  summaryMessage?: string;
-  logs?: string;
-};
 
 function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
@@ -94,9 +67,17 @@ function resolveCloneURL(rawUrl: string | null | undefined, transportOrigin?: st
   }
 }
 
+function parseTargetPayload(raw: unknown): StoredTargetPayload {
+  return storedTargetPayloadSchema.parse(raw);
+}
+
+function parsePromotionPayload(raw: unknown): StoredPromotionPayload {
+  return storedPromotionPayloadSchema.parse(raw);
+}
+
 function toTargetView(row: typeof operation.$inferSelect): DeployTargetView {
-  const payload = row.payload as unknown as TargetPayload;
-  const result = (row.result ?? {}) as TargetResult;
+  const payload = parseTargetPayload(row.payload);
+  const result = storedTargetResultSchema.catch({}).parse(row.result ?? {});
   return {
     id: row.id,
     projectId: row.scopeId,
@@ -109,22 +90,23 @@ function toTargetView(row: typeof operation.$inferSelect): DeployTargetView {
     authMode: payload.authMode,
     oidcRoleArn: payload.oidcRoleArn ?? null,
     hasProviderSecret: Boolean(payload.hasProviderSecret),
-    secretKeys: Array.isArray(payload.secretKeys) ? payload.secretKeys : [],
+    secretKeys: payload.secretKeys,
+    stackConfig: payload.stackConfig,
     stateBackendMode: payload.stateBackendUrl ? "external" : "garage",
     stateBackendUrl: payload.stateBackendUrl ?? null,
-    externalSecretRefs: Array.isArray(payload.externalSecretRefs) ? payload.externalSecretRefs : [],
+    externalSecretRefs: payload.externalSecretRefs,
     lastReleaseVersion: result.lastReleaseVersion ?? null,
     lastCommitSha: result.lastCommitSha ?? null,
     lastDeployedAt: result.lastDeployedAt ?? null,
-    liveUrls: Array.isArray(result.liveUrls) ? result.liveUrls : [],
+    liveUrls: result.liveUrls ?? [],
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
 }
 
 function toPromotionView(row: typeof operation.$inferSelect): DeployPromotionView {
-  const payload = row.payload as unknown as PromotionPayload;
-  const result = (row.result ?? {}) as PromotionResult;
+  const payload = parsePromotionPayload(row.payload);
+  const result = storedPromotionResultSchema.catch({}).parse(row.result ?? {});
   return {
     id: row.id,
     projectId: row.scopeId,
@@ -136,7 +118,7 @@ function toPromotionView(row: typeof operation.$inferSelect): DeployPromotionVie
     executionMode: payload.executionMode ?? "preview",
     planHash: payload.planHash ?? null,
     plan: payload.plan ?? null,
-    liveUrls: Array.isArray(result.liveUrls) ? result.liveUrls : [],
+    liveUrls: result.liveUrls ?? [],
     summaryMessage: result.summaryMessage ?? row.error ?? "",
     logs: result.logs ?? "",
     plannedBy: payload.plannedBy ?? row.createdBy ?? null,
@@ -153,14 +135,34 @@ export function createDeployTargetsController(dependencies: {
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   forgeTransportOrigin?: string | undefined;
+  forgePublicOrigin?: string | undefined;
   kabiroOrigin?: string | undefined;
   runtimeSecret?: string | undefined;
   secrets?: DeployTargetSecretsStore | undefined;
   runner?: DeployExecutionRunner | undefined;
   oidcIssuer?: KabiroDeployOidcIssuer | undefined;
   fetchImpl?: typeof fetch | undefined;
+  ensureDefaultOtelHook?:
+    | ((projectID: string, userID: string) => Promise<{ id: string; version: number } | null>)
+    | undefined;
+  resolveRegistryPullCredential?:
+    | ((
+        projectID: string,
+        userID: string,
+      ) => Promise<{ username: string; password: string } | null>)
+    | undefined;
 }) {
-  const { database, forge, forgeOwner, forgeTransportOrigin, kabiroOrigin } = dependencies;
+  const {
+    database,
+    forge,
+    forgeOwner,
+    forgeTransportOrigin,
+    forgePublicOrigin,
+    kabiroOrigin,
+    runtimeSecret,
+    ensureDefaultOtelHook,
+    resolveRegistryPullCredential,
+  } = dependencies;
   const secrets = dependencies.secrets ?? createOpenBaoDeployTargetSecrets();
   const runner =
     dependencies.runner ??
@@ -170,18 +172,27 @@ export function createDeployTargetsController(dependencies: {
     (kabiroOrigin ? createKabiroDeployOidcIssuer({ kabiroOrigin }) : undefined);
   const doFetch = dependencies.fetchImpl ?? fetch;
 
-  function oidcAudienceForProvider(provider: DeployTargetProvider): string {
-    if (provider === "gcp") return "https://iam.googleapis.com";
-    if (provider === "azure") return "api://AzureADTokenExchange";
+  function oidcAudienceForTarget(target: DeployTargetView): string {
+    if (target.provider === "gcp") {
+      const partA = target.oidcRoleArn?.split("|")[0]?.trim();
+      if (partA?.includes("workloadIdentityPools/")) {
+        return partA.startsWith("//iam.googleapis.com/")
+          ? partA
+          : `//iam.googleapis.com/${partA.replace(/^\/+/, "")}`;
+      }
+      return "https://iam.googleapis.com";
+    }
+    if (target.provider === "azure") return "api://AzureADTokenExchange";
     return "sts.amazonaws.com";
   }
 
-  function mintOidcTokenIfNeeded(
+  async function mintOidcTokenIfNeeded(
     projectID: string,
     projectSlug: string,
     target: DeployTargetView,
-  ): string | null {
+  ): Promise<string | null> {
     if (target.authMode !== "oidc" || !oidcIssuer) return null;
+    await oidcIssuer.ensureInitialized();
     const subject = oidcIssuer.subjectForTarget({
       projectSlug,
       targetSlug: target.slug,
@@ -189,7 +200,7 @@ export function createDeployTargetsController(dependencies: {
     });
     return oidcIssuer.mintRunnerToken({
       subject,
-      audience: oidcAudienceForProvider(target.provider),
+      audience: oidcAudienceForTarget(target),
       projectId: projectID,
       targetId: target.id,
       environment: target.environment,
@@ -252,15 +263,53 @@ export function createDeployTargetsController(dependencies: {
       .limit(30);
   }
 
-  async function resolveProjectOtelEndpoint(projectID: string): Promise<string | null> {
-    if (!kabiroOrigin) return null;
+  async function resolveProjectOtelCredentials(
+    projectID: string,
+  ): Promise<{ endpoint: string | null; token: string | null }> {
+    if (!kabiroOrigin) return { endpoint: null, token: null };
     const [hook] = await database.db
-      .select({ id: monitoringHook.id })
+      .select({ id: monitoringHook.id, version: monitoringHook.version })
       .from(monitoringHook)
       .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
       .limit(1);
-    if (!hook) return null;
-    return `${kabiroOrigin.replace(/\/+$/, "")}/api/monitoring/hooks/${hook.id}/otlp/v1/traces`;
+    if (!hook) return { endpoint: null, token: null };
+    const endpoint = `${kabiroOrigin.replace(/\/+$/, "")}/hooks/monitoring/${hook.id}/v1/traces`;
+    const token = runtimeSecret
+      ? deriveDeployOtelToken({
+          signingKey: runtimeSecret,
+          projectId: projectID,
+          hookId: hook.id,
+          hookVersion: hook.version,
+        })
+      : null;
+    return { endpoint, token };
+  }
+
+  function resolveReleaseArtifacts(
+    rawArtifacts: unknown,
+    projectID: string,
+  ): DeployReleaseArtifactRef[] {
+    if (!Array.isArray(rawArtifacts) || rawArtifacts.length === 0) return [];
+    const registryHost = resolveRegistryHost();
+    const pkgOwner = releasePackageOwner(projectID);
+    const out: DeployReleaseArtifactRef[] = [];
+    for (const item of rawArtifacts) {
+      const parsed = releaseArtifact.safeParse(item);
+      if (!parsed.success) continue;
+      const a = parsed.data;
+      const imageRef =
+        a.kind === "image" && registryHost
+          ? `${registryHost}/${pkgOwner}/${a.name}@${a.digest}`
+          : undefined;
+      out.push({
+        kind: a.kind,
+        name: a.name,
+        digest: a.digest,
+        ...(imageRef ? { imageRef } : {}),
+        ...(a.filename ? { filename: a.filename } : {}),
+      });
+    }
+    return out;
   }
 
   async function loadTargetCredentials(projectID: string, secretRevisionId: string | null) {
@@ -268,7 +317,260 @@ export function createDeployTargetsController(dependencies: {
     return secrets.read(`deploy-targets/${projectID}/${secretRevisionId}`);
   }
 
+  async function settlePlanOutcome(
+    promoId: string,
+    target: DeployTargetView,
+    basePayload: StoredPromotionPayload,
+    runResult: DeployRunnerResult,
+  ): Promise<DeployPromotionView> {
+    const finishedAt = new Date();
+    if (runResult.status !== "ok") {
+      const [failedRow] = await database.db
+        .update(operation)
+        .set({
+          state: "plan_failed",
+          error: runResult.error,
+          payload: { ...basePayload, runnerHandle: null },
+          result: {
+            summaryMessage: runResult.error,
+            logs: runResult.logs,
+          },
+          completedAt: finishedAt,
+          updatedAt: finishedAt,
+        })
+        .where(eq(operation.id, promoId))
+        .returning();
+      if (!failedRow) throw new CommandError("conflict", "Failed to record plan failure.");
+      return toPromotionView(failedRow);
+    }
+
+    const planHash = createHash("sha256")
+      .update(
+        canonicalDeployPlanPayload({
+          targetId: target.id,
+          releaseVersion: basePayload.releaseVersion,
+          commitSha: basePayload.commitSha,
+          plan: runResult.plan,
+        }),
+      )
+      .digest("hex");
+
+    const driftPrefix = runResult.plan.driftDetected ? "Drift detected · " : "";
+    const [readyRow] = await database.db
+      .update(operation)
+      .set({
+        state: "plan_ready",
+        payload: {
+          ...basePayload,
+          executionMode: runResult.executionMode,
+          planHash,
+          plan: runResult.plan,
+          runnerHandle: null,
+        },
+        result: {
+          liveUrls: runResult.liveUrls,
+          logs: runResult.logs,
+          summaryMessage: `${driftPrefix}Pulumi plan ready (+${runResult.plan.summary.create} ~${runResult.plan.summary.update} -${runResult.plan.summary.delete}).`,
+        },
+        updatedAt: finishedAt,
+      })
+      .where(eq(operation.id, promoId))
+      .returning();
+    if (!readyRow) throw new CommandError("conflict", "Failed to save Pulumi plan.");
+    return toPromotionView(readyRow);
+  }
+
+  async function settleApplyOutcome(
+    promoId: string,
+    targetRowId: string,
+    target: DeployTargetView,
+    approvedPayload: StoredPromotionPayload,
+    applyResult: DeployRunnerResult,
+  ): Promise<{ target: DeployTargetView; promotion: DeployPromotionView }> {
+    const finishedAt = new Date();
+    if (applyResult.status === "failed" || applyResult.status === "uncertain") {
+      const nextState: DeployPromotionState =
+        applyResult.status === "uncertain" ? "uncertain" : "failed";
+      const [failedPromo] = await database.db
+        .update(operation)
+        .set({
+          state: nextState,
+          error: applyResult.error,
+          payload: { ...approvedPayload, runnerHandle: null },
+          result: {
+            summaryMessage: applyResult.error,
+            logs: applyResult.logs,
+          },
+          completedAt: finishedAt,
+          updatedAt: finishedAt,
+        })
+        .where(eq(operation.id, promoId))
+        .returning();
+      if (!failedPromo) {
+        throw new CommandError("conflict", "Failed to record promotion status.");
+      }
+      return {
+        target,
+        promotion: toPromotionView(failedPromo),
+      };
+    }
+
+    const urls =
+      applyResult.liveUrls.length > 0 ? applyResult.liveUrls : (approvedPayload.plan?.urls ?? []);
+    const [updatedPromo] = await database.db
+      .update(operation)
+      .set({
+        state: "succeeded",
+        payload: {
+          ...approvedPayload,
+          executionMode: applyResult.executionMode,
+          plan: applyResult.plan,
+          runnerHandle: null,
+        },
+        result: {
+          liveUrls: urls,
+          logs: applyResult.logs,
+          summaryMessage: `Deployed v${approvedPayload.releaseVersion} to ${target.name} (${target.provider} · ${target.environment}).`,
+        },
+        completedAt: finishedAt,
+        updatedAt: finishedAt,
+      })
+      .where(eq(operation.id, promoId))
+      .returning();
+
+    const [updatedTarget] = await database.db
+      .update(operation)
+      .set({
+        result: {
+          lastReleaseVersion: approvedPayload.releaseVersion,
+          lastCommitSha: approvedPayload.commitSha,
+          lastDeployedAt: finishedAt.toISOString(),
+          liveUrls: urls,
+        },
+        updatedAt: finishedAt,
+      })
+      .where(eq(operation.id, targetRowId))
+      .returning();
+
+    if (!updatedPromo || !updatedTarget) {
+      throw new CommandError("conflict", "Failed to record promotion outcome.");
+    }
+    return {
+      target: toTargetView(updatedTarget),
+      promotion: toPromotionView(updatedPromo),
+    };
+  }
+
+  const lastProjectPollAt = new Map<string, number>();
+
+  function resolveRegistryHost(): string {
+    const registrySource = forgePublicOrigin || forgeTransportOrigin || "";
+    if (!registrySource) return "";
+    try {
+      return new URL(registrySource).host;
+    } catch {
+      return "";
+    }
+  }
+
+  async function pollPromotionRow(row: typeof operation.$inferSelect): Promise<void> {
+    if (!runner.configured || !runner.poll) return;
+    const parsed = storedPromotionPayloadSchema.safeParse(row.payload);
+    if (!parsed.success) return;
+    const promoPayload = parsed.data;
+    const handle = promoPayload.runnerHandle;
+    if (!handle) {
+      const ageMs = Date.now() - row.updatedAt.getTime();
+      if (ageMs < 60_000) return;
+      const nextState: DeployPromotionState =
+        row.state === "applying" ? "uncertain" : "plan_failed";
+      const finishedAt = new Date();
+      const msg =
+        row.state === "applying"
+          ? "Deployment was interrupted before confirmation. Refresh state to verify live resources."
+          : "Deployment preview was interrupted before completing.";
+      await database.db
+        .update(operation)
+        .set({
+          state: nextState,
+          error: msg,
+          result: { summaryMessage: msg },
+          completedAt: finishedAt,
+          updatedAt: finishedAt,
+        })
+        .where(eq(operation.id, row.id));
+      return;
+    }
+
+    const [targetRow] = await database.db
+      .select()
+      .from(operation)
+      .where(and(eq(operation.id, promoPayload.targetId), eq(operation.kind, TARGET_KIND)))
+      .limit(1);
+    if (!targetRow) return;
+    const target = toTargetView(targetRow);
+    const rawTarget = parseTargetPayload(targetRow.payload);
+    const creds = await loadTargetCredentials(row.scopeId, rawTarget.secretRevisionId);
+    const secretsToScrub: string[] = [];
+    if (creds?.providerToken) secretsToScrub.push(creds.providerToken);
+    for (const s of creds?.runtimeSecrets ?? []) {
+      if (s.value) secretsToScrub.push(s.value);
+    }
+
+    const poll = await runner.poll(handle, {
+      target,
+      projectId: row.scopeId,
+      releaseVersion: promoPayload.releaseVersion,
+      secretsToScrub,
+    });
+    if (poll.status === "running") {
+      const prevResult = storedPromotionResultSchema.catch({}).parse(row.result ?? {});
+      const phaseLabel = poll.phase ? ` (${poll.phase})` : "";
+      const nextSummary =
+        row.state === "applying"
+          ? `Deploying v${promoPayload.releaseVersion} to ${target.name}${phaseLabel}…`
+          : `Planning v${promoPayload.releaseVersion} on ${target.name}${phaseLabel}…`;
+      if (poll.logs !== prevResult.logs || nextSummary !== prevResult.summaryMessage) {
+        await database.db
+          .update(operation)
+          .set({
+            result: {
+              ...prevResult,
+              summaryMessage: nextSummary,
+              ...(poll.logs ? { logs: poll.logs } : {}),
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(operation.id, row.id));
+      }
+      return;
+    }
+
+    if (row.state === "planning") {
+      await settlePlanOutcome(row.id, target, promoPayload, poll);
+    } else {
+      await settleApplyOutcome(row.id, targetRow.id, target, promoPayload, poll);
+    }
+  }
+
+  async function recoverActivePromotions(): Promise<void> {
+    if (!runner.configured || !runner.poll) return;
+    const activeRows = await database.db
+      .select()
+      .from(operation)
+      .where(
+        and(eq(operation.kind, PROMOTION_KIND), inArray(operation.state, ["planning", "applying"])),
+      )
+      .limit(25);
+
+    for (const row of activeRows) {
+      await pollPromotionRow(row);
+    }
+  }
+
   return {
+    recover: recoverActivePromotions,
+
     async list(
       userID: string,
       projectID: string,
@@ -283,10 +585,26 @@ export function createDeployTargetsController(dependencies: {
       oidcPublicHttpsReady: boolean;
     }> {
       const access = await requireSystemAuthority(userID, projectID);
-      const [targets, promotions] = await Promise.all([
+      let [targets, promotions] = await Promise.all([
         listRawTargets(projectID),
         listRawPromotions(projectID),
       ]);
+      // Stream live pod logs on demand when a promotion is actively running (throttled to 1.5s/project)
+      const activeForProject = promotions.filter(
+        (p) => p.state === "planning" || p.state === "applying",
+      );
+      if (activeForProject.length > 0 && runner.configured && runner.poll) {
+        const now = Date.now();
+        const prev = lastProjectPollAt.get(projectID) ?? 0;
+        if (now - prev >= 1_500) {
+          lastProjectPollAt.set(projectID, now);
+          await Promise.all(activeForProject.slice(0, 3).map((row) => pollPromotionRow(row)));
+          [targets, promotions] = await Promise.all([
+            listRawTargets(projectID),
+            listRawPromotions(projectID),
+          ]);
+        }
+      }
       return {
         targets: targets.map(toTargetView),
         promotions: promotions.map(toPromotionView),
@@ -323,34 +641,56 @@ export function createDeployTargetsController(dependencies: {
           )[0]
         : undefined;
 
-      const prevPayload = existingRow?.payload as unknown as TargetPayload | undefined;
+      const prevPayload = existingRow ? parseTargetPayload(existingRow.payload) : undefined;
       const targetID = existingRow?.id ?? crypto.randomUUID();
       const slug = deployTargetSlug(parsed.name);
       const stackName = parsed.stackName?.trim() || `${slug}-${parsed.environment}`;
       const newRuntimeSecrets = parsed.runtimeSecrets ?? [];
-      const hasNewSecretPayload =
-        Boolean(parsed.providerToken?.trim()) || newRuntimeSecrets.length > 0;
+      const removeKeys = new Set(parsed.removeSecretKeys ?? []);
+      const trimmedNewToken = parsed.providerToken?.trim() ?? "";
+      const secretMutationRequested =
+        Boolean(trimmedNewToken) || newRuntimeSecrets.length > 0 || removeKeys.size > 0;
 
       let secretRevisionId = prevPayload?.secretRevisionId ?? null;
-      if (hasNewSecretPayload) {
+      let hasProviderSecret = Boolean(prevPayload?.hasProviderSecret);
+      let mergedSecretKeys = (prevPayload?.secretKeys ?? []).filter((k) => !removeKeys.has(k));
+
+      if (secretMutationRequested) {
         if (secrets.configured) {
+          // Always merge with previous OpenBao revision so adding a runtime secret NEVER wipes providerToken (or vice versa).
+          const prevSecret: StoredDeployTargetSecret | undefined = prevPayload?.secretRevisionId
+            ? await secrets.read(`deploy-targets/${projectID}/${prevPayload.secretRevisionId}`)
+            : undefined;
+          const mergedProviderToken = trimmedNewToken || prevSecret?.providerToken?.trim() || "";
+          const runtimeMap = new Map<string, string>();
+          for (const item of prevSecret?.runtimeSecrets ?? []) {
+            if (!removeKeys.has(item.name)) runtimeMap.set(item.name, item.value);
+          }
+          for (const item of newRuntimeSecrets) {
+            if (!removeKeys.has(item.name)) runtimeMap.set(item.name, item.value);
+          }
+          const mergedRuntimeSecrets = [...runtimeMap.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([name, value]) => ({ name, value }));
+
           const revId = crypto.randomUUID();
           await secrets.create(`deploy-targets/${projectID}/${revId}`, {
-            ...(parsed.providerToken?.trim() ? { providerToken: parsed.providerToken.trim() } : {}),
-            runtimeSecrets: newRuntimeSecrets,
+            ...(mergedProviderToken ? { providerToken: mergedProviderToken } : {}),
+            runtimeSecrets: mergedRuntimeSecrets,
           });
           secretRevisionId = revId;
+          hasProviderSecret = Boolean(mergedProviderToken);
+          mergedSecretKeys = mergedRuntimeSecrets.map((s) => s.name);
         } else {
-          // Dev/test installations without OpenBao still record write-only metadata without storing raw values in DB.
-          secretRevisionId = crypto.randomUUID();
+          // Local/test installs without OpenBao cannot store real secrets; record keys honestly without faking a stored token.
+          hasProviderSecret = Boolean(trimmedNewToken) || Boolean(prevPayload?.hasProviderSecret);
+          mergedSecretKeys = [
+            ...new Set([...mergedSecretKeys, ...newRuntimeSecrets.map((s) => s.name)]),
+          ].sort();
         }
       }
 
-      const mergedSecretKeys = [
-        ...new Set([...(prevPayload?.secretKeys ?? []), ...newRuntimeSecrets.map((s) => s.name)]),
-      ].sort();
-
-      const payload: TargetPayload = {
+      const payload: StoredTargetPayload = {
         name: parsed.name,
         slug,
         provider: parsed.provider,
@@ -359,10 +699,10 @@ export function createDeployTargetsController(dependencies: {
         workingDir: parsed.workingDir || "infra",
         authMode: parsed.authMode,
         oidcRoleArn: parsed.oidcRoleArn?.trim() || null,
-        hasProviderSecret:
-          Boolean(parsed.providerToken?.trim()) || Boolean(prevPayload?.hasProviderSecret),
+        hasProviderSecret,
         secretKeys: mergedSecretKeys,
         secretRevisionId,
+        stackConfig: parsed.stackConfig ?? prevPayload?.stackConfig ?? {},
         stateBackendUrl: parsed.stateBackendUrl?.trim() || null,
         externalSecretRefs: parsed.externalSecretRefs ?? prevPayload?.externalSecretRefs ?? [],
       };
@@ -399,6 +739,10 @@ export function createDeployTargetsController(dependencies: {
         })
         .returning();
       if (!created) throw new CommandError("conflict", "Failed to create Deploy Target.");
+      // Auto-provision a default observe-only OTLP monitoring hook so deployed apps light up the canvas immediately
+      if (ensureDefaultOtelHook) {
+        await ensureDefaultOtelHook(projectID, userID).catch(() => null);
+      }
       return toTargetView(created);
     },
 
@@ -423,7 +767,7 @@ export function createDeployTargetsController(dependencies: {
       userID: string,
       projectID: string,
       targetID: string,
-    ): Promise<{ commitSha: string; files: string[] }> {
+    ): Promise<{ branch: string; commitSha: string; files: string[] }> {
       await requireSystemAuthority(userID, projectID);
       if (!forge || !forgeOwner) {
         throw new CommandError("unavailable", "Project Git repository is not configured.");
@@ -456,11 +800,11 @@ export function createDeployTargetsController(dependencies: {
       }
 
       const repository = { owner: forgeOwner, name: repoName };
-      const branch = await forge.getDefaultBranch(repository);
+      const defaultBranch = await forge.getDefaultBranch(repository);
       const existingYaml = await forge.getOptionalFile(
         repository,
         `${target.workingDir}/Pulumi.yaml`,
-        branch.headSha,
+        defaultBranch.headSha,
       );
       if (existingYaml) {
         throw new CommandError(
@@ -475,13 +819,18 @@ export function createDeployTargetsController(dependencies: {
         workingDir: target.workingDir,
       });
 
+      // Commit to an isolated review branch instead of pushing directly to the protected default branch.
+      const reviewBranch = `kabiro/scaffold-infra-${target.slug}-${crypto.randomUUID().slice(0, 6)}`;
+      await forge.ensureBranch(repository, reviewBranch, defaultBranch.headSha);
+
       const result = await forge.upsertFiles({
         repository,
-        branch: branch.name,
+        branch: reviewBranch,
         message: `Scaffold Pulumi TypeScript starter in ${target.workingDir}/ for ${target.name}`,
         files: starterFiles,
       });
       return {
+        branch: reviewBranch,
         commitSha: result.commitSha,
         files: starterFiles.map((f) => f.path),
       };
@@ -509,7 +858,7 @@ export function createDeployTargetsController(dependencies: {
         .limit(1);
       if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
       const target = toTargetView(targetRow);
-      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
+      const rawTargetPayload = parseTargetPayload(targetRow.payload);
 
       const [[proj], releaseRows, studioAgents] = await Promise.all([
         database.db
@@ -568,7 +917,7 @@ export function createDeployTargetsController(dependencies: {
       if (shouldRunIsolatedPulumi) {
         const promoId = crypto.randomUUID();
         const startedAt = new Date();
-        const initialPayload: PromotionPayload = {
+        const initialPayload: StoredPromotionPayload = {
           targetId: target.id,
           releaseId: rel?.id ?? null,
           releaseVersion,
@@ -579,98 +928,86 @@ export function createDeployTargetsController(dependencies: {
           plannedBy: userID,
           approvedBy: null,
           approvedAt: null,
+          runnerHandle: null,
         };
 
-        // Persist planning intent BEFORE spawning the isolated runner pod
-        await database.db.insert(operation).values({
-          id: promoId,
-          kind: PROMOTION_KIND,
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `${PROMOTION_KIND}:${target.id}:${promoId}`,
-          state: "planning",
-          payload: initialPayload,
-          result: { summaryMessage: `Running Pulumi refresh & preview in isolated runner…` },
-          createdBy: userID,
-          createdAt: startedAt,
-          updatedAt: startedAt,
-        });
+        // Persist planning intent BEFORE spawning the isolated runner
+        const [insertedRow] = await database.db
+          .insert(operation)
+          .values({
+            id: promoId,
+            kind: PROMOTION_KIND,
+            scopeType: "project",
+            scopeId: projectID,
+            idempotencyKey: `${PROMOTION_KIND}:${target.id}:${promoId}`,
+            state: "planning",
+            payload: initialPayload,
+            result: { summaryMessage: "Running Pulumi preview in isolated runner…" },
+            createdBy: userID,
+            createdAt: startedAt,
+            updatedAt: startedAt,
+          })
+          .returning();
 
-        const [credentials, otelEndpoint] = await Promise.all([
+        const releaseArtifacts = resolveReleaseArtifacts(rel?.artifacts, projectID);
+        const hasPrivateImage = releaseArtifacts.some((a) => a.kind === "image" && a.imageRef);
+        const [credentials, otel, pullCred] = await Promise.all([
           loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId),
-          resolveProjectOtelEndpoint(projectID),
+          resolveProjectOtelCredentials(projectID),
+          hasPrivateImage && resolveRegistryPullCredential
+            ? resolveRegistryPullCredential(projectID, userID).catch(() => null)
+            : Promise.resolve(null),
         ]);
 
-        const runResult = await runner.execute({
-          mode: "plan",
+        const projSlug = proj?.slug ?? "app";
+        const registryHost = resolveRegistryHost();
+        const packageOwner = releasePackageOwner(projectID);
+        const request = {
+          mode: "plan" as const,
           promotionId: promoId,
           projectId: projectID,
-          projectSlug: proj?.slug ?? "app",
+          projectSlug: projSlug,
           target,
           commitSha,
           releaseVersion,
+          releaseArtifacts,
+          ...(registryHost ? { registryHost, packageOwner } : {}),
+          ...(pullCred
+            ? { registryPullUsername: pullCred.username, registryPullToken: pullCred.password }
+            : {}),
           repositoryCloneUrl: cloneUrl,
           credentials,
-          otelEndpoint,
-          otelToken: null,
-          oidcToken: mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target),
-        });
+          otelEndpoint: otel.endpoint,
+          otelToken: otel.token,
+          oidcToken: await mintOidcTokenIfNeeded(projectID, projSlug, target),
+        };
 
-        const finishedAt = new Date();
-        if (runResult.status !== "ok") {
-          const [failedRow] = await database.db
-            .update(operation)
-            .set({
-              state: "plan_failed",
-              error: runResult.error,
-              result: {
-                summaryMessage: runResult.error,
-                logs: runResult.logs,
-              },
-              completedAt: finishedAt,
-              updatedAt: finishedAt,
-            })
-            .where(eq(operation.id, promoId))
-            .returning();
-          if (!failedRow) throw new CommandError("conflict", "Failed to record plan failure.");
-          return toPromotionView(failedRow);
+        // Prefer non-blocking async K8s Pod start so HTTP requests never block for 10 minutes
+        if (runner.start) {
+          const started = await runner.start(request);
+          if (started.status === "started") {
+            const [runningRow] = await database.db
+              .update(operation)
+              .set({
+                payload: {
+                  ...initialPayload,
+                  executionMode: started.executionMode,
+                  runnerHandle: started.handle,
+                },
+                updatedAt: new Date(),
+              })
+              .where(eq(operation.id, promoId))
+              .returning();
+            return toPromotionView(runningRow ?? (insertedRow as typeof operation.$inferSelect));
+          }
+          return settlePlanOutcome(promoId, target, initialPayload, started);
         }
 
-        const planHash = createHash("sha256")
-          .update(
-            canonicalDeployPlanPayload({
-              targetId: target.id,
-              releaseVersion,
-              commitSha,
-              plan: runResult.plan,
-            }),
-          )
-          .digest("hex");
-
-        const driftPrefix = runResult.plan.driftDetected ? "Drift detected · " : "";
-        const [readyRow] = await database.db
-          .update(operation)
-          .set({
-            state: "plan_ready",
-            payload: {
-              ...initialPayload,
-              executionMode: runResult.executionMode,
-              planHash,
-              plan: runResult.plan,
-            },
-            result: {
-              liveUrls: runResult.liveUrls,
-              logs: runResult.logs,
-              summaryMessage: `${driftPrefix}Pulumi plan ready (+${runResult.plan.summary.create} ~${runResult.plan.summary.update} -${runResult.plan.summary.delete}).`,
-            },
-            updatedAt: finishedAt,
-          })
-          .where(eq(operation.id, promoId))
-          .returning();
-        if (!readyRow) throw new CommandError("conflict", "Failed to save Pulumi plan.");
-        return toPromotionView(readyRow);
+        const runResult = await runner.execute(request);
+        return settlePlanOutcome(promoId, target, initialPayload, runResult);
       }
 
+      // Dry-run synthesized preview (read-only estimate; NEVER approvable as a live deploy)
       const isFirstDeploy = !target.lastReleaseVersion;
       const action: "create" | "update" = isFirstDeploy ? "create" : "update";
       const providerPrefix =
@@ -682,7 +1019,9 @@ export function createDeployTargetsController(dependencies: {
               ? "aws:ecs:Service"
               : target.provider === "gcp"
                 ? "gcp:cloudrunv2:Service"
-                : "hcloud:index:Server";
+                : target.provider === "azure"
+                  ? "azure-native:app:ContainerApp"
+                  : "hcloud:index:Server";
 
       const resources: DeployPlanResource[] = [
         {
@@ -701,14 +1040,9 @@ export function createDeployTargetsController(dependencies: {
         })),
       ];
 
-      const liveUrlHint =
-        target.provider === "cloudflare"
-          ? `https://${proj?.slug ?? "app"}-${target.environment}.workers.dev`
-          : `https://${proj?.slug ?? "app"}.${target.environment}.internal`;
-
       const plan = deployPlanDiffSchema.parse({
         engine: "synthesized",
-        refreshed: true,
+        refreshed: false,
         driftDetected: false,
         resources,
         summary: summarizeDeployPlan(resources),
@@ -720,7 +1054,7 @@ export function createDeployTargetsController(dependencies: {
               ? (target.stateBackendUrl ?? "external")
               : "kabiro-garage-encrypted",
         },
-        urls: [liveUrlHint],
+        urls: [],
       });
 
       const planHash = createHash("sha256")
@@ -736,7 +1070,7 @@ export function createDeployTargetsController(dependencies: {
 
       const now = new Date();
       const promoId = crypto.randomUUID();
-      const payload: PromotionPayload = {
+      const payload: StoredPromotionPayload = {
         targetId: target.id,
         releaseId: rel?.id ?? null,
         releaseVersion,
@@ -747,6 +1081,7 @@ export function createDeployTargetsController(dependencies: {
         plannedBy: userID,
         approvedBy: null,
         approvedAt: null,
+        runnerHandle: null,
       };
 
       const [created] = await database.db
@@ -761,8 +1096,8 @@ export function createDeployTargetsController(dependencies: {
           payload,
           result: {
             summaryMessage: hasPulumiProgram
-              ? `Preview ready (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE for live cluster execution.`
-              : `Prepared deployment preview (+${plan.summary.create} ~${plan.summary.update}). Scaffold ${target.workingDir}/Pulumi.yaml for live cloud execution.`,
+              ? `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE on this cluster to run live deployments.`
+              : `Dry-run estimate only (+${plan.summary.create} ~${plan.summary.update}). Commit ${target.workingDir}/Pulumi.yaml to the repository to enable live deployments.`,
           },
           createdBy: userID,
           createdAt: now,
@@ -793,7 +1128,7 @@ export function createDeployTargetsController(dependencies: {
         )
         .limit(1);
       if (!promoRow) throw new CommandError("not-found", "Deployment plan not found.");
-      const promoPayload = promoRow.payload as unknown as PromotionPayload;
+      const promoPayload = parsePromotionPayload(promoRow.payload);
 
       if (promoRow.state !== "plan_ready") {
         throw new CommandError("conflict", "Only a ready deployment plan can be approved.");
@@ -802,6 +1137,20 @@ export function createDeployTargetsController(dependencies: {
         throw new CommandError(
           "conflict",
           "Deployment plan hash mismatch. Refresh the plan before approving.",
+        );
+      }
+
+      // Hard safety gate: NEVER simulate or fake a live deployment from a synthesized preview!
+      if (promoPayload.plan?.engine !== "pulumi" || promoPayload.executionMode === "preview") {
+        throw new CommandError(
+          "unavailable",
+          "This is a dry-run preview estimate and cannot be applied. Add Pulumi infrastructure files in the repository and enable the Pulumi runner to deploy live.",
+        );
+      }
+      if (!runner.configured) {
+        throw new CommandError(
+          "unavailable",
+          "No live Pulumi deployment runner is configured on this installation.",
         );
       }
 
@@ -819,7 +1168,7 @@ export function createDeployTargetsController(dependencies: {
         .limit(1);
       if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
       const target = toTargetView(targetRow);
-      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
+      const rawTargetPayload = parseTargetPayload(targetRow.payload);
 
       if (!canApproveDeployTarget(target.environment, access)) {
         throw new CommandError(
@@ -829,159 +1178,142 @@ export function createDeployTargetsController(dependencies: {
       }
 
       const now = new Date();
-      const approvedPayload: PromotionPayload = {
+      const approvedPayload: StoredPromotionPayload = {
         ...promoPayload,
         approvedBy: userID,
         approvedAt: now.toISOString(),
+        runnerHandle: null,
       };
 
       // Persist applying intent BEFORE external execution
-      await database.db
+      const [applyingRow] = await database.db
         .update(operation)
         .set({
           state: "applying",
           payload: approvedPayload,
+          result: { summaryMessage: `Applying v${promoPayload.releaseVersion} to ${target.name}…` },
           updatedAt: now,
-        })
-        .where(eq(operation.id, promoRow.id));
-
-      if (promoPayload.plan?.engine === "pulumi" && runner.configured) {
-        const [[proj], credentials, otelEndpoint] = await Promise.all([
-          database.db
-            .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
-            .from(project)
-            .where(eq(project.id, projectID))
-            .limit(1),
-          loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId),
-          resolveProjectOtelEndpoint(projectID),
-        ]);
-
-        const applyResult = await runner.execute({
-          mode: "apply",
-          promotionId: promoRow.id,
-          projectId: projectID,
-          projectSlug: proj?.slug ?? "app",
-          target,
-          commitSha: promoPayload.commitSha,
-          releaseVersion: promoPayload.releaseVersion,
-          repositoryCloneUrl: resolveCloneURL(proj?.repositoryUrl, forgeTransportOrigin),
-          credentials,
-          otelEndpoint,
-          otelToken: null,
-          oidcToken: mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target),
-        });
-
-        const finishedAt = new Date();
-        if (applyResult.status === "failed" || applyResult.status === "uncertain") {
-          const nextState: DeployPromotionState =
-            applyResult.status === "uncertain" ? "uncertain" : "failed";
-          const [failedPromo] = await database.db
-            .update(operation)
-            .set({
-              state: nextState,
-              error: applyResult.error,
-              result: {
-                summaryMessage: applyResult.error,
-                logs: applyResult.logs,
-              },
-              completedAt: finishedAt,
-              updatedAt: finishedAt,
-            })
-            .where(eq(operation.id, promoRow.id))
-            .returning();
-          if (!failedPromo) {
-            throw new CommandError("conflict", "Failed to record promotion status.");
-          }
-          return {
-            target,
-            promotion: toPromotionView(failedPromo),
-          };
-        }
-
-        const urls =
-          applyResult.liveUrls.length > 0 ? applyResult.liveUrls : (promoPayload.plan?.urls ?? []);
-        const [updatedPromo] = await database.db
-          .update(operation)
-          .set({
-            state: "succeeded",
-            payload: {
-              ...approvedPayload,
-              executionMode: applyResult.executionMode,
-              plan: applyResult.plan,
-            },
-            result: {
-              liveUrls: urls,
-              logs: applyResult.logs,
-              summaryMessage: `Deployed v${promoPayload.releaseVersion} to ${target.name} (${target.provider} · ${target.environment}).`,
-            },
-            completedAt: finishedAt,
-            updatedAt: finishedAt,
-          })
-          .where(eq(operation.id, promoRow.id))
-          .returning();
-
-        const [updatedTarget] = await database.db
-          .update(operation)
-          .set({
-            result: {
-              lastReleaseVersion: promoPayload.releaseVersion,
-              lastCommitSha: promoPayload.commitSha,
-              lastDeployedAt: finishedAt.toISOString(),
-              liveUrls: urls,
-            },
-            updatedAt: finishedAt,
-          })
-          .where(eq(operation.id, targetRow.id))
-          .returning();
-
-        if (!updatedPromo || !updatedTarget) {
-          throw new CommandError("conflict", "Failed to record promotion outcome.");
-        }
-        return {
-          target: toTargetView(updatedTarget),
-          promotion: toPromotionView(updatedPromo),
-        };
-      }
-
-      const urls = promoPayload.plan?.urls ?? [];
-      const finishedAt = new Date();
-
-      const [updatedPromo] = await database.db
-        .update(operation)
-        .set({
-          state: "succeeded",
-          result: {
-            liveUrls: urls,
-            summaryMessage: `Deployed v${promoPayload.releaseVersion} to ${target.name} (${target.provider} · ${target.environment}).`,
-          },
-          completedAt: finishedAt,
-          updatedAt: finishedAt,
         })
         .where(eq(operation.id, promoRow.id))
         .returning();
 
-      const [updatedTarget] = await database.db
-        .update(operation)
-        .set({
-          result: {
-            lastReleaseVersion: promoPayload.releaseVersion,
-            lastCommitSha: promoPayload.commitSha,
-            lastDeployedAt: finishedAt.toISOString(),
-            liveUrls: urls,
-          },
-          updatedAt: finishedAt,
-        })
-        .where(eq(operation.id, targetRow.id))
-        .returning();
+      const [[proj], relRows, credentials, otel] = await Promise.all([
+        database.db
+          .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+        promoPayload.releaseId
+          ? database.db
+              .select({ artifacts: projectRelease.artifacts })
+              .from(projectRelease)
+              .where(eq(projectRelease.id, promoPayload.releaseId))
+              .limit(1)
+          : Promise.resolve([]),
+        loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId),
+        resolveProjectOtelCredentials(projectID),
+      ]);
+      const releaseArtifacts = resolveReleaseArtifacts(relRows[0]?.artifacts, projectID);
+      const hasPrivateImage = releaseArtifacts.some((a) => a.kind === "image" && a.imageRef);
+      const pullCred =
+        hasPrivateImage && resolveRegistryPullCredential
+          ? await resolveRegistryPullCredential(projectID, userID).catch(() => null)
+          : null;
 
-      if (!updatedPromo || !updatedTarget) {
-        throw new CommandError("conflict", "Failed to record promotion outcome.");
+      const projSlug = proj?.slug ?? "app";
+      const registryHost = resolveRegistryHost();
+      const packageOwner = releasePackageOwner(projectID);
+      const request = {
+        mode: "apply" as const,
+        promotionId: promoRow.id,
+        projectId: projectID,
+        projectSlug: projSlug,
+        target,
+        commitSha: promoPayload.commitSha,
+        releaseVersion: promoPayload.releaseVersion,
+        releaseArtifacts,
+        ...(registryHost ? { registryHost, packageOwner } : {}),
+        ...(pullCred
+          ? { registryPullUsername: pullCred.username, registryPullToken: pullCred.password }
+          : {}),
+        repositoryCloneUrl: resolveCloneURL(proj?.repositoryUrl, forgeTransportOrigin),
+        credentials,
+        otelEndpoint: otel.endpoint,
+        otelToken: otel.token,
+        oidcToken: await mintOidcTokenIfNeeded(projectID, projSlug, target),
+      };
+
+      if (runner.start) {
+        const started = await runner.start(request);
+        if (started.status === "started") {
+          const [runningRow] = await database.db
+            .update(operation)
+            .set({
+              payload: {
+                ...approvedPayload,
+                executionMode: started.executionMode,
+                runnerHandle: started.handle,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(operation.id, promoRow.id))
+            .returning();
+          return {
+            target,
+            promotion: toPromotionView(
+              runningRow ?? (applyingRow as typeof operation.$inferSelect),
+            ),
+          };
+        }
+        return settleApplyOutcome(promoRow.id, targetRow.id, target, approvedPayload, started);
       }
 
-      return {
-        target: toTargetView(updatedTarget),
-        promotion: toPromotionView(updatedPromo),
-      };
+      const applyResult = await runner.execute(request);
+      return settleApplyOutcome(promoRow.id, targetRow.id, target, approvedPayload, applyResult);
+    },
+
+    async cancelPromotion(
+      userID: string,
+      projectID: string,
+      promotionID: string,
+    ): Promise<DeployPromotionView> {
+      await requireSystemAuthority(userID, projectID);
+      const [promoRow] = await database.db
+        .select()
+        .from(operation)
+        .where(
+          and(
+            eq(operation.id, promotionID),
+            eq(operation.kind, PROMOTION_KIND),
+            eq(operation.scopeId, projectID),
+          ),
+        )
+        .limit(1);
+      if (!promoRow) throw new CommandError("not-found", "Deployment promotion not found.");
+      if (promoRow.state === "applying") {
+        throw new CommandError(
+          "conflict",
+          "Cannot cancel an active deployment while live infrastructure is being updated. Wait for completion or refresh state.",
+        );
+      }
+      if (promoRow.state !== "planning" && promoRow.state !== "plan_ready") {
+        return toPromotionView(promoRow);
+      }
+      const now = new Date();
+      const [updated] = await database.db
+        .update(operation)
+        .set({
+          state: "cancelled",
+          result: {
+            summaryMessage: "Deployment plan cancelled before apply.",
+          },
+          completedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(operation.id, promoRow.id))
+        .returning();
+      if (!updated) throw new CommandError("conflict", "Failed to cancel deployment plan.");
+      return toPromotionView(updated);
     },
 
     async reconcile(
@@ -1002,7 +1334,7 @@ export function createDeployTargetsController(dependencies: {
         )
         .limit(1);
       if (!promoRow) throw new CommandError("not-found", "Promotion not found.");
-      const payload = promoRow.payload as unknown as PromotionPayload;
+      const payload = parsePromotionPayload(promoRow.payload);
       return this.plan(userID, projectID, payload.targetId, payload.releaseId ?? undefined);
     },
 
@@ -1012,7 +1344,6 @@ export function createDeployTargetsController(dependencies: {
       targetID: string,
     ): Promise<DeployTargetConnectionTestResult> {
       await requireSystemAuthority(userID, projectID);
-      const checkedAt = new Date().toISOString();
 
       const [[targetRow], [proj]] = await Promise.all([
         database.db
@@ -1035,194 +1366,59 @@ export function createDeployTargetsController(dependencies: {
       ]);
       if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
       const target = toTargetView(targetRow);
-      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
+      const rawTargetPayload = parseTargetPayload(targetRow.payload);
       const credentials = await loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId);
-      const token = credentials?.providerToken?.trim() ?? "";
 
-      if (target.authMode === "oidc") {
-        const details: string[] = [];
-        if (!target.oidcRoleArn?.trim()) {
-          return {
-            ok: false,
-            mode: "validated",
-            summary: "OIDC Role ARN / Workload Identity identifier is missing.",
-            checkedAt,
-            details,
-          };
-        }
-        if (
-          target.provider === "aws" &&
-          !/^arn:aws[a-z-]*:iam::\d{12}:role\/.+/i.test(target.oidcRoleArn)
-        ) {
-          return {
-            ok: false,
-            mode: "validated",
-            summary:
-              "AWS Role ARN format looks invalid (expected arn:aws:iam::<account-id>:role/<name>).",
-            checkedAt,
-            details,
-          };
-        }
-        if (oidcIssuer) {
-          const jwt = mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target);
-          details.push(`Issuer: ${oidcIssuer.issuerUrl}`);
-          details.push(
-            `Subject: ${oidcIssuer.subjectForTarget({
-              projectSlug: proj?.slug ?? "app",
-              targetSlug: target.slug,
-              environment: target.environment,
-            })}`,
-          );
-          if (jwt) details.push("Signed RS256 runner JWT minted successfully.");
-          if (!oidcIssuer.publicHttpsReady) {
-            details.push(
-              "Note: this installation origin is not public HTTPS; remote cloud OIDC requires a public HTTPS Kabiro URL (or switch Connection to Token).",
-            );
-          }
-        }
-        return {
-          ok: true,
-          mode: "validated",
-          summary: `OIDC identity verified for ${target.provider.toUpperCase()} (${target.environment}).`,
-          checkedAt,
-          details,
-        };
-      }
+      return runDeployTargetConnectionTest({
+        projectID,
+        projectSlug: proj?.slug ?? "app",
+        target,
+        secretStoreConfigured: secrets.configured,
+        credentials,
+        oidcIssuer,
+        mintOidcToken: () => mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target),
+        doFetch,
+      });
+    },
 
-      if (!target.hasProviderSecret && !token) {
-        return {
-          ok: false,
-          mode: "validated",
-          summary: "No provider token or kubeconfig has been saved in OpenBao yet.",
-          checkedAt,
-          details: ["Edit this target and save a scoped token or kubeconfig first."],
-        };
-      }
-
-      if (!token) {
-        return {
-          ok: true,
-          mode: "validated",
-          summary:
-            "Write-only secret metadata is present (OpenBao live verification skipped in local dev mode).",
-          checkedAt,
-          details: [
-            `State backend: ${target.stateBackendMode === "external" ? target.stateBackendUrl : "Kabiro Garage (encrypted)"}`,
-          ],
-        };
-      }
-
-      try {
-        if (target.provider === "cloudflare") {
-          const res = await doFetch("https://api.cloudflare.com/client/v4/user/tokens/verify", {
-            method: "GET",
-            headers: { authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(8_000),
-          });
-          const body = (await res.json().catch(() => ({}))) as {
-            success?: boolean;
-            result?: { status?: string };
-          };
-          if (res.ok && body.success) {
-            return {
-              ok: true,
-              mode: "live",
-              summary: `Cloudflare API token verified (${body.result?.status ?? "active"}).`,
-              checkedAt,
-              details: ["Live read check against Cloudflare /user/tokens/verify succeeded."],
-            };
-          }
-          return {
-            ok: false,
-            mode: "live",
-            summary: `Cloudflare rejected the token (HTTP ${res.status}).`,
-            checkedAt,
-            details: ["Check token permissions and expiration in Cloudflare Dashboard."],
-          };
-        }
-
-        if (target.provider === "hetzner") {
-          const res = await doFetch("https://api.hetzner.cloud/v1/locations?per_page=1", {
-            method: "GET",
-            headers: { authorization: `Bearer ${token}` },
-            signal: AbortSignal.timeout(8_000),
-          });
-          if (res.ok) {
-            return {
-              ok: true,
-              mode: "live",
-              summary: "Hetzner Cloud API token verified.",
-              checkedAt,
-              details: ["Live read check against api.hetzner.cloud succeeded."],
-            };
-          }
-          return {
-            ok: false,
-            mode: "live",
-            summary: `Hetzner Cloud rejected the token (HTTP ${res.status}).`,
-            checkedAt,
-            details: ["Verify the project API token in Hetzner Cloud Console."],
-          };
-        }
-
-        if (target.provider === "kubernetes") {
-          const serverMatch = /^\s*server:\s*(https?:\/\/\S+)/m.exec(token);
-          if (!serverMatch?.[1]) {
-            return {
-              ok: false,
-              mode: "validated",
-              summary: "Kubeconfig is missing a valid cluster server URL.",
-              checkedAt,
-              details: ["Paste a valid kubeconfig YAML containing clusters[].cluster.server."],
-            };
-          }
-          return {
-            ok: true,
-            mode: "validated",
-            summary: `Kubeconfig validated (${serverMatch[1]}).`,
-            checkedAt,
-            details: ["Cluster API server parsed cleanly from OpenBao kubeconfig."],
-          };
-        }
-
-        if (target.provider === "gcp") {
-          const parsed = JSON.parse(token) as { client_email?: string; project_id?: string };
-          if (!parsed.client_email || !parsed.project_id) {
-            return {
-              ok: false,
-              mode: "validated",
-              summary: "GCP service account JSON is missing client_email or project_id.",
-              checkedAt,
-              details: [],
-            };
-          }
-          return {
-            ok: true,
-            mode: "validated",
-            summary: `GCP service account validated (${parsed.project_id}).`,
-            checkedAt,
-            details: [`Service account: ${parsed.client_email}`],
-          };
-        }
-
-        return {
-          ok: true,
-          mode: "validated",
-          summary: `${target.provider.toUpperCase()} credentials stored securely in OpenBao.`,
-          checkedAt,
-          details: [
-            `State backend: ${target.stateBackendMode === "external" ? target.stateBackendUrl : "Kabiro Garage (encrypted)"}`,
-          ],
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          mode: "live",
-          summary: `Connection test failed: ${err instanceof Error ? err.message : "network error"}`,
-          checkedAt,
-          details: [],
-        };
-      }
+    async verifyDraft(
+      userID: string,
+      projectID: string,
+      rawInput: DeployTargetVerifyDraftInput,
+    ): Promise<DeployTargetConnectionTestResult> {
+      await requireProjectManager(userID, projectID);
+      const parsed = deployTargetVerifyDraftInput.parse(rawInput);
+      const [proj] = await database.db
+        .select({ slug: project.slug })
+        .from(project)
+        .where(eq(project.id, projectID))
+        .limit(1);
+      const slug = deployTargetSlug(parsed.name);
+      const draftTarget = {
+        id: crypto.randomUUID(),
+        slug,
+        provider: parsed.provider,
+        environment: parsed.environment,
+        authMode: parsed.authMode,
+        oidcRoleArn: parsed.oidcRoleArn?.trim() || null,
+        hasProviderSecret: Boolean(parsed.providerToken?.trim()),
+        stateBackendMode: "garage" as const,
+        stateBackendUrl: null,
+      };
+      return runDeployTargetConnectionTest({
+        projectID,
+        projectSlug: proj?.slug ?? "app",
+        target: draftTarget,
+        secretStoreConfigured: secrets.configured,
+        isDraft: true,
+        credentials: parsed.providerToken?.trim()
+          ? { providerToken: parsed.providerToken.trim(), runtimeSecrets: [] }
+          : undefined,
+        oidcIssuer,
+        mintOidcToken: () =>
+          mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", draftTarget as DeployTargetView),
+        doFetch,
+      });
     },
   };
 }

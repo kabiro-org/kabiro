@@ -140,6 +140,7 @@ export async function broadcastWorkerGateIn(
       and(
         eq(ticketConversation.projectId, input.projectId),
         isNull(ticketConversation.ticketId),
+        eq(ticketConversation.space, "project"),
         ...(input.userId ? [eq(ticketConversation.createdBy, input.userId)] : []),
       ),
     );

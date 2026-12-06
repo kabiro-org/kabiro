@@ -52,13 +52,25 @@ export function createMonitoringRoutes(controller: ReturnType<typeof createMonit
       const route = url.pathname.match(
         /^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})(\/v1\/traces)?$/,
       );
-      const isOtlpTraces = Boolean(route?.[3]);
+      const bearerOtlpRoute = route
+        ? null
+        : url.pathname.match(/^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/v1\/traces$/);
+      const authHeader = request.headers.get("authorization") ?? "";
+      const bearerMatch = /^Bearer\s+([A-Za-z0-9_-]{20,128})$/i.exec(authHeader.trim());
+
+      const hookId = route?.[1] ?? bearerOtlpRoute?.[1];
+      const presentedCredential = route?.[2] ?? bearerMatch?.[1];
+      const authKind: "secret" | "deploy-bearer" = route ? "secret" : "deploy-bearer";
+      const isOtlpTraces = Boolean(route?.[3] || bearerOtlpRoute);
+
       if (
-        !route?.[1] ||
-        !route[2] ||
-        !z.uuid().safeParse(route[1]).success ||
+        !hookId ||
+        !presentedCredential ||
+        !z.uuid().safeParse(hookId).success ||
         request.headers.has("origin") ||
-        !(await controller.authenticate(route[1], route[2]))
+        !(authKind === "secret"
+          ? await controller.authenticate(hookId, presentedCredential)
+          : await controller.authenticateDeployOtel?.(hookId, presentedCredential))
       )
         return response({ error: "Webhook not found" }, 404);
       if (request.method !== "POST") return response({ error: "Use POST" }, 405, { allow: "POST" });
@@ -73,7 +85,13 @@ export function createMonitoringRoutes(controller: ReturnType<typeof createMonit
         if (isOtlpTraces) {
           let result: Awaited<ReturnType<typeof controller.receiveOtel>>;
           try {
-            result = await controller.receiveOtel(route[1], route[2], digest, payload);
+            result = await controller.receiveOtel(
+              hookId,
+              presentedCredential,
+              digest,
+              payload,
+              authKind,
+            );
           } catch (cause) {
             if (cause instanceof CommandError) throw cause;
             return response(
@@ -99,7 +117,7 @@ export function createMonitoringRoutes(controller: ReturnType<typeof createMonit
         } catch (cause) {
           return response({ error: cause instanceof Error ? cause.message : "Invalid alert" }, 400);
         }
-        const result = await controller.receive(route[1], route[2], digest, signals);
+        const result = await controller.receive(hookId, presentedCredential, digest, signals);
         if (result.limited)
           return response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
         return response(

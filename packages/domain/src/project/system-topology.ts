@@ -1,4 +1,17 @@
 import { parseMastraRepoFiles, slugifyAgentName } from "./agents";
+import { parsePulumiInfraResources } from "./system-topology-pulumi";
+
+export {
+  layoutSystemTopologyGraph,
+  type PositionedSystemEdge,
+  type PositionedSystemNode,
+  SYSTEM_NODE_HEIGHT,
+  SYSTEM_NODE_WIDTH,
+} from "./system-topology-layout";
+export {
+  isPulumiInfraPath,
+  parsePulumiInfraResources,
+} from "./system-topology-pulumi";
 
 export type SystemNodeKind = "service" | "agent" | "workflow" | "datastore" | "mcp" | "release";
 export type SystemNodeHealth = "healthy" | "degraded" | "error" | "unknown";
@@ -23,13 +36,12 @@ export type SystemTopologyNode = {
   label: string;
   subtitle?: string | undefined;
   health: SystemNodeHealth;
-  source: "repo" | "otel" | "studio" | "release" | "mcp" | "blueprint";
+  source: "repo" | "workspace" | "otel" | "studio" | "release" | "mcp";
   environment?: string | undefined;
   version?: string | undefined;
   repoPath?: string | undefined;
   agentId?: string | undefined;
   workflowId?: string | undefined;
-  blueprintId?: string | undefined;
   metrics: {
     runs: number;
     errors: number;
@@ -46,6 +58,8 @@ export type SystemTopologyEdge = {
   to: string;
   label?: string | undefined;
   kind: "serves" | "calls" | "uses" | "ships";
+  /** True when synthesized heuristically from repo structure rather than explicit wiring or telemetry. */
+  inferred?: boolean | undefined;
 };
 
 export type SystemTopologyReleaseSummary = {
@@ -117,17 +131,6 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
   },
 ];
 
-export type SystemBlueprintComponent = {
-  id: string;
-  catalogId: string;
-  kind: SystemNodeKind;
-  name: string;
-  port?: number | undefined;
-  replicas?: number | undefined;
-  size?: "small" | "medium" | "large" | undefined;
-  connectsTo: string[];
-};
-
 export type SystemTopologySnapshot = {
   projectId: string;
   mode: "observed";
@@ -137,7 +140,7 @@ export type SystemTopologySnapshot = {
   releases: SystemTopologyReleaseSummary[];
   recentIncidents: SystemTopologyIncidentRef[];
   nodePositions: Record<string, SystemNodePosition>;
-  blueprintComponents: SystemBlueprintComponent[];
+  workspaceOverlayPaths: string[];
   nodes: SystemTopologyNode[];
   edges: SystemTopologyEdge[];
   summary: {
@@ -149,15 +152,39 @@ export type SystemTopologySnapshot = {
   };
 };
 
+export type ObservedOtelService = {
+  name: string;
+  version?: string | undefined;
+  environment?: string | undefined;
+  runs: number;
+  errors: number;
+  avgDurationMs: number;
+  lastSeenAt: string;
+};
+
+export type ObservedOtelEdge = {
+  fromService: string;
+  toTarget: string;
+  targetKind: "service" | "datastore";
+  kind: "calls" | "uses";
+  label?: string | undefined;
+  count: number;
+  errors: number;
+  avgDurationMs: number;
+  lastSeenAt: string;
+};
+
 export type SystemTopologyInput = {
   projectId: string;
   projectName: string;
   hasMonitoringHook: boolean;
   repoPaths: readonly string[];
   repoFiles: ReadonlyArray<{ path: string; content: string }>;
+  workspaceOverlayPaths?: readonly string[] | undefined;
   nodePositions?: Record<string, SystemNodePosition> | undefined;
-  blueprintComponents?: readonly SystemBlueprintComponent[] | undefined;
   releases?: readonly SystemTopologyReleaseSummary[] | undefined;
+  observedServices?: readonly ObservedOtelService[] | undefined;
+  observedEdges?: readonly ObservedOtelEdge[] | undefined;
   studioAgents: ReadonlyArray<{
     id: string;
     slug: string;
@@ -196,112 +223,6 @@ export type SystemTopologyInput = {
 
 const IGNORED_PATH = /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|coverage)(?:\/|$)/i;
 
-export function isPulumiInfraPath(path: string): boolean {
-  if (IGNORED_PATH.test(path)) return false;
-  return (
-    /(?:^|\/)infra\/.+\.(?:ts|tsx|mts)$/i.test(path) ||
-    /(?:^|\/)pulumi\/.+\.(?:ts|tsx|mts)$/i.test(path) ||
-    /(?:^|\/)Pulumi\.ya?ml$/i.test(path)
-  );
-}
-
-const PULUMI_DATASTORE_HINT =
-  /(?:rds|postgres|sql|database|redis|elasticache|cache|queue|sqs|pubsub|bucket|storage|s3|dynamodb|cosmos|mongo|kafka|nats|kv|d1|r2)/i;
-
-export function parsePulumiInfraResources(
-  repoFiles: ReadonlyArray<{ path: string; content: string }>,
-): {
-  nodes: Array<{
-    id: string;
-    varName: string;
-    kind: "service" | "datastore";
-    label: string;
-    typeLabel: string;
-    repoPath: string;
-  }>;
-  edges: Array<{ from: string; to: string; label?: string }>;
-} {
-  const nodes: Array<{
-    id: string;
-    varName: string;
-    kind: "service" | "datastore";
-    label: string;
-    typeLabel: string;
-    repoPath: string;
-  }> = [];
-  const varToNodeId = new Map<string, string>();
-  const fileEntries: Array<{ path: string; content: string }> = [];
-
-  const resourceRe =
-    /(?:const|let|var|export\s+const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(\s*["'`]([^"'`]+)["'`]/g;
-
-  for (const file of repoFiles) {
-    if (!/\.(?:ts|tsx|mts)$/i.test(file.path) || !isPulumiInfraPath(file.path)) continue;
-    fileEntries.push(file);
-    resourceRe.lastIndex = 0;
-    for (const match of file.content.matchAll(resourceRe)) {
-      const varName = match[1];
-      const ctor = match[2];
-      const resourceName = match[3];
-      if (!varName || !ctor || !resourceName) continue;
-      // Ignore standard JS/TS built-ins & pulumi.Config / StackReference
-      if (
-        /^(?:URL|Date|Map|Set|Error|RegExp|Promise|pulumi\.Config|pulumi\.StackReference)$/.test(
-          ctor,
-        )
-      ) {
-        continue;
-      }
-      if (!ctor.includes(".")) continue;
-      const isDatastore =
-        PULUMI_DATASTORE_HINT.test(ctor) || PULUMI_DATASTORE_HINT.test(resourceName);
-      const kind: "service" | "datastore" = isDatastore ? "datastore" : "service";
-      const slug = slugifyAgentName(resourceName);
-      const id = `${kind}:${slug}`;
-      if (!varToNodeId.has(varName)) {
-        varToNodeId.set(varName, id);
-      }
-      if (!nodes.some((n) => n.id === id)) {
-        nodes.push({
-          id,
-          varName,
-          kind,
-          label: resourceName,
-          typeLabel: ctor,
-          repoPath: file.path,
-        });
-      }
-    }
-  }
-
-  const edges: Array<{ from: string; to: string; label?: string }> = [];
-  const edgeKeys = new Set<string>();
-  for (const file of fileEntries) {
-    const fileNodes = nodes.filter((n) => n.repoPath === file.path);
-    for (const node of fileNodes) {
-      const declIdx = file.content.indexOf(`new ${node.typeLabel}`);
-      if (declIdx === -1) continue;
-      const snippet = file.content.slice(declIdx, declIdx + 1200);
-      const depsMatch = /dependsOn\s*:\s*\[([^\]]+)\]/m.exec(snippet);
-      if (depsMatch?.[1]) {
-        for (const token of depsMatch[1].split(",")) {
-          const depVar = token.trim();
-          const depId = varToNodeId.get(depVar);
-          if (depId && depId !== node.id) {
-            const key = `${node.id}->${depId}`;
-            if (!edgeKeys.has(key)) {
-              edgeKeys.add(key);
-              edges.push({ from: node.id, to: depId, label: "dependsOn" });
-            }
-          }
-        }
-      }
-    }
-  }
-
-  return { nodes, edges };
-}
-
 function parseOtelIncidentContext(raw: string): {
   service?: string;
   version?: string;
@@ -338,11 +259,25 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     if (node.environment) envSet.add(node.environment);
   };
 
-  const addEdge = (from: string, to: string, kind: SystemTopologyEdge["kind"], label?: string) => {
+  const addEdge = (
+    from: string,
+    to: string,
+    kind: SystemTopologyEdge["kind"],
+    label?: string,
+    inferred = false,
+  ) => {
     if (from === to || !nodes.has(from) || !nodes.has(to)) return;
     const id = `${from}->${to}`;
-    if (!edges.has(id)) {
-      edges.set(id, { id, from, to, kind, ...(label ? { label } : {}) });
+    const existing = edges.get(id);
+    if (!existing || (existing.inferred && !inferred)) {
+      edges.set(id, {
+        id,
+        from,
+        to,
+        kind,
+        ...(label ? { label } : {}),
+        ...(inferred ? { inferred: true } : {}),
+      });
     }
   };
 
@@ -363,7 +298,6 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     }
   }
 
-  // Fallback primary app service when repo is a single-app project
   if (discoveredServices.size === 0 && cleanPaths.length > 0) {
     const key = slugifyAgentName(input.projectName);
     discoveredServices.set(key, {
@@ -386,7 +320,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     });
   }
 
-  // Detect datastores from actor-template.json or docker-compose / migrations
+  // Detect datastores from actor-template.json or migrations — never claim "healthy" without telemetry!
   const actorTemplate = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
   const hasPostgres =
     Boolean(actorTemplate?.content && /postgres/i.test(actorTemplate.content)) ||
@@ -401,7 +335,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       kind: "datastore",
       label: "PostgreSQL",
       subtitle: "Project database",
-      health: "healthy",
+      health: "unknown",
       source: "repo",
       repoPath: actorTemplate ? ".kabiro/actor-template.json" : undefined,
       metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
@@ -414,8 +348,9 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       kind: "datastore",
       label: "Redis / Cache",
       subtitle: "In-memory store",
-      health: "healthy",
+      health: "unknown",
       source: "repo",
+      repoPath: actorTemplate ? ".kabiro/actor-template.json" : undefined,
       metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
       recentIncidents: [],
     });
@@ -482,12 +417,13 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     for (const step of wf.nodes) {
       if (step.kind === "agent" && step.referencedAgentId) {
         const target = agentNodeBySlug.get(slugifyAgentName(step.referencedAgentId));
-        if (target) addEdge(nodeId, target, "calls", "agent");
+        if (target) addEdge(nodeId, target, "calls", "agent", false);
       }
     }
   }
 
-  // 2b. Pulumi IaC resources declared in infra/*.ts
+  // 2b. Pulumi IaC resources declared in infra/*.ts (marks uncommitted Personal Workspace files clearly)
+  const workspaceOverlaySet = new Set(input.workspaceOverlayPaths ?? []);
   const pulumiGraph = parsePulumiInfraResources(input.repoFiles);
   for (const res of pulumiGraph.nodes) {
     addNode({
@@ -496,42 +432,14 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       label: res.label,
       subtitle: res.typeLabel,
       health: "unknown",
-      source: "repo",
+      source: workspaceOverlaySet.has(res.repoPath) ? "workspace" : "repo",
       repoPath: res.repoPath,
       metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
       recentIncidents: [],
     });
   }
   for (const edge of pulumiGraph.edges) {
-    addEdge(edge.from, edge.to, "uses", edge.label);
-  }
-
-  // 2c. Visual Architecture Blueprint components (persisted canvas blocks ready to sync to infra/)
-  const bpList = input.blueprintComponents ?? [];
-  for (const bp of bpList) {
-    const meta = [
-      bp.port ? `:${bp.port}` : "",
-      bp.replicas && bp.replicas > 1 ? `${bp.replicas}x` : "",
-      bp.size ? bp.size : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    addNode({
-      id: bp.id,
-      kind: bp.kind,
-      label: bp.name,
-      subtitle: meta || "Blueprint draft",
-      health: "unknown",
-      source: "blueprint",
-      blueprintId: bp.id,
-      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
-      recentIncidents: [],
-    });
-  }
-  for (const bp of bpList) {
-    for (const targetId of bp.connectsTo) {
-      addEdge(bp.id, targetId, "uses", "wired");
-    }
+    addEdge(edge.from, edge.to, "uses", edge.label, false);
   }
 
   // 3. Connected MCPs
@@ -635,6 +543,100 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
           : "healthy";
   }
 
+  // 4b. Overlay Live Observed OTLP Services & Runtime Dependency Edges (healthy + degraded + error!)
+  let observedSpanRuns = 0;
+  for (const svc of input.observedServices ?? []) {
+    observedSpanRuns += svc.runs;
+    if (svc.environment) envSet.add(svc.environment);
+    const slug = slugifyAgentName(svc.name);
+    const targetId = agentNodeBySlug.get(slug) ?? `service:${slug}`;
+    if (!nodes.has(targetId)) {
+      addNode({
+        id: targetId,
+        kind: "service",
+        label: svc.name,
+        subtitle: "Observed via OTLP",
+        health: "healthy",
+        source: "otel",
+        environment: svc.environment,
+        version: svc.version,
+        metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
+        recentIncidents: [],
+      });
+    }
+    const node = nodes.get(targetId);
+    if (!node) continue;
+    node.metrics.runs += svc.runs;
+    node.metrics.errors += svc.errors;
+    node.metrics.avgDurationMs =
+      node.metrics.avgDurationMs === null
+        ? svc.avgDurationMs
+        : Math.round((node.metrics.avgDurationMs + svc.avgDurationMs) / 2);
+    if (svc.version) node.version = svc.version;
+    if (svc.environment) node.environment = svc.environment;
+    if (node.health !== "error") {
+      const errRate = svc.runs > 0 ? svc.errors / svc.runs : 0;
+      node.health = errRate >= 0.15 ? "error" : svc.errors > 0 ? "degraded" : "healthy";
+    }
+  }
+
+  for (const edge of input.observedEdges ?? []) {
+    const fromSlug = slugifyAgentName(edge.fromService);
+    const fromId = agentNodeBySlug.get(fromSlug) ?? `service:${fromSlug}`;
+    if (!nodes.has(fromId)) {
+      addNode({
+        id: fromId,
+        kind: "service",
+        label: edge.fromService,
+        subtitle: "Observed via OTLP",
+        health: "healthy",
+        source: "otel",
+        metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
+        recentIncidents: [],
+      });
+    }
+    const toSlug = slugifyAgentName(edge.toTarget);
+    const toId =
+      edge.targetKind === "datastore"
+        ? `datastore:${toSlug}`
+        : (agentNodeBySlug.get(toSlug) ?? `service:${toSlug}`);
+    if (!nodes.has(toId)) {
+      addNode({
+        id: toId,
+        kind: edge.targetKind,
+        label: edge.toTarget,
+        subtitle: "Observed via OTLP",
+        health: edge.errors > 0 ? "degraded" : "healthy",
+        source: "otel",
+        metrics: {
+          runs: edge.count,
+          errors: edge.errors,
+          openIncidents: 0,
+          avgDurationMs: edge.avgDurationMs,
+          avgScorePct: null,
+        },
+        recentIncidents: [],
+      });
+    } else {
+      const toNode = nodes.get(toId);
+      if (toNode && edge.targetKind === "datastore" && toNode.health === "unknown") {
+        toNode.health = edge.errors > 0 ? "degraded" : "healthy";
+        toNode.metrics.runs += edge.count;
+        toNode.metrics.errors += edge.errors;
+        if (toNode.metrics.avgDurationMs === null) {
+          toNode.metrics.avgDurationMs = edge.avgDurationMs;
+        }
+      }
+    }
+    const edgeLabel = [
+      edge.label || edge.kind,
+      edge.avgDurationMs > 0 ? `${edge.avgDurationMs} ms` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    addEdge(fromId, toId, edge.kind, edgeLabel, false);
+  }
+
   // 5. Overlay Monitoring OTLP Incidents onto Services & Agents
   let totalOpenIncidents = 0;
   const recentIncidents: SystemTopologyIncidentRef[] = [];
@@ -662,9 +664,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     if (parsed.environment) envSet.add(parsed.environment);
 
     const slug = slugifyAgentName(svcName);
-    const targetId =
-      agentNodeBySlug.get(slug) ??
-      (nodes.has(`service:${slug}`) ? `service:${slug}` : `service:${slug}`);
+    const targetId = agentNodeBySlug.get(slug) ?? `service:${slug}`;
 
     if (!nodes.has(targetId)) {
       addNode({
@@ -723,7 +723,20 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     });
   }
 
-  // 7. Wire edges between Releases -> Services -> Agents/Workflows -> Datastores & MCPs
+  // 7. Wire explicit agent/MCP relationships first, then inferred structural edges only where unlinked
+  for (const agent of input.studioAgents) {
+    const fromId = agentNodeById.get(agent.id);
+    if (!fromId) continue;
+    for (const mcpId of agent.mcpConnectionIds) {
+      addEdge(fromId, `mcp:${mcpId}`, "uses", "MCP", false);
+    }
+    for (const subId of agent.subAgentIds) {
+      const subNodeId = agentNodeById.get(subId);
+      if (subNodeId) addEdge(fromId, subNodeId, "calls", "sub-agent", false);
+    }
+  }
+
+  const explicitIncoming = new Set([...edges.values()].map((e) => e.to));
   const serviceIds = [...nodes.values()].filter((n) => n.kind === "service").map((n) => n.id);
   const datastoreIds = [...nodes.values()].filter((n) => n.kind === "datastore").map((n) => n.id);
   const primaryServiceId = serviceIds[0];
@@ -731,32 +744,23 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
   if (input.latestRelease) {
     const releaseId = `release:${input.latestRelease.version}`;
     for (const svcId of serviceIds.slice(0, 4)) {
-      addEdge(releaseId, svcId, "ships", "release");
+      addEdge(releaseId, svcId, "ships", "release", true);
     }
   }
 
   if (primaryServiceId) {
     for (const dsId of datastoreIds) {
-      addEdge(primaryServiceId, dsId, "uses", "data");
-    }
-    for (const node of nodes.values()) {
-      if (node.kind === "workflow") {
-        addEdge(primaryServiceId, node.id, "calls", "workflow");
-      } else if (node.kind === "agent") {
-        addEdge(primaryServiceId, node.id, "serves", "agent");
+      if (!explicitIncoming.has(dsId)) {
+        addEdge(primaryServiceId, dsId, "uses", "inferred", true);
       }
     }
-  }
-
-  for (const agent of input.studioAgents) {
-    const fromId = agentNodeById.get(agent.id);
-    if (!fromId) continue;
-    for (const mcpId of agent.mcpConnectionIds) {
-      addEdge(fromId, `mcp:${mcpId}`, "uses", "MCP");
-    }
-    for (const subId of agent.subAgentIds) {
-      const subNodeId = agentNodeById.get(subId);
-      if (subNodeId) addEdge(fromId, subNodeId, "calls", "sub-agent");
+    for (const node of nodes.values()) {
+      if (explicitIncoming.has(node.id)) continue;
+      if (node.kind === "workflow") {
+        addEdge(primaryServiceId, node.id, "calls", "workflow", true);
+      } else if (node.kind === "agent") {
+        addEdge(primaryServiceId, node.id, "serves", "agent", true);
+      }
     }
   }
 
@@ -777,7 +781,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
         : [],
     recentIncidents,
     nodePositions: input.nodePositions ?? {},
-    blueprintComponents: [...bpList],
+    workspaceOverlayPaths: [...workspaceOverlaySet],
     nodes: allNodes,
     edges: [...edges.values()],
     summary: {
@@ -785,379 +789,7 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       healthyNodes,
       issueNodes,
       openIncidents: totalOpenIncidents,
-      productionTraces: input.productionRuns.length,
+      productionTraces: input.productionRuns.length + observedSpanRuns,
     },
   };
-}
-
-export const SYSTEM_NODE_WIDTH = 248;
-export const SYSTEM_NODE_HEIGHT = 96;
-
-export type PositionedSystemNode = {
-  node: SystemTopologyNode;
-  column: number;
-  x: number;
-  y: number;
-};
-
-export type PositionedSystemEdge = {
-  edge: SystemTopologyEdge;
-  from: PositionedSystemNode;
-  to: PositionedSystemNode;
-  path: string;
-};
-
-const KIND_COLUMN: Record<SystemNodeKind, number> = {
-  release: 0,
-  service: 1,
-  workflow: 2,
-  agent: 2,
-  datastore: 3,
-  mcp: 3,
-};
-
-export function layoutSystemTopologyGraph(
-  nodes: readonly SystemTopologyNode[],
-  edges: readonly SystemTopologyEdge[],
-  customPositions?: Readonly<Record<string, SystemNodePosition>>,
-): {
-  positioned: PositionedSystemNode[];
-  edges: PositionedSystemEdge[];
-  width: number;
-  height: number;
-} {
-  if (nodes.length === 0) {
-    return { positioned: [], edges: [], width: 760, height: 340 };
-  }
-
-  const columns = new Map<number, SystemTopologyNode[]>();
-  for (const node of nodes) {
-    const col = KIND_COLUMN[node.kind] ?? 1;
-    const list = columns.get(col) ?? [];
-    list.push(node);
-    columns.set(col, list);
-  }
-
-  const activeCols = [...columns.keys()].sort((a, b) => a - b);
-  const padX = 56;
-  const padY = 52;
-  const colGap = 112;
-  const rowGap = 32;
-
-  const maxRows = Math.max(...activeCols.map((c) => columns.get(c)?.length ?? 1), 1);
-  const contentHeight = maxRows * SYSTEM_NODE_HEIGHT + Math.max(0, maxRows - 1) * rowGap;
-  let totalHeight = Math.max(380, contentHeight + padY * 2);
-  let totalWidth = Math.max(
-    820,
-    padX * 2 + activeCols.length * SYSTEM_NODE_WIDTH + Math.max(0, activeCols.length - 1) * colGap,
-  );
-
-  const byId = new Map<string, PositionedSystemNode>();
-  const positioned: PositionedSystemNode[] = [];
-
-  activeCols.forEach((colKey, visualColIdx) => {
-    const list = columns.get(colKey) ?? [];
-    const colHeight = list.length * SYSTEM_NODE_HEIGHT + Math.max(0, list.length - 1) * rowGap;
-    const startY = Math.round((totalHeight - colHeight) / 2);
-    const defaultX = padX + visualColIdx * (SYSTEM_NODE_WIDTH + colGap);
-
-    list.forEach((node, rowIdx) => {
-      const override = customPositions?.[node.id];
-      const x =
-        override && Number.isFinite(override.x) ? Math.max(16, Math.round(override.x)) : defaultX;
-      const y =
-        override && Number.isFinite(override.y)
-          ? Math.max(16, Math.round(override.y))
-          : startY + rowIdx * (SYSTEM_NODE_HEIGHT + rowGap);
-      totalWidth = Math.max(totalWidth, x + SYSTEM_NODE_WIDTH + padX);
-      totalHeight = Math.max(totalHeight, y + SYSTEM_NODE_HEIGHT + padY);
-      const item: PositionedSystemNode = {
-        node,
-        column: visualColIdx,
-        x,
-        y,
-      };
-      positioned.push(item);
-      byId.set(node.id, item);
-    });
-  });
-
-  const positionedEdges: PositionedSystemEdge[] = [];
-  for (const edge of edges) {
-    const from = byId.get(edge.from);
-    const to = byId.get(edge.to);
-    if (!from || !to) continue;
-    const x1 = from.x + SYSTEM_NODE_WIDTH;
-    const y1 = from.y + SYSTEM_NODE_HEIGHT / 2;
-    const x2 = to.x;
-    const y2 = to.y + SYSTEM_NODE_HEIGHT / 2;
-    const dx = Math.max(48, Math.abs(x2 - x1) * 0.42);
-    const spansMultipleCols = Math.abs(to.column - from.column) > 1;
-    const sameRow = Math.abs(y1 - y2) < SYSTEM_NODE_HEIGHT * 0.6;
-    const arcY = spansMultipleCols && sameRow ? 92 : 0;
-    const path = `M ${x1} ${y1} C ${x1 + dx} ${y1 - arcY}, ${x2 - dx} ${y2 - arcY}, ${x2} ${y2}`;
-    positionedEdges.push({ edge, from, to, path });
-  }
-
-  return {
-    positioned,
-    edges: positionedEdges,
-    width: totalWidth,
-    height: totalHeight,
-  };
-}
-
-function safeIdentifier(raw: string): string {
-  const cleaned = raw
-    .replace(/[^A-Za-z0-9]+(.)/g, (_, chr: string) => chr.toUpperCase())
-    .replace(/[^A-Za-z0-9]/g, "");
-  if (!cleaned || /^[0-9]/.test(cleaned)) return `res${cleaned}`;
-  return cleaned.charAt(0).toLowerCase() + cleaned.slice(1);
-}
-
-/**
- * Generates clean, idiomatic, provider-specific Pulumi TypeScript files from
- * visual System Blueprint components, wiring dependencies and OTLP telemetry.
- */
-export function generateBlueprintPulumiFiles(input: {
-  projectSlug: string;
-  provider: "kubernetes" | "aws" | "azure" | "cloudflare" | "gcp" | "hetzner";
-  workingDir?: string | undefined;
-  components: readonly SystemBlueprintComponent[];
-}): Array<{ path: string; content: string }> {
-  const dir = (input.workingDir?.trim() || "infra").replace(/^\/+|\/+$/g, "");
-  const providerPkg =
-    input.provider === "kubernetes"
-      ? "@pulumi/kubernetes"
-      : input.provider === "cloudflare"
-        ? "@pulumi/cloudflare"
-        : input.provider === "gcp"
-          ? "@pulumi/gcp"
-          : input.provider === "azure"
-            ? "@pulumi/azure-native"
-            : input.provider === "hetzner"
-              ? "@pulumi/hcloud"
-              : "@pulumi/aws";
-
-  const providerAlias =
-    input.provider === "kubernetes"
-      ? "k8s"
-      : input.provider === "hetzner"
-        ? "hcloud"
-        : input.provider === "azure"
-          ? "azure"
-          : input.provider;
-
-  const varById = new Map<string, string>();
-  const compById = new Map<string, SystemBlueprintComponent>();
-  for (const c of input.components) {
-    varById.set(c.id, safeIdentifier(c.name));
-    compById.set(c.id, c);
-  }
-
-  const lines: string[] = [
-    'import * as pulumi from "@pulumi/pulumi";',
-    `import * as ${providerAlias} from "${providerPkg}";`,
-    "",
-    "const config = new pulumi.Config();",
-    "const environment = process.env.KABIRO_ENVIRONMENT || pulumi.getStack();",
-    'const releaseVersion = process.env.KABIRO_RELEASE_VERSION || "0.0.0-dev";',
-    'const otelEndpoint = process.env.KABIRO_OTEL_ENDPOINT || "";',
-    "",
-    "const commonEnv = {",
-    '  NODE_ENV: environment === "production" ? "production" : "staging",',
-    "  KABIRO_OTEL_ENDPOINT: otelEndpoint,",
-    "  OTEL_EXPORTER_OTLP_ENDPOINT: otelEndpoint,",
-    '  OTEL_RESOURCE_ATTRIBUTES: "service.version=" + releaseVersion + ",deployment.environment.name=" + environment,',
-    "};",
-    "",
-  ];
-
-  // Emit datastores first so services can reference them cleanly
-  const ordered = [
-    ...input.components.filter((c) => c.kind === "datastore"),
-    ...input.components.filter((c) => c.kind !== "datastore"),
-  ];
-
-  for (const c of ordered) {
-    const varName = varById.get(c.id) ?? safeIdentifier(c.name);
-    const slug = slugifyAgentName(c.name);
-    const deps = c.connectsTo.map((id) => varById.get(id)).filter((v): v is string => Boolean(v));
-    const depComment = deps.length > 0 ? `, { dependsOn: [${deps.join(", ")}] }` : "";
-    const wiredEnvLines = c.connectsTo
-      .map((id) => {
-        const target = compById.get(id);
-        if (!target) return null;
-        if (target.catalogId === "postgres")
-          return `    DATABASE_URL: config.getSecret("${slugifyAgentName(target.name)}_url") ?? "",`;
-        if (target.catalogId === "redis-queue")
-          return `    REDIS_URL: config.getSecret("${slugifyAgentName(target.name)}_url") ?? "",`;
-        if (target.catalogId === "object-storage")
-          return `    STORAGE_BUCKET: "${input.projectSlug}-${slugifyAgentName(target.name)}",`;
-        return `    ${slugifyAgentName(target.name).toUpperCase().replace(/-/g, "_")}_URL: config.get("${slugifyAgentName(target.name)}_url") ?? "",`;
-      })
-      .filter((l): l is string => Boolean(l));
-
-    if (input.provider === "hetzner") {
-      const serverType = c.size === "large" ? "cpx41" : c.size === "medium" ? "cpx21" : "cx22";
-      lines.push(
-        `export const ${varName} = new hcloud.Server("${slug}", {`,
-        `  name: \`${input.projectSlug}-${slug}-\${environment}\`,`,
-        `  serverType: "${serverType}",`,
-        '  image: "ubuntu-24.04",',
-        '  location: config.get("region") || "fsn1",',
-        `  labels: { project: "${input.projectSlug}", component: "${slug}", kind: "${c.kind}" },`,
-        `}${depComment});`,
-        "",
-      );
-    } else if (input.provider === "aws") {
-      if (c.catalogId === "postgres") {
-        lines.push(
-          `export const ${varName} = new aws.rds.Instance("${slug}", {`,
-          '  engine: "postgres",',
-          '  engineVersion: "17",',
-          `  instanceClass: "${c.size === "large" ? "db.t4g.large" : c.size === "medium" ? "db.t4g.medium" : "db.t4g.micro"}",`,
-          "  allocatedStorage: 20,",
-          '  username: "kabiro",',
-          `  password: config.requireSecret("${slug}_password"),`,
-          '  skipFinalSnapshot: environment !== "production",',
-          `}${depComment});`,
-          "",
-        );
-      } else if (c.catalogId === "object-storage") {
-        lines.push(
-          `export const ${varName} = new aws.s3.BucketV2("${slug}", {`,
-          `  bucketPrefix: "${input.projectSlug}-${slug}-",`,
-          `}${depComment});`,
-          "",
-        );
-      } else {
-        lines.push(
-          `export const ${varName} = new aws.ecs.Service("${slug}", {`,
-          `  desiredCount: ${c.replicas ?? 1},`,
-          `  // Container port ${c.port ?? 3000} · OTLP + wired env attached via task definition`,
-          `}${depComment});`,
-          "",
-        );
-      }
-    } else if (input.provider === "cloudflare") {
-      if (c.catalogId === "object-storage") {
-        lines.push(
-          `export const ${varName} = new cloudflare.R2Bucket("${slug}", {`,
-          '  accountId: config.require("accountId"),',
-          `  name: \`${input.projectSlug}-${slug}-\${environment}\`,`,
-          `}${depComment});`,
-          "",
-        );
-      } else {
-        lines.push(
-          `export const ${varName} = new cloudflare.WorkersScript("${slug}", {`,
-          '  accountId: config.require("accountId"),',
-          `  scriptName: \`${input.projectSlug}-${slug}-\${environment}\`,`,
-          '  content: "// Built artifact uploaded during Kabiro release promotion",',
-          `}${depComment});`,
-          "",
-        );
-      }
-    } else if (input.provider === "gcp") {
-      if (c.catalogId === "postgres") {
-        lines.push(
-          `export const ${varName} = new gcp.sql.DatabaseInstance("${slug}", {`,
-          '  databaseVersion: "POSTGRES_17",',
-          '  region: config.get("region") || "europe-west3",',
-          `  settings: { tier: "${c.size === "large" ? "db-custom-2-7680" : "db-f1-micro"}" },`,
-          `}${depComment});`,
-          "",
-        );
-      } else {
-        lines.push(
-          `export const ${varName} = new gcp.cloudrunv2.Service("${slug}", {`,
-          '  location: config.get("region") || "europe-west3",',
-          "  template: {",
-          "    containers: [{",
-          `      image: config.get("${slug}_image") || "gcr.io/cloudrun/hello",`,
-          `      ports: { containerPort: ${c.port ?? 3000} },`,
-          "    }],",
-          "  },",
-          `}${depComment});`,
-          "",
-        );
-      }
-    } else if (input.provider === "azure") {
-      lines.push(
-        `export const ${varName} = new azure.app.ContainerApp("${slug}", {`,
-        '  resourceGroupName: config.require("resourceGroup"),',
-        `  configuration: { ingress: { external: ${c.catalogId === "web-service"}, targetPort: ${c.port ?? 3000} } },`,
-        `}${depComment});`,
-        "",
-      );
-    } else {
-      // Kubernetes default
-      const image =
-        c.catalogId === "postgres"
-          ? "postgres:17-alpine"
-          : c.catalogId === "redis-queue"
-            ? "redis:7-alpine"
-            : `registry.internal/${input.projectSlug}/${slug}:\${releaseVersion}`;
-      lines.push(
-        `export const ${varName} = new k8s.apps.v1.Deployment("${slug}", {`,
-        `  metadata: { name: "${slug}", labels: { app: "${slug}", env: environment } },`,
-        "  spec: {",
-        `    replicas: ${c.replicas ?? 1},`,
-        `    selector: { matchLabels: { app: "${slug}" } },`,
-        "    template: {",
-        `      metadata: { labels: { app: "${slug}" } },`,
-        "      spec: {",
-        "        containers: [{",
-        `          name: "${slug}",`,
-        `          image: \`${image}\`,`,
-        `          ports: [{ containerPort: ${c.port ?? (c.catalogId === "postgres" ? 5432 : c.catalogId === "redis-queue" ? 6379 : 3000)} }],`,
-        "          env: Object.entries({",
-        "            ...commonEnv,",
-        ...wiredEnvLines,
-        "          }).map(([name, value]) => ({ name, value: String(value) })),",
-        "        }],",
-        "      },",
-        "    },",
-        "  },",
-        `}${depComment});`,
-        "",
-      );
-    }
-  }
-
-  lines.push("export const deployedVersion = releaseVersion;");
-  lines.push("export const targetEnvironment = environment;");
-  lines.push("");
-
-  const pkgJson = JSON.stringify(
-    {
-      name: `${input.projectSlug}-infra`,
-      private: true,
-      main: "index.ts",
-      dependencies: {
-        "@pulumi/pulumi": "^3.160.0",
-        [providerPkg]: "latest",
-      },
-    },
-    null,
-    2,
-  );
-
-  return [
-    {
-      path: `${dir}/Pulumi.yaml`,
-      content: [
-        `name: ${input.projectSlug}`,
-        "runtime:",
-        "  name: nodejs",
-        "  options:",
-        "    typescript: true",
-        "description: Managed by Kabiro System Studio",
-        "",
-      ].join("\n"),
-    },
-    { path: `${dir}/package.json`, content: `${pkgJson}\n` },
-    { path: `${dir}/index.ts`, content: lines.join("\n") },
-  ];
 }

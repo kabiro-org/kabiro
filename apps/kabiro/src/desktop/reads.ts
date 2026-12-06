@@ -1,5 +1,6 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createEffect, createMemo, onCleanup, untrack } from "solid-js";
+import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 import type { AgentView } from "../agent/contracts";
 import { observeAgentActivity } from "../agent-activity-stream";
 import type { Change } from "../change/contracts";
@@ -53,6 +54,7 @@ interface DesktopReadsDependencies {
   resetAgentView: () => void;
   setSyncError: Setter<string>;
   assistantTicketID: () => string | undefined;
+  assistantSpace?: () => NonTicketConversationSpace;
   workspaceTabs: () => WorkspaceTab[];
   refreshKnowledge: ReturnType<typeof createKnowledgeState>["refresh"];
   agentActivityRevision: SourceAccessor<number>;
@@ -323,20 +325,22 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       dependencies.conversationReadFence.isStreamingTurn(turn.id)
     )
       return "";
-    return `${projectID}\0${turn.id}\0${dependencies.assistantTicketID() ?? ""}\0${dependencies.selectedConversation() ?? ""}`;
+    const space = dependencies.assistantSpace?.() ?? "project";
+    return `${projectID}\0${turn.id}\0${dependencies.assistantTicketID() ?? ""}\0${dependencies.selectedConversation() ?? ""}\0${space}`;
   });
 
   createEffect(
     () => activeProjectTurnTarget(),
     (target) => {
       if (!target) return;
-      const [projectPart, turnPart, ticketPart, contextPart] = target.split("\0");
+      const [projectPart, turnPart, ticketPart, contextPart, spacePart] = target.split("\0");
       if (!projectPart || !turnPart) return;
       const projectID = projectPart;
       const turnID = turnPart;
       if (dependencies.conversationReadFence.isStreamingTurn(turnID)) return;
       const ticketID = ticketPart || undefined;
       const contextID = contextPart || undefined;
+      const space = (spacePart || "project") as NonTicketConversationSpace;
       const scopeKey = dependencies.assistantKey?.() ?? "";
       const controller = new AbortController();
       let detach: (() => void) | undefined;
@@ -383,7 +387,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
                   projectID,
                   {
                     turnId: turnID,
-                    ...(ticketID ? { ticketId: ticketID } : {}),
+                    ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
                     ...(contextID ? { contextId: contextID } : {}),
                   },
                 ],
@@ -433,6 +437,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
   ) {
     const generation = dependencies.conversationReadFence.beginRead();
     const selection = dependencies.selectedConversation();
+    const space = ticketID ? "project" : (dependencies.assistantSpace?.() ?? "project");
     if (!projectID) {
       dependencies.setConversation(undefined);
       return;
@@ -442,7 +447,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         data: [
           projectID,
           {
-            ...(ticketID ? { ticketId: ticketID } : {}),
+            ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
             ...(selection ? { contextId: selection } : {}),
           },
         ],
@@ -453,6 +458,7 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
       !dependencies.conversationReadFence.currentRead(generation) ||
       dependencies.selectedProjectID() !== projectID ||
       dependencies.assistantTicketID() !== ticketID ||
+      (!ticketID && (dependencies.assistantSpace?.() ?? "project") !== space) ||
       dependencies.selectedConversation() !== selection
     )
       return;

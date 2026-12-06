@@ -3,6 +3,7 @@ import { interviewAnswerInput, planningIntentInput } from "./conversation";
 import { modelConnectionReference } from "./model-connection";
 import { codingReasoningInput } from "./model-settings";
 import { skillRevisionIDsInput } from "./skills";
+import { nonTicketConversationSpaceInput, studioFocusInput } from "./studio-focus";
 
 const changeAgentCommandInput = z
   .object({ commandId: z.uuid(), contextId: z.uuid().optional() })
@@ -37,6 +38,7 @@ const projectFields = {
   ...commandFields,
   conversationId: z.uuid(),
   ticketId: z.uuid().nullable(),
+  space: nonTicketConversationSpaceInput.optional(),
   contextId: z.uuid().optional(),
 };
 const changeFields = {
@@ -54,6 +56,7 @@ export const agentTurnCommandInput = z.discriminatedUnion("kind", [
       kind: z.literal("project-message"),
       text: z.string().trim().min(1).max(12_000),
       intent: planningIntentInput.optional(),
+      studioFocus: studioFocusInput.optional(),
       sourceCommit: z
         .string()
         .regex(/^[a-f0-9]{40}$/)
@@ -118,8 +121,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
       modelId: z.string().trim().min(1).max(200),
       modelConnection: modelConnectionReference.optional(),
       codingReasoning: codingReasoningInput.optional(),
-      submissionPolicy: z.literal("native").optional(),
-      browserTransport: z.literal("mcp").optional(),
       monitoringIncidentId: z.uuid().optional(),
       skillRevisionIds: skillRevisionIDsInput.default([]),
       requiredSkillRevisionIds: skillRevisionIDsInput.default([]),

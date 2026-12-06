@@ -26,6 +26,7 @@ function sampleTarget(overrides: Partial<DeployTargetView> = {}): DeployTargetVi
     oidcRoleArn: null,
     hasProviderSecret: true,
     secretKeys: ["DATABASE_URL"],
+    stackConfig: { region: "eu-central-1" },
     stateBackendMode: "garage",
     stateBackendUrl: null,
     externalSecretRefs: [],
@@ -42,7 +43,7 @@ function sampleTarget(overrides: Partial<DeployTargetView> = {}): DeployTargetVi
 describe("Pulumi deploy runner", () => {
   test.each([
     {
-      label: "default Kabiro Garage HTTP S3 backend",
+      label: "default Kabiro Garage HTTP S3 backend uses isolated profile (no AWS_* env collision)",
       target: sampleTarget(),
       env: {
         KABIRO_OBJECT_S3_BUCKET: "kabiro",
@@ -53,7 +54,22 @@ describe("Pulumi deploy runner", () => {
       },
       expectedUrlPart: "s3://kabiro/pulumi-state/22222222-2222-4222-8222-222222222222/",
       expectedDisableSSL: "disableSSL=true",
-      expectGarageKeyInEnv: true,
+      expectStateProfileFile: true,
+    },
+    {
+      label: "dedicated KABIRO_PULUMI_STATE_S3_* overrides general Garage bucket",
+      target: sampleTarget(),
+      env: {
+        KABIRO_PULUMI_STATE_S3_BUCKET: "kabiro-pulumi-state",
+        KABIRO_PULUMI_STATE_S3_ENDPOINT: "https://state.internal:9000",
+        KABIRO_PULUMI_STATE_S3_ACCESS_KEY_ID: "STATE-key",
+        KABIRO_PULUMI_STATE_S3_SECRET_ACCESS_KEY: "state-only-secret",
+        KABIRO_OBJECT_S3_BUCKET: "kabiro-main",
+        KABIRO_OBJECT_S3_ENDPOINT: "http://main:3900",
+      },
+      expectedUrlPart: "s3://kabiro-pulumi-state/pulumi-state/",
+      expectedDisableSSL: "disableSSL=false",
+      expectStateProfileFile: true,
     },
     {
       label: "external S3 backend under Advanced",
@@ -69,11 +85,11 @@ describe("Pulumi deploy runner", () => {
       },
       expectedUrlPart: "s3://corp-infra-state/kabiro",
       expectedDisableSSL: "",
-      expectGarageKeyInEnv: false,
+      expectStateProfileFile: false,
     },
   ])(
     "resolvePulumiStateBackend handles $label",
-    ({ target, env, expectedUrlPart, expectedDisableSSL, expectGarageKeyInEnv }) => {
+    ({ target, env, expectedUrlPart, expectedDisableSSL, expectStateProfileFile }) => {
       const resolved = resolvePulumiStateBackend(
         { projectId: target.projectId, target, runtimeSecret: "test-runtime-secret" },
         env,
@@ -81,10 +97,60 @@ describe("Pulumi deploy runner", () => {
       expect(resolved.backendUrl).toContain(expectedUrlPart);
       if (expectedDisableSSL) expect(resolved.backendUrl).toContain(expectedDisableSSL);
       expect(resolved.env["PULUMI_CONFIG_PASSPHRASE"]).toMatch(/^[a-f0-9]{64}$/);
-      expect(Boolean(resolved.env["AWS_SECRET_ACCESS_KEY"])).toBe(expectGarageKeyInEnv);
+      // Never leak Garage keys into AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars
+      expect(resolved.env["AWS_ACCESS_KEY_ID"]).toBeUndefined();
+      expect(resolved.env["AWS_SECRET_ACCESS_KEY"]).toBeUndefined();
+      expect(Boolean(resolved.files["state-aws-credentials"])).toBe(expectStateProfileFile);
+      if (expectStateProfileFile) {
+        expect(resolved.backendUrl).toContain("profile=kabiro-state");
+        expect(resolved.env["AWS_SHARED_CREDENTIALS_FILE"]).toContain("state-aws-credentials");
+      }
       expect(resolved.secretsToScrub).toContain(resolved.env["PULUMI_CONFIG_PASSPHRASE"] ?? "");
     },
   );
+
+  test("AWS OIDC target with Garage S3 state backend never collides on AWS_ACCESS_KEY_ID", () => {
+    const target = sampleTarget({
+      provider: "aws",
+      authMode: "oidc",
+      oidcRoleArn: "arn:aws:iam::123456789012:role/kabiro-deploy",
+      stateBackendMode: "garage",
+    });
+    const stateBackend = resolvePulumiStateBackend(
+      { projectId: target.projectId, target, runtimeSecret: "sec" },
+      {
+        KABIRO_OBJECT_S3_BUCKET: "kabiro",
+        KABIRO_OBJECT_S3_ENDPOINT: "http://garage:3900",
+        KABIRO_OBJECT_S3_ACCESS_KEY_ID: "GK-garage-key",
+        KABIRO_OBJECT_S3_SECRET_ACCESS_KEY: "GK-garage-secret",
+      },
+    );
+    const built = buildRunnerEnvironment({
+      request: {
+        mode: "plan",
+        promotionId: "33333333-3333-4333-8333-333333333333",
+        projectId: target.projectId,
+        projectSlug: "shop",
+        target,
+        commitSha: "abcdef123456",
+        releaseVersion: "1.4.0",
+        repositoryCloneUrl: "http://forge:3000/kabiro/shop.git",
+        credentials: undefined,
+        otelEndpoint: null,
+        otelToken: null,
+        oidcToken: "header.payload.sig",
+      },
+      stateBackend,
+      secretMountDir: "/run/kabiro-deploy",
+    });
+
+    expect(built.env["AWS_ROLE_ARN"]).toBe("arn:aws:iam::123456789012:role/kabiro-deploy");
+    expect(built.env["AWS_WEB_IDENTITY_TOKEN_FILE"]).toBe("/run/kabiro-deploy/oidc-token");
+    expect(built.env["AWS_ACCESS_KEY_ID"]).toBeUndefined();
+    expect(built.env["AWS_SECRET_ACCESS_KEY"]).toBeUndefined();
+    expect(built.files["state-aws-credentials"]).toContain("[kabiro-state]");
+    expect(built.secretsToScrub).toContain("GK-garage-secret");
+  });
 
   test.each([
     {
@@ -139,6 +205,18 @@ describe("Pulumi deploy runner", () => {
           target,
           commitSha: "abcdef123456",
           releaseVersion: "1.4.0",
+          releaseArtifacts: [
+            {
+              kind: "image",
+              name: "web",
+              digest: `sha256:${"b".repeat(64)}`,
+              imageRef: `forge.local/kabiro-shop/web@sha256:${"b".repeat(64)}`,
+            },
+          ],
+          registryHost: "forge.local",
+          packageOwner: "kabiro-proj",
+          registryPullUsername: "fr-auto",
+          registryPullToken: "pull-secret-token-999",
           repositoryCloneUrl: "http://forge:3000/kabiro/shop.git",
           credentials: {
             ...(providerToken ? { providerToken } : {}),
@@ -147,7 +225,7 @@ describe("Pulumi deploy runner", () => {
               { name: "PATH", value: "/evil/path" },
             ],
           },
-          otelEndpoint: "https://kabiro.local/api/monitoring/hooks/h1/otlp/v1/traces",
+          otelEndpoint: "https://kabiro.local/hooks/monitoring/h1/v1/traces",
           otelToken: "otel-secret-token-xyz",
         },
         stateBackend,
@@ -157,7 +235,18 @@ describe("Pulumi deploy runner", () => {
       expect(built.env[expectEnvKey]).toBeTruthy();
       if (expectFile) expect(built.files[expectFile]).toBe(providerToken);
       expect(built.needsOidcProjection).toBe(expectOidc);
-      expect(built.env["KABIRO_OTEL_ENDPOINT"]).toContain("/otlp/v1/traces");
+      expect(built.env["KABIRO_OTEL_ENDPOINT"]).toContain("/hooks/monitoring/h1/v1/traces");
+      expect(built.env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]).toContain("/v1/traces");
+      expect(built.env["OTEL_EXPORTER_OTLP_HEADERS"]).toBe(
+        "Authorization=Bearer otel-secret-token-xyz",
+      );
+      expect(built.env["KABIRO_RELEASE_IMAGE"]).toContain("web@sha256:");
+      expect(built.env["KABIRO_REGISTRY_HOST"]).toBe("forge.local");
+      expect(built.env["REGISTRY_PULL_USERNAME"]).toBe("fr-auto");
+      expect(built.env["REGISTRY_PULL_TOKEN"]).toBe("pull-secret-token-999");
+      expect(built.secretsToScrub).toContain("pull-secret-token-999");
+      expect(built.stackConfigEntries).toEqual([{ key: "region", envVar: "KABIRO_STACK_CFG_0" }]);
+      expect(built.secretConfigEntries.some((s) => s.key === "stripe_key")).toBe(true);
       expect(built.env["KABIRO_TARGET_SECRET_STRIPE_KEY"]).toBe("sk_live_secret_value");
       expect(built.env["PATH"]).toBeUndefined();
       expect(built.secretsToScrub).toContain("sk_live_secret_value");
@@ -205,35 +294,40 @@ describe("Pulumi deploy runner", () => {
 
     const parsed = parsePulumiExecutionOutput({ rawLogs });
     expect(parsed.plan.engine).toBe("pulumi");
+    expect(parsed.plan.refreshed).toBe(true);
     expect(parsed.plan.driftDetected).toBe(true);
     expect(parsed.plan.summary).toEqual({ create: 1, update: 1, replace: 0, delete: 0 });
     expect(parsed.plan.resources.map((r) => r.name)).toEqual(["api", "support"]);
     expect(parsed.liveUrls).toEqual(["https://shop.example.com"]);
   });
 
-  test("isolated Kubernetes runner enforces zero-privilege Pod, cleans up namespace, and marks apply timeout as uncertain", async () => {
+  test("isolated Kubernetes runner uses read-only preview during plan, enforces zero-privilege Pod, and supports async start/poll + uncertain on pod loss", async () => {
     const target = sampleTarget();
-    const manifest = renderDeployRunnerPodResources({
+    const planManifest = renderDeployRunnerPodResources({
       promotionId: "44444444-4444-4444-8444-444444444444",
       projectId: target.projectId,
       targetId: target.id,
       image:
         "pulumi/pulumi-nodejs:3@sha256:0000000000000000000000000000000000000000000000000000000000000000",
-      mode: "apply",
+      mode: "plan",
       commitSha: "abcdef12",
       workingDir: "infra",
       stackName: target.stackName,
       repositoryCloneUrl: "http://forge/repo.git",
       env: { PULUMI_BACKEND_URL: "s3://kabiro/state" },
       files: { kubeconfig: "apiVersion: v1" },
+      stackConfigEntries: [{ key: "region", envVar: "KABIRO_STACK_CFG_0" }],
+      secretConfigEntries: [{ key: "database_url", envVar: "KABIRO_TARGET_SECRET_DATABASE_URL" }],
       needsOidcProjection: false,
     });
 
-    const pod = manifest.manifests.find((m) => m["kind"] === "Pod") as {
+    const pod = planManifest.manifests.find((m) => m["kind"] === "Pod") as {
       spec: {
         automountServiceAccountToken: boolean;
         securityContext: { runAsNonRoot: boolean };
         containers: Array<{
+          command: string[];
+          env: Array<{ name: string; value?: string }>;
           securityContext: { readOnlyRootFilesystem: boolean; allowPrivilegeEscalation: boolean };
         }>;
       };
@@ -242,9 +336,22 @@ describe("Pulumi deploy runner", () => {
     expect(pod.spec.securityContext.runAsNonRoot).toBe(true);
     expect(pod.spec.containers[0]?.securityContext.readOnlyRootFilesystem).toBe(true);
     expect(pod.spec.containers[0]?.securityContext.allowPrivilegeEscalation).toBe(false);
+    expect(pod.spec.containers[0]?.env).toContainEqual({
+      name: "PULUMI_HOME",
+      value: "/home/pulumi/.pulumi",
+    });
+    const script = pod.spec.containers[0]?.command[2] ?? "";
+    expect(script).toContain("pulumi preview --refresh --json");
+    expect(script).not.toContain("pulumi refresh --yes");
+    expect(script).toContain("file://*) mkdir -p");
+    expect(script).toContain('pulumi config set "region" "$KABIRO_STACK_CFG_0"');
+    expect(script).toContain(
+      'printf \'%s\' "$KABIRO_TARGET_SECRET_DATABASE_URL" | pulumi config set --secret "database_url"',
+    );
 
-    // Simulate a successful isolated Pod run + verify Namespace DELETE cleanup
+    // Simulate async start -> poll (Running) -> poll (Succeeded + Namespace DELETE)
     const calls: Array<{ method: string; path: string }> = [];
+    let pollCount = 0;
     const runner = createPulumiDeployRunner({
       runtimeSecret: "test-secret",
       env: {
@@ -253,7 +360,13 @@ describe("Pulumi deploy runner", () => {
       k8sRequest: async (method, path) => {
         calls.push({ method, path });
         if (method === "POST") return { status: 201, body: "{}" };
-        if (method === "GET" && path.endsWith("/log")) {
+        if (method === "GET" && path.includes("/log")) {
+          if (pollCount === 1) {
+            return {
+              status: 200,
+              body: "Installing dependencies...\nUsing kube-secret\nUpdating stack...",
+            };
+          }
           return {
             status: 200,
             body: [
@@ -274,16 +387,24 @@ describe("Pulumi deploy runner", () => {
             ].join("\n"),
           };
         }
-        if (method === "GET")
-          return { status: 200, body: JSON.stringify({ status: { phase: "Succeeded" } }) };
+        if (method === "GET") {
+          pollCount += 1;
+          return {
+            status: 200,
+            body: JSON.stringify({ status: { phase: pollCount === 1 ? "Running" : "Succeeded" } }),
+          };
+        }
         return { status: 200, body: "{}" };
       },
     });
 
     expect(runner.configured).toBe(true);
     expect(runner.mode).toBe("kubernetes-pod");
+    if (!runner.start || !runner.poll) {
+      throw new Error("Expected kubernetes-pod runner to implement start() and poll()");
+    }
 
-    const okResult = await runner.execute({
+    const started = await runner.start({
       mode: "apply",
       promotionId: "55555555-5555-4555-8555-555555555555",
       projectId: target.projectId,
@@ -296,10 +417,31 @@ describe("Pulumi deploy runner", () => {
       otelEndpoint: null,
       otelToken: null,
     });
-    expect(okResult.status).toBe("ok");
-    if (okResult.status === "ok") {
-      expect(okResult.liveUrls).toEqual(["https://web.shop.example.com"]);
-      expect(okResult.plan.summary.create).toBe(1);
+    expect(started.status).toBe("started");
+    if (started.status === "started") {
+      const firstPoll = await runner.poll(started.handle, {
+        target,
+        projectId: target.projectId,
+        releaseVersion: "1.5.0",
+        secretsToScrub: ["kube-secret"],
+      });
+      expect(firstPoll.status).toBe("running");
+      if (firstPoll.status === "running") {
+        expect(firstPoll.phase).toBe("Running");
+        expect(firstPoll.logs).toContain("Updating stack...");
+        expect(firstPoll.logs).not.toContain("kube-secret");
+      }
+
+      const secondPoll = await runner.poll(started.handle, {
+        target,
+        projectId: target.projectId,
+        releaseVersion: "1.5.0",
+      });
+      expect(secondPoll.status).toBe("ok");
+      if (secondPoll.status === "ok") {
+        expect(secondPoll.liveUrls).toEqual(["https://web.shop.example.com"]);
+        expect(secondPoll.plan.summary.create).toBe(1);
+      }
     }
     expect(
       calls.some(
@@ -307,17 +449,16 @@ describe("Pulumi deploy runner", () => {
       ),
     ).toBe(true);
 
-    // Simulate lost Kubernetes contact during apply -> MUST return uncertain (never succeeded!)
-    const uncertainRunner = createPulumiDeployRunner({
+    // Simulate vanished pod (404) during apply -> MUST return uncertain (never succeeded!)
+    const vanishedRunner = createPulumiDeployRunner({
       runtimeSecret: "test-secret",
       env: { KABIRO_PULUMI_RUNNER_IMAGE: "pulumi/pulumi-nodejs:3" },
-      k8sRequest: async (method, path) => {
+      k8sRequest: async (method) => {
         if (method === "POST") return { status: 201, body: "{}" };
-        if (method === "DELETE") return { status: 200, body: "{}" };
-        throw new Error(`network lost on ${path}`);
+        return { status: 404, body: "not found" };
       },
     });
-    const uncertainResult = await uncertainRunner.execute({
+    const vanishedResult = await vanishedRunner.execute({
       mode: "apply",
       promotionId: "66666666-6666-4666-8666-666666666666",
       projectId: target.projectId,
@@ -330,7 +471,7 @@ describe("Pulumi deploy runner", () => {
       otelEndpoint: null,
       otelToken: null,
     });
-    expect(uncertainResult.status).toBe("uncertain");
+    expect(vanishedResult.status).toBe("uncertain");
   });
 
   test("Kabiro deploy OIDC issuer publishes valid discovery + JWKS and mints verifiable RS256 runner JWTs", () => {
@@ -373,5 +514,89 @@ describe("Pulumi deploy runner", () => {
     expect(claims.sub).toBe("project:shop:target:prod-eu:env:production");
     expect(claims.aud).toBe("sts.amazonaws.com");
     expect(claims.iss).toBe("https://kabiro.example.com/api/deploy-oidc");
+  });
+
+  test("Kabiro deploy OIDC persists RS256 keys across restarts and retains previous kid on rotation", async () => {
+    const storeMap = new Map<string, unknown>();
+    const keyStore = {
+      configured: true,
+      async read(key: string) {
+        return storeMap.get(key) as never;
+      },
+      async create(key: string, value: unknown) {
+        storeMap.set(key, value);
+      },
+    };
+    const first = createKabiroDeployOidcIssuer({
+      kabiroOrigin: "https://kabiro.example.com",
+      keyStore,
+    });
+    await first.ensureInitialized();
+    const firstKid = first.jwksDocument().keys[0]?.["kid"];
+    expect(typeof firstKid).toBe("string");
+
+    const restarted = createKabiroDeployOidcIssuer({
+      kabiroOrigin: "https://kabiro.example.com",
+      keyStore,
+    });
+    await restarted.ensureInitialized();
+    expect(restarted.jwksDocument().keys[0]?.["kid"]).toBe(firstKid);
+
+    const rotated = await restarted.rotateKeys();
+    expect(rotated.kid).not.toBe(firstKid);
+    const kids = restarted.jwksDocument().keys.map((k) => k["kid"]);
+    expect(kids).toEqual([rotated.kid, firstKid]);
+  });
+
+  test("GCP Workload Identity Federation materializes external_account JSON referencing mounted OIDC token", () => {
+    const envBuild = buildRunnerEnvironment({
+      request: {
+        mode: "plan",
+        promotionId: "77777777-7777-4777-8777-777777777777",
+        projectId: "p1",
+        projectSlug: "shop",
+        target: sampleTarget({
+          provider: "gcp",
+          authMode: "oidc",
+          oidcRoleArn:
+            "projects/123456/locations/global/workloadIdentityPools/kabiro/providers/oidc|deployer@shop.iam.gserviceaccount.com",
+        }),
+        commitSha: "abc1234",
+        releaseVersion: "1.0.0",
+        repositoryCloneUrl: "http://forge/repo.git",
+        credentials: { runtimeSecrets: [] },
+        oidcToken: "header.payload.sig",
+        otelEndpoint: null,
+        otelToken: null,
+      },
+      stateBackend: {
+        backendUrl: "file:///tmp/state",
+        env: {},
+        files: {},
+        secretsToScrub: [],
+      },
+      secretMountDir: "/run/secrets",
+    });
+
+    expect(envBuild.env["GOOGLE_APPLICATION_CREDENTIALS"]).toBe(
+      "/run/secrets/gcp-wif-credentials.json",
+    );
+    expect(envBuild.env["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"]).toBe(
+      "deployer@shop.iam.gserviceaccount.com",
+    );
+    expect(envBuild.oidcAudience).toBe(
+      "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/kabiro/providers/oidc",
+    );
+    const wifJson = JSON.parse(envBuild.files["gcp-wif-credentials.json"] ?? "{}") as {
+      type: string;
+      audience: string;
+      credential_source: { file: string };
+      service_account_impersonation_url: string;
+    };
+    expect(wifJson.type).toBe("external_account");
+    expect(wifJson.credential_source.file).toBe("/run/secrets/oidc-token");
+    expect(wifJson.service_account_impersonation_url).toContain(
+      encodeURIComponent("deployer@shop.iam.gserviceaccount.com"),
+    );
   });
 });

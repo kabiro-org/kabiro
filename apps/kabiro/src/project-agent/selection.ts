@@ -1,12 +1,19 @@
 import { type Accessor, createEffect, createSignal } from "solid-js";
 import { z } from "zod";
+import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 
 export function createConversationSelection(
   userID: string,
   projectID: Accessor<string | undefined>,
   ticketID: Accessor<string | undefined>,
+  space?: Accessor<NonTicketConversationSpace>,
 ) {
-  const scope = () => `${projectID() ?? "none"}:${ticketID() ?? "none"}`;
+  const scope = () => {
+    const ticket = ticketID();
+    if (ticket) return `${projectID() ?? "none"}:${ticket}`;
+    const currentSpace = space?.() ?? "project";
+    return `${projectID() ?? "none"}:${currentSpace === "project" ? "none" : `space:${currentSpace}`}`;
+  };
   const [selections, setSelections] = createSignal<Record<string, string>>(
     (() => {
       try {

@@ -1,6 +1,9 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type { DeployTargetSaveInput } from "#domain/project/deploy-targets";
+import type {
+  DeployTargetSaveInput,
+  DeployTargetVerifyDraftInput,
+} from "#domain/project/deploy-targets";
 import { kabiroRead, kabiroWrite } from "./context";
 
 export const listProjectDeployTargets = createServerFn({ method: "POST" })
@@ -55,6 +58,18 @@ export const approveAndApplyDeployPromotion = createServerFn({ method: "POST" })
     ),
   );
 
+export const cancelDeployPromotion = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string, promotionID: string]) => args)
+  .handler(async ({ data: [projectID, promotionID] }) =>
+    kabiroWrite((context) =>
+      context.deployTargets.cancelPromotion(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(promotionID),
+      ),
+    ),
+  );
+
 export const reconcileDeployPromotion = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, promotionID: string]) => args)
   .handler(async ({ data: [projectID, promotionID] }) =>
@@ -88,5 +103,13 @@ export const testDeployTargetConnection = createServerFn({ method: "POST" })
         z.uuid().parse(projectID),
         z.uuid().parse(targetID),
       ),
+    ),
+  );
+
+export const verifyDeployTargetDraft = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string, input: DeployTargetVerifyDraftInput]) => args)
+  .handler(async ({ data: [projectID, input] }) =>
+    kabiroWrite((context) =>
+      context.deployTargets.verifyDraft(context.actorID, z.uuid().parse(projectID), input),
     ),
   );

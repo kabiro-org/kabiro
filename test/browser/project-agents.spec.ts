@@ -335,56 +335,70 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // 6. Connect a Hetzner Deploy Target inside System -> Targets modal, Test Connection, drop real nodes on Topology, wire them & preview Pulumi TS!
+  // 6. Connect a Hetzner Deploy Target via the 3-step self-hosted-aware wizard, inspect Setup guide & CLI, verify, then build Blueprint!
   await page.getByRole("button", { name: "Connect target" }).click();
   await expect(page.getByRole("button", { name: /Hetzner Cloud/ })).toBeVisible();
-  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal.png") });
-  await page.getByRole("tab", { name: "Setup guide" }).click();
-  await expect(page.getByText("setup.sh")).toBeVisible();
-  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal-setup.png") });
-  await page.getByRole("tab", { name: "Connection" }).click();
   await page.getByPlaceholder("Production EU").fill("Production EU");
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(120);
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.getByRole("button", { name: /Continue/ }).click();
+  await page.getByRole("button", { name: "How to get credentials" }).click();
+  await expect(page.getByRole("link", { name: /Open Hetzner Cloud Console/i })).toBeVisible();
+  await expect(page.getByText("setup.sh")).toHaveCount(0);
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal-setup.png") });
+  await page.getByRole("button", { name: /Continue/ }).click();
+  await expect(page.getByText(/No credentials entered yet/i)).toBeVisible();
+  await expect(page.getByText(/Encrypted state backend ready/i)).toBeVisible();
+  await expect(page.getByText(/Live OTLP telemetry auto-wired/i)).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal-verify.png") });
   await page.getByRole("button", { name: "Save target" }).click();
   await expect(page.getByText("Production EU")).toBeVisible();
   await expect(page.getByText("Kabiro Garage state")).toBeVisible();
   await page.getByRole("button", { name: "Test connection" }).click();
-  await expect(page.getByText(/No provider token or kubeconfig/i)).toBeVisible();
+  await expect(
+    page.getByText(/No provider token or kubeconfig|OpenBao secret store is not configured/i),
+  ).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-studio-targets.png") });
 
   const sysNav = page.getByRole("navigation", { name: "System studio navigation" });
   await sysNav.getByRole("button", { name: "Topology", exact: true }).click();
   await expect(page.getByRole("button", { name: /Production EU/ })).toBeVisible();
 
-  // Drop real PostgreSQL Database + Web Service onto canvas & wire Web Service -> PostgreSQL visually!
+  // Plan deploy without a configured cluster runner produces an honest Dry-run estimate (never fakes live Approve & Deploy!)
+  await page.getByRole("button", { name: "Plan deploy" }).click();
+  await expect(page.getByText("Dry-run estimate").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toHaveCount(0);
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-managed-plan.png") });
+  await page.getByRole("button", { name: "Discard plan" }).click();
+  await expect(page.getByRole("button", { name: "Plan deploy" })).toBeVisible();
+
+  // Add component hands off cleanly to side-by-side live Studio coding / AI drawer with Focus Chip!
   await page.getByRole("button", { name: "Add component" }).click();
   await page.getByRole("menuitem", { name: /PostgreSQL Database/i }).click();
-  await expect(page.locator('[data-system-node^="bp:postgres-"]')).toBeVisible();
+  await expect(page.locator("[data-studio-focus]")).toBeVisible();
+  await page.locator('[data-system-node="agent:customer-support-agent"]').click();
+  await expect(page.locator('[data-studio-focus="agent:customer-support-agent"]')).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-orchestrator-split.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await page.screenshot({
+    path: resolve(screenshotDir, "system-topology-orchestrator-split-dark.png"),
+  });
+  await page.emulateMedia({ colorScheme: "light" });
 
-  await page.getByRole("button", { name: "Add component" }).click();
-  await page.getByRole("menuitem", { name: /Web Service/i }).click();
-  await expect(page.locator('[data-system-node^="bp:web-service-"]')).toBeVisible();
-
-  // Wire Web Service -> PostgreSQL Database on the clean canvas, then open the full-bleed Pulumi TS Code Studio!
-  await page.getByRole("button", { name: /\+ PostgreSQL Database/ }).click();
-  await expect(page.getByRole("button", { name: /✓ PostgreSQL Database/ })).toBeVisible();
-  await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-canvas.png") });
-  await page.getByRole("button", { name: "Pulumi TS" }).first().click();
-  await expect(page.getByText("infra/index.ts").first()).toBeVisible();
-  await expect(page.getByText(/hcloud\.Server/).first()).toBeVisible();
-  await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-builder.png") });
-  await page.getByRole("button", { name: /← Topology/ }).click();
-
-  await page.getByRole("button", { name: "Plan deploy" }).click();
-  await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toBeVisible();
-  await page.screenshot({ path: resolve(screenshotDir, "system-topology-managed-plan.png") });
-  await page.getByRole("button", { name: /Approve & Deploy/ }).click();
-  await expect(page.getByText(/Deployed v/)).toBeVisible();
-
-  // Verify System -> Releases shows Deployment Audit Trail
+  // Verify System -> Releases shows Live Environments Matrix + Deployment Audit Trail (Light & Dark)
   await sysNav.getByRole("button", { name: "Releases", exact: true }).click();
+  await expect(page.getByText("Live environments")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Deployment audit trail" })).toBeVisible();
-  await expect(page.getByText("succeeded")).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-studio-releases.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(120);
+  await page.screenshot({ path: resolve(screenshotDir, "system-studio-releases-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
 });
 
 test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({

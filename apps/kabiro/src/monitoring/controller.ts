@@ -1,21 +1,22 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, lt, or, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import {
-  defaultAutofixInstructions,
-  monitoringChange,
-  monitoringSave,
-  monitoringView,
-} from "#domain/conversation/monitoring";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   monitoringHook,
   monitoringIncident,
   monitoringPolicy,
+  operation,
   projectAgent,
   projectAgentRun,
 } from "#db/schema";
+import {
+  defaultAutofixInstructions,
+  monitoringChange,
+  monitoringSave,
+  monitoringView,
+} from "#domain/conversation/monitoring";
 import { slugifyAgentName } from "#domain/project/agents";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -26,7 +27,12 @@ import {
   retainedInputAssignments,
   validateInputAssignmentsIn,
 } from "./authority";
-import { parseOtlpTraces } from "./otel";
+import {
+  deriveDeployOtelToken,
+  mergeObservedOtelTopology,
+  type OtelServiceTopologyDelta,
+  parseOtlpTraces,
+} from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -333,6 +339,44 @@ export function createMonitoringController(
         return { url: action === "rotate" ? webhook(id, input.commandId) : null };
       });
     },
+    async ensureDefaultOtelHook(
+      projectId: string,
+      userId: string,
+    ): Promise<{ id: string; version: number } | null> {
+      return database.client.begin(async (sql) => {
+        const db = drizzleTransaction(sql);
+        const [existing] = await db
+          .select({ id: monitoringHook.id, version: monitoringHook.version })
+          .from(monitoringHook)
+          .where(and(eq(monitoringHook.projectId, projectId), eq(monitoringHook.enabled, true)))
+          .limit(1);
+        if (existing) return existing;
+
+        const hookId = crypto.randomUUID();
+        const commandId = crypto.randomUUID();
+        const policyId = crypto.randomUUID();
+        await db.insert(monitoringHook).values({
+          id: hookId,
+          projectId,
+          name: "System Studio OTLP",
+          enabled: true,
+          version: 1,
+          secretDigest: monitoringDigest(key(hookId, commandId)),
+          policyId,
+        });
+        await db.insert(monitoringPolicy).values({
+          id: policyId,
+          hookId,
+          delegatedBy: userId,
+          delegation: "prepare-ticket",
+          instructions: defaultAutofixInstructions,
+          captureOtelPayloads: false,
+          sourceIds: [],
+          sourceAssignments: [],
+        });
+        return { id: hookId, version: 1 };
+      });
+    },
     async authenticate(id: string, presented: string) {
       const [hook] = await database.db
         .select({ digest: monitoringHook.secretDigest, enabled: monitoringHook.enabled })
@@ -341,6 +385,30 @@ export function createMonitoringController(
       const expected = Buffer.from(hook?.digest ?? "0".repeat(64), "hex");
       const candidate = Buffer.from(monitoringDigest(presented), "hex");
       return Boolean(timingSafeEqual(expected, candidate) && hook?.enabled);
+    },
+    async authenticateDeployOtel(id: string, presented: string) {
+      const [hook] = await database.db
+        .select({
+          projectId: monitoringHook.projectId,
+          version: monitoringHook.version,
+          enabled: monitoringHook.enabled,
+        })
+        .from(monitoringHook)
+        .where(eq(monitoringHook.id, id));
+      if (!hook?.enabled) return false;
+      const expected = Buffer.from(
+        monitoringDigest(
+          deriveDeployOtelToken({
+            signingKey,
+            projectId: hook.projectId,
+            hookId: id,
+            hookVersion: hook.version,
+          }),
+        ),
+        "hex",
+      );
+      const candidate = Buffer.from(monitoringDigest(presented), "hex");
+      return timingSafeEqual(expected, candidate);
     },
     async receive(
       id: string,
@@ -444,7 +512,13 @@ export function createMonitoringController(
       if (result.accepted) wake(result.projectId);
       return result;
     },
-    async receiveOtel(id: string, presented: string, payloadDigest: string, rawPayload: unknown) {
+    async receiveOtel(
+      id: string,
+      presented: string,
+      payloadDigest: string,
+      rawPayload: unknown,
+      authKind: "secret" | "deploy-bearer" = "secret",
+    ) {
       const result = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [hook] = await db
@@ -460,10 +534,21 @@ export function createMonitoringController(
           .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringHook.policyId))
           .where(eq(monitoringHook.id, id))
           .for("update");
+        const expectedDigest =
+          hook && authKind === "deploy-bearer"
+            ? monitoringDigest(
+                deriveDeployOtelToken({
+                  signingKey,
+                  projectId: hook.projectId,
+                  hookId: id,
+                  hookVersion: hook.version,
+                }),
+              )
+            : (hook?.digest ?? "0".repeat(64));
         if (
           !hook?.enabled ||
           !timingSafeEqual(
-            Buffer.from(hook.digest, "hex"),
+            Buffer.from(expectedDigest, "hex"),
             Buffer.from(monitoringDigest(presented), "hex"),
           )
         )
@@ -607,6 +692,49 @@ export function createMonitoringController(
                 OFFSET 500
               )
             `);
+          }
+        }
+
+        // Persist bounded rolling OTLP service health & dependency topology for System Studio.
+        if (
+          parsed.serviceTelemetry.services.length > 0 ||
+          parsed.serviceTelemetry.edges.length > 0
+        ) {
+          const [existingTopo] = await db
+            .select({ id: operation.id, payload: operation.payload })
+            .from(operation)
+            .where(
+              and(
+                eq(operation.kind, "system.otel_topology"),
+                eq(operation.scopeType, "project"),
+                eq(operation.scopeId, hook.projectId),
+              ),
+            )
+            .limit(1);
+          const mergedTopo = mergeObservedOtelTopology(
+            existingTopo?.payload as OtelServiceTopologyDelta | undefined,
+            parsed.serviceTelemetry,
+          );
+          const now = new Date();
+          if (existingTopo) {
+            await db
+              .update(operation)
+              .set({ payload: mergedTopo, updatedAt: now })
+              .where(eq(operation.id, existingTopo.id));
+          } else {
+            await db.insert(operation).values({
+              id: crypto.randomUUID(),
+              kind: "system.otel_topology",
+              scopeType: "project",
+              scopeId: hook.projectId,
+              idempotencyKey: `system.otel_topology:${hook.projectId}`,
+              state: "active",
+              payload: mergedTopo,
+              result: {},
+              createdBy: null,
+              createdAt: now,
+              updatedAt: now,
+            });
           }
         }
 

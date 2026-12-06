@@ -1,23 +1,60 @@
+import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  change,
   developmentWorkspace,
   modelSettings as modelSettingsTable,
+  project as projectTable,
+  requirementApproval,
+  requirementRevision,
   runtimeAttempt,
+  ticket,
   workspaceCodingSession,
 } from "#db/schema";
+import { type StudioFocus, studioFocusInput } from "#domain/conversation/conversation";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { createOpenCodeClient, readOpenCodeWorkspace } from "../agent/api";
 import { CommandError } from "../command-error";
 import { createModelSettingsController } from "../models/api";
 import type { RuntimeHub } from "../runtime/transport-api";
-import type { PersonalCodingMessage, PersonalCodingTool, PersonalCodingView } from "./contracts";
+import type {
+  PersonalCodingDirtyFile,
+  PersonalCodingMessage,
+  PersonalCodingSessionSummary,
+  PersonalCodingSpace,
+  PersonalCodingView,
+} from "./contracts";
+import { createPersonalGit } from "./personal-git";
+
+export type {
+  PersonalCodingDirtyFile,
+  PersonalCodingMessage,
+  PersonalCodingSessionSummary,
+  PersonalCodingSpace,
+  PersonalCodingView,
+} from "./contracts";
+
+export const personalCodingSpaceInput = z.enum(["ide", "system", "agents"]);
 
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
+  space: personalCodingSpaceInput.optional(),
+  sessionId: z.uuid().optional(),
+  studioFocus: studioFocusInput.optional(),
+});
+
+export const personalCodingViewInput = z.strictObject({
+  space: personalCodingSpaceInput.optional(),
+  sessionId: z.uuid().optional(),
+});
+
+export const personalCodingShipInput = z.strictObject({
+  title: z.string().trim().min(1).max(180).optional(),
+  space: personalCodingSpaceInput.optional(),
 });
 
 type Database = ReturnType<typeof createDatabase>;
@@ -33,20 +70,42 @@ function newPromptID() {
 function projectMessages(
   raw: ReadonlyArray<{
     id: string;
-    role: string;
+    type?: string;
+    role?: string;
+    text?: string;
     time?: { created?: number };
+    error?: { message?: string; name?: string; data?: { message?: string } };
+    content?: ReadonlyArray<Record<string, unknown>>;
     parts?: ReadonlyArray<Record<string, unknown>>;
   }>,
+  previousCached?: readonly PersonalCodingMessage[],
 ): PersonalCodingMessage[] {
+  const focusByUserText = new Map<string, StudioFocus>();
+  for (const prev of previousCached ?? []) {
+    if (prev.role === "user" && prev.studioFocus) {
+      focusByUserText.set(prev.text.trim(), prev.studioFocus);
+    }
+  }
   const out: PersonalCodingMessage[] = [];
   for (const item of raw) {
-    if (item.role !== "user" && item.role !== "assistant") continue;
+    const role = item.type ?? item.role;
+    if (role !== "user" && role !== "assistant") continue;
     const textParts: string[] = [];
-    const tools: PersonalCodingTool[] = [];
-    for (const part of item.parts ?? []) {
+    const tools: PersonalCodingMessage["tools"] = [];
+    if (role === "user" && typeof item.text === "string" && item.text.trim()) {
+      textParts.push(item.text);
+    }
+    for (const part of item.content ?? item.parts ?? []) {
       if (part["type"] === "text" && typeof part["text"] === "string") {
         textParts.push(part["text"]);
-      } else if (part["type"] === "tool" && typeof part["tool"] === "string") {
+      } else if (part["type"] === "tool") {
+        const toolName =
+          typeof part["name"] === "string"
+            ? part["name"]
+            : typeof part["tool"] === "string"
+              ? part["tool"]
+              : undefined;
+        if (!toolName) continue;
         const stateObj =
           part["state"] && typeof part["state"] === "object"
             ? (part["state"] as Record<string, unknown>)
@@ -62,30 +121,77 @@ function projectMessages(
               ? inputObj["path"]
               : undefined;
         tools.push({
-          name: part["tool"],
+          name: toolName,
           status: typeof stateObj?.["status"] === "string" ? stateObj["status"] : "completed",
-          ...(filePath ? { filePath } : {}),
+          ...(filePath ? { title: filePath, filePath } : {}),
         });
       }
     }
-    const text = textParts.join("\n").trim();
-    if (!text && tools.length === 0) continue;
+    const rawText = textParts.join("\n").trim();
+    const errorText =
+      role === "assistant" && !rawText
+        ? (item.error?.data?.message ?? item.error?.message ?? "")
+        : "";
+    const strippedText =
+      role === "user"
+        ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
+        : rawText || (errorText ? `Error: ${errorText}` : "");
+    if (!strippedText && tools.length === 0) continue;
+    const focus = role === "user" ? focusByUserText.get(strippedText) : undefined;
     out.push({
       id: item.id,
-      role: item.role,
-      text,
+      role,
+      text: strippedText,
+      ...(focus ? { studioFocus: focus } : {}),
       tools,
       createdAt: item.time?.created ?? Date.now(),
     });
   }
-  return out.sort((a, b) => a.createdAt - b.createdAt);
+  return out.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)).slice(-50);
+}
+
+function parseCachedMessages(raw: unknown): PersonalCodingMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is PersonalCodingMessage =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as { id?: unknown }).id === "string" &&
+        ((item as { role?: unknown }).role === "user" ||
+          (item as { role?: unknown }).role === "assistant") &&
+        typeof (item as { text?: unknown }).text === "string",
+    )
+    .slice(-50);
+}
+
+function deriveSessionTitle(text: string, focus?: StudioFocus): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (focus?.label && clean.length > 48) return `${focus.label}: ${clean.slice(0, 36)}…`;
+  return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || focus?.label || "Session";
+}
+
+function parseDirtyFiles(
+  files: ReadonlyArray<{ path: string; status: string }>,
+): PersonalCodingDirtyFile[] {
+  return files.slice(0, 80).map((c) => ({
+    path: c.path,
+    status: c.status.includes("?")
+      ? "untracked"
+      : c.status.includes("A")
+        ? "added"
+        : c.status.includes("D")
+          ? "deleted"
+          : "modified",
+  }));
 }
 
 export function createPersonalCoding(
   database: Database,
-  hub: Pick<RuntimeHub, "connected" | "request">,
+  hub: Pick<RuntimeHub, "connected" | "request" | "parentOperation">,
 ) {
   const modelSettings = createModelSettingsController(database);
+  const git = createPersonalGit(database, hub);
 
   async function resolveWorkspace(workspaceID: string, userID: string, write = false) {
     await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID, write));
@@ -94,13 +200,13 @@ export function createPersonalCoding(
         workspaceID: developmentWorkspace.id,
         projectID: developmentWorkspace.projectId,
         attemptID: runtimeAttempt.id,
+        attemptState: runtimeAttempt.state,
       })
       .from(developmentWorkspace)
-      .innerJoin(
+      .leftJoin(
         runtimeAttempt,
         and(
           eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-          eq(runtimeAttempt.state, "ready"),
           isNull(runtimeAttempt.stopIntendedAt),
         ),
       )
@@ -109,7 +215,9 @@ export function createPersonalCoding(
       )
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);
-    if (!row) return null;
+    if (!row) {
+      throw new CommandError("not-found", "Personal workspace not found");
+    }
     await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, row.projectID));
     return row;
   }
@@ -118,25 +226,36 @@ export function createPersonalCoding(
     return createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
   }
 
+  async function loadSessions(workspaceID: string, space: PersonalCodingSpace) {
+    return database.db
+      .select()
+      .from(workspaceCodingSession)
+      .where(
+        and(
+          eq(workspaceCodingSession.workspaceId, workspaceID),
+          eq(workspaceCodingSession.space, space),
+        ),
+      )
+      .orderBy(desc(workspaceCodingSession.updatedAt))
+      .limit(20);
+  }
+
   async function syncRunningState(
-    workspaceID: string,
+    sessionRowID: string,
     attemptID: string,
-    sessionID: string,
-  ): Promise<"idle" | "working" | "failed"> {
+    opencodeSessionID: string,
+  ): Promise<"idle" | "working"> {
     try {
       const client = clientFor(attemptID);
-      const active = await client.session.active({
-        signal: AbortSignal.timeout(4_000),
-      });
-      const busy = Boolean(active[sessionID]);
+      const active = await client.session.active({ signal: AbortSignal.timeout(4_000) });
+      const busy = Boolean(active[opencodeSessionID]);
       if (!busy) {
         await database.db
           .update(workspaceCodingSession)
           .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
           .where(
             and(
-              eq(workspaceCodingSession.workspaceId, workspaceID),
-              eq(workspaceCodingSession.opencodeSessionId, sessionID),
+              eq(workspaceCodingSession.id, sessionRowID),
               eq(workspaceCodingSession.state, "working"),
             ),
           );
@@ -148,67 +267,136 @@ export function createPersonalCoding(
     }
   }
 
+  async function readGitStatus(workspaceID: string, userID: string) {
+    const raw = await git.read(workspaceID, userID).catch(() => null);
+    if (!raw || !("files" in raw)) return null;
+    return raw;
+  }
+
   return {
-    async view(userID: string, workspaceID: string): Promise<PersonalCodingView> {
+    async view(
+      userID: string,
+      workspaceID: string,
+      rawOptions?: z.input<typeof personalCodingViewInput>,
+    ): Promise<PersonalCodingView> {
+      const options = personalCodingViewInput.parse(rawOptions ?? {});
+      const space: PersonalCodingSpace = options.space ?? "ide";
       const target = await resolveWorkspace(workspaceID, userID, false);
-      if (!target || !hub.connected(target.attemptID)) {
+      const connected = Boolean(
+        target.attemptID && target.attemptState === "ready" && hub.connected(target.attemptID),
+      );
+      const workspaceState: "ready" | "waking" | "stopped" = connected
+        ? "ready"
+        : target.attemptState === "create-intended" || target.attemptState === "resuming"
+          ? "waking"
+          : "stopped";
+
+      const sessions = await loadSessions(workspaceID, space);
+      const activeRow =
+        (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
+        sessions[0];
+
+      const sessionSummaries: PersonalCodingSessionSummary[] = sessions.map((s) => ({
+        id: s.id,
+        space: s.space,
+        title: s.title || "New session",
+        state: s.state,
+        updatedAt: s.updatedAt.toISOString(),
+      }));
+
+      // 0ms Postgres cached history even while the workspace is asleep/waking!
+      if (!connected || !target.attemptID) {
         return {
           workspaceID,
-          state: "unavailable",
-          sessionID: null,
-          modelId: null,
-          lastError: null,
-          messages: [],
+          space,
+          sessionId: activeRow?.id ?? null,
+          sessionTitle: activeRow?.title || "",
+          sessions: sessionSummaries,
+          available: false,
+          workspaceState,
+          state: activeRow?.state ?? "idle",
+          lastError: activeRow?.lastError ?? null,
+          messages: activeRow ? parseCachedMessages(activeRow.cachedMessages) : [],
+          dirtyFiles: [],
+          branch: null,
+          canUndoLast: Boolean(activeRow?.lastCheckpointTree),
         };
       }
-      const [session] = await database.db
-        .select()
-        .from(workspaceCodingSession)
-        .where(eq(workspaceCodingSession.workspaceId, workspaceID));
-      if (!session) {
-        return {
-          workspaceID,
-          state: "idle",
-          sessionID: null,
-          modelId: null,
-          lastError: null,
-          messages: [],
-        };
+
+      let state: "idle" | "working" | "failed" = activeRow?.state ?? "idle";
+      let messages: PersonalCodingMessage[] = activeRow
+        ? parseCachedMessages(activeRow.cachedMessages)
+        : [];
+      let checkpoint = activeRow?.lastCheckpointTree ?? null;
+
+      if (activeRow) {
+        if (state === "working") {
+          state = await syncRunningState(
+            activeRow.id,
+            target.attemptID,
+            activeRow.opencodeSessionId,
+          );
+        }
+        try {
+          const client = clientFor(target.attemptID);
+          const listed = await client.message.list(
+            { sessionID: activeRow.opencodeSessionId, limit: 80, order: "desc" },
+            { signal: AbortSignal.timeout(5_000) },
+          );
+          const liveMessages = projectMessages(listed.data as never, messages);
+          if (liveMessages.length > 0) {
+            const lastUser = [...liveMessages].reverse().find((m) => m.role === "user");
+            const nextCheckpoint = lastUser?.id ?? checkpoint;
+            if (liveMessages.length !== messages.length || nextCheckpoint !== checkpoint) {
+              await database.db
+                .update(workspaceCodingSession)
+                .set({
+                  cachedMessages: liveMessages as unknown as Array<Record<string, unknown>>,
+                  ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
+                  updatedAt: query`now()`,
+                })
+                .where(eq(workspaceCodingSession.id, activeRow.id));
+            }
+            messages = liveMessages;
+            checkpoint = nextCheckpoint;
+          }
+        } catch {
+          /* Container generation may be fresh; cached Postgres messages remain visible! */
+        }
       }
-      let state: "idle" | "working" | "failed" = session.state;
-      if (state === "working") {
-        state = await syncRunningState(workspaceID, target.attemptID, session.opencodeSessionId);
-      }
-      let messages: PersonalCodingMessage[] = [];
-      try {
-        const client = clientFor(target.attemptID);
-        const listed = await client.message.list(
-          { sessionID: session.opencodeSessionId, limit: 80, order: "desc" },
-          { signal: AbortSignal.timeout(5_000) },
-        );
-        messages = projectMessages(listed.data as never);
-      } catch {
-        // Session may not be created on this container generation yet.
-      }
+
+      const gitStatus = await readGitStatus(workspaceID, userID);
       return {
         workspaceID,
+        space,
+        sessionId: activeRow?.id ?? null,
+        sessionTitle: activeRow?.title || "",
+        sessions: sessionSummaries,
+        available: true,
+        workspaceState: "ready",
         state,
-        sessionID: session.opencodeSessionId,
-        modelId: session.modelId,
-        lastError: session.lastError,
+        lastError: activeRow?.lastError ?? null,
         messages,
+        dirtyFiles: gitStatus ? parseDirtyFiles(gitStatus.files) : [],
+        branch: gitStatus?.branch ?? null,
+        canUndoLast: Boolean(checkpoint),
       };
     },
 
     async prompt(
       userID: string,
       workspaceID: string,
-      raw: z.infer<typeof personalCodingPromptInput>,
+      raw: z.input<typeof personalCodingPromptInput>,
     ): Promise<PersonalCodingView> {
       const input = personalCodingPromptInput.parse(raw);
+      const space: PersonalCodingSpace = input.space ?? "ide";
       const target = await resolveWorkspace(workspaceID, userID, true);
-      if (!target || !hub.connected(target.attemptID)) {
-        throw new CommandError("unavailable", "Open your Personal Workspace before coding");
+      if (
+        !target.attemptID ||
+        target.attemptState !== "ready" ||
+        !hub.connected(target.attemptID)
+      ) {
+        throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
       }
 
       const resolvedModel = await database.client.begin(async (sql) => {
@@ -240,10 +428,19 @@ export function createPersonalCoding(
         };
       });
 
-      const [existing] = await database.db
-        .select()
-        .from(workspaceCodingSession)
-        .where(eq(workspaceCodingSession.workspaceId, workspaceID));
+      if (!resolvedModel.modelConnection) {
+        throw new CommandError(
+          "unavailable",
+          "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
+        );
+      }
+
+      const existingList = await loadSessions(workspaceID, space);
+      const existing =
+        (input.sessionId ? existingList.find((s) => s.id === input.sessionId) : undefined) ??
+        existingList[0];
+
+      const rowID = existing?.id ?? crypto.randomUUID();
       const sessionID = existing?.opencodeSessionId ?? newSessionID();
       const promptID = newPromptID();
       const client = clientFor(target.attemptID);
@@ -255,7 +452,7 @@ export function createPersonalCoding(
       } catch {
         throw new CommandError(
           "unavailable",
-          "Coding Agent is starting in your Personal Workspace. Restart or reopen the workspace if this persists.",
+          "Coding Agent is starting in your Personal Workspace. Retry in a moment.",
         );
       }
 
@@ -270,6 +467,21 @@ export function createPersonalCoding(
             ]
           : [{ action: "*", resource: "*", effect: "allow" as const }];
 
+      // OpenCode in Personal Workspaces registers a static `kabiro` provider slot (typically `kabiro-coding-model`),
+      // while Kabiro's Model Relay rewrites the upstream request to `workspace_coding_session.model_id` (`resolvedModel.modelId`).
+      let openCodeModelID = resolvedModel.modelId;
+      try {
+        const listedModels = await client.model.list(undefined, {
+          signal: AbortSignal.timeout(4_000),
+        });
+        const kabiroModels = listedModels.data.filter((m) => m.providerID === "kabiro");
+        if (!kabiroModels.some((m) => m.id === resolvedModel.modelId)) {
+          openCodeModelID = kabiroModels[0]?.id ?? "kabiro-coding-model";
+        }
+      } catch {
+        openCodeModelID = "kabiro-coding-model";
+      }
+
       try {
         await client.session.get({ sessionID }, { signal: AbortSignal.timeout(4_000) });
         await client.session.update(
@@ -280,19 +492,50 @@ export function createPersonalCoding(
         await client.session.create(
           {
             id: sessionID,
-            title: "Personal Workspace Coding",
+            title: existing?.title || `Kabiro ${space}`,
             location,
-            model: { providerID: "kabiro", id: resolvedModel.modelId },
+            model: { providerID: "kabiro", id: openCodeModelID },
             permissions,
           },
           { signal: AbortSignal.timeout(8_000) },
         );
       }
 
-      await database.db
-        .insert(workspaceCodingSession)
-        .values({
+      const prevCached = existing ? parseCachedMessages(existing.cachedMessages) : [];
+      const optimisticUserMsg: PersonalCodingMessage = {
+        id: promptID,
+        role: "user",
+        text: input.text,
+        ...(input.studioFocus ? { studioFocus: input.studioFocus } : {}),
+        tools: [],
+        createdAt: Date.now(),
+      };
+      const nextCached = [...prevCached, optimisticUserMsg].slice(-50);
+      const nextTitle = existing?.title || deriveSessionTitle(input.text, input.studioFocus);
+
+      if (existing) {
+        await database.db
+          .update(workspaceCodingSession)
+          .set({
+            runtimeAttemptId: target.attemptID,
+            opencodeSessionId: sessionID,
+            title: nextTitle,
+            state: "working",
+            activePromptId: promptID,
+            modelId: resolvedModel.modelId,
+            modelConnection: resolvedModel.modelConnection,
+            lastError: null,
+            lastCheckpointTree: promptID,
+            cachedMessages: nextCached as unknown as Array<Record<string, unknown>>,
+            updatedAt: query`now()`,
+          })
+          .where(eq(workspaceCodingSession.id, rowID));
+      } else {
+        await database.db.insert(workspaceCodingSession).values({
+          id: rowID,
           workspaceId: workspaceID,
+          space,
+          title: nextTitle,
           runtimeAttemptId: target.attemptID,
           opencodeSessionId: sessionID,
           state: "working",
@@ -300,27 +543,21 @@ export function createPersonalCoding(
           modelId: resolvedModel.modelId,
           modelConnection: resolvedModel.modelConnection,
           lastError: null,
-        })
-        .onConflictDoUpdate({
-          target: workspaceCodingSession.workspaceId,
-          set: {
-            runtimeAttemptId: target.attemptID,
-            opencodeSessionId: sessionID,
-            state: "working",
-            activePromptId: promptID,
-            modelId: resolvedModel.modelId,
-            modelConnection: resolvedModel.modelConnection,
-            lastError: null,
-            updatedAt: query`now()`,
-          },
+          lastCheckpointTree: promptID,
+          cachedMessages: nextCached as unknown as Array<Record<string, unknown>>,
         });
+      }
+
+      const focusPrefix = input.studioFocus
+        ? `[Kabiro Focus: studio=${input.studioFocus.studio}, kind=${input.studioFocus.kind}, label="${input.studioFocus.label}"${input.studioFocus.subtitle ? `, detail="${input.studioFocus.subtitle}"` : ""}${input.studioFocus.meta ? `, meta=${JSON.stringify(input.studioFocus.meta)}` : ""}]\n\n`
+        : "";
 
       try {
         await client.session.prompt(
           {
             sessionID,
             id: promptID,
-            text: input.text,
+            text: `${focusPrefix}${input.text}`,
             delivery: "queue",
             resume: true,
           },
@@ -330,62 +567,288 @@ export function createPersonalCoding(
         const message = cause instanceof Error ? cause.message : "Could not send coding prompt";
         await database.db
           .update(workspaceCodingSession)
-          .set({ state: "failed", lastError: message, updatedAt: query`now()` })
-          .where(eq(workspaceCodingSession.workspaceId, workspaceID));
+          .set({
+            state: "failed",
+            activePromptId: null,
+            lastError: message,
+            updatedAt: query`now()`,
+          })
+          .where(eq(workspaceCodingSession.id, rowID));
         throw new CommandError("unavailable", message);
       }
 
-      return this.view(userID, workspaceID);
+      return this.view(userID, workspaceID, { space, sessionId: rowID });
     },
 
-    async stop(userID: string, workspaceID: string): Promise<PersonalCodingView> {
+    async stop(
+      userID: string,
+      workspaceID: string,
+      rawOptions?: z.input<typeof personalCodingViewInput>,
+    ): Promise<PersonalCodingView> {
+      const options = personalCodingViewInput.parse(rawOptions ?? {});
+      const space: PersonalCodingSpace = options.space ?? "ide";
       const target = await resolveWorkspace(workspaceID, userID, true);
-      const [session] = await database.db
-        .select()
-        .from(workspaceCodingSession)
-        .where(eq(workspaceCodingSession.workspaceId, workspaceID));
-      if (target && session && hub.connected(target.attemptID)) {
-        try {
-          await clientFor(target.attemptID).session.interrupt(
-            { sessionID: session.opencodeSessionId },
-            { signal: AbortSignal.timeout(5_000) },
-          );
-        } catch {
-          // Best-effort abort.
-        }
-      }
+      const sessions = await loadSessions(workspaceID, space);
+      const session =
+        (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
+        sessions[0];
       if (session) {
+        if (target.attemptID && hub.connected(target.attemptID)) {
+          try {
+            await clientFor(target.attemptID).session.interrupt(
+              { sessionID: session.opencodeSessionId },
+              { signal: AbortSignal.timeout(4_000) },
+            );
+          } catch {
+            /* Ignore if already idle */
+          }
+        }
         await database.db
           .update(workspaceCodingSession)
           .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-          .where(eq(workspaceCodingSession.workspaceId, workspaceID));
+          .where(eq(workspaceCodingSession.id, session.id));
       }
-      return this.view(userID, workspaceID);
+      return this.view(userID, workspaceID, {
+        space,
+        ...(session?.id ? { sessionId: session.id } : {}),
+      });
     },
 
-    async reset(userID: string, workspaceID: string): Promise<PersonalCodingView> {
-      await resolveWorkspace(workspaceID, userID, true);
-      const nextID = newSessionID();
+    async reset(
+      userID: string,
+      workspaceID: string,
+      rawOptions?: z.input<typeof personalCodingViewInput>,
+    ): Promise<PersonalCodingView> {
+      const options = personalCodingViewInput.parse(rawOptions ?? {});
+      const space: PersonalCodingSpace = options.space ?? "ide";
+      const target = await resolveWorkspace(workspaceID, userID, true);
+      const newRowID = crypto.randomUUID();
+      await database.db.insert(workspaceCodingSession).values({
+        id: newRowID,
+        workspaceId: workspaceID,
+        space,
+        title: "",
+        runtimeAttemptId: target.attemptID ?? null,
+        opencodeSessionId: newSessionID(),
+        state: "idle",
+        cachedMessages: [],
+      });
+      return this.view(userID, workspaceID, { space, sessionId: newRowID });
+    },
+
+    async undoLast(
+      userID: string,
+      workspaceID: string,
+      rawOptions?: z.input<typeof personalCodingViewInput>,
+    ): Promise<PersonalCodingView> {
+      const options = personalCodingViewInput.parse(rawOptions ?? {});
+      const space: PersonalCodingSpace = options.space ?? "ide";
+      const target = await resolveWorkspace(workspaceID, userID, true);
+      if (!target.attemptID || !hub.connected(target.attemptID)) {
+        throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
+      }
+      const sessions = await loadSessions(workspaceID, space);
+      const session =
+        (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
+        sessions[0];
+      if (!session?.lastCheckpointTree) {
+        throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
+      }
+      const client = clientFor(target.attemptID);
+      await client.session.revert.stage(
+        {
+          sessionID: session.opencodeSessionId,
+          messageID: session.lastCheckpointTree,
+        },
+        { signal: AbortSignal.timeout(10_000) },
+      );
+      await client.session.revert.commit(
+        { sessionID: session.opencodeSessionId },
+        { signal: AbortSignal.timeout(10_000) },
+      );
       await database.db
-        .insert(workspaceCodingSession)
-        .values({
-          workspaceId: workspaceID,
-          opencodeSessionId: nextID,
-          state: "idle",
-          activePromptId: null,
-          lastError: null,
-        })
-        .onConflictDoUpdate({
-          target: workspaceCodingSession.workspaceId,
-          set: {
-            opencodeSessionId: nextID,
-            state: "idle",
-            activePromptId: null,
-            lastError: null,
-            updatedAt: query`now()`,
-          },
+        .update(workspaceCodingSession)
+        .set({ lastCheckpointTree: null, updatedAt: query`now()` })
+        .where(eq(workspaceCodingSession.id, session.id));
+      await database.client`SELECT kabiro.touch_read_version(${target.projectID}::uuid, 'system', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'agents', ${target.projectID}::uuid)`;
+      return this.view(userID, workspaceID, { space, sessionId: session.id });
+    },
+
+    async diffFile(
+      userID: string,
+      workspaceID: string,
+      path: string,
+    ): Promise<{ path: string; diff: string }> {
+      await resolveWorkspace(workspaceID, userID, false);
+      const res = await git.diff(workspaceID, userID, path);
+      return { path, diff: res.diff };
+    },
+
+    async discard(
+      userID: string,
+      workspaceID: string,
+      path?: string,
+      rawOptions?: z.input<typeof personalCodingViewInput>,
+    ): Promise<PersonalCodingView> {
+      const options = personalCodingViewInput.parse(rawOptions ?? {});
+      const space: PersonalCodingSpace = options.space ?? "ide";
+      const target = await resolveWorkspace(workspaceID, userID, true);
+      if (path) {
+        await git.mutate(workspaceID, userID, "discard", {
+          commandID: crypto.randomUUID(),
+          path,
         });
-      return this.view(userID, workspaceID);
+      } else {
+        const status = await readGitStatus(workspaceID, userID);
+        for (const item of status?.files ?? []) {
+          await git.mutate(workspaceID, userID, "discard", {
+            commandID: crypto.randomUUID(),
+            path: item.path,
+          });
+        }
+      }
+      await database.client`SELECT kabiro.touch_read_version(${target.projectID}::uuid, 'system', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'agents', ${target.projectID}::uuid)`;
+      return this.view(userID, workspaceID, {
+        space,
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      });
+    },
+
+    async shipToReview(
+      userID: string,
+      workspaceID: string,
+      rawInput?: z.input<typeof personalCodingShipInput>,
+    ): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
+      const input = personalCodingShipInput.parse(rawInput ?? {});
+      const space: PersonalCodingSpace = input.space ?? "system";
+      const target = await resolveWorkspace(workspaceID, userID, true);
+      if (!target.attemptID || !hub.connected(target.attemptID)) {
+        throw new CommandError("unavailable", "Workspace must be awake to ship changes.");
+      }
+
+      const status = await readGitStatus(workspaceID, userID);
+      if (!status) {
+        throw new CommandError("unavailable", "Could not read Git status from workspace.");
+      }
+      const onDefaultBranch =
+        !status.branch || status.branch === "main" || status.branch === "master";
+      if (status.files.length === 0 && (onDefaultBranch || (status.commits?.length ?? 0) === 0)) {
+        throw new CommandError("conflict", "There are no workspace changes to ship.");
+      }
+
+      const spaceLabel =
+        space === "system" ? "System Studio" : space === "agents" ? "Agents Studio" : "Workspace";
+      const title =
+        input.title?.trim() ||
+        `${spaceLabel}: update ${
+          status.files
+            .slice(0, 2)
+            .map((c) => c.path)
+            .join(", ") || status.branch
+        }`.slice(0, 180);
+
+      const shortId = crypto.randomUUID().slice(0, 6);
+      const expectedHead = status.head;
+      let branch = status.branch;
+      if (onDefaultBranch || branch.startsWith("kabiro/")) {
+        branch = `studio/${space}-${shortId}`;
+        await git.mutate(workspaceID, userID, "branch-create", {
+          commandID: crypto.randomUUID(),
+          targetBranch: branch,
+          ...(expectedHead ? { expectedHead } : {}),
+        });
+      }
+
+      if (status.files.length > 0) {
+        for (const item of status.files) {
+          await git.mutate(workspaceID, userID, "stage", {
+            commandID: crypto.randomUUID(),
+            path: item.path,
+            ...(expectedHead ? { expectedHead } : {}),
+          });
+        }
+        await git.mutate(workspaceID, userID, "commit", {
+          commandID: crypto.randomUUID(),
+          message: title,
+          ...(expectedHead ? { expectedHead } : {}),
+        });
+      }
+      const postCommitStatus = (await readGitStatus(workspaceID, userID)) ?? status;
+      const commitSha = postCommitStatus.head || status.head || "0".repeat(40);
+      await git.mutate(workspaceID, userID, "push", {
+        commandID: crypto.randomUUID(),
+        ...(postCommitStatus.head ? { expectedHead: postCommitStatus.head } : {}),
+      });
+      const baseSha = status.head || commitSha;
+
+      const ticketId = crypto.randomUUID();
+      const revisionId = crypto.randomUUID();
+      const approvalId = crypto.randomUUID();
+      const changeId = crypto.randomUUID();
+      const canonicalSpec = [
+        `# ${title}`,
+        "",
+        `Shipped directly from ${spaceLabel} live workspace.`,
+        "",
+        "## Changed files",
+        ...status.files.slice(0, 30).map((c) => `- \`${c.path}\``),
+      ].join("\n");
+      const contentDigest = createHash("sha256").update(canonicalSpec, "utf8").digest("hex");
+
+      await database.client.begin(async (tx) => {
+        const db = drizzleTransaction(tx);
+        const [proj] = await db
+          .select({ slug: projectTable.slug })
+          .from(projectTable)
+          .where(eq(projectTable.id, target.projectID))
+          .limit(1);
+        const now = new Date();
+
+        await db.insert(ticket).values({
+          id: ticketId,
+          projectId: target.projectID,
+          title,
+          description: `Live ${spaceLabel} change on branch \`${branch}\` (${proj?.slug ?? "project"}).`,
+          state: "ready",
+          createdBy: userID,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await db.insert(requirementRevision).values({
+          id: revisionId,
+          ticketId,
+          ordinal: 1,
+          canonicalContent: canonicalSpec,
+          contentDigest,
+          createdBy: userID,
+          createdAt: now,
+        });
+
+        await db.insert(requirementApproval).values({
+          id: approvalId,
+          ticketId,
+          requirementRevisionId: revisionId,
+          approvedBy: userID,
+          approvedAt: now,
+        });
+
+        await db.insert(change).values({
+          id: changeId,
+          projectId: target.projectID,
+          ticketId,
+          requirementApprovalId: approvalId,
+          branchName: branch,
+          baseSha,
+          state: "active",
+          createdBy: userID,
+          createdAt: now,
+        });
+
+        await tx`SELECT kabiro.touch_read_version(${target.projectID}::uuid, 'system', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'agents', ${target.projectID}::uuid), kabiro.touch_read_version(${target.projectID}::uuid, 'review', ${ticketId}::uuid)`;
+      });
+
+      return { ticketId, changeId, branch, commitSha };
     },
   };
 }

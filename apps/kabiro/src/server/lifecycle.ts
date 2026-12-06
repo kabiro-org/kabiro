@@ -34,7 +34,12 @@ type LifecycleServices = Pick<
   | "workspaceCollaboration"
   | "workspaceSubmission"
 > &
-  Partial<Pick<KabiroApplication, "workspaceSources" | "workspaceSSHGateway" | "developerEditors">>;
+  Partial<
+    Pick<
+      KabiroApplication,
+      "workspaceSources" | "workspaceSSHGateway" | "developerEditors" | "deployTargetsController"
+    >
+  >;
 
 export function startKabiroLifecycle(
   application: LifecycleServices,
@@ -87,6 +92,11 @@ export function startKabiroLifecycle(
   jobs.every("Delivery observation failed", () => deliveryController.sweep(), 5_000, true);
   jobs.every("Input observation failed", () => monitoringWorker.sweep(), 10_000, true);
   jobs.every("Release observation is unavailable", () => releaseController.recover(), 15_000);
+  jobs.every(
+    "Deploy promotion observation is unavailable",
+    async () => application.deployTargetsController?.recover(),
+    5_000,
+  );
   jobs.every("Runtime access refresh failed", () => runtimeAccess.sweep(), 60_000);
   jobs.every(
     "Environment secret store renewal failed",

@@ -489,6 +489,51 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
   }
 
+  async function resolvePackagePullCredential(
+    projectID: string,
+    userID: string,
+  ): Promise<{ username: string; password: string } | null> {
+    if (!secrets.configured) return null;
+    const rows = await database.db
+      .select({ payload: operationTable.payload })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, RELEASE_ACCESS_KIND),
+          eq(operationTable.scopeType, "project"),
+          eq(operationTable.scopeId, projectID),
+          eq(operationTable.state, "active"),
+        ),
+      )
+      .orderBy(desc(operationTable.createdAt))
+      .limit(10);
+
+    for (const row of rows) {
+      if (row.payload["scope"] !== "packages") continue;
+      const secretKey = nullableString(row.payload["secretKey"]);
+      if (!secretKey) continue;
+      const cred = await secrets.read(secretKey).catch(() => undefined);
+      if (cred?.username && (cred.token || cred.password)) {
+        return { username: cred.username, password: cred.token || cred.password };
+      }
+    }
+
+    if (!publication.configuredAccess) return null;
+    try {
+      const created = await createAccess(userID, projectID, {
+        commandID: crypto.randomUUID(),
+        name: "Kabiro Deploy Targets (auto)",
+        scope: "packages",
+      });
+      if (created.username && created.token) {
+        return { username: created.username, password: created.token };
+      }
+    } catch {
+      /* Auto-provisioning requires PM authority or configured Forgejo; never block planning */
+    }
+    return null;
+  }
+
   return {
     access,
     project,
@@ -503,6 +548,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     createAccess,
     rotateAccess,
     revokeAccess,
+    resolvePackagePullCredential,
   };
 }
 

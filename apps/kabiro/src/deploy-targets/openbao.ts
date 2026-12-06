@@ -37,3 +37,34 @@ export function createOpenBaoDeployTargetSecrets(input?: OpenBaoOptions): Deploy
     input,
   );
 }
+
+const storedDeployOidcKey = z
+  .object({
+    kid: z.string().min(4).max(64),
+    privateKeyPem: z.string().min(64).max(16_384),
+    publicJwk: z.record(z.string(), z.unknown()),
+    previousPublicJwk: z.record(z.string(), z.unknown()).optional(),
+    createdAt: z.string(),
+  })
+  .strict();
+
+export type StoredDeployOidcKey = z.output<typeof storedDeployOidcKey>;
+
+export type DeployOidcKeyStore = {
+  readonly configured: boolean;
+  read(key: string): Promise<StoredDeployOidcKey | undefined>;
+  create(key: string, value: StoredDeployOidcKey): Promise<void>;
+};
+
+export function createOpenBaoDeployOidcKeyStore(input?: OpenBaoOptions): DeployOidcKeyStore {
+  return createTypedOpenBaoStore(
+    storedDeployOidcKey,
+    (key) => {
+      if (key !== "deploy-oidc/signing-key") {
+        throw new Error("Invalid deploy OIDC signing key identity");
+      }
+      return key;
+    },
+    input,
+  );
+}

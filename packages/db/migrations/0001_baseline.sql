@@ -13,6 +13,7 @@ CREATE TYPE "kabiro"."change_state" AS ENUM('branch-pending', 'starting', 'activ
 CREATE TYPE "kabiro"."conversation_actor" AS ENUM('user', 'project-agent', 'change-agent', 'system');
 CREATE TYPE "kabiro"."conversation_entry_kind" AS ENUM('user-message', 'agent-message', 'question', 'answer', 'requirement');
 CREATE TYPE "kabiro"."conversation_mode" AS ENUM('plan', 'build');
+CREATE TYPE "kabiro"."conversation_space" AS ENUM('project', 'system', 'agents');
 CREATE TYPE "kabiro"."isolated_runtime_kind" AS ENUM('staging', 'verification', 'publication');
 CREATE TYPE "kabiro"."knowledge_page_state" AS ENUM('active', 'archived');
 CREATE TYPE "kabiro"."knowledge_revision_kind" AS ENUM('generated', 'human', 'proposed');
@@ -1520,16 +1521,33 @@ BEGIN
     project := (record->>'project_id')::uuid;
     -- Cached Settings capabilities must follow current Project authority even
     -- when the member remains authorized to read the same version rows.
-    FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases'] LOOP
+    FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases','system','agents'] LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
     END LOOP;
     RETURN NULL;
   ELSIF TG_TABLE_NAME IN ('monitoring_hook','monitoring_incident') THEN
     project := (record->>'project_id')::uuid;
-    target_scope := 'inputs';
+    PERFORM kabiro.touch_read_version(project,'inputs',project);
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    RETURN NULL;
   ELSIF TG_TABLE_NAME='project_release' THEN
     project := (record->>'project_id')::uuid;
-    target_scope := 'releases';
+    PERFORM kabiro.touch_read_version(project,'releases',project);
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME IN ('project_agent','project_agent_eval','project_agent_run') THEN
+    project := (record->>'project_id')::uuid;
+    PERFORM kabiro.touch_read_version(project,'agents',project);
+    IF TG_TABLE_NAME='project_agent_run' AND record->>'source'='production' THEN
+      PERFORM kabiro.touch_read_version(project,'system',project);
+    END IF;
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME='workspace_coding_session' THEN
+    SELECT project_id INTO project FROM kabiro.development_workspace WHERE id=(record->>'workspace_id')::uuid;
+    IF project IS NULL THEN RETURN NULL; END IF;
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    PERFORM kabiro.touch_read_version(project,'agents',project);
+    RETURN NULL;
   ELSIF TG_TABLE_NAME='operation' THEN
     IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
@@ -1538,6 +1556,9 @@ BEGIN
       SELECT project_id INTO project FROM kabiro.project_release WHERE id=(record->>'scope_id')::uuid;
       IF project IS NULL THEN RETURN NULL; END IF;
       target_scope := 'releases';
+    ELSIF record->>'kind' IN ('deploy.target','deploy.promotion','system.otel_topology') AND record->>'scope_type'='project' THEN
+      project := (record->>'scope_id')::uuid;
+      target_scope := 'system';
     ELSIF record->>'kind'='mcp.choice' THEN
       IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
       IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;
@@ -2664,7 +2685,7 @@ CREATE TABLE "kabiro"."read_version" (
 	"revision" uuid DEFAULT gen_random_uuid() NOT NULL,
 	CONSTRAINT "read_version_pkey" PRIMARY KEY("project_id","audience","scope","resource_id"),
 	CONSTRAINT "read_version_audience_check" CHECK (("kabiro"."read_version"."audience" = ANY (ARRAY['shared'::text, 'developer'::text])) OR ("kabiro"."read_version"."audience" ~ '^[0-9a-f-]{36}$'::text)),
-	CONSTRAINT "read_version_scope_check" CHECK ("kabiro"."read_version"."scope" = ANY (ARRAY['lifecycle'::text, 'ticket'::text, 'conversation'::text, 'review'::text, 'inbox'::text, 'knowledge'::text, 'inputs'::text, 'sources'::text, 'releases'::text]))
+	CONSTRAINT "read_version_scope_check" CHECK ("kabiro"."read_version"."scope" = ANY (ARRAY['lifecycle'::text, 'ticket'::text, 'conversation'::text, 'review'::text, 'inbox'::text, 'knowledge'::text, 'inputs'::text, 'sources'::text, 'releases'::text, 'system'::text, 'agents'::text]))
 );
 
 CREATE TABLE "kabiro"."requirement_approval" (
@@ -3091,13 +3112,15 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"project_id" uuid NOT NULL,
 	"ticket_id" uuid,
+	"space" "kabiro"."conversation_space" DEFAULT 'project' NOT NULL,
 	"mode" "kabiro"."conversation_mode" DEFAULT 'plan' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"active_coding_context_id" uuid,
-	CONSTRAINT "ticket_conversation_version_check" CHECK ("kabiro"."ticket_conversation"."version" > 0)
+	CONSTRAINT "ticket_conversation_version_check" CHECK ("kabiro"."ticket_conversation"."version" > 0),
+	CONSTRAINT "ticket_conversation_space_check" CHECK (("kabiro"."ticket_conversation"."ticket_id" IS NULL) OR ("kabiro"."ticket_conversation"."space" = 'project'::conversation_space))
 );
 
 CREATE TABLE "kabiro"."ticket_dependency" (
@@ -3215,7 +3238,10 @@ CREATE TABLE "kabiro"."verification" (
 );
 
 CREATE TABLE "kabiro"."workspace_coding_session" (
-	"workspace_id" uuid PRIMARY KEY NOT NULL,
+	"id" uuid PRIMARY KEY NOT NULL,
+	"workspace_id" uuid NOT NULL,
+	"space" text DEFAULT 'ide' NOT NULL,
+	"title" text DEFAULT '' NOT NULL,
 	"runtime_attempt_id" uuid,
 	"opencode_session_id" text NOT NULL,
 	"state" text DEFAULT 'idle' NOT NULL,
@@ -3224,8 +3250,12 @@ CREATE TABLE "kabiro"."workspace_coding_session" (
 	"model_connection" jsonb,
 	"coding_reasoning" text,
 	"last_error" text,
+	"last_checkpoint_tree" text,
+	"cached_messages" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "workspace_coding_session_state_check" CHECK ("kabiro"."workspace_coding_session"."state" = ANY (ARRAY['idle'::text, 'working'::text, 'failed'::text])),
+	CONSTRAINT "workspace_coding_session_space_check" CHECK ("kabiro"."workspace_coding_session"."space" = ANY (ARRAY['ide'::text, 'system'::text, 'agents'::text])),
 	CONSTRAINT "workspace_coding_session_session_id_check" CHECK (("kabiro"."workspace_coding_session"."opencode_session_id" ~~ 'ses%'::text) AND (length("kabiro"."workspace_coding_session"."opencode_session_id") <= 200))
 );
 
@@ -3562,13 +3592,14 @@ CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" USING btree ("project_id","e
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" USING btree ("project_id","updated_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description) tsvector_ops);
 CREATE INDEX "ticket_title_trgm_idx" ON "kabiro"."ticket" USING gin (lower(title) gin_trgm_ops);
-CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" USING btree ("project_id","created_by") WHERE ("kabiro"."ticket_conversation"."ticket_id" IS NULL);
+CREATE UNIQUE INDEX "ticket_conversation_project_draft_uidx" ON "kabiro"."ticket_conversation" USING btree ("project_id","created_by","space") WHERE ("kabiro"."ticket_conversation"."ticket_id" IS NULL);
 CREATE UNIQUE INDEX "ticket_conversation_ticket_uidx" ON "kabiro"."ticket_conversation" USING btree ("ticket_id") WHERE ("kabiro"."ticket_conversation"."ticket_id" IS NOT NULL);
 CREATE INDEX "ticket_dependency_prerequisite_idx" ON "kabiro"."ticket_dependency" USING btree ("project_id","prerequisite_id");
 CREATE INDEX "ticket_document_research_idx" ON "kabiro"."ticket_document_revision" USING gin (research_vector(title, canonical_content) tsvector_ops);
 CREATE INDEX "usage_entry_time_idx" ON "kabiro"."usage_entry" USING btree ("occurred_at");
 CREATE INDEX "usage_operation_scope_time_idx" ON "kabiro"."usage_operation" USING btree ("project_id","created_at");
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" USING btree ("change_id") WHERE ("kabiro"."verification"."state" = ANY (ARRAY['pending'::verification_state, 'runner-starting'::verification_state, 'running'::verification_state]));
+CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" USING btree ("workspace_id","space","updated_at" DESC NULLS LAST);
 -- Native 40-deferred-foreign-keys.sql.
 -- Run after Drizzle creates these named FKs. Change attributes without duplicating definitions.
 
@@ -3799,6 +3830,14 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_release DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent_eval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_agent_run DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
+CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.workspace_coding_session DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
 -- Native 70-delivery-view.sql.
 -- Run after all Drizzle tables. Retain the current-promotion projection and invoker security.
 
@@ -3873,5 +3912,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'5e93c3b24367c2f3035bfae8d756d36e441a8a62203ab31e1f64a7f1ec01590b');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fc2b420a774a29d82a4123302a3e5a2a83e89b5118c62b90e161dd3d11c5b144');
 COMMIT;

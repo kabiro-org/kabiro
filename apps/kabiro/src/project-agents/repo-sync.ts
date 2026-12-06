@@ -12,6 +12,8 @@ import {
 } from "#domain/project/agents";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../command-error";
+import type { RuntimeHub } from "../runtime/transport-api";
+import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 export type RepoInspectionResult = ReturnType<typeof parseMastraRepoFiles> & {
   repoTargetFolders: string[];
@@ -26,15 +28,20 @@ export function createProjectAgentRepoSync(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
   toAgentView: (row: typeof projectAgent.$inferSelect) => ProjectAgentView;
   listAvailableModels: (
     projectID: string,
     userID: string,
   ) => Promise<{ defaultModelId: string | null; availableModels: string[] }>;
 }) {
-  const { database, forge, forgeOwner, toAgentView, listAvailableModels } = dependencies;
+  const { database, forge, forgeOwner, runtimeHub, toAgentView, listAvailableModels } =
+    dependencies;
 
-  async function inspectProjectRepository(projectID: string): Promise<RepoInspectionResult> {
+  async function inspectProjectRepository(
+    projectID: string,
+    userID?: string,
+  ): Promise<RepoInspectionResult> {
     const empty: RepoInspectionResult = {
       mastraRoots: [],
       repoTargetFolders: [],
@@ -42,38 +49,66 @@ export function createProjectAgentRepoSync(dependencies: {
       repoWorkflows: [],
       repoTools: [],
     };
-    if (!forge || !forgeOwner) return empty;
-    const [proj] = await database.db
-      .select({ repositoryUrl: project.repositoryUrl })
-      .from(project)
-      .where(eq(project.id, projectID));
-    const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-    if (!repoName) return empty;
+    let repoPaths: string[] = [];
+    const fileByPath = new Map<string, string>();
 
-    try {
-      const repository = { owner: forgeOwner, name: repoName };
-      const defaultBranch = await forge.getDefaultBranch(repository);
-      const entries = await forge.listFiles(repository, defaultBranch.headSha);
-      const repoTargetFolders = discoverRepoTargetFolders(entries.map((entry) => entry.path));
-      const candidateFiles = entries
-        .filter((entry) => isMastraCandidatePath(entry.path) && entry.size <= 128_000)
-        .slice(0, 100);
-      if (candidateFiles.length === 0) {
-        return { ...empty, repoTargetFolders };
+    if (forge && forgeOwner) {
+      const [proj] = await database.db
+        .select({ repositoryUrl: project.repositoryUrl })
+        .from(project)
+        .where(eq(project.id, projectID));
+      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
+      if (repoName) {
+        try {
+          const repository = { owner: forgeOwner, name: repoName };
+          const defaultBranch = await forge.getDefaultBranch(repository);
+          const entries = await forge.listFiles(repository, defaultBranch.headSha);
+          repoPaths = entries.map((entry) => entry.path);
+          const candidateFiles = entries
+            .filter((entry) => isMastraCandidatePath(entry.path) && entry.size <= 128_000)
+            .slice(0, 100);
+          const loaded = await Promise.all(
+            candidateFiles.map(async (entry) => ({
+              path: entry.path,
+              content:
+                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
+            })),
+          );
+          for (const f of loaded) {
+            if (f.content.length > 0) fileByPath.set(f.path, f.content);
+          }
+        } catch {
+          /* Repository may be initializing or unreachable; never block Studio. */
+        }
       }
-      const loaded = await Promise.all(
-        candidateFiles.map(async (entry) => ({
-          path: entry.path,
-          content:
-            (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-        })),
-      );
-      const parsed = parseMastraRepoFiles(loaded.filter((f) => f.content.length > 0));
-      return { ...parsed, repoTargetFolders };
-    } catch {
-      /* Repository may be initializing or unreachable; never block Studio. */
-      return empty;
     }
+
+    // Live Personal Workspace overlay for awake Developer workspaces (zero cold wakes)
+    if (userID && runtimeHub) {
+      const overlay = await readPersonalWorkspaceOverlay(
+        database,
+        runtimeHub,
+        userID,
+        projectID,
+        (path) => isMastraCandidatePath(path),
+      );
+      if (overlay) {
+        const pathSet = new Set(repoPaths);
+        for (const p of overlay.dirtyPaths) pathSet.add(p);
+        repoPaths = [...pathSet];
+        for (const f of overlay.files) {
+          fileByPath.set(f.path, f.content);
+        }
+      }
+    }
+
+    const repoTargetFolders = discoverRepoTargetFolders(repoPaths);
+    const loadedFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
+    if (loadedFiles.length === 0) {
+      return { ...empty, repoTargetFolders };
+    }
+    const parsed = parseMastraRepoFiles(loadedFiles);
+    return { ...parsed, repoTargetFolders };
   }
 
   async function importRepoAgent(

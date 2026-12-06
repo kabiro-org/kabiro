@@ -1,6 +1,10 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { createMemo, createSignal, onSettled } from "solid-js";
-import type { InterviewQuestion } from "#domain/conversation/conversation";
+import type {
+  InterviewQuestion,
+  NonTicketConversationSpace,
+  StudioFocus,
+} from "#domain/conversation/conversation";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import type { KabiroZeroContext, KabiroZeroSchema } from "#zero-schema";
 import type { useZero } from "#zero-solid";
@@ -8,9 +12,9 @@ import type { UserProfileSnapshot } from "../access/profile-settings";
 import type { WriterView } from "../agent/contracts";
 import type { Change, PersonalTicketDraft, Ticket, TicketDraft } from "../change/contracts";
 import type { DeliveryView } from "../delivery/contracts";
+import { t } from "../i18n/client";
 import type { ActivityNavigationRequest } from "../ide-messages";
 import type { InboxItem } from "../inbox/contracts";
-import { t } from "../i18n/client";
 import type { createKnowledgeState } from "../knowledge/state";
 import type { KabiroNavigation } from "../navigation/router";
 import type { PersistedReceipt } from "../preferences/contracts";
@@ -81,6 +85,17 @@ export interface KabiroViewModelsDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
   selectedTicketID: SourceAccessor<string | undefined>;
   assistantTicketID: () => string | undefined;
+  assistantSpace?: Accessor<NonTicketConversationSpace>;
+  setAssistantSpace?: Setter<NonTicketConversationSpace>;
+  activeStudioFocus?: Accessor<StudioFocus | undefined>;
+  setActiveStudioFocus?: Setter<StudioFocus | undefined>;
+  studioWorkspaceID?: Accessor<string | undefined>;
+  studioQueuedPrompt?: Accessor<
+    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
+  >;
+  setStudioQueuedPrompt?: Setter<
+    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
+  >;
   setChatThreadTicketID: Setter<string | undefined>;
   assistantContextLoading: () => boolean;
   assistantPending: () => boolean;
@@ -379,6 +394,65 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     await conversationCommands.beginRequirementsInterview("requirements-interview");
   }
 
+  async function openStudioOrchestrator(input: {
+    focus: StudioFocus;
+    message?: string | undefined;
+    mode?: "build" | "plan" | undefined;
+    autoSend?: boolean | undefined;
+  }) {
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID) return;
+    dependencies.setChatThreadTicketID(undefined);
+    dependencies.setAssistantSpace?.(input.focus.studio === "agents" ? "agents" : "system");
+    dependencies.setActiveStudioFocus?.(input.focus);
+    await openOrchestrator(true);
+    await new Promise<void>((resolve) => onSettled(resolve));
+
+    // When Developer is in System/Agents Studio, dispatch directly to Personal OpenCode (queues seamlessly if still pre-warming)!
+    if (dependencies.canDevelopProject()) {
+      if (input.autoSend && input.message?.trim()) {
+        dependencies.setStudioQueuedPrompt?.({
+          text: input.message.trim(),
+          mode: input.mode ?? "build",
+          focus: input.focus,
+        });
+        return;
+      }
+      const textarea = windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
+        'textarea[name="message"]:not(:disabled)',
+      );
+      if (textarea) {
+        if (input.message?.trim() && !textarea.value.trim()) {
+          textarea.value = input.message.trim();
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        textarea.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    if (input.autoSend && input.message?.trim() && dependencies.modelRelayConfigured()) {
+      await conversationCommands.sendProjectMessage(
+        input.message.trim(),
+        undefined,
+        undefined,
+        input.focus,
+      );
+      dependencies.setActiveStudioFocus?.(undefined);
+      return;
+    }
+    const textarea = windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
+      'textarea[name="message"]:not(:disabled)',
+    );
+    if (textarea) {
+      if (input.message?.trim() && !textarea.value.trim()) {
+        textarea.value = input.message.trim();
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      textarea.focus({ preventScroll: true });
+    }
+  }
+
   async function askFromHome(message: string) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID || !message.trim()) return;
@@ -438,6 +512,9 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     systemInitialTab,
     planAgentWithOrchestrator: (input: { title?: string | undefined; prompt: string }) =>
       planAgentInTicketThread(input),
+    openStudioOrchestrator,
+    setActiveStudioFocus: (focus: StudioFocus | undefined) =>
+      dependencies.setActiveStudioFocus?.(focus),
     openWikiSpace: (beside = false, companion?: SplitPaneSlot | null) =>
       openWikiSpace(beside, companion),
     openIDESpace: (beside = false, companion?: SplitPaneSlot | null) =>
@@ -649,7 +726,21 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     blockersFor: board.blockersFor,
     selectedTicketID: dependencies.selectedTicketID,
     sendConversationMessage: conversationCommands.sendConversationMessage,
-    sendProjectMessage: (text: string) => conversationCommands.sendProjectMessage(text),
+    sendProjectMessage: (text: string, studioFocus?: StudioFocus) =>
+      conversationCommands.sendProjectMessage(text, undefined, undefined, studioFocus),
+    assistantSpace: () => dependencies.assistantSpace?.() ?? "project",
+    switchAssistantSpace: (nextSpace: NonTicketConversationSpace) => {
+      dependencies.setChatThreadTicketID(undefined);
+      dependencies.setAssistantSpace?.(nextSpace);
+      if (nextSpace === "project") dependencies.setActiveStudioFocus?.(undefined);
+      const projectID = dependencies.selectedProjectID();
+      if (projectID) void reads.refreshConversation(projectID, undefined).catch(() => undefined);
+    },
+    activeStudioFocus: () => dependencies.activeStudioFocus?.(),
+    clearStudioFocus: () => dependencies.setActiveStudioFocus?.(undefined),
+    studioWorkspaceID: () => dependencies.studioWorkspaceID?.(),
+    studioQueuedPrompt: () => dependencies.studioQueuedPrompt?.(),
+    consumeStudioQueuedPrompt: () => dependencies.setStudioQueuedPrompt?.(undefined),
     openBoard: workspaceActions.openBoard,
     conversationPlaceholder: presentation.conversationPlaceholder,
   };

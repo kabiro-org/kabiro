@@ -28,6 +28,7 @@ function content(entry: ConversationEntry) {
       "roundIndex",
       "kabiroAction",
       "workerBroadcast",
+      "studioFocus",
     ]
       .filter((key) => entry.payload[key] !== undefined)
       .map((key) => [key, entry.payload[key]]),
@@ -79,6 +80,7 @@ export function buildProjectModelContext(input: {
   const data = {
     frozenProject: current?.payload["projectContext"] ?? null,
     frozenTicket: current?.payload["ticketContext"] ?? null,
+    ...(current?.payload["studioFocus"] ? { frozenStudio: current.payload["studioFocus"] } : {}),
     conversation: selected.map(content),
     omittedBackgroundEntries: earlier.length - selected.length,
     currentInput: {

@@ -50,3 +50,43 @@ test("Inputs retain both external webhook URLs but no HTTP settings API or brows
     await routes.intake(new Request(`https://kabiro.test/api/projects/${id}/inputs`)),
   ).toBeUndefined();
 });
+
+test("Monitoring OTLP traces endpoint accepts deploy-scoped Bearer tokens without path secrets", async () => {
+  const id = crypto.randomUUID();
+  const bearer = "deploy-otel-token-1234567890abcdef";
+  const otelCalls: unknown[][] = [];
+  const routes = createMonitoringRoutes({
+    authenticate: async () => false,
+    authenticateDeployOtel: async (hook: string, token: string) => hook === id && token === bearer,
+    async receiveOtel(...args: unknown[]) {
+      otelCalls.push(args);
+      return { limited: false, tracesAccepted: 2, incidentsAccepted: 0 };
+    },
+  } as unknown as ReturnType<typeof createMonitoringController>);
+
+  const okRes = await routes.intake(
+    new Request(`https://kabiro.test/hooks/monitoring/${id}/v1/traces`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${bearer}`,
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    }),
+  );
+  expect(okRes?.status).toBe(200);
+  expect(otelCalls).toHaveLength(1);
+  expect(otelCalls[0]?.[4]).toBe("deploy-bearer");
+
+  const deniedRes = await routes.intake(
+    new Request(`https://kabiro.test/hooks/monitoring/${id}/v1/traces`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer wrong-token-1234567890abcdef",
+      },
+      body: JSON.stringify({ resourceSpans: [] }),
+    }),
+  );
+  expect(deniedRes?.status).toBe(404);
+});

@@ -10,6 +10,7 @@ import { createTicketService } from "../change/service";
 import { createDeliveryService } from "../delivery/service";
 import { createDeployTargetsController } from "../deploy-targets/controller";
 import { createKabiroDeployOidcIssuer } from "../deploy-targets/oidc";
+import { createOpenBaoDeployOidcKeyStore } from "../deploy-targets/openbao";
 import { createInboxService } from "../inbox/service";
 import { installationInMaintenance } from "../installation/maintenance";
 import { createKnowledgeService } from "../knowledge/service";
@@ -84,16 +85,25 @@ export async function wireServices({
     forge: platform.forgeClient,
     forgeOwner,
     mcpConnections: platform.mcpConnections,
+    runtimeHub: runtime.runtimeHub,
   });
-  const deployOidcIssuer = createKabiroDeployOidcIssuer({ kabiroOrigin });
+  const deployOidcIssuer = createKabiroDeployOidcIssuer({
+    kabiroOrigin,
+    keyStore: createOpenBaoDeployOidcKeyStore(),
+  });
   const deployTargetsController = createDeployTargetsController({
     database,
     forge: platform.forgeClient,
     forgeOwner,
     forgeTransportOrigin,
+    forgePublicOrigin,
     kabiroOrigin,
     runtimeSecret,
     oidcIssuer: deployOidcIssuer,
+    ensureDefaultOtelHook: (projectID, userID) =>
+      product.monitoringController.ensureDefaultOtelHook(projectID, userID),
+    resolveRegistryPullCredential: (projectID, userID) =>
+      runtime.releaseController.resolvePackagePullCredential(projectID, userID),
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();
@@ -247,6 +257,7 @@ export async function wireServices({
 
   return {
     deployOidcIssuer,
+    deployTargetsController,
     externalMCP,
     projectAgentRoutes,
     serverFunctionEndpoint,

@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { conversationModeInput, sourceCitationInput } from "#domain/conversation/conversation";
+import {
+  conversationModeInput,
+  nonTicketConversationSpaceInput,
+  sourceCitationInput,
+} from "#domain/conversation/conversation";
 import {
   projectAgentProgressInput,
   turnObservationInput,
@@ -27,6 +31,7 @@ export const conversationViewSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   ticketId: optionalString,
+  space: nonTicketConversationSpaceInput.optional(),
   mode: conversationModeInput,
   version: z.coerce.number(),
   contextId: z.uuid().nullable().default(null),

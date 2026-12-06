@@ -39,6 +39,7 @@ export async function collectPlanningSources(
       target: sql<AttentionSource["target"]>`'conversation'`,
       targetId: conversationEntry.id,
       contextId: sql<string | null>`(${conversationEntry.payload}->>'contextId')::uuid`,
+      conversationSpace: ticketConversation.space,
       capability: sql<AttentionCapability>`case when ${conversationEntry.payload}->>'visibility'='developer' then 'develop' else 'contribute' end`,
       addressedTo: sql<
         string | null
@@ -149,6 +150,7 @@ export async function collectPlanningSources(
       createdAt: agentTurn.updatedAt,
       target: sql<AttentionSource["target"]>`'conversation'`,
       contextId: sql<string | null>`(${agentTurn.input}->>'contextId')::uuid`,
+      conversationSpace: sql<"project" | "system" | "agents" | null>`${agentTurn.input}->>'space'`,
       capability: sql<AttentionCapability>`case when ${agentTurn.authority}->>'mode'='build' or ${agentTurn.authority}->>'visibility'='developer'
       or ${agentTurn.input}->>'intent' in ('technical-planning','full-planning') then 'develop' else 'contribute' end`,
       addressedTo: sql<

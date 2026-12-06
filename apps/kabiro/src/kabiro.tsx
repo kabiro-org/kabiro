@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import type { NonTicketConversationSpace, StudioFocus } from "#domain/conversation/conversation";
 import { type EpicProposal, epicProposalInput } from "#domain/conversation/epic-proposal";
 import {
   type KabiroZeroContext,
@@ -48,6 +49,7 @@ import type { AppPreview, RuntimeAttempt } from "./runtime/contracts";
 import { getModelAvailability } from "./server-functions/bootstrap";
 import { getDesktopState, saveDesktopState } from "./server-functions/desktop";
 import { serverCall } from "./server-functions/result";
+import { startPersonalWorkspace } from "./server-functions/runtime";
 import { createProjectSetupInteraction } from "./setup/panel";
 import { isActiveTurnState } from "./tickets/client";
 import { createWorkspaceState } from "./workspace/state";
@@ -93,6 +95,12 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
 
   const [selectedTicketID, setSelectedTicketID] = createSignal<string>();
   const [chatThreadTicketID, setChatThreadTicketID] = createSignal<string>();
+  const [assistantSpace, setAssistantSpace] = createSignal<NonTicketConversationSpace>("project");
+  const [activeStudioFocus, setActiveStudioFocus] = createSignal<StudioFocus | undefined>();
+  const [studioWorkspaceID, setStudioWorkspaceID] = createSignal<string | undefined>();
+  const [studioQueuedPrompt, setStudioQueuedPrompt] = createSignal<
+    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
+  >();
   const [completedReceipts, setCompletedReceipts] = createSignal<PersistedReceipt[]>([]);
   const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>({
     id: userID,
@@ -107,6 +115,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     userID,
     selectedProjectID,
     assistantTicketID,
+    assistantSpace,
   );
   const assistantContextLoading = () =>
     Boolean(
@@ -224,6 +233,58 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     zero,
     setError,
   });
+
+  // Sync the Orchestrator's isolated space ("project" | "system" | "agents") with the active Studio.
+  createEffect(
+    () => [windowState.workspaceVisible(), windowState.workspaceView()] as const,
+    ([visible, view]) => {
+      const next: NonTicketConversationSpace =
+        visible && view === "system"
+          ? "system"
+          : visible && view === "agents"
+            ? "agents"
+            : "project";
+      if (assistantSpace() !== next) {
+        setAssistantSpace(next);
+        setActiveStudioFocus(undefined);
+      }
+    },
+  );
+  createEffect(
+    () => selectedProjectID(),
+    () => {
+      setActiveStudioFocus(undefined);
+      setStudioWorkspaceID(undefined);
+      setStudioQueuedPrompt(undefined);
+    },
+  );
+
+  // Speculative background compute pre-warm (zero AI inference) whenever a Developer enters System Studio, Agents Studio, or IDE!
+  createEffect(
+    () =>
+      `${selectedProjectID() ?? ""}:${canDevelopProject() ? "1" : "0"}:${windowState.workspaceVisible() ? "1" : "0"}:${windowState.workspaceView() ?? ""}`,
+    () => {
+      const projectID = selectedProjectID();
+      const canDev = canDevelopProject();
+      const visible = windowState.workspaceVisible();
+      const view = windowState.workspaceView();
+      if (!projectID || !canDev || !visible) return;
+      if (view !== "system" && view !== "agents" && view !== "ide") return;
+      const controller = new AbortController();
+      void serverCall(
+        startPersonalWorkspace({ ...{ signal: controller.signal }, data: [projectID] }),
+      )
+        .then((res) => {
+          if (!controller.signal.aborted && selectedProjectID() === projectID && res.workspaceId) {
+            setStudioWorkspaceID(res.workspaceId);
+          }
+        })
+        .catch(() => {
+          /* Workspace pre-warm is best-effort; fallback stays smooth if runtime is unavailable */
+        });
+      return () => controller.abort();
+    },
+  );
 
   const projectSetup = initialSession.systemManager
     ? createProjectSetupInteraction(userID, () => {})
@@ -351,6 +412,7 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     resetAgentView: agentState.resetAgentView,
     setSyncError,
     assistantTicketID,
+    assistantSpace,
     workspaceTabs: workspaces.tabs,
     refreshKnowledge: knowledge.refresh,
     agentActivityRevision: agentState.agentActivityRevision,
@@ -513,6 +575,8 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     promptAgent: codingCommands.promptAgent,
     selectedProjectID,
     assistantTicketID,
+    assistantSpace,
+    activeStudioFocus,
     setChatThreadTicketID,
     setSecondaryPane: windowState.setSecondaryPane,
     detail,
@@ -643,6 +707,13 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
     selectedProjectID,
     selectedTicketID,
     assistantTicketID,
+    assistantSpace,
+    setAssistantSpace,
+    activeStudioFocus,
+    setActiveStudioFocus,
+    studioWorkspaceID,
+    studioQueuedPrompt,
+    setStudioQueuedPrompt,
     setChatThreadTicketID,
     assistantContextLoading,
     assistantPending,

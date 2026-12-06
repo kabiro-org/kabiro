@@ -354,7 +354,7 @@ test("Coding reasoning is adjustable without permitting low or disabled reasonin
         expect(value.role).toBe("build");
         expect(value.connectionID).toBe(connectionID);
         expect(value.modelId).toBe("gpt-6.1-sol");
-        if (!value.reasoningEffort)
+        if (!value.reasoningEffort || value.reasoningEffort === "low")
           throw new Error("Coding check must carry the selected reasoning");
         reasoningEffort = value.reasoningEffort;
         version++;

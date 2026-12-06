@@ -14,7 +14,6 @@ import {
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { operation as operationTable, projectRelease, runtimeAttempt } from "#db/schema";
-import type { ForgeRepository } from "#forge/contracts";
 import {
   publishRelease,
   releaseContract,
@@ -22,6 +21,7 @@ import {
   releaseSettingsView,
   versionSuggestions,
 } from "#domain/project/release";
+import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
@@ -312,6 +312,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     createAccess: grants.createAccess,
     rotateAccess: grants.rotateAccess,
     revokeAccess: grants.revokeAccess,
+    resolvePackagePullCredential: grants.resolvePackagePullCredential,
     credentials,
     async recover() {
       const db = database.db;

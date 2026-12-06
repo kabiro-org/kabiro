@@ -1,12 +1,6 @@
 import { and, desc, eq, exists, gt, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/conversation/agent-turn";
-import {
-  interviewQuestionInput,
-  normalizeInterviewAnswer,
-} from "#domain/conversation/conversation";
-import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   conversationEntry,
@@ -15,6 +9,12 @@ import {
   technicalDesignRevision,
   ticketConversation,
 } from "#db/schema";
+import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/conversation/agent-turn";
+import {
+  interviewQuestionInput,
+  normalizeInterviewAnswer,
+} from "#domain/conversation/conversation";
+import type { ModelConnectionReference } from "#domain/conversation/model-connection";
 import { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -219,6 +219,7 @@ async function admitMessageEntry(
       turnId: record.id,
       projectContext,
       ...(command.intent ? { intent: command.intent } : {}),
+      ...(command.studioFocus ? { studioFocus: command.studioFocus } : {}),
       ...(command.sourceCommit
         ? { sourceCommit: command.sourceCommit, visibility: "developer" }
         : {}),
@@ -346,6 +347,7 @@ export async function admitProjectTurn(
       request.projectId,
       request.ticketId ?? undefined,
       request.createdBy,
+      request.space,
     );
     const current = request.contextId
       ? await lockConversation(tx, root.id, request.contextId)

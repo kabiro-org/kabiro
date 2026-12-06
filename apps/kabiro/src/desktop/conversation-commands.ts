@@ -1,6 +1,11 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
 import { onSettled } from "solid-js";
-import type { InterviewQuestion, PlanningIntent } from "#domain/conversation/conversation";
+import type {
+  InterviewQuestion,
+  NonTicketConversationSpace,
+  PlanningIntent,
+  StudioFocus,
+} from "#domain/conversation/conversation";
 import { normalizeInterviewAnswer } from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import type { createAgentCommandIds } from "../agent-command-ids";
@@ -97,6 +102,8 @@ interface ConversationCommandsDependencies {
   promptAgent: (event: SubmitEvent) => Promise<void>;
   selectedProjectID: SourceAccessor<string | undefined>;
   assistantTicketID: () => string | undefined;
+  assistantSpace?: () => NonTicketConversationSpace;
+  activeStudioFocus?: () => StudioFocus | undefined;
   setChatThreadTicketID?: Setter<string | undefined>;
   setSecondaryPane?: Setter<SplitPaneSlot | null>;
   detail: Accessor<TicketDetail | undefined>;
@@ -204,10 +211,17 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     text: string,
     form?: HTMLFormElement,
     intent?: PlanningIntent,
+    studioFocusOverride?: StudioFocus,
   ): Promise<boolean> {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return false;
     const ticketID = dependencies.assistantTicketID();
+    const space: NonTicketConversationSpace = ticketID
+      ? "project"
+      : (dependencies.assistantSpace?.() ?? "project");
+    const studioFocus = ticketID
+      ? undefined
+      : (studioFocusOverride ?? dependencies.activeStudioFocus?.());
     const initialContextID = dependencies.conversation()?.contextId ?? undefined;
     const initialKey = dependencies.assistantKey();
     const contextID = initialContextID;
@@ -268,10 +282,11 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
           () => streamTurnId,
         );
         const message = {
-          ...(ticketID ? { ticketId: ticketID } : {}),
+          ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
           text,
           commandId,
           ...(intent ? { intent } : {}),
+          ...(studioFocus ? { studioFocus } : {}),
           ...(contextID ? { contextId: contextID } : {}),
         };
         const value = await streamConversation(
@@ -325,7 +340,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         data: [
           projectID,
           {
-            ...(ticketID ? { ticketId: ticketID } : {}),
+            ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
             ...(contextID ? { contextId: contextID } : {}),
           },
         ],
@@ -372,6 +387,9 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
     const ticketID = dependencies.assistantTicketID();
+    const space: NonTicketConversationSpace = ticketID
+      ? "project"
+      : (dependencies.assistantSpace?.() ?? "project");
     const contextKey = dependencies.assistantKey();
     const contextID = dependencies.conversation()?.contextId ?? undefined;
     const contextIsCurrent = () =>
@@ -397,7 +415,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
               data: [
                 projectID,
                 {
-                  ...(ticketID ? { ticketId: ticketID } : {}),
+                  ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
                   questionEntryId: questionEntryID,
                   commandId,
                   answer,
@@ -452,6 +470,9 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         : undefined) ?? dependencies.activeStreamTurnId?.();
     if (!turnID) return;
     const ticketID = dependencies.assistantTicketID();
+    const space: NonTicketConversationSpace = ticketID
+      ? "project"
+      : (dependencies.assistantSpace?.() ?? "project");
     const contextID = conv?.contextId ?? undefined;
     try {
       const value = await serverCall(
@@ -460,7 +481,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
             projectID,
             {
               turnId: turnID,
-              ...(ticketID ? { ticketId: ticketID } : {}),
+              ...(ticketID ? { ticketId: ticketID } : space !== "project" ? { space } : {}),
               ...(contextID ? { contextId: contextID } : {}),
             },
           ],

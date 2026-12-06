@@ -1,27 +1,31 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SystemTopologyIncidentRef } from "#domain/project/system-topology";
 import { formatTime, t } from "../i18n/client";
 import { MonitoringSettings } from "../monitoring/settings";
 import { serverCall } from "../server-functions/result";
 import { getProjectSystemTopology } from "../server-functions/system-topology";
+import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
 
 export function SystemSignalsPanel(props: {
   projectID: string;
   projectName: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
+  sharedIncidents?: readonly SystemTopologyIncidentRef[] | undefined;
+  onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
 }) {
-  const [incidents, setIncidents] = createSignal<SystemTopologyIncidentRef[]>([]);
+  const [localIncidents, setLocalIncidents] = createSignal<SystemTopologyIncidentRef[]>([]);
+  const incidents = createMemo(() => props.sharedIncidents ?? localIncidents());
 
   async function loadIncidents() {
-    if (!props.projectID) return;
+    if (!props.projectID || props.sharedIncidents !== undefined) return;
     try {
       const snap = await serverCall(getProjectSystemTopology({ data: [props.projectID] }));
-      setIncidents(snap.recentIncidents ?? []);
+      setLocalIncidents(snap.recentIncidents ?? []);
     } catch {
       /* MonitoringSettings remains usable even if topology read fails */
     }
@@ -30,7 +34,7 @@ export function SystemSignalsPanel(props: {
   createEffect(
     () => [props.projectID, props.active] as const,
     ([id, active]) => {
-      if (!id || !active) return;
+      if (!id || !active || props.sharedIncidents !== undefined) return;
       void loadIncidents();
     },
   );
@@ -91,12 +95,32 @@ export function SystemSignalsPanel(props: {
                         <button
                           type="button"
                           class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                          onClick={() =>
+                          onClick={() => {
+                            if (props.onOpenStudioOrchestrator) {
+                              props.onOpenStudioOrchestrator({
+                                focus: {
+                                  studio: "system",
+                                  kind: "incident",
+                                  id: inc.id,
+                                  label: inc.service,
+                                  subtitle: inc.version || inc.route || inc.status,
+                                  meta: {
+                                    incidentId: inc.id,
+                                    title: inc.title.slice(0, 200),
+                                    ...(inc.route ? { route: inc.route } : {}),
+                                    ...(inc.version ? { version: inc.version } : {}),
+                                  },
+                                },
+                                message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
+                                autoSend: true,
+                              });
+                              return;
+                            }
                             props.onBuildWithOrchestrator({
                               title: `Fix: ${inc.title}`,
-                              prompt: `Investigate and fix production incident **${inc.title}** on service \`${inc.service}\`${inc.version ? ` (version \`${inc.version}\`)` : ""}${inc.route ? ` at route \`${inc.route}\`` : ""}${inc.error ? `: ${inc.error}` : ""}. Add a regression test verifying the fix.`,
-                            })
-                          }
+                              prompt: `Investigate and fix "${inc.title}" on ${inc.service}.`,
+                            });
+                          }}
                         >
                           {t("desktop.systemFixInThread")}
                         </button>

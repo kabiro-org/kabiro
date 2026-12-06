@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { parseOtlpTraces, redactOtelText } from "./otel";
+import {
+  deriveDeployOtelToken,
+  mergeObservedOtelTopology,
+  parseOtlpTraces,
+  redactOtelText,
+} from "./otel";
 
 describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
   test("redactOtelText strips emails, IBANs, tokens, and query secrets", () => {
@@ -179,4 +184,128 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
       expect(parsed.signals[0]?.title).toContain(scenario.expectedFragment);
     },
   );
+
+  test("extracts live healthy service telemetry, cross-service edges, and DB/messaging dependencies from standard OTLP spans", () => {
+    const parsed = parseOtlpTraces(
+      {
+        resourceSpans: [
+          {
+            resource: {
+              attributes: [
+                { key: "service.name", value: { stringValue: "web-api" } },
+                { key: "service.version", value: { stringValue: "1.4.2" } },
+                { key: "deployment.environment.name", value: { stringValue: "production" } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: "live-1",
+                    spanId: "sp-web",
+                    name: "GET /orders",
+                    startTimeUnixNano: "1700000000000000000",
+                    endTimeUnixNano: "1700000000045000000",
+                    status: { code: 1 },
+                    attributes: [{ key: "http.route", value: { stringValue: "/orders" } }],
+                  },
+                  {
+                    traceId: "live-1",
+                    spanId: "sp-db",
+                    parentSpanId: "sp-web",
+                    name: "SELECT orders",
+                    startTimeUnixNano: "1700000000005000000",
+                    endTimeUnixNano: "1700000000012000000",
+                    status: { code: 1 },
+                    attributes: [{ key: "db.system", value: { stringValue: "postgresql" } }],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            resource: {
+              attributes: [
+                { key: "service.name", value: { stringValue: "billing-worker" } },
+                { key: "service.version", value: { stringValue: "1.4.2" } },
+                { key: "deployment.environment.name", value: { stringValue: "production" } },
+              ],
+            },
+            scopeSpans: [
+              {
+                spans: [
+                  {
+                    traceId: "live-1",
+                    spanId: "sp-worker",
+                    parentSpanId: "sp-web",
+                    name: "charge.invoice",
+                    startTimeUnixNano: "1700000000015000000",
+                    endTimeUnixNano: "1700000000035000000",
+                    status: { code: 1 },
+                    attributes: [{ key: "messaging.system", value: { stringValue: "redis" } }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { capturePayloads: false },
+    );
+
+    expect(parsed.signals).toHaveLength(0);
+    expect(parsed.serviceTelemetry.services).toHaveLength(2);
+    expect(parsed.serviceTelemetry.services).toContainEqual(
+      expect.objectContaining({
+        name: "web-api",
+        version: "1.4.2",
+        environment: "production",
+        runs: 1,
+        errors: 0,
+        avgDurationMs: 45,
+      }),
+    );
+    expect(parsed.serviceTelemetry.edges).toContainEqual(
+      expect.objectContaining({
+        fromService: "web-api",
+        toTarget: "postgres",
+        targetKind: "datastore",
+        kind: "uses",
+      }),
+    );
+    expect(parsed.serviceTelemetry.edges).toContainEqual(
+      expect.objectContaining({
+        fromService: "web-api",
+        toTarget: "billing-worker",
+        targetKind: "service",
+        kind: "calls",
+      }),
+    );
+    expect(parsed.serviceTelemetry.edges).toContainEqual(
+      expect.objectContaining({
+        fromService: "billing-worker",
+        toTarget: "redis",
+        targetKind: "datastore",
+        kind: "uses",
+      }),
+    );
+
+    const merged = mergeObservedOtelTopology(parsed.serviceTelemetry, parsed.serviceTelemetry);
+    const webMerged = merged.services.find((s) => s.name === "web-api");
+    expect(webMerged?.runs).toBe(2);
+
+    const t1 = deriveDeployOtelToken({
+      signingKey: "sec",
+      projectId: "p1",
+      hookId: "h1",
+      hookVersion: 1,
+    });
+    const t2 = deriveDeployOtelToken({
+      signingKey: "sec",
+      projectId: "p1",
+      hookId: "h1",
+      hookVersion: 2,
+    });
+    expect(t1).not.toBe(t2);
+  });
 });

@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import type { StudioFocus } from "#domain/conversation/conversation";
 import {
   isAgentSyncedWithRepo,
   type ProjectAgentsStudioSnapshot,
@@ -18,6 +19,7 @@ import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { observeKabiroRead } from "../zero/reads";
 import { AgentOrb } from "./agent-orb";
 import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detail";
 import { ActivityCatalogView, ToolsAndMcpsCatalogView } from "./studio-catalog-views";
@@ -27,6 +29,9 @@ export interface AgentsWorkspaceProps {
   projectID: string;
   projectName: string;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
+  onOpenStudioOrchestrator?:
+    | ((input: { focus: StudioFocus; message?: string; autoSend?: boolean }) => void)
+    | undefined;
   onOpenSettings?: (() => void) | undefined;
   onOpenSystemSignals?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
@@ -105,6 +110,17 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       setSection("agents");
       setSidebarPinnedOpen(false);
       void refresh();
+    },
+  );
+
+  // Zero reactivity: instant updates whenever agents, evals, prod runs, or workspace turns change!
+  observeKabiroRead(
+    () =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "agents", resourceId: props.projectID }
+        : null,
+    async () => {
+      await refresh();
     },
   );
 
@@ -731,12 +747,36 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                         setSelectedAgentKey(null);
                         await refresh();
                       }}
-                      onIntegrateWithAI={props.onBuildWithOrchestrator}
+                      onIntegrateWithAI={(input) =>
+                        props.onOpenStudioOrchestrator
+                          ? props.onOpenStudioOrchestrator({
+                              focus: {
+                                studio: "agents",
+                                kind: "agent",
+                                id: entry().slug,
+                                label: entry().name,
+                              },
+                              message: input.prompt,
+                              autoSend: false,
+                            })
+                          : props.onBuildWithOrchestrator(input)
+                      }
                       onBuildCodeTool={() =>
-                        props.onBuildWithOrchestrator({
-                          title: `${t("desktop.agentsBuildCodeTool")} (${entry().name})`,
-                          prompt: t("desktop.agentsBuildCodeToolPrompt"),
-                        })
+                        props.onOpenStudioOrchestrator
+                          ? props.onOpenStudioOrchestrator({
+                              focus: {
+                                studio: "agents",
+                                kind: "agent",
+                                id: entry().slug,
+                                label: entry().name,
+                              },
+                              message: t("desktop.agentsBuildCodeToolPrompt"),
+                              autoSend: false,
+                            })
+                          : props.onBuildWithOrchestrator({
+                              title: `${t("desktop.agentsBuildCodeTool")} (${entry().name})`,
+                              prompt: t("desktop.agentsBuildCodeToolPrompt"),
+                            })
                       }
                       onOpenSection={(targetSection) => {
                         setSelectedAgentKey(null);
@@ -766,12 +806,36 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   }}
                   onToggleSidebar={() => setSidebarPinnedOpen((v) => !v)}
                   onBuildWorkflow={() =>
-                    props.onBuildWithOrchestrator({
-                      title: t("desktop.agentsWorkflowsBuildNew"),
-                      prompt: t("desktop.agentsWorkflowsBuildPrompt"),
-                    })
+                    props.onOpenStudioOrchestrator
+                      ? props.onOpenStudioOrchestrator({
+                          focus: {
+                            studio: "agents",
+                            kind: "workflow",
+                            id: "new-workflow",
+                            label: t("desktop.agentsWorkflowsBuildNew"),
+                          },
+                          message: t("desktop.agentsWorkflowsBuildPrompt"),
+                          autoSend: false,
+                        })
+                      : props.onBuildWithOrchestrator({
+                          title: t("desktop.agentsWorkflowsBuildNew"),
+                          prompt: t("desktop.agentsWorkflowsBuildPrompt"),
+                        })
                   }
-                  onEditStepWithAI={props.onBuildWithOrchestrator}
+                  onEditStepWithAI={(input) =>
+                    props.onOpenStudioOrchestrator
+                      ? props.onOpenStudioOrchestrator({
+                          focus: {
+                            studio: "agents",
+                            kind: "step",
+                            id: input.title,
+                            label: input.title,
+                          },
+                          message: input.prompt,
+                          autoSend: false,
+                        })
+                      : props.onBuildWithOrchestrator(input)
+                  }
                   onOpenReferencedAgent={(agentId) => openAgentBySlugOrId(agentId)}
                   onOpenPreview={props.onOpenPreview}
                   onOpenIDE={props.onOpenIDE}
@@ -784,12 +848,36 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   tools={snap().repoTools}
                   mcps={snap().mcpConnections}
                   onBuildTool={() =>
-                    props.onBuildWithOrchestrator({
-                      title: t("desktop.agentsBuildCodeTool"),
-                      prompt: t("desktop.agentsBuildCodeToolPrompt"),
-                    })
+                    props.onOpenStudioOrchestrator
+                      ? props.onOpenStudioOrchestrator({
+                          focus: {
+                            studio: "agents",
+                            kind: "tool",
+                            id: "new-tool",
+                            label: t("desktop.agentsBuildCodeTool"),
+                          },
+                          message: t("desktop.agentsBuildCodeToolPrompt"),
+                          autoSend: false,
+                        })
+                      : props.onBuildWithOrchestrator({
+                          title: t("desktop.agentsBuildCodeTool"),
+                          prompt: t("desktop.agentsBuildCodeToolPrompt"),
+                        })
                   }
-                  onEditToolWithAI={props.onBuildWithOrchestrator}
+                  onEditToolWithAI={(input) =>
+                    props.onOpenStudioOrchestrator
+                      ? props.onOpenStudioOrchestrator({
+                          focus: {
+                            studio: "agents",
+                            kind: "tool",
+                            id: input.title,
+                            label: input.title,
+                          },
+                          message: input.prompt,
+                          autoSend: false,
+                        })
+                      : props.onBuildWithOrchestrator(input)
+                  }
                   onOpenSettings={props.onOpenSettings}
                   onOpenIDE={props.onOpenIDE}
                 />
@@ -827,7 +915,20 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                     setSection("workflows");
                   }}
                   onRefresh={refresh}
-                  onInvestigateWithAI={props.onBuildWithOrchestrator}
+                  onInvestigateWithAI={(input) =>
+                    props.onOpenStudioOrchestrator
+                      ? props.onOpenStudioOrchestrator({
+                          focus: {
+                            studio: "agents",
+                            kind: "trace",
+                            id: input.title,
+                            label: input.title,
+                          },
+                          message: input.prompt,
+                          autoSend: true,
+                        })
+                      : props.onBuildWithOrchestrator(input)
+                  }
                   onOpenSettings={props.onOpenSystemSignals ?? props.onOpenSettings}
                 />
               </Match>

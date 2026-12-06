@@ -2,6 +2,21 @@ import { z } from "zod";
 import { requirementContentInput } from "../requirement/content";
 import { technicalDesignContentInput } from "../requirement/technical-design";
 import { epicProposalInput } from "./epic-proposal";
+import { nonTicketConversationSpaceInput, studioFocusInput } from "./studio-focus";
+
+export {
+  type ConversationSpace,
+  conversationSpaceInput,
+  conversationSpaces,
+  type NonTicketConversationSpace,
+  nonTicketConversationSpaceInput,
+  nonTicketConversationSpaces,
+  resolveConversationSpace,
+  type StudioFocus,
+  type StudioFocusKind,
+  studioFocusInput,
+  studioFocusKindInput,
+} from "./studio-focus";
 
 export const planningIntentInput = z.enum([
   "requirements-interview",
@@ -80,9 +95,11 @@ export const conversationMessageInput = z
   .object({
     commandId: z.uuid(),
     ticketId: z.uuid().optional(),
+    space: nonTicketConversationSpaceInput.optional(),
     contextId: z.uuid().optional(),
     text: z.string().trim().min(1).max(12_000),
     intent: planningIntentInput.optional(),
+    studioFocus: studioFocusInput.optional(),
   })
   .strict()
   .refine((value) => !value.intent || !!value.ticketId, {
@@ -92,12 +109,14 @@ export const conversationMessageInput = z
 export const newConversationInput = z.strictObject({
   commandId: z.uuid(),
   ticketId: z.uuid().optional(),
+  space: nonTicketConversationSpaceInput.optional(),
 });
 
 export const interviewAnswerCommandInput = z
   .object({
     commandId: z.uuid(),
     ticketId: z.uuid().optional(),
+    space: nonTicketConversationSpaceInput.optional(),
     questionEntryId: z.uuid(),
     contextId: z.uuid().optional(),
     answer: interviewAnswerInput,

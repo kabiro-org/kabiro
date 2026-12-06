@@ -48,7 +48,9 @@ export function createConversationService(options: {
   return {
     async get(userID: string, projectID: string, input: z.output<typeof conversationReadInput>) {
       await access.requireProject(userID, projectID);
-      return dto(await controller.get(projectID, input.ticketId, userID, input.contextId));
+      return dto(
+        await controller.get(projectID, input.ticketId, userID, input.contextId, input.space),
+      );
     },
     async newConversation(
       userID: string,
@@ -57,7 +59,13 @@ export function createConversationService(options: {
     ) {
       await access.requireProject(userID, projectID);
       return required(
-        await controller.newConversation(projectID, input.ticketId, userID, input.commandId),
+        await controller.newConversation(
+          projectID,
+          input.ticketId,
+          userID,
+          input.commandId,
+          input.space,
+        ),
       );
     },
     async message(
@@ -79,6 +87,8 @@ export function createConversationService(options: {
               input.intent,
               observer,
               input.contextId,
+              input.space,
+              input.studioFocus,
             ),
           ),
         signal,
@@ -102,6 +112,7 @@ export function createConversationService(options: {
               userID,
               observer,
               signal,
+              input.space,
             ),
           ),
         signal,
@@ -122,6 +133,7 @@ export function createConversationService(options: {
           userID,
           input.commandId,
           input.contextId,
+          input.space,
         ),
       );
     },
@@ -137,7 +149,14 @@ export function createConversationService(options: {
     async stop(userID: string, projectID: string, input: z.output<typeof conversationStopInput>) {
       await access.requireProject(userID, projectID);
       return required(
-        await controller.stop(projectID, input.turnId, input.ticketId, input.contextId, userID),
+        await controller.stop(
+          projectID,
+          input.turnId,
+          input.ticketId,
+          input.contextId,
+          userID,
+          input.space,
+        ),
       );
     },
   };

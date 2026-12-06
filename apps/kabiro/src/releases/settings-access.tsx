@@ -60,7 +60,7 @@ export function ReleaseAccessPanel(props: {
             type="button"
             class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
             disabled={props.state.busy() || !props.data().configured}
-            aria-expanded={createOpen()}
+            aria-expanded={createOpen() ? "true" : "false"}
             onClick={() => setCreateOpen((open) => !open)}
           >
             {createOpen() ? t("common.cancel") : t("settingsOps.releaseAddReadAccessBtn")}

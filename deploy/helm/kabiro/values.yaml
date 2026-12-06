@@ -147,6 +147,13 @@ ingress:
 nodeSelector: {}
 tolerations: []
 
+# Ephemeral isolated Pulumi TypeScript deploy runner (zero-privilege Pod per Plan/Apply).
+# Uses the digest-pinned multi-arch (arm64 + amd64) image from image-pins.json by default.
+deployRunner:
+  enabled: true
+  # Optional digest-pinned image override; empty uses image-pins.json.
+  image: ""
+
 # Opt-in Kubernetes PodDisruptionBudgets for multi-node clusters.
 podDisruptionBudget:
   enabled: false

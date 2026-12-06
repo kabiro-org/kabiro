@@ -35,6 +35,7 @@ export type AttentionSource = {
   target: InboxItem["target"];
   targetId?: string | null;
   contextId?: string | null;
+  conversationSpace?: "project" | "system" | "agents" | null;
   capability: AttentionCapability;
   addressedTo?: string | null;
   authorID?: string | null;

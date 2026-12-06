@@ -280,7 +280,7 @@ export function createSubstrateBrowsers(
         } else {
           const isolatedMeta = z
             .object({
-              isolatedKind: z.string().min(1),
+              isolatedKind: z.enum(["staging", "verification", "publication", "workspace"]),
               isolatedID: z.uuid(),
             })
             .safeParse(parent.intent);

@@ -69,6 +69,10 @@ data:
   {{- with .Values.starterImages }}
   KABIRO_STARTER_IMAGES: {{ toJson . | quote }}
   {{- end }}
+  {{- $deployRunner := default (dict) .Values.deployRunner }}
+  {{- if or (not (hasKey $deployRunner "enabled")) (ne (toString (get $deployRunner "enabled")) "false") }}
+  KABIRO_PULUMI_RUNNER_IMAGE: {{ default (include "kabiro.serviceImage" (dict "root" . "name" "deployRunner")) $deployRunner.image | quote }}
+  {{- end }}
   {{- if .Values.voice.enabled }}
   KABIRO_VOICE_TRANSCRIPTION_URL: "http://{{ include "kabiro.name" . }}-voice.{{ .Release.Namespace }}.svc:{{ .Values.voice.port }}/v1/audio/transcriptions"
   KABIRO_VOICE_TRANSCRIPTION_MODEL: {{ .Values.voice.model | quote }}

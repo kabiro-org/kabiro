@@ -159,16 +159,33 @@ BEGIN
     project := (record->>'project_id')::uuid;
     -- Cached Settings capabilities must follow current Project authority even
     -- when the member remains authorized to read the same version rows.
-    FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases'] LOOP
+    FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases','system','agents'] LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
     END LOOP;
     RETURN NULL;
   ELSIF TG_TABLE_NAME IN ('monitoring_hook','monitoring_incident') THEN
     project := (record->>'project_id')::uuid;
-    target_scope := 'inputs';
+    PERFORM kabiro.touch_read_version(project,'inputs',project);
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    RETURN NULL;
   ELSIF TG_TABLE_NAME='project_release' THEN
     project := (record->>'project_id')::uuid;
-    target_scope := 'releases';
+    PERFORM kabiro.touch_read_version(project,'releases',project);
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME IN ('project_agent','project_agent_eval','project_agent_run') THEN
+    project := (record->>'project_id')::uuid;
+    PERFORM kabiro.touch_read_version(project,'agents',project);
+    IF TG_TABLE_NAME='project_agent_run' AND record->>'source'='production' THEN
+      PERFORM kabiro.touch_read_version(project,'system',project);
+    END IF;
+    RETURN NULL;
+  ELSIF TG_TABLE_NAME='workspace_coding_session' THEN
+    SELECT project_id INTO project FROM kabiro.development_workspace WHERE id=(record->>'workspace_id')::uuid;
+    IF project IS NULL THEN RETURN NULL; END IF;
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    PERFORM kabiro.touch_read_version(project,'agents',project);
+    RETURN NULL;
   ELSIF TG_TABLE_NAME='operation' THEN
     IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
@@ -177,6 +194,9 @@ BEGIN
       SELECT project_id INTO project FROM kabiro.project_release WHERE id=(record->>'scope_id')::uuid;
       IF project IS NULL THEN RETURN NULL; END IF;
       target_scope := 'releases';
+    ELSIF record->>'kind' IN ('deploy.target','deploy.promotion','system.otel_topology') AND record->>'scope_type'='project' THEN
+      project := (record->>'scope_id')::uuid;
+      target_scope := 'system';
     ELSIF record->>'kind'='mcp.choice' THEN
       IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
       IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;

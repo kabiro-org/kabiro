@@ -10,11 +10,8 @@ import {
   projectRelease,
 } from "#db/schema";
 import { isMastraCandidatePath } from "#domain/project/agents";
-import type { DeployTargetProvider } from "#domain/project/deploy-targets";
 import {
-  generateBlueprintPulumiFiles,
   isPulumiInfraPath,
-  type SystemBlueprintComponent,
   type SystemNodePosition,
   type SystemTopologyReleaseSummary,
   type SystemTopologySnapshot,
@@ -24,22 +21,48 @@ import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
+import type { RuntimeHub } from "../runtime/transport-api";
+import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const LAYOUT_KIND = "system.layout";
-const BLUEPRINT_KIND = "system.blueprint";
+const OTEL_TOPOLOGY_KIND = "system.otel_topology";
+const MAX_REPO_SCAN_CACHE = 32;
 
 function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
   return match?.[1] ?? null;
 }
 
+type CachedRepoScan = {
+  repoPaths: string[];
+  repoFiles: Array<{ path: string; content: string }>;
+};
+
 export function createSystemTopologyController(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
   mcpConnections?: ReturnType<typeof createMCPConnections> | undefined;
+  runtimeHub?: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
 }) {
-  const { database, forge, forgeOwner, mcpConnections } = dependencies;
+  const { database, forge, forgeOwner, mcpConnections, runtimeHub } = dependencies;
+  const repoScanCache = new Map<string, CachedRepoScan>();
+
+  function getCachedRepoScan(key: string): CachedRepoScan | undefined {
+    const hit = repoScanCache.get(key);
+    if (!hit) return undefined;
+    repoScanCache.delete(key);
+    repoScanCache.set(key, hit);
+    return hit;
+  }
+
+  function setCachedRepoScan(key: string, value: CachedRepoScan) {
+    if (repoScanCache.size >= MAX_REPO_SCAN_CACHE) {
+      const oldest = repoScanCache.keys().next().value;
+      if (oldest) repoScanCache.delete(oldest);
+    }
+    repoScanCache.set(key, value);
+  }
 
   async function requireSystemAuthority(userID: string, projectID: string) {
     const access = await database.client.begin(async (sql) =>
@@ -56,9 +79,9 @@ export function createSystemTopologyController(dependencies: {
 
   return {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
-      await requireSystemAuthority(userID, projectID);
+      const access = await requireSystemAuthority(userID, projectID);
 
-      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow], [blueprintRow]] =
+      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow], [otelTopoRow]] =
         await Promise.all([
           database.db
             .select({ id: project.id, name: project.name, repositoryUrl: project.repositoryUrl })
@@ -145,7 +168,7 @@ export function createSystemTopologyController(dependencies: {
             .from(operation)
             .where(
               and(
-                eq(operation.kind, BLUEPRINT_KIND),
+                eq(operation.kind, OTEL_TOPOLOGY_KIND),
                 eq(operation.scopeType, "project"),
                 eq(operation.scopeId, projectID),
               ),
@@ -169,41 +192,77 @@ export function createSystemTopologyController(dependencies: {
             });
           }
         } catch {
-          /* Ignore optional MCP read errors so System canvas stays resilient. */
+          /* Ignore optional MCP read errors so System Studio stays resilient. */
         }
       }
 
-      // Optional Forgejo repo scan (Mastra + Pulumi infra/*.ts + actor template)
+      // Optional Forgejo repo scan (cached by repository + headSha)
       let repoPaths: string[] = [];
-      const repoFiles: Array<{ path: string; content: string }> = [];
+      let repoFiles: Array<{ path: string; content: string }> = [];
       const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
       if (forge && forgeOwner && repoName) {
         try {
           const repository = { owner: forgeOwner, name: repoName };
           const defaultBranch = await forge.getDefaultBranch(repository);
-          const entries = await forge.listFiles(repository, defaultBranch.headSha);
-          repoPaths = entries.map((e) => e.path);
-          const candidates = entries
-            .filter(
-              (entry) =>
-                (isMastraCandidatePath(entry.path) ||
-                  isPulumiInfraPath(entry.path) ||
-                  entry.path === ".kabiro/actor-template.json") &&
-                entry.size <= 128_000,
-            )
-            .slice(0, 75);
-          const loaded = await Promise.all(
-            candidates.map(async (entry) => ({
-              path: entry.path,
-              content:
-                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-            })),
-          );
-          for (const f of loaded) {
-            if (f.content.length > 0) repoFiles.push(f);
+          const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
+          const cached = getCachedRepoScan(cacheKey);
+          if (cached) {
+            repoPaths = [...cached.repoPaths];
+            repoFiles = [...cached.repoFiles];
+          } else {
+            const entries = await forge.listFiles(repository, defaultBranch.headSha);
+            const scannedPaths = entries.map((e) => e.path);
+            const candidates = entries
+              .filter(
+                (entry) =>
+                  (isMastraCandidatePath(entry.path) ||
+                    isPulumiInfraPath(entry.path) ||
+                    entry.path === ".kabiro/actor-template.json") &&
+                  entry.size <= 128_000,
+              )
+              .slice(0, 75);
+            const loaded = await Promise.all(
+              candidates.map(async (entry) => ({
+                path: entry.path,
+                content:
+                  (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ??
+                  "",
+              })),
+            );
+            const scannedFiles = loaded.filter((f) => f.content.length > 0);
+            setCachedRepoScan(cacheKey, { repoPaths: scannedPaths, repoFiles: scannedFiles });
+            repoPaths = [...scannedPaths];
+            repoFiles = [...scannedFiles];
           }
         } catch {
           /* Repository may still be initializing; never block the System view. */
+        }
+      }
+
+      // Live Personal Workspace overlay (for Developers with an already-awake workspace; never wakes compute!)
+      const workspaceOverlayPaths: string[] = [];
+      if (access.develop && runtimeHub) {
+        const overlay = await readPersonalWorkspaceOverlay(
+          database,
+          runtimeHub,
+          userID,
+          projectID,
+          (path) =>
+            isPulumiInfraPath(path) ||
+            isMastraCandidatePath(path) ||
+            path === ".kabiro/actor-template.json",
+        );
+        if (overlay) {
+          const pathSet = new Set(repoPaths);
+          for (const p of overlay.dirtyPaths) pathSet.add(p);
+          repoPaths = [...pathSet];
+
+          const fileByPath = new Map(repoFiles.map((f) => [f.path, f.content]));
+          for (const f of overlay.files) {
+            fileByPath.set(f.path, f.content);
+            workspaceOverlayPaths.push(f.path);
+          }
+          repoFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
         }
       }
 
@@ -223,12 +282,10 @@ export function createSystemTopologyController(dependencies: {
       };
       const nodePositions =
         rawLayout.positions && typeof rawLayout.positions === "object" ? rawLayout.positions : {};
-      const rawBlueprint = (blueprintRow?.payload ?? {}) as {
-        components?: SystemBlueprintComponent[];
+      const rawOtelTopo = (otelTopoRow?.payload ?? {}) as {
+        services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
+        edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
       };
-      const blueprintComponents = Array.isArray(rawBlueprint.components)
-        ? rawBlueprint.components
-        : [];
 
       return synthesizeSystemTopology({
         projectId: projectID,
@@ -236,9 +293,11 @@ export function createSystemTopologyController(dependencies: {
         hasMonitoringHook: hooks.length > 0,
         repoPaths,
         repoFiles,
+        workspaceOverlayPaths,
         nodePositions,
-        blueprintComponents,
         releases: releaseSummaries,
+        observedServices: Array.isArray(rawOtelTopo.services) ? rawOtelTopo.services : [],
+        observedEdges: Array.isArray(rawOtelTopo.edges) ? rawOtelTopo.edges : [],
         studioAgents: agents.map((a) => ({
           id: a.id,
           slug: a.slug,
@@ -313,124 +372,6 @@ export function createSystemTopologyController(dependencies: {
       }
 
       return { saved: true, positions: sanitized };
-    },
-
-    async saveBlueprint(
-      userID: string,
-      projectID: string,
-      components: readonly SystemBlueprintComponent[],
-    ): Promise<{ saved: true; components: SystemBlueprintComponent[] }> {
-      await requireSystemAuthority(userID, projectID);
-      const sanitized: SystemBlueprintComponent[] = components.slice(0, 60).map((c) => ({
-        id: c.id.slice(0, 120),
-        catalogId: c.catalogId.slice(0, 60),
-        kind: c.kind,
-        name: c.name.trim().slice(0, 80) || "service",
-        ...(c.port !== undefined && Number.isFinite(c.port)
-          ? { port: Math.max(1, Math.min(65535, Math.round(c.port))) }
-          : {}),
-        ...(c.replicas !== undefined && Number.isFinite(c.replicas)
-          ? { replicas: Math.max(1, Math.min(50, Math.round(c.replicas))) }
-          : {}),
-        ...(c.size ? { size: c.size } : {}),
-        connectsTo: [...new Set(c.connectsTo.filter((id) => id !== c.id))].slice(0, 30),
-      }));
-
-      const now = new Date();
-      const [existing] = await database.db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, BLUEPRINT_KIND),
-            eq(operation.scopeType, "project"),
-            eq(operation.scopeId, projectID),
-          ),
-        )
-        .limit(1);
-
-      if (existing) {
-        await database.db
-          .update(operation)
-          .set({ payload: { components: sanitized }, updatedAt: now })
-          .where(eq(operation.id, existing.id));
-      } else {
-        await database.db.insert(operation).values({
-          id: crypto.randomUUID(),
-          kind: BLUEPRINT_KIND,
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `${BLUEPRINT_KIND}:${projectID}`,
-          state: "active",
-          payload: { components: sanitized },
-          result: {},
-          createdBy: userID,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-      return { saved: true, components: sanitized };
-    },
-
-    async syncBlueprintToRepo(
-      userID: string,
-      projectID: string,
-      provider: DeployTargetProvider,
-      workingDir = "infra",
-    ): Promise<{ commitSha: string; files: string[] }> {
-      await requireSystemAuthority(userID, projectID);
-      if (!forge || !forgeOwner) {
-        throw new CommandError("unavailable", "Project Git repository is not configured.");
-      }
-
-      const [[proj], [blueprintRow]] = await Promise.all([
-        database.db
-          .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1),
-        database.db
-          .select({ payload: operation.payload })
-          .from(operation)
-          .where(
-            and(
-              eq(operation.kind, BLUEPRINT_KIND),
-              eq(operation.scopeType, "project"),
-              eq(operation.scopeId, projectID),
-            ),
-          )
-          .limit(1),
-      ]);
-
-      const rawBlueprint = (blueprintRow?.payload ?? {}) as {
-        components?: SystemBlueprintComponent[];
-      };
-      const components = Array.isArray(rawBlueprint.components) ? rawBlueprint.components : [];
-      if (components.length === 0) {
-        throw new CommandError("conflict", "Add at least one component on the canvas first.");
-      }
-
-      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-      if (!repoName) {
-        throw new CommandError("conflict", "Project repository has not been initialized yet.");
-      }
-
-      const files = generateBlueprintPulumiFiles({
-        projectSlug: proj?.slug ?? "app",
-        provider,
-        workingDir,
-        components,
-      });
-
-      const repository = { owner: forgeOwner, name: repoName };
-      const branch = await forge.getDefaultBranch(repository);
-      const res = await forge.upsertFiles({
-        repository,
-        branch: branch.name,
-        message: `Sync visual System blueprint (${components.length} components, ${provider}) to ${workingDir}/`,
-        files,
-      });
-      return { commitSha: res.commitSha, files: files.map((f) => f.path) };
     },
   };
 }

@@ -13,6 +13,8 @@ const scope = z.enum([
   "inputs",
   "sources",
   "releases",
+  "system",
+  "agents",
 ]);
 
 function readableVersions(ctx: KabiroZeroContext) {

@@ -142,6 +142,8 @@ const tables = drizzleZeroConfig(
           | "inputs"
           | "sources"
           | "releases"
+          | "system"
+          | "agents"
         >(),
         resourceId: true,
         revision: string(),

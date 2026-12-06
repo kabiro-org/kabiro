@@ -129,7 +129,6 @@ export const settingsOpsEn = {
   skillsShareProposeDesc: "Propose v{{ version }} for manager review as a separate shared copy.",
   skillsShareProposedBtn: "Sharing proposed",
   skillsShareBtn: "Share skill",
-  skillsShareDialogSubtitle: "Propose v{{ version }} for manager review.",
   skillsShareDialogBody:
     "Propose v{{ version }} for manager review. Acceptance creates a separate shared copy, without sharing your other private versions or enabling the copy.",
   skillsShareScopeAria: "{{ name }} sharing scope",
@@ -333,7 +332,6 @@ export const settingsOpsEn = {
   mcpShareTitle: "Share this MCP definition",
   mcpShareDesc: "Propose the displayed version for manager review. Your credentials stay private.",
   mcpShareBtn: "Share definition",
-  mcpShareDialogSubtitle: "Propose the displayed version for manager review.",
   mcpShareDialogBody:
     "Propose the displayed version for manager review. Your credentials and other private versions stay private.",
   mcpProposeSharedDefinitionBtn: "Propose shared definition",
@@ -534,8 +532,6 @@ export const settingsOpsEn = {
   releaseArtifactUnconfigured:
     "Artifact publication needs the Git server administrator and encrypted credential store to be configured.",
   releaseDeveloperRequired: "Developer access is required to publish.",
-  releasePublishDialogTitle: "Publish a version",
-  releasePublishDialogSubtitle: "Last published: {{ version }}",
   releaseVersionLabel: "Version",
   releaseSuggestedBumpsAria: "Suggested version bumps",
   releaseBumpPatch: "Patch {{ version }}",
@@ -625,7 +621,6 @@ export const settingsOpsEn = {
   releaseRevokeGrantAria: "Revoke {{ name }}",
   releaseRevokeBtn: "Revoke",
   releaseCreateAccessTitle: "Create read access",
-  releaseCreateAccessSubtitle: "Create a separate read-only credential for an external consumer.",
   releaseAccessNameLabel: "Access name",
   releaseAccessNamePlaceholder: "Production image reader",
   releaseReadScopeLabel: "Read scope",

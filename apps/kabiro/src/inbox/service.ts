@@ -139,7 +139,13 @@ async function listIn(transaction: DatabaseTransaction, userID: string): Promise
       ticketId: source.ticketId,
       ticketTitle:
         foundTicket?.title ??
-        (source.target === "inputs" ? "Project inputs" : "Personal Project chat"),
+        (source.target === "inputs"
+          ? "Project inputs"
+          : source.conversationSpace === "system"
+            ? "System Studio thread"
+            : source.conversationSpace === "agents"
+              ? "Agents Studio thread"
+              : "Personal Project chat"),
       title: source.title,
       preview: source.preview,
       createdAt: (source.createdAt instanceof Date

@@ -1,52 +1,41 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import type { StudioFocus } from "#domain/conversation/conversation";
 import type {
   DeployPlanAction,
   DeployPromotionView,
-  DeployTargetProvider,
   DeployTargetView,
 } from "#domain/project/deploy-targets";
 import {
-  layoutSystemTopologyGraph,
   SYSTEM_COMPONENT_CATALOG,
-  SYSTEM_NODE_HEIGHT,
-  SYSTEM_NODE_WIDTH,
-  type SystemBlueprintComponent,
   type SystemComponentCatalogItem,
-  type SystemNodeHealth,
-  type SystemNodeKind,
-  type SystemNodePosition,
   type SystemTopologyNode,
   type SystemTopologySnapshot,
 } from "#domain/project/system-topology";
 import { plainErrorMessage } from "../command-error";
 import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
-import { formatTime, t } from "../i18n/client";
-import { Icon, type IconName } from "../icon";
-import { AgentOrb } from "../project-agents/agent-orb";
+import { t } from "../i18n/client";
+import { Icon } from "../icon";
 import {
   approveAndApplyDeployPromotion,
+  cancelDeployPromotion,
   listProjectDeployTargets,
   planProjectDeployPromotion,
   reconcileDeployPromotion,
 } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
-import {
-  getProjectSystemTopology,
-  saveProjectSystemBlueprint,
-  saveProjectSystemLayout,
-  syncProjectSystemBlueprint,
-} from "../server-functions/system-topology";
+import { getProjectSystemTopology } from "../server-functions/system-topology";
 import { Button } from "../ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
-import { BlueprintCodeWorkspace, BlueprintInspectorSection } from "./blueprint-inspector";
-
-function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
-  const hay = `${id} ${label}`.toLowerCase();
-  if (hay.includes("postgres")) return "postgres";
-  if (hay.includes("redis") || hay.includes("valkey")) return "redis";
-  return null;
-}
+import { NodeInspectorDrawer } from "./node-inspector";
+import { PromotionDock } from "./promotion-dock";
+import type { StudioOrchestratorHandoff, SystemDeployData } from "./system-studio-workspace";
+import {
+  ArchitectureNodeCard,
+  type CardConnectionChip,
+  detectInfraBrand,
+  kindIcon,
+} from "./topology-node-card";
 
 export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
 
@@ -58,6 +47,13 @@ export type SystemCanvasWorkspaceProps = {
   active?: boolean | undefined;
   selectedTargetId?: string | null | undefined;
   refreshTrigger?: number | undefined;
+  sharedTopology?: SystemTopologySnapshot | null | undefined;
+  sharedDeployData?: SystemDeployData | null | undefined;
+  sharedLoading?: boolean | undefined;
+  orchestratorOpen?: boolean | undefined;
+  onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
+  onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
+  onRefresh?: (() => Promise<void> | void) | undefined;
   onNavigateTab?: ((tab: SystemStudioTab) => void) | undefined;
   onOpenSettings?:
     | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
@@ -67,93 +63,49 @@ export type SystemCanvasWorkspaceProps = {
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
 };
 
-function kindIcon(kind: SystemNodeKind): IconName {
-  switch (kind) {
-    case "release":
-      return "check";
-    case "service":
-      return "ide";
-    case "workflow":
-      return "epic";
-    case "datastore":
-      return "knowledge";
-    case "mcp":
-      return "link";
-    default:
-      return "agent";
-  }
-}
-
-function kindLabel(kind: SystemNodeKind): string {
-  switch (kind) {
-    case "release":
-      return t("desktop.systemKindRelease");
-    case "service":
-      return t("desktop.systemKindService");
-    case "agent":
-      return t("desktop.systemKindAgent");
-    case "workflow":
-      return t("desktop.systemKindWorkflow");
-    case "datastore":
-      return t("desktop.systemKindDatastore");
-    case "mcp":
-      return t("desktop.systemKindMcp");
-  }
-}
-
-function healthDotClass(health: SystemNodeHealth): string {
-  if (health === "healthy") return "bg-[var(--color-success)]";
-  if (health === "error") return "bg-[var(--color-danger)]";
-  if (health === "degraded") return "bg-[var(--color-warning)]";
-  return "bg-ink-faint";
-}
-
-function healthLabel(health: SystemNodeHealth): string {
-  if (health === "healthy") return t("desktop.systemHealthHealthy");
-  if (health === "error") return t("desktop.systemHealthError");
-  if (health === "degraded") return t("desktop.systemHealthDegraded");
-  return t("desktop.systemHealthObserved");
-}
-
-function formatMs(ms: number): string {
-  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
-}
-
 export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
-  const [snapshot, setSnapshot] = createSignal<SystemTopologySnapshot | null>(null);
-  const [targets, setTargets] = createSignal<DeployTargetView[]>([]);
-  const [promotions, setPromotions] = createSignal<DeployPromotionView[]>([]);
-  const [canManageTargets, setCanManageTargets] = createSignal(false);
+  const [localSnapshot, setLocalSnapshot] = createSignal<SystemTopologySnapshot | null>(null);
+  const [localDeployData, setLocalDeployData] = createSignal<SystemDeployData | null>(null);
+  const [localLoading, setLocalLoading] = createSignal(true);
   const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
   const [planningTarget, setPlanningTarget] = createSignal(false);
   const [applyingPromo, setApplyingPromo] = createSignal(false);
   const [planDetailsOpen, setPlanDetailsOpen] = createSignal(false);
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
-  const [nodePositions, setNodePositions] = createSignal<Record<string, SystemNodePosition>>({});
-  const [blueprintComponents, setBlueprintComponents] = createSignal<SystemBlueprintComponent[]>(
-    [],
-  );
-  const [syncingBlueprint, setSyncingBlueprint] = createSignal(false);
-  const [syncNotice, setSyncNotice] = createSignal("");
-  const [codeViewOpen, setCodeViewOpen] = createSignal(false);
-  const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
-  const [zoom, setZoom] = createSignal(1);
-  const [pan, setPan] = createSignal({ x: 0, y: 0 });
+  const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
 
-  let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
-  let nodeDrag: {
-    id: string;
-    startClientX: number;
-    startClientY: number;
-    origX: number;
-    origY: number;
-    moved: boolean;
-  } | null = null;
-  let suppressNextNodeClick = false;
-  let canvasRef: HTMLDivElement | undefined;
+  const isControlled = () => props.onRefresh !== undefined;
+  const snapshot = createMemo(() =>
+    isControlled() ? (props.sharedTopology ?? localSnapshot()) : localSnapshot(),
+  );
+  const deployData = createMemo(() =>
+    isControlled() ? (props.sharedDeployData ?? localDeployData()) : localDeployData(),
+  );
+  const loading = createMemo(() =>
+    isControlled() ? Boolean(props.sharedLoading) : localLoading(),
+  );
+
+  const targets = createMemo<DeployTargetView[]>(() => deployData()?.targets ?? []);
+  const promotions = createMemo<DeployPromotionView[]>(() => deployData()?.promotions ?? []);
+  const canManageTargets = createMemo(() => Boolean(deployData()?.canManage));
+  const runnerConfigured = createMemo(() => Boolean(deployData()?.runnerConfigured));
+
+  createEffect(
+    () => [targets(), props.selectedTargetId] as const,
+    ([list, preferred]) => {
+      if (preferred && list.some((tgt) => tgt.id === preferred)) {
+        setSelectedTargetId(preferred);
+      } else if (
+        list.length > 0 &&
+        (!selectedTargetId() || !list.some((tgt) => tgt.id === selectedTargetId()))
+      ) {
+        setSelectedTargetId(list[0]?.id ?? null);
+      }
+    },
+  );
 
   function openTabOrSettings(
     tab: SystemStudioTab,
@@ -166,40 +118,34 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     props.onOpenSettings?.(fallbackCategory);
   }
 
-  async function loadSnapshot() {
-    setLoading(true);
+  async function refreshData() {
     setError("");
+    if (props.onRefresh) {
+      await props.onRefresh();
+      return;
+    }
+    setLocalLoading(true);
     try {
-      const [next, deployData] = await Promise.all([
+      const [next, deploy] = await Promise.all([
         serverCall(getProjectSystemTopology({ data: [props.projectID] })),
         serverCall(listProjectDeployTargets({ data: [props.projectID] })).catch(() => null),
       ]);
-      setSnapshot(next);
-      setNodePositions(next.nodePositions ?? {});
-      setBlueprintComponents(next.blueprintComponents ?? []);
-      if (deployData) {
-        setTargets(deployData.targets);
-        setPromotions(deployData.promotions);
-        setCanManageTargets(deployData.canManage);
-        const preferred = props.selectedTargetId;
-        if (preferred && deployData.targets.some((tgt) => tgt.id === preferred)) {
-          setSelectedTargetId(preferred);
-        } else if (
-          deployData.targets.length > 0 &&
-          (!selectedTargetId() || !deployData.targets.some((tgt) => tgt.id === selectedTargetId()))
-        ) {
-          setSelectedTargetId(deployData.targets[0]?.id ?? null);
-        }
-      }
-      if (selectedNodeId() && !next.nodes.some((n) => n.id === selectedNodeId())) {
-        setSelectedNodeId(null);
-      }
+      setLocalSnapshot(next);
+      if (deploy) setLocalDeployData(deploy);
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
-      setLoading(false);
+      setLocalLoading(false);
     }
   }
+
+  createEffect(
+    () => [props.projectID, props.active, props.refreshTrigger] as const,
+    ([id, active]) => {
+      if (!id || active === false || isControlled()) return;
+      void refreshData();
+    },
+  );
 
   const activeTarget = createMemo(
     () => targets().find((tgt) => tgt.id === selectedTargetId()) ?? targets()[0],
@@ -218,7 +164,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     setError("");
     try {
       await serverCall(planProjectDeployPromotion({ data: [props.projectID, tgt.id] }));
-      await loadSnapshot();
+      await refreshData();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
@@ -235,7 +181,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
       await serverCall(
         approveAndApplyDeployPromotion({ data: [props.projectID, promo.id, promo.planHash] }),
       );
-      await loadSnapshot();
+      await refreshData();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
@@ -250,7 +196,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     setError("");
     try {
       await serverCall(reconcileDeployPromotion({ data: [props.projectID, promo.id] }));
-      await loadSnapshot();
+      await refreshData();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
@@ -258,39 +204,91 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     }
   }
 
-  createEffect(
-    () => [props.projectID, props.active, props.refreshTrigger, props.selectedTargetId] as const,
-    ([id, active]) => {
-      if (!id || active === false) return;
-      void loadSnapshot();
-    },
-  );
+  async function runCancelPlan() {
+    const promo = activePromotion();
+    if (!promo || planningTarget() || applyingPromo()) return;
+    setPlanningTarget(true);
+    setError("");
+    try {
+      await serverCall(cancelDeployPromotion({ data: [props.projectID, promo.id] }));
+      setPlanDetailsOpen(false);
+      await refreshData();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setPlanningTarget(false);
+    }
+  }
 
   const filteredNodes = createMemo(() => {
-    const snap = snapshot();
-    if (!snap) return [];
+    const all = snapshot()?.nodes ?? [];
     const env = envFilter();
-    if (env === "all") return snap.nodes;
-    return snap.nodes.filter(
+    if (env === "all") return all;
+    return all.filter(
       (node) =>
         !node.environment ||
         node.environment === env ||
         node.kind === "release" ||
         node.kind === "datastore" ||
-        node.kind === "mcp",
+        node.kind === "mcp" ||
+        node.source === "workspace",
     );
   });
 
   const filteredEdges = createMemo(() => {
-    const snap = snapshot();
-    if (!snap) return [];
     const allowed = new Set(filteredNodes().map((n) => n.id));
-    return snap.edges.filter((edge) => allowed.has(edge.from) && allowed.has(edge.to));
+    return (snapshot()?.edges ?? []).filter(
+      (edge) => allowed.has(edge.from) && allowed.has(edge.to),
+    );
   });
 
-  const graph = createMemo(() =>
-    layoutSystemTopologyGraph(filteredNodes(), filteredEdges(), nodePositions()),
-  );
+  const architecturalTiers = createMemo(() => {
+    const nodes = filteredNodes();
+    const compute = nodes.filter((n) => n.kind === "service");
+    const intelligence = nodes.filter((n) => n.kind === "agent" || n.kind === "workflow");
+    const data = nodes.filter((n) => n.kind === "datastore" || n.kind === "mcp");
+    return [
+      { id: "compute", label: t("desktop.systemTierCompute"), nodes: compute },
+      { id: "agents", label: t("desktop.systemTierAgents"), nodes: intelligence },
+      { id: "data", label: t("desktop.systemTierData"), nodes: data },
+    ].filter((tier) => tier.nodes.length > 0);
+  });
+
+  const nodeLabelById = createMemo(() => new Map(filteredNodes().map((n) => [n.id, n.label])));
+
+  const connectionsByNodeId = createMemo(() => {
+    const map = new Map<string, CardConnectionChip[]>();
+    const labels = nodeLabelById();
+    for (const edge of filteredEdges()) {
+      if (edge.kind === "ships") continue;
+      const targetLabel = labels.get(edge.to);
+      if (!targetLabel) continue;
+      const list = map.get(edge.from) ?? [];
+      const latency = edge.label?.includes("ms") ? edge.label.split("·").pop()?.trim() : undefined;
+      list.push({
+        targetId: edge.to,
+        targetLabel,
+        ...(latency ? { detail: latency } : {}),
+        ...(edge.inferred ? { inferred: true } : {}),
+      });
+      map.set(edge.from, list);
+    }
+    return map;
+  });
+
+  const focusNodeId = createMemo(() => hoveredNodeId() ?? selectedNodeId());
+
+  const connectedNodeIds = createMemo(() => {
+    const id = focusNodeId();
+    const set = new Set<string>();
+    if (!id) return set;
+    set.add(id);
+    for (const edge of filteredEdges()) {
+      if (edge.from === id) set.add(edge.to);
+      if (edge.to === id) set.add(edge.from);
+    }
+    return set;
+  });
 
   const planActionByNodeId = createMemo(() => {
     const map = new Map<string, DeployPlanAction>();
@@ -315,170 +313,145 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     return map;
   });
 
-  const hasCustomLayout = createMemo(() => Object.keys(nodePositions()).length > 0);
-
-  const selectedBlueprint = createMemo<SystemBlueprintComponent | undefined>(() => {
-    const id = selectedNodeId();
-    if (!id) return undefined;
-    return blueprintComponents().find((c) => c.id === id);
-  });
-
-  async function persistBlueprint(nextList: SystemBlueprintComponent[]) {
-    setBlueprintComponents(nextList);
-    try {
-      await serverCall(saveProjectSystemBlueprint({ data: [props.projectID, nextList] }));
-      await loadSnapshot();
-    } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    }
-  }
-
-  async function dropCatalogComponent(entry: SystemComponentCatalogItem) {
-    setAddMenuOpen(false);
-    setSyncNotice("");
-    const existing = blueprintComponents();
-    const baseName = entry.label.split("/")[0]?.trim() || entry.label;
-    const sameCount = existing.filter((c) => c.catalogId === entry.id).length;
-    const name = sameCount > 0 ? `${baseName} ${sameCount + 1}` : baseName;
-    const id = `bp:${entry.id}-${crypto.randomUUID().slice(0, 6)}`;
-    const newComp: SystemBlueprintComponent = {
-      id,
-      catalogId: entry.id,
-      kind: entry.kind,
-      name,
-      ...(entry.kind === "datastore"
-        ? {
-            size: "small" as const,
-            ...(entry.id === "postgres"
-              ? { port: 5432 }
-              : entry.id === "redis-queue"
-                ? { port: 6379 }
-                : {}),
-          }
-        : { port: 3000, replicas: 1 }),
-      connectsTo: [],
-    };
-    await persistBlueprint([...existing, newComp]);
-    setSelectedNodeId(id);
-  }
-
-  function updateBlueprintComponent(next: SystemBlueprintComponent) {
-    const nextList = blueprintComponents().map((item) => (item.id === next.id ? next : item));
-    void persistBlueprint(nextList);
-  }
-
-  function removeBlueprintComponent(id: string) {
-    const nextList = blueprintComponents()
-      .filter((item) => item.id !== id)
-      .map((item) => ({ ...item, connectsTo: item.connectsTo.filter((tId) => tId !== id) }));
-    if (selectedNodeId() === id) setSelectedNodeId(null);
-    void persistBlueprint(nextList);
-  }
-
-  async function syncBlueprint(provider: DeployTargetProvider) {
-    if (syncingBlueprint()) return;
-    setSyncingBlueprint(true);
-    setSyncNotice("");
-    setError("");
-    try {
-      await serverCall(
-        syncProjectSystemBlueprint({
-          data: [props.projectID, provider, activeTarget()?.workingDir || "infra"],
-        }),
-      );
-      setSyncNotice(t("desktop.systemBlueprintSynced"));
-      await loadSnapshot();
-    } catch (cause) {
-      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
-    } finally {
-      setSyncingBlueprint(false);
-    }
-  }
-
   const selectedNode = createMemo<SystemTopologyNode | undefined>(() => {
     const id = selectedNodeId();
     if (!id) return undefined;
     return filteredNodes().find((n) => n.id === id);
   });
 
-  const connectedNodeIds = createMemo(() => {
-    const id = selectedNodeId();
-    const set = new Set<string>();
-    if (!id) return set;
-    set.add(id);
-    for (const edge of filteredEdges()) {
-      if (edge.from === id) set.add(edge.to);
-      if (edge.to === id) set.add(edge.from);
-    }
-    return set;
-  });
+  function nodeToStudioFocus(node: SystemTopologyNode): StudioFocus {
+    const kind: StudioFocus["kind"] =
+      node.kind === "datastore"
+        ? "datastore"
+        : node.kind === "release"
+          ? "release"
+          : node.kind === "agent"
+            ? "agent"
+            : node.kind === "workflow"
+              ? "workflow"
+              : "service";
+    const sub = [
+      node.version || "",
+      node.metrics.openIncidents > 0
+        ? `${node.metrics.openIncidents} err`
+        : node.metrics.avgDurationMs !== null
+          ? `${node.metrics.avgDurationMs} ms`
+          : node.environment || "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      studio: "system",
+      kind,
+      id: node.id,
+      label: node.label,
+      ...(sub ? { subtitle: sub } : {}),
+      meta: {
+        health: node.health,
+        source: node.source,
+        ...(node.repoPath ? { repoPath: node.repoPath } : {}),
+        ...(node.version ? { version: node.version } : {}),
+        ...(node.environment ? { environment: node.environment } : {}),
+      },
+    };
+  }
 
-  const onWindowPointerMove = (event: PointerEvent) => {
-    if (nodeDrag) {
-      const dx = (event.clientX - nodeDrag.startClientX) / zoom();
-      const dy = (event.clientY - nodeDrag.startClientY) / zoom();
-      if (!nodeDrag.moved && Math.hypot(dx, dy) > 5) {
-        nodeDrag.moved = true;
-      }
-      if (nodeDrag.moved) {
-        const nextX = Math.max(16, Math.round(nodeDrag.origX + dx));
-        const nextY = Math.max(16, Math.round(nodeDrag.origY + dy));
-        const draggedId = nodeDrag.id;
-        setNodePositions((prev) => ({ ...prev, [draggedId]: { x: nextX, y: nextY } }));
-      }
+  function openSystemChat(handoff: StudioOrchestratorHandoff) {
+    if (props.onOpenStudioOrchestrator) {
+      props.onOpenStudioOrchestrator(handoff);
       return;
     }
-    if (!dragStart) return;
-    setPan({
-      x: dragStart.panX + (event.clientX - dragStart.x),
-      y: dragStart.panY + (event.clientY - dragStart.y),
-    });
-  };
-  const onWindowPointerUp = () => {
-    if (nodeDrag?.moved) {
-      suppressNextNodeClick = true;
-      const positions = nodePositions();
-      void serverCall(saveProjectSystemLayout({ data: [props.projectID, positions] })).catch(
-        () => {},
-      );
-    }
-    nodeDrag = null;
-    dragStart = null;
-  };
-
-  if (typeof window !== "undefined") {
-    window.addEventListener("pointermove", onWindowPointerMove);
-    window.addEventListener("pointerup", onWindowPointerUp);
-    onCleanup(() => {
-      window.removeEventListener("pointermove", onWindowPointerMove);
-      window.removeEventListener("pointerup", onWindowPointerUp);
+    props.onBuildWithOrchestrator({
+      title: handoff.focus.label,
+      prompt: handoff.message || handoff.focus.label,
     });
   }
 
-  function resetViewport() {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
+  function addComponentViaOpenCode(entry: SystemComponentCatalogItem) {
+    setAddMenuOpen(false);
+    const target = activeTarget();
+    const dir = target?.workingDir || "infra";
+    const providerHint = target
+      ? `${target.provider} (${target.environment}${target.stackConfig?.["region"] ? `, region ${target.stackConfig["region"]}` : ""})`
+      : "our project stack";
+    openSystemChat({
+      focus: {
+        studio: "system",
+        kind: entry.kind === "datastore" ? "datastore" : "service",
+        id: `add:${entry.id}`,
+        label: entry.label,
+        subtitle: `${dir}/`,
+      },
+      mode: "build",
+      message: `Add ${entry.promptHint} in \`${dir}/\` targeting ${providerHint}. Inspect the existing repo & \`${dir}/\` first, wire env vars & OTLP cleanly, and typecheck.`,
+      autoSend: true,
+    });
   }
 
-  function resetAutoLayout() {
-    setNodePositions({});
-    resetViewport();
-    void serverCall(saveProjectSystemLayout({ data: [props.projectID, {}] })).catch(() => {});
+  function applyWebPostgresStarter() {
+    const target = activeTarget();
+    const dir = target?.workingDir || "infra";
+    const providerHint = target
+      ? `${target.provider} (${target.environment}${target.stackConfig?.["region"] ? `, region ${target.stackConfig["region"]}` : ""})`
+      : "Kubernetes / Hetzner";
+    openSystemChat({
+      focus: {
+        studio: "system",
+        kind: "topology",
+        id: "starter:web-postgres",
+        label: "Web + PostgreSQL",
+        subtitle: `${dir}/`,
+      },
+      mode: "build",
+      message: `Scaffold a runnable Pulumi TypeScript stack in \`${dir}/\` for ${providerHint} with a Web Service wired to PostgreSQL, \`KABIRO_RELEASE_IMAGE\`, OTLP env vars, and \`export const publicUrl\`. Verify with typecheck.`,
+      autoSend: true,
+    });
   }
 
-  function stepNode(delta: number) {
-    const list = graph().positioned;
-    if (list.length === 0) return;
-    const idx = list.findIndex((item) => item.node.id === selectedNodeId());
-    const nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
-    const next = list[nextIdx];
-    if (next) setSelectedNodeId(next.node.id);
+  function handOffFullSystemToAi() {
+    const target = activeTarget();
+    openSystemChat({
+      focus: {
+        studio: "system",
+        kind: "topology",
+        id: target ? `target:${target.id}` : "topology:root",
+        label: target ? `${props.projectName} · ${target.name}` : `${props.projectName} Topology`,
+        ...(target ? { subtitle: `${target.provider} · ${target.environment}` } : {}),
+      },
+      autoSend: false,
+    });
   }
+
+  function handOffOtelInstrumentationToAi() {
+    openSystemChat({
+      focus: {
+        studio: "system",
+        kind: "topology",
+        id: "otel:instrumentation",
+        label: "OpenTelemetry OTLP",
+        subtitle: props.projectName,
+      },
+      mode: "build",
+      message:
+        "Wire standard OpenTelemetry OTLP tracing into our services using Kabiro's OTLP environment variables so live health and dependencies appear on System Studio.",
+      autoSend: true,
+    });
+  }
+
+  const needsOtelWiring = createMemo(
+    () =>
+      (snapshot()?.summary.productionTraces ?? 0) === 0 &&
+      filteredNodes().some((n) => n.kind === "service"),
+  );
 
   return (
-    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
+    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
       {/* Single calm 44px Linear Top Toolbar */}
-      <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
+      <header
+        class={`flex h-11 flex-none items-center justify-between gap-2 border-b border-line-subtle ${
+          props.orchestratorOpen ? "px-3.5" : "px-5"
+        }`}
+      >
         <div class="flex min-w-0 items-center gap-2">
           <Show
             when={props.headerNav}
@@ -491,49 +464,36 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <h1 class="sr-only">{t("desktop.systemTitle")}</h1>
             {props.headerNav}
           </Show>
-
-          <Show when={(snapshot()?.summary.openIncidents ?? 0) > 0}>
-            <span class="hidden items-center gap-1.5 pl-1 font-mono text-[11px] font-medium text-danger sm:inline-flex">
-              <span class="size-1.5 rounded-full bg-[var(--color-danger)]" />
-              <span>
-                {snapshot()?.summary.openIncidents} {t("desktop.systemStatIncidents")}
-              </span>
-            </span>
-          </Show>
         </div>
 
         <div class="flex flex-none items-center gap-1.5">
-          {/* Whisper-quiet Linear Target or Environment Dropdown (replaces clunky segmented capsule) */}
-          <Show
-            when={targets().length > 0}
-            fallback={
-              <Show when={(snapshot()?.environments.length ?? 0) > 0}>
-                <Menu>
-                  <MenuTrigger
-                    class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3"
-                    title={t("desktop.systemEnvFilter")}
-                  >
-                    <span>{envFilter() === "all" ? t("desktop.systemEnvAll") : envFilter()}</span>
-                    <Icon name="chevron" />
-                  </MenuTrigger>
-                  <MenuContent align="end" class="w-44">
-                    <MenuItem value="all" onSelect={() => setEnvFilter("all")}>
-                      {envFilter() === "all"
-                        ? `✓ ${t("desktop.systemEnvAll")}`
-                        : t("desktop.systemEnvAll")}
+          <Show when={(snapshot()?.environments.length ?? 0) > 1 && !props.orchestratorOpen}>
+            <Menu>
+              <MenuTrigger
+                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3"
+                title={t("desktop.systemEnvFilter")}
+              >
+                <span>{envFilter() === "all" ? t("desktop.systemEnvAll") : envFilter()}</span>
+                <Icon name="chevron" />
+              </MenuTrigger>
+              <MenuContent align="end" class="w-44">
+                <MenuItem value="all" onSelect={() => setEnvFilter("all")}>
+                  {envFilter() === "all"
+                    ? `✓ ${t("desktop.systemEnvAll")}`
+                    : t("desktop.systemEnvAll")}
+                </MenuItem>
+                <For each={snapshot()?.environments ?? []}>
+                  {(env) => (
+                    <MenuItem value={env} onSelect={() => setEnvFilter(env)}>
+                      {envFilter() === env ? `✓ ${env}` : env}
                     </MenuItem>
-                    <For each={snapshot()?.environments ?? []}>
-                      {(env) => (
-                        <MenuItem value={env} onSelect={() => setEnvFilter(env)}>
-                          {envFilter() === env ? `✓ ${env}` : env}
-                        </MenuItem>
-                      )}
-                    </For>
-                  </MenuContent>
-                </Menu>
-              </Show>
-            }
-          >
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
+          </Show>
+
+          <Show when={targets().length > 0}>
             <Menu>
               <MenuTrigger
                 class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent [&_svg]:size-3"
@@ -542,7 +502,11 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 <Show when={activeTarget()}>
                   {(tgt) => <ProviderIcon provider={tgt().provider} size={13} />}
                 </Show>
-                <span class="max-w-[140px] truncate">{activeTarget()?.name}</span>
+                <span
+                  class={`truncate ${props.orchestratorOpen ? "max-w-[84px]" : "max-w-[84px] sm:max-w-[140px]"}`}
+                >
+                  {activeTarget()?.name}
+                </span>
                 <Show when={activeTarget()?.lastReleaseVersion}>
                   {(ver) => <span class="font-mono text-[10.5px] text-ink-faint">v{ver()}</span>}
                 </Show>
@@ -561,21 +525,39 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 </For>
               </MenuContent>
             </Menu>
+
+            <Show when={activeTarget()?.liveUrls[0]}>
+              {(url) => (
+                <a
+                  href={url()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={url()}
+                  class="hidden h-7.5 items-center gap-1 rounded-md border border-line-subtle bg-card px-2.5 font-mono text-[11px] font-medium text-ink no-underline transition-colors hover:border-line-accent hover:text-river-deep md:inline-flex"
+                >
+                  <span class="size-1.5 rounded-full bg-[var(--color-success)]" />
+                  <span>{t("desktop.deployTargetsVisitLive")}</span>
+                  <span>↗</span>
+                </a>
+              )}
+            </Show>
           </Show>
 
-          {/* Visual Component Builder Palette */}
           <div class="relative">
             <button
               type="button"
               aria-expanded={addMenuOpen() ? "true" : "false"}
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-              onClick={() => {
-                setCodeViewOpen(false);
-                setAddMenuOpen((open) => !open);
-              }}
+              aria-label={t("desktop.systemAddComponent")}
+              title={t("desktop.systemAddComponent")}
+              class={`inline-flex h-7.5 cursor-pointer items-center justify-center gap-1 rounded-[6px] border-0 bg-transparent text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5 ${
+                props.orchestratorOpen ? "w-7.5 px-0 2xl:w-auto 2xl:px-2" : "px-2"
+              }`}
+              onClick={() => setAddMenuOpen((open) => !open)}
             >
               <Icon name="plus" />
-              <span>{t("desktop.systemAddComponent")}</span>
+              <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden sm:inline"}>
+                {t("desktop.systemAddComponent")}
+              </span>
             </button>
 
             <Show when={addMenuOpen()}>
@@ -595,7 +577,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                         type="button"
                         role="menuitem"
                         class="flex cursor-pointer items-start gap-2.5 rounded-[6px] border-0 bg-transparent px-2 py-1.5 text-left shadow-none transition-colors hover:bg-code"
-                        onClick={() => void dropCatalogComponent(entry)}
+                        onClick={() => addComponentViaOpenCode(entry)}
                       >
                         <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-[5px] bg-code text-ink-soft [&_svg]:size-3.5">
                           <Show when={brand} fallback={<Icon name={kindIcon(entry.kind)} />}>
@@ -618,23 +600,19 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             </Show>
           </div>
 
-          <Show when={blueprintComponents().length > 0}>
+          <Show when={!props.orchestratorOpen}>
             <button
               type="button"
-              aria-pressed={codeViewOpen() ? "true" : "false"}
-              data-active={codeViewOpen() ? "true" : "false"}
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border border-transparent bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink data-[active=true]:border-line-strong data-[active=true]:bg-code data-[active=true]:text-ink [&_svg]:size-3.5"
-              onClick={() => {
-                setAddMenuOpen(false);
-                setCodeViewOpen((open) => !open);
-              }}
+              aria-label={t("desktop.systemModelWithAi")}
+              title={t("desktop.systemModelWithAi")}
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              onClick={() => handOffFullSystemToAi()}
             >
-              <Icon name="ide" />
-              <span>{t("desktop.systemBlueprintTabCode")}</span>
+              <Icon name="agent" />
+              <span class="hidden md:inline">{t("desktop.systemModelWithAi")}</span>
             </button>
           </Show>
 
-          {/* Quiet Linear Overflow Menu (Refresh, Auto-layout, Sync Blueprint, Manage Targets) */}
           <Menu>
             <MenuTrigger
               class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
@@ -643,25 +621,9 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               <Icon name="more" />
             </MenuTrigger>
             <MenuContent align="end" class="w-48">
-              <MenuItem value="refresh" disabled={loading()} onSelect={() => void loadSnapshot()}>
+              <MenuItem value="refresh" disabled={loading()} onSelect={() => void refreshData()}>
                 {t("desktop.systemRefresh")}
               </MenuItem>
-              <Show when={blueprintComponents().length > 0}>
-                <MenuItem
-                  value="sync-blueprint"
-                  disabled={syncingBlueprint()}
-                  onSelect={() => void syncBlueprint(activeTarget()?.provider ?? "hetzner")}
-                >
-                  {syncingBlueprint()
-                    ? t("desktop.systemBlueprintSyncing")
-                    : t("desktop.systemBlueprintSync")}
-                </MenuItem>
-              </Show>
-              <Show when={hasCustomLayout()}>
-                <MenuItem value="auto-layout" onSelect={() => resetAutoLayout()}>
-                  {t("desktop.systemAutoLayout")}
-                </MenuItem>
-              </Show>
               <Show when={props.onNavigateTab || props.onOpenSettings}>
                 <MenuItem
                   value="manage-targets"
@@ -687,7 +649,13 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               </Show>
             }
           >
-            <Show when={activePromotion()?.state !== "plan_ready"}>
+            <Show
+              when={
+                activePromotion()?.state !== "plan_ready" &&
+                activePromotion()?.state !== "planning" &&
+                activePromotion()?.state !== "applying"
+              }
+            >
               <Button
                 type="button"
                 class="primary-button h-7.5 px-3 text-xs"
@@ -718,787 +686,270 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         )}
       </Show>
 
-      {/* Main Split: 2D Railway-style Topology Canvas + Right Inspector OR Spacious Full-Width Pulumi TS Code View */}
-      <Show
-        when={!codeViewOpen()}
-        fallback={
-          <BlueprintCodeWorkspace
-            projectSlug={props.projectSlug || "app"}
-            components={blueprintComponents()}
-            defaultProvider={activeTarget()?.provider ?? "hetzner"}
-            syncing={syncingBlueprint()}
-            syncNotice={syncNotice()}
-            onSyncToRepo={(provider) => void syncBlueprint(provider)}
-            onBackToCanvas={() => setCodeViewOpen(false)}
-          />
-        }
+      <div
+        class={`grid min-h-0 flex-1 ${
+          selectedNode() && !props.orchestratorOpen
+            ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px]"
+            : "grid-cols-1"
+        }`}
       >
-        <div
-          class={`grid min-h-0 flex-1 ${
-            selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px]" : "grid-cols-1"
-          }`}
-        >
-          <div
-            ref={canvasRef}
-            role="application"
-            aria-label={t("desktop.systemTitle")}
-            tabindex={0}
-            class="relative min-h-0 overflow-hidden bg-[radial-gradient(circle_at_1px_1px,color-mix(in_srgb,var(--color-ink)_10%,transparent)_1px,transparent_0)] [background-size:22px_22px] select-none focus:outline-none"
-            onPointerDown={(event) => {
-              if ((event.target as HTMLElement).closest("[data-system-node],[data-canvas-dock]")) {
-                return;
-              }
-              dragStart = {
-                x: event.clientX,
-                y: event.clientY,
-                panX: pan().x,
-                panY: pan().y,
-              };
-            }}
-            onWheel={(event) => {
-              if (!event.ctrlKey && !event.metaKey) return;
-              event.preventDefault();
-              setZoom((z) =>
-                Math.max(0.55, Math.min(1.6, Number((z - event.deltaY * 0.0015).toFixed(2)))),
-              );
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-                event.preventDefault();
-                stepNode(1);
-              } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-                event.preventDefault();
-                stepNode(-1);
-              } else if (event.key === "Escape") {
-                setSelectedNodeId(null);
-              }
-            }}
+        {/* Calm Linear Ops Center + Structured Architectural Stack */}
+        <div class="min-h-0 overflow-y-auto">
+          <Show
+            when={!loading() || snapshot()}
+            fallback={
+              <div class="grid h-full place-items-center text-xs text-ink-muted">
+                {t("desktop.systemLoading")}
+              </div>
+            }
           >
             <Show
-              when={!loading() || snapshot()}
+              when={architecturalTiers().length > 0 || activeTarget()}
               fallback={
-                <div class="grid h-full place-items-center text-xs text-ink-muted">
-                  {t("desktop.systemLoading")}
-                </div>
-              }
-            >
-              <Show
-                when={graph().positioned.length > 0}
-                fallback={
-                  <div class="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-                    <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
+                <div class="mx-auto flex h-full max-w-lg flex-col items-center justify-center gap-4 px-6 text-center">
+                  <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
+                  <div class="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      class="primary-button h-8 px-3.5 text-xs"
+                      onClick={() => applyWebPostgresStarter()}
+                    >
+                      <Icon name="plus" />
+                      <span>{t("desktop.systemStarterWebPostgres")}</span>
+                    </Button>
                     <Show when={props.onNavigateTab || props.onOpenSettings}>
+                      <Button
+                        type="button"
+                        class="quiet-button h-8 px-3 text-xs"
+                        onClick={() => openTabOrSettings("targets", "deployTargets")}
+                      >
+                        <Icon name="cloud" />
+                        <span>{t("desktop.deployTargetsConnect")}</span>
+                      </Button>
                       <Button
                         type="button"
                         class="quiet-button h-8 px-3 text-xs"
                         onClick={() => openTabOrSettings("signals", "monitoring")}
                       >
-                        <Icon name="settings" />
+                        <Icon name="signal" />
                         <span>{t("desktop.systemConnectOtel")}</span>
                       </Button>
                     </Show>
                   </div>
-                }
-              >
-                <div
-                  class="relative origin-top-left transition-transform duration-75 ease-out"
-                  style={{
-                    width: `${graph().width}px`,
-                    height: `${graph().height}px`,
-                    transform: `translate(${pan().x}px, ${pan().y}px) scale(${zoom()})`,
-                  }}
-                >
-                  {/* Directional Pipes */}
-                  <svg
-                    class="pointer-events-none absolute inset-0 overflow-visible"
-                    width={graph().width}
-                    height={graph().height}
-                    style={{
-                      width: `${graph().width}px`,
-                      height: `${graph().height}px`,
-                    }}
-                    aria-hidden="true"
-                  >
-                    <For each={graph().edges}>
-                      {(item) => {
-                        const highlighted = () => {
-                          const sel = selectedNodeId();
-                          return Boolean(sel && (item.edge.from === sel || item.edge.to === sel));
-                        };
-                        const strokeColor = () =>
-                          highlighted()
-                            ? "var(--color-river-deep)"
-                            : "color-mix(in srgb, var(--color-ink) 26%, transparent)";
-                        const x1 = item.from.x + SYSTEM_NODE_WIDTH;
-                        const y1 = item.from.y + SYSTEM_NODE_HEIGHT / 2;
-                        const x2 = item.to.x;
-                        const y2 = item.to.y + SYSTEM_NODE_HEIGHT / 2;
-                        return (
-                          <g>
-                            <path
-                              d={item.path}
-                              fill="none"
-                              data-highlighted={highlighted() ? "true" : "false"}
-                              stroke={strokeColor()}
-                              stroke-width={highlighted() ? "2" : "1.5"}
-                            />
-                            <circle
-                              cx={x1}
-                              cy={y1}
-                              r="3.5"
-                              fill="rgb(var(--surface-rgb))"
-                              stroke={strokeColor()}
-                              stroke-width="1.5"
-                            />
-                            <circle
-                              cx={x2}
-                              cy={y2}
-                              r="3.5"
-                              fill="rgb(var(--surface-rgb))"
-                              stroke={strokeColor()}
-                              stroke-width="1.5"
-                            />
-                          </g>
-                        );
-                      }}
-                    </For>
-                  </svg>
-
-                  {/* Two-Zone Topology Nodes (Draggable + Live Plan Diff Markers) */}
-                  <For each={graph().positioned}>
-                    {(item) => {
-                      const selected = () => selectedNodeId() === item.node.id;
-                      const dimmed = () =>
-                        Boolean(selectedNodeId() && !connectedNodeIds().has(item.node.id));
-                      const planAction = () => planActionByNodeId().get(item.node.id);
-                      const isDraft = () => item.node.source === "blueprint";
-                      const brand = () => detectInfraBrand(item.node.id, item.node.label);
-                      return (
-                        <button
-                          type="button"
-                          data-system-node={item.node.id}
-                          data-selected={selected() ? "true" : "false"}
-                          data-dimmed={dimmed() ? "true" : "false"}
-                          data-draft={isDraft() ? "true" : "false"}
-                          class={`absolute grid cursor-grab overflow-hidden rounded-[10px] border bg-card p-0 text-left shadow-control transition-[border-color,box-shadow,opacity] hover:border-line-accent active:cursor-grabbing data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20 ${
-                            isDraft() ? "border-dashed border-line-strong/80" : "border-line-subtle"
-                          }`}
-                          style={{
-                            left: `${item.x}px`,
-                            top: `${item.y}px`,
-                            width: `${SYSTEM_NODE_WIDTH}px`,
-                            height: `${SYSTEM_NODE_HEIGHT}px`,
-                          }}
-                          onPointerDown={(event) => {
-                            if (event.button !== 0) return;
-                            event.stopPropagation();
-                            setAddMenuOpen(false);
-                            nodeDrag = {
-                              id: item.node.id,
-                              startClientX: event.clientX,
-                              startClientY: event.clientY,
-                              origX: item.x,
-                              origY: item.y,
-                              moved: false,
-                            };
-                          }}
-                          onClick={() => {
-                            if (suppressNextNodeClick) {
-                              suppressNextNodeClick = false;
-                              return;
-                            }
-                            setSelectedNodeId(selected() ? null : item.node.id);
-                          }}
-                        >
-                          {/* Top Zone: Identity + Plan Diff Badge + Health */}
-                          <div class="flex min-w-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
-                            <div class="flex min-w-0 items-center gap-2">
-                              <Show
-                                when={item.node.kind === "agent"}
-                                fallback={
-                                  <Show
-                                    when={brand()}
-                                    fallback={
-                                      <span class="inline-grid size-6 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-3.5">
-                                        <Icon name={kindIcon(item.node.kind)} />
-                                      </span>
-                                    }
-                                  >
-                                    {(b) => <InfraBrandIcon brand={b()} size={20} />}
-                                  </Show>
-                                }
-                              >
-                                <AgentOrb seed={item.node.label.toLowerCase()} size={22} />
-                              </Show>
-                              <div class="grid min-w-0">
-                                <strong class="truncate text-xs font-semibold text-ink">
-                                  {item.node.label}
-                                </strong>
-                                <span class="truncate text-[10.5px] text-ink-faint">
-                                  {kindLabel(item.node.kind)}
-                                </span>
-                              </div>
-                            </div>
-                            <div class="flex flex-none items-center gap-1.5">
-                              <Show when={planAction()}>
-                                {(act) => (
-                                  <span
-                                    data-plan-marker={act()}
-                                    class={`inline-grid size-4.5 place-items-center rounded-full font-mono text-[10.5px] font-semibold ${
-                                      act() === "create"
-                                        ? "bg-success-surface text-[var(--color-success)]"
-                                        : act() === "delete"
-                                          ? "bg-danger-surface text-danger"
-                                          : "bg-accent text-river-deep"
-                                    }`}
-                                    title={`Planned: ${act()}`}
-                                  >
-                                    {act() === "create"
-                                      ? "+"
-                                      : act() === "delete"
-                                        ? "-"
-                                        : act() === "replace"
-                                          ? "↻"
-                                          : "~"}
-                                  </span>
-                                )}
-                              </Show>
-                              <Show when={!isDraft()}>
-                                <span
-                                  class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
-                                  title={healthLabel(item.node.health)}
-                                />
-                              </Show>
-                            </div>
-                          </div>
-
-                          {/* Bottom Zone: Version / OTLP Telemetry Strip */}
-                          <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-window/65 px-3 py-1.5 font-mono text-[10.5px] text-ink-muted">
-                            <span class="truncate">
-                              {item.node.version ||
-                                item.node.subtitle ||
-                                item.node.environment ||
-                                "—"}
-                            </span>
-                            <span class="flex-none tabular-nums">
-                              {isDraft()
-                                ? "draft"
-                                : item.node.metrics.openIncidents > 0
-                                  ? `${item.node.metrics.openIncidents} err`
-                                  : item.node.metrics.avgDurationMs !== null
-                                    ? formatMs(item.node.metrics.avgDurationMs)
-                                    : ""}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    }}
-                  </For>
                 </div>
-              </Show>
-            </Show>
-
-            {/* Floating Bottom-Center Promotion Action Pill + Expandable Diff & Logs Popover */}
-            <Show
-              when={
-                activeTarget() &&
-                activePromotion() &&
-                (activePromotion()?.state === "plan_ready" ||
-                  activePromotion()?.state === "succeeded" ||
-                  activePromotion()?.state === "plan_failed" ||
-                  activePromotion()?.state === "failed" ||
-                  activePromotion()?.state === "uncertain")
               }
             >
-              {(() => {
-                const target = () => activeTarget();
-                const promo = () => activePromotion();
-                const canApproveThis = () =>
-                  target()?.environment !== "production" || canManageTargets();
-                const isErrorState = () => {
-                  const s = promo()?.state;
-                  return s === "plan_failed" || s === "failed" || s === "uncertain";
-                };
-                const hasDetails = () =>
-                  Boolean((promo()?.plan?.resources.length ?? 0) > 0 || promo()?.logs);
-                return (
-                  <div
-                    data-canvas-dock="true"
-                    class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 flex-col items-center gap-2"
-                  >
-                    <Show when={planDetailsOpen() && hasDetails()}>
-                      <div class="w-[min(520px,calc(100vw-3rem))] max-h-[42vh] overflow-y-auto rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-3.5 text-xs shadow-float backdrop-blur-md">
-                        <div class="mb-2 flex items-center justify-between gap-2 border-b border-line-subtle pb-2">
-                          <div class="flex items-center gap-2">
-                            <span class="font-medium text-ink">
-                              {t("desktop.deployTargetsDetails")}
-                            </span>
-                            <Show when={promo()?.plan?.driftDetected}>
-                              <span class="rounded-pill bg-warning-surface px-2 py-0.5 font-mono text-[10px] font-medium text-warning">
-                                {t("desktop.deployTargetsDriftDetected")}
-                              </span>
-                            </Show>
-                          </div>
-                          <button
-                            type="button"
-                            class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
-                            aria-label="Close plan details"
-                            onClick={() => setPlanDetailsOpen(false)}
-                          >
-                            ×
-                          </button>
-                        </div>
+              <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
+                <Show
+                  when={
+                    activeTarget() && activePromotion() && activePromotion()?.state !== "cancelled"
+                  }
+                >
+                  <PromotionDock
+                    target={activeTarget() as DeployTargetView}
+                    promotion={activePromotion() as DeployPromotionView}
+                    canManageTargets={canManageTargets()}
+                    runnerConfigured={runnerConfigured()}
+                    planning={planningTarget()}
+                    applying={applyingPromo()}
+                    detailsOpen={planDetailsOpen()}
+                    onToggleDetails={() => setPlanDetailsOpen((open) => !open)}
+                    onCloseDetails={() => setPlanDetailsOpen(false)}
+                    onReplan={() => void runPlan()}
+                    onReconcile={() => void runReconcile()}
+                    onCancelPlan={() => void runCancelPlan()}
+                    onApproveAndApply={() => void runApproveAndApply()}
+                    onModelWithAi={() => handOffFullSystemToAi()}
+                  />
+                </Show>
 
-                        <Show when={(promo()?.plan?.resources.length ?? 0) > 0}>
-                          <div class="divide-y divide-line-subtle">
-                            <For each={promo()?.plan?.resources ?? []}>
-                              {(res) => (
-                                <div class="flex items-center justify-between gap-3 py-1.5 font-mono text-[11px]">
-                                  <div class="flex min-w-0 items-center gap-2">
-                                    <span
-                                      class={
-                                        res.action === "create"
-                                          ? "text-[var(--color-success)]"
-                                          : res.action === "delete"
-                                            ? "text-danger"
-                                            : res.action === "same"
-                                              ? "text-ink-faint"
-                                              : "text-river-deep"
-                                      }
-                                    >
-                                      {res.action === "create"
-                                        ? "+"
-                                        : res.action === "delete"
-                                          ? "-"
-                                          : res.action === "replace"
-                                            ? "↻"
-                                            : res.action === "same"
-                                              ? "="
-                                              : "~"}
-                                    </span>
-                                    <span class="truncate text-ink">{res.name}</span>
-                                  </div>
-                                  <span class="truncate text-[10px] text-ink-faint">
-                                    {res.type}
-                                  </span>
-                                </div>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
+                <Show when={(snapshot()?.summary.openIncidents ?? 0) > 0}>
+                  <div class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-line-danger/60 bg-danger-surface/65 px-4 py-2.5 text-xs">
+                    <div class="flex items-center gap-2 text-danger">
+                      <span class="size-2 rounded-full bg-[var(--color-danger)]" />
+                      <strong class="font-medium">
+                        {snapshot()?.summary.openIncidents} {t("desktop.systemStatIncidents")}
+                      </strong>
+                      <Show when={snapshot()?.recentIncidents[0]}>
+                        {(inc) => <span class="truncate text-ink-soft">— {inc().title}</span>}
+                      </Show>
+                    </div>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent text-xs font-medium text-danger hover:underline"
+                      onClick={() => openTabOrSettings("signals", "monitoring")}
+                    >
+                      {t("desktop.systemNavSignals")} →
+                    </button>
+                  </div>
+                </Show>
 
-                        <Show when={promo()?.logs}>
-                          {(logs) => (
-                            <div class="mt-2.5 border-t border-line-subtle pt-2.5">
-                              <span class="mb-1 block text-[10.5px] font-medium text-ink-faint">
-                                {t("desktop.deployTargetsRunnerLogs")}
-                              </span>
-                              <pre class="m-0 max-h-40 overflow-auto rounded-md bg-code p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-soft">
-                                {logs()}
-                              </pre>
-                            </div>
-                          )}
-                        </Show>
-                      </div>
-                    </Show>
-
-                    <div class="flex items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md">
+                <section class="grid gap-5 rounded-[12px] border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)] p-5">
+                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3.5 text-xs">
+                    <div class="flex flex-wrap items-center gap-2.5">
                       <Show
-                        when={promo()?.state === "plan_ready"}
-                        fallback={
+                        when={activeTarget()}
+                        fallback={<span class="font-medium text-ink">{props.projectName}</span>}
+                      >
+                        {(tgt) => (
                           <>
-                            <button
-                              type="button"
-                              class="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-ink-soft hover:text-ink"
-                              disabled={!hasDetails()}
-                              onClick={() => {
-                                setPlanDetailsOpen((open) => !open);
-                              }}
-                            >
-                              <span
-                                class={`size-1.5 flex-none rounded-full ${
-                                  isErrorState()
-                                    ? "bg-[var(--color-danger)]"
-                                    : "bg-[var(--color-success)]"
-                                }`}
-                              />
-                              <span class="truncate">{promo()?.summaryMessage}</span>
-                            </button>
-                            <Show when={isErrorState()}>
-                              <span class="h-3.5 w-px flex-none bg-line-subtle" />
-                              <button
-                                type="button"
-                                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-                                disabled={planningTarget()}
-                                onClick={() =>
-                                  void (promo()?.state === "uncertain" ? runReconcile() : runPlan())
-                                }
-                              >
-                                {t("desktop.deployTargetsReplan")}
-                              </button>
+                            <ProviderIcon provider={tgt().provider} size={16} />
+                            <strong class="font-semibold text-ink">{tgt().name}</strong>
+                            <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
+                              {tgt().environment}
+                            </span>
+                            <Show when={tgt().stackConfig?.["region"]}>
+                              {(reg) => (
+                                <span class="font-mono text-[11px] text-ink-faint">{reg()}</span>
+                              )}
                             </Show>
                           </>
-                        }
-                      >
-                        <Show when={promo()?.plan}>
-                          {(plan) => (
-                            <button
-                              type="button"
-                              aria-expanded={planDetailsOpen() ? "true" : "false"}
-                              title={t("desktop.deployTargetsDetails")}
-                              class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] font-medium transition-colors hover:bg-code"
-                              onClick={() => {
-                                setPlanDetailsOpen((open) => !open);
-                              }}
-                            >
-                              <Show when={plan().summary.create > 0}>
-                                <span class="text-[var(--color-success)]">
-                                  +{plan().summary.create}
-                                </span>
-                              </Show>
-                              <Show when={plan().summary.update > 0}>
-                                <span class="text-river-deep">~{plan().summary.update}</span>
-                              </Show>
-                              <Show when={plan().summary.replace > 0}>
-                                <span class="text-warning">↻{plan().summary.replace}</span>
-                              </Show>
-                              <Show when={plan().summary.delete > 0}>
-                                <span class="text-danger">-{plan().summary.delete}</span>
-                              </Show>
-                              <Show
-                                when={
-                                  plan().summary.create === 0 &&
-                                  plan().summary.update === 0 &&
-                                  plan().summary.replace === 0 &&
-                                  plan().summary.delete === 0
-                                }
-                              >
-                                <span class="text-ink-muted">0</span>
-                              </Show>
-                            </button>
-                          )}
-                        </Show>
-                        <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                        )}
+                      </Show>
+                      <Show when={snapshot()?.latestRelease}>
+                        {(rel) => (
+                          <span class="font-mono text-[11px] text-ink-muted">
+                            · v{rel().version} ({rel().commitSha.slice(0, 7)})
+                          </span>
+                        )}
+                      </Show>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-ink-muted">
+                      <Show when={snapshot()}>
+                        {(snap) => (
+                          <span class="inline-flex items-center gap-1.5 tabular-nums">
+                            <span
+                              class={`size-1.5 rounded-full ${
+                                snap().summary.openIncidents > 0
+                                  ? "bg-[var(--color-danger)]"
+                                  : snap().summary.productionTraces > 0
+                                    ? "bg-[var(--color-success)]"
+                                    : "bg-ink-faint"
+                              }`}
+                            />
+                            <span>
+                              {t("desktop.systemStatsSummary", {
+                                nodes: String(filteredNodes().length),
+                                traces: String(snap().summary.productionTraces),
+                              })}
+                            </span>
+                          </span>
+                        )}
+                      </Show>
+                      <Show when={needsOtelWiring()}>
+                        <span class="h-3 w-px bg-line-subtle" />
                         <button
                           type="button"
-                          class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-                          disabled={planningTarget() || applyingPromo()}
-                          onClick={() => void runPlan()}
+                          class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-river-deep shadow-none hover:underline [&_svg]:size-3"
+                          onClick={() => handOffOtelInstrumentationToAi()}
                         >
-                          {t("desktop.deployTargetsReplan")}
+                          <Icon name="agent" />
+                          <span>{t("desktop.systemInstrumentWithAi")}</span>
                         </button>
-                        <Button
-                          type="button"
-                          class="primary-button h-7 rounded-pill px-3 text-xs"
-                          disabled={applyingPromo() || !canApproveThis()}
-                          title={
-                            !canApproveThis()
-                              ? t("desktop.deployTargetsProdManagerRequired")
-                              : undefined
-                          }
-                          onClick={() => void runApproveAndApply()}
-                        >
-                          <Icon name="check" />
-                          <span>
-                            {applyingPromo()
-                              ? t("desktop.deployTargetsApplying")
-                              : t("desktop.deployTargetsApproveApply", {
-                                  version: `v${promo()?.releaseVersion ?? ""}`,
-                                })}
-                          </span>
-                        </Button>
                       </Show>
                     </div>
                   </div>
-                );
-              })()}
-            </Show>
 
-            {/* Floating Bottom-Left Zoom Dock */}
-            <div
-              data-canvas-dock="true"
-              class="absolute bottom-4 left-4 z-10 inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-[rgb(var(--surface-rgb))]/92 px-2 py-1 shadow-control backdrop-blur-md"
-            >
-              <button
-                type="button"
-                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-                aria-label="Zoom out"
-                onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.12).toFixed(2))))}
-              >
-                −
-              </button>
-              <span class="min-w-[40px] text-center font-mono text-[11px] tabular-nums text-ink-muted">
-                {Math.round(zoom() * 100)}%
-              </span>
-              <button
-                type="button"
-                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-                aria-label="Zoom in"
-                onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
-              >
-                +
-              </button>
-              <button
-                type="button"
-                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-                onClick={resetViewport}
-              >
-                {t("desktop.systemZoomReset")}
-              </button>
-              <Show when={hasCustomLayout()}>
-                <span class="h-3 w-px bg-line-subtle" />
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-                  onClick={resetAutoLayout}
-                >
-                  {t("desktop.systemAutoLayout")}
-                </button>
-              </Show>
-            </div>
-          </div>
-
-          {/* Right Hairline Inspector Drawer */}
-          <Show when={selectedNode()}>
-            {(node) => (
-              <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card lg:border-t-0 lg:border-l">
-                <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
-                  <div class="flex min-w-0 items-center gap-2.5">
-                    <Show
-                      when={node().kind === "agent"}
-                      fallback={
-                        <Show
-                          when={detectInfraBrand(node().id, node().label)}
-                          fallback={
-                            <span class="inline-grid size-7 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-4">
-                              <Icon name={kindIcon(node().kind)} />
-                            </span>
-                          }
-                        >
-                          {(b) => <InfraBrandIcon brand={b()} size={22} />}
-                        </Show>
-                      }
-                    >
-                      <AgentOrb seed={node().label.toLowerCase()} size={26} />
-                    </Show>
-                    <div class="grid min-w-0">
-                      <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
-                        {node().label}
-                      </h2>
-                      <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                        <Show
-                          when={node().source === "blueprint"}
-                          fallback={
-                            <>
-                              <span
-                                class={`size-1.5 rounded-full ${healthDotClass(node().health)}`}
-                              />
-                              <span>{healthLabel(node().health)}</span>
-                            </>
-                          }
-                        >
-                          <span>Draft</span>
-                        </Show>
-                        <span>·</span>
-                        <span>{kindLabel(node().kind)}</span>
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
-                    aria-label="Close inspector"
-                    onClick={() => setSelectedNodeId(null)}
-                  >
-                    ×
-                  </button>
-                </div>
-
-                <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
                   <Show
-                    when={selectedBlueprint()}
+                    when={architecturalTiers().length > 0}
                     fallback={
-                      <div class="grid gap-4">
-                        {/* Metadata Grid */}
-                        <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
-                          <div>
-                            <dt class="text-[11px] text-ink-faint">
-                              {t("desktop.systemFieldVersion")}
-                            </dt>
-                            <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                              {node().version || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt class="text-[11px] text-ink-faint">
-                              {t("desktop.systemFieldEnv")}
-                            </dt>
-                            <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                              {node().environment || "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt class="text-[11px] text-ink-faint">
-                              {t("desktop.systemFieldLatency")}
-                            </dt>
-                            <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                              {node().metrics.avgDurationMs !== null
-                                ? formatMs(node().metrics.avgDurationMs ?? 0)
-                                : "—"}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt class="text-[11px] text-ink-faint">
-                              {t("desktop.systemFieldRuns")}
-                            </dt>
-                            <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                              {node().metrics.runs > 0
-                                ? `${node().metrics.runs} (${node().metrics.errors} err)`
-                                : "—"}
-                            </dd>
-                          </div>
-                        </dl>
-
-                        <Show when={node().repoPath}>
-                          {(path) => (
-                            <div class="grid gap-1 border-b border-line-subtle pb-4">
-                              <span class="text-[11px] text-ink-faint">
-                                {t("desktop.systemFieldSource")}
-                              </span>
-                              <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
-                                {path()}
-                              </code>
-                            </div>
-                          )}
-                        </Show>
-
-                        {/* Recent OTLP Incidents */}
-                        <Show when={node().recentIncidents.length > 0}>
-                          <div class="grid gap-2 border-b border-line-subtle pb-4">
-                            <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                              {t("desktop.systemRecentIncidents")}
-                            </span>
-                            <div class="divide-y divide-line-subtle">
-                              <For each={node().recentIncidents}>
-                                {(inc) => (
-                                  <div class="grid gap-1 py-2 text-xs">
-                                    <div class="flex items-start justify-between gap-2">
-                                      <span class="font-medium text-ink">{inc.title}</span>
-                                      <span class="font-mono text-[10px] text-ink-faint">
-                                        {formatTime(inc.createdAt)}
-                                      </span>
-                                    </div>
-                                    <Show when={inc.route || inc.version}>
-                                      <span class="font-mono text-[10.5px] text-ink-muted">
-                                        {[inc.version, inc.route].filter(Boolean).join(" · ")}
-                                      </span>
-                                    </Show>
-                                    <Show when={inc.ticketId && props.onOpenTicket}>
-                                      <button
-                                        type="button"
-                                        class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
-                                        onClick={() =>
-                                          inc.ticketId && props.onOpenTicket?.(inc.ticketId)
-                                        }
-                                      >
-                                        {t("desktop.systemOpenTicket")} →
-                                      </button>
-                                    </Show>
-                                  </div>
-                                )}
-                              </For>
-                            </div>
-                          </div>
-                        </Show>
-
-                        {/* Calm Linear Contextual Footer Actions */}
-                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <div class="flex items-center gap-1">
-                            <Show
-                              when={
-                                (node().kind === "agent" || node().kind === "workflow") &&
-                                props.onOpenAgents
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                                onClick={() => props.onOpenAgents?.()}
-                              >
-                                <Icon name="agents" />
-                                <span>{t("desktop.systemOpenAgentsStudio")}</span>
-                              </button>
-                            </Show>
-                            <Show
-                              when={
-                                node().kind === "release" &&
-                                (props.onNavigateTab || props.onOpenSettings)
-                              }
-                            >
-                              <button
-                                type="button"
-                                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                                onClick={() => openTabOrSettings("releases", "releases")}
-                              >
-                                <Icon name="release" />
-                                <span>{t("desktop.systemOpenReleases")}</span>
-                              </button>
-                            </Show>
-                          </div>
-                          <button
-                            type="button"
-                            class="quiet-button h-7.5 px-2.5 text-xs font-medium"
-                            onClick={() =>
-                              props.onBuildWithOrchestrator({
-                                title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
-                                prompt: [
-                                  `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
-                                  node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
-                                  node().version ? `Observed version: \`${node().version}\`` : "",
-                                  node().recentIncidents.length > 0
-                                    ? `Recent incidents:\n${node()
-                                        .recentIncidents.map((i) => `- ${i.title}`)
-                                        .join("\n")}`
-                                    : "",
-                                  "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
-                                ]
-                                  .filter(Boolean)
-                                  .join("\n\n"),
-                              })
-                            }
-                          >
-                            <Icon name="agent" />
-                            <span>{t("desktop.systemInspectWithAi")}</span>
-                          </button>
-                        </div>
+                      <div class="flex flex-wrap items-center justify-between gap-3 py-6 text-xs text-ink-muted">
+                        <span>{t("desktop.systemEmpty")}</span>
+                        <Button
+                          type="button"
+                          class="quiet-button h-7.5 px-3 text-xs"
+                          onClick={() => applyWebPostgresStarter()}
+                        >
+                          <Icon name="plus" />
+                          <span>{t("desktop.systemStarterWebPostgres")}</span>
+                        </Button>
                       </div>
                     }
                   >
-                    {(bp) => (
-                      <BlueprintInspectorSection
-                        projectName={props.projectName}
-                        component={bp()}
-                        allNodes={filteredNodes()}
-                        defaultProvider={activeTarget()?.provider ?? "hetzner"}
-                        syncNotice={syncNotice()}
-                        onUpdate={updateBlueprintComponent}
-                        onRemove={removeBlueprintComponent}
-                        onOpenCodeView={() => setCodeViewOpen(true)}
-                        onRefineWithAI={(prompt) =>
-                          props.onBuildWithOrchestrator({
-                            title: `Refine ${bp().name}`,
-                            prompt,
-                          })
-                        }
-                      />
-                    )}
+                    <div class="grid gap-5">
+                      <For each={architecturalTiers()}>
+                        {(tier, idx) => (
+                          <div
+                            class={
+                              idx() > 0
+                                ? "grid gap-2.5 border-t border-line-subtle pt-4"
+                                : "grid gap-2.5"
+                            }
+                          >
+                            <div class="flex items-center justify-between">
+                              <span class="font-mono text-[10.5px] font-semibold tracking-[0.05em] text-ink-faint uppercase">
+                                {tier.label}
+                              </span>
+                              <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                                {tier.nodes.length}
+                              </span>
+                            </div>
+                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                              <For each={tier.nodes}>
+                                {(node) => {
+                                  const activeFocus = () => focusNodeId();
+                                  const isConnected = () =>
+                                    Boolean(activeFocus() && connectedNodeIds().has(node.id));
+                                  return (
+                                    <ArchitectureNodeCard
+                                      node={node}
+                                      selected={selectedNodeId() === node.id}
+                                      connectedHighlight={
+                                        isConnected() && selectedNodeId() !== node.id
+                                      }
+                                      dimmed={Boolean(activeFocus() && !isConnected())}
+                                      planAction={planActionByNodeId().get(node.id)}
+                                      connections={connectionsByNodeId().get(node.id) ?? []}
+                                      onHoverChange={(hovered) =>
+                                        setHoveredNodeId(hovered ? node.id : null)
+                                      }
+                                      onClick={() => {
+                                        const nextId =
+                                          selectedNodeId() === node.id ? null : node.id;
+                                        setSelectedNodeId(nextId);
+                                        if (props.orchestratorOpen) {
+                                          props.onFocusForOrchestrator?.(
+                                            nextId ? nodeToStudioFocus(node) : undefined,
+                                          );
+                                        }
+                                      }}
+                                    />
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
                   </Show>
-                </div>
-              </aside>
-            )}
+                </section>
+              </div>
+            </Show>
           </Show>
         </div>
-      </Show>
+
+        <Show when={!props.orchestratorOpen ? selectedNode() : undefined}>
+          {(node) => (
+            <NodeInspectorDrawer
+              projectName={props.projectName}
+              node={node()}
+              liveUrl={activeTarget()?.liveUrls[0]}
+              onClose={() => setSelectedNodeId(null)}
+              onOpenAgents={props.onOpenAgents}
+              onOpenReleases={
+                props.onNavigateTab || props.onOpenSettings
+                  ? () => openTabOrSettings("releases", "releases")
+                  : undefined
+              }
+              onOpenTicket={props.onOpenTicket}
+              onOpenStudioOrchestrator={(handoff) => openSystemChat(handoff)}
+              onBuildWithOrchestrator={props.onBuildWithOrchestrator}
+            />
+          )}
+        </Show>
+      </div>
     </div>
   );
 }
