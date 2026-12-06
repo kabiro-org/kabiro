@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
 import {
   layoutSystemTopologyGraph,
   SYSTEM_NODE_HEIGHT,
@@ -12,8 +13,14 @@ import { plainErrorMessage } from "../command-error";
 import { formatTime, t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { AgentOrb } from "../project-agents/agent-orb";
-import { getProjectSystemTopology } from "../server-functions/system-topology";
+import {
+  approveAndApplyDeployPromotion,
+  listProjectDeployTargets,
+  planProjectDeployPromotion,
+  reconcileDeployPromotion,
+} from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
+import { getProjectSystemTopology } from "../server-functions/system-topology";
 import { Button } from "../ui/button";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 
@@ -21,7 +28,9 @@ export type SystemCanvasWorkspaceProps = {
   projectID: string;
   projectName: string;
   active?: boolean | undefined;
-  onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
+  onOpenSettings?:
+    | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
+    | undefined;
   onOpenAgents?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
@@ -81,6 +90,12 @@ function formatMs(ms: number): string {
 
 export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const [snapshot, setSnapshot] = createSignal<SystemTopologySnapshot | null>(null);
+  const [targets, setTargets] = createSignal<DeployTargetView[]>([]);
+  const [promotions, setPromotions] = createSignal<DeployPromotionView[]>([]);
+  const [canManageTargets, setCanManageTargets] = createSignal(false);
+  const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
+  const [planningTarget, setPlanningTarget] = createSignal(false);
+  const [applyingPromo, setApplyingPromo] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
@@ -95,8 +110,22 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     setLoading(true);
     setError("");
     try {
-      const next = await serverCall(getProjectSystemTopology({ data: [props.projectID] }));
+      const [next, deployData] = await Promise.all([
+        serverCall(getProjectSystemTopology({ data: [props.projectID] })),
+        serverCall(listProjectDeployTargets({ data: [props.projectID] })).catch(() => null),
+      ]);
       setSnapshot(next);
+      if (deployData) {
+        setTargets(deployData.targets);
+        setPromotions(deployData.promotions);
+        setCanManageTargets(deployData.canManage);
+        if (
+          deployData.targets.length > 0 &&
+          (!selectedTargetId() || !deployData.targets.some((tgt) => tgt.id === selectedTargetId()))
+        ) {
+          setSelectedTargetId(deployData.targets[0]?.id ?? null);
+        }
+      }
       if (selectedNodeId() && !next.nodes.some((n) => n.id === selectedNodeId())) {
         setSelectedNodeId(null);
       }
@@ -104,6 +133,63 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setLoading(false);
+    }
+  }
+
+  const activeTarget = createMemo(
+    () => targets().find((tgt) => tgt.id === selectedTargetId()) ?? targets()[0],
+  );
+
+  const activePromotion = createMemo(() => {
+    const tgt = activeTarget();
+    if (!tgt) return undefined;
+    return promotions().find((p) => p.targetId === tgt.id);
+  });
+
+  async function runPlan() {
+    const tgt = activeTarget();
+    if (!tgt || planningTarget()) return;
+    setPlanningTarget(true);
+    setError("");
+    try {
+      await serverCall(planProjectDeployPromotion({ data: [props.projectID, tgt.id] }));
+      await loadSnapshot();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setPlanningTarget(false);
+    }
+  }
+
+  async function runApproveAndApply() {
+    const promo = activePromotion();
+    if (!promo?.planHash || applyingPromo()) return;
+    setApplyingPromo(true);
+    setError("");
+    try {
+      await serverCall(
+        approveAndApplyDeployPromotion({ data: [props.projectID, promo.id, promo.planHash] }),
+      );
+      await loadSnapshot();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setApplyingPromo(false);
+    }
+  }
+
+  async function runReconcile() {
+    const promo = activePromotion();
+    if (!promo || planningTarget()) return;
+    setPlanningTarget(true);
+    setError("");
+    try {
+      await serverCall(reconcileDeployPromotion({ data: [props.projectID, promo.id] }));
+      await loadSnapshot();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setPlanningTarget(false);
     }
   }
 
@@ -249,6 +335,16 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <Icon name="refresh" />
             <span>{t("desktop.systemRefresh")}</span>
           </Button>
+          <Show when={props.onOpenSettings && targets().length === 0}>
+            <Button
+              type="button"
+              class="quiet-button h-8 px-3 text-xs"
+              onClick={() => props.onOpenSettings?.("deployTargets")}
+            >
+              <Icon name="link" />
+              <span>{t("desktop.deployTargetsConnect")}</span>
+            </Button>
+          </Show>
           <Show when={props.onOpenSettings && !snapshot()?.hasMonitoringHook}>
             <Button
               type="button"
@@ -261,7 +357,11 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
           </Show>
           <Button
             type="button"
-            class="primary-button h-8 px-3 text-xs"
+            class={
+              targets().length > 0
+                ? "quiet-button h-8 px-3 text-xs"
+                : "primary-button h-8 px-3 text-xs"
+            }
             onClick={() =>
               props.onBuildWithOrchestrator({
                 title: t("desktop.systemAddComponentTitle"),
@@ -274,6 +374,126 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
           </Button>
         </div>
       </header>
+
+      {/* Managed Deploy Target Promotion Strip (flat hairline bar, single CTA) */}
+      <Show when={activeTarget()}>
+        {(target) => {
+          const promo = () => activePromotion();
+          const canApproveThis = () => target().environment !== "production" || canManageTargets();
+          return (
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle bg-card/45 px-6 py-2.5 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <For each={targets()}>
+                  {(item) => (
+                    <button
+                      type="button"
+                      data-active={item.id === target().id ? "true" : "false"}
+                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
+                      onClick={() => setSelectedTargetId(item.id)}
+                    >
+                      <span>{item.name}</span>
+                      <span class="font-mono text-[10px] opacity-75">
+                        {item.provider} · {item.environment}
+                      </span>
+                    </button>
+                  )}
+                </For>
+
+                <Show when={target().lastReleaseVersion}>
+                  {(ver) => <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>}
+                </Show>
+
+                <Show when={promo()?.state === "plan_ready" && promo()?.plan}>
+                  {(plan) => (
+                    <span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
+                      <span class="text-[var(--color-success)]">+{plan().summary.create}</span>
+                      <span class="text-river-deep">~{plan().summary.update}</span>
+                      <span class="text-danger">-{plan().summary.delete}</span>
+                    </span>
+                  )}
+                </Show>
+
+                <Show when={promo()?.summaryMessage}>
+                  {(msg) => <span class="truncate text-ink-muted">{msg()}</span>}
+                </Show>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <Show when={props.onOpenSettings}>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent px-1.5 py-1 text-xs text-ink-muted hover:text-ink"
+                    onClick={() => props.onOpenSettings?.("deployTargets")}
+                  >
+                    {t("desktop.deployTargetsManage")}
+                  </button>
+                </Show>
+
+                <Show
+                  when={promo()?.state === "plan_ready"}
+                  fallback={
+                    <Show
+                      when={promo()?.state === "uncertain"}
+                      fallback={
+                        <Button
+                          type="button"
+                          class="primary-button h-7.5 px-3 text-xs"
+                          disabled={planningTarget()}
+                          onClick={() => void runPlan()}
+                        >
+                          <Icon name="play" />
+                          <span>
+                            {planningTarget()
+                              ? t("desktop.deployTargetsPlanning")
+                              : t("desktop.deployTargetsPlan")}
+                          </span>
+                        </Button>
+                      }
+                    >
+                      <Button
+                        type="button"
+                        class="primary-button h-7.5 px-3 text-xs"
+                        disabled={planningTarget()}
+                        onClick={() => void runReconcile()}
+                      >
+                        <Icon name="refresh" />
+                        <span>{t("desktop.deployTargetsReconcile")}</span>
+                      </Button>
+                    </Show>
+                  }
+                >
+                  <Button
+                    type="button"
+                    class="quiet-button h-7.5 px-2.5 text-xs"
+                    disabled={planningTarget() || applyingPromo()}
+                    onClick={() => void runPlan()}
+                  >
+                    {t("desktop.deployTargetsReplan")}
+                  </Button>
+                  <Button
+                    type="button"
+                    class="primary-button h-7.5 px-3 text-xs"
+                    disabled={applyingPromo() || !canApproveThis()}
+                    title={
+                      !canApproveThis() ? t("desktop.deployTargetsProdManagerRequired") : undefined
+                    }
+                    onClick={() => void runApproveAndApply()}
+                  >
+                    <Icon name="check" />
+                    <span>
+                      {applyingPromo()
+                        ? t("desktop.deployTargetsApplying")
+                        : t("desktop.deployTargetsApproveApply", {
+                            version: `v${promo()?.releaseVersion ?? ""}`,
+                          })}
+                    </span>
+                  </Button>
+                </Show>
+              </div>
+            </div>
+          );
+        }}
+      </Show>
 
       <Show when={error()}>
         {(msg) => (

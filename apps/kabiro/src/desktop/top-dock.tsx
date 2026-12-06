@@ -211,7 +211,8 @@ export function TopDock(props: {
       kbd: "G,S",
       icon: "system",
       active: () => model.space() === "system",
-      disabled: () => !model.selectedProject(),
+      disabled: () =>
+        !model.selectedProject() || (!model.canDevelopProject() && !model.canManageProject()),
       drag: { kind: "system" },
       onClick: (beside) => model.openSystem(beside),
     },

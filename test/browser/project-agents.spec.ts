@@ -334,6 +334,23 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.waitForTimeout(150);
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
+
+  // 6. Connect a Managed Deploy Target in Settings -> Plan & Approve directly on System Canvas
+  await page.getByRole("button", { name: "Connect target" }).click();
+  await expect(page.getByRole("heading", { name: "Deploy targets" })).toBeVisible();
+  await page.getByRole("button", { name: "Connect target" }).click();
+  await page.getByPlaceholder("Production EU").fill("Production EU");
+  await page.getByRole("button", { name: "Save target" }).click();
+  await expect(page.getByText("Production EU")).toBeVisible();
+  await expect(page.getByText("Kabiro Garage state")).toBeVisible();
+
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("button", { name: /Production EU/ })).toBeVisible();
+  await page.getByRole("button", { name: "Plan deploy" }).click();
+  await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-managed-plan.png") });
+  await page.getByRole("button", { name: /Approve & Deploy/ }).click();
+  await expect(page.getByText(/Deployed v/)).toBeVisible();
 });
 
 test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({

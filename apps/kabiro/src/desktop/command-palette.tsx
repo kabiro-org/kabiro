@@ -41,6 +41,7 @@ export interface CommandPaletteProps {
   tickets: () => readonly Ticket[];
   boardStatus: (ticket: Ticket) => string;
   canDevelop: () => boolean;
+  canManage?: (() => boolean) | undefined;
   hasLiveApp: () => boolean;
   boardHistoryOpen: () => boolean;
   onSelectTicket: (ticketID: string) => void;
@@ -230,15 +231,19 @@ export function CommandPalette(props: CommandPaletteProps) {
           keywords: t("desktop.paletteKeywordsAgents"),
           run: props.onOpenAgents,
         },
-        {
-          id: "space:system",
-          group: "Spaces",
-          label: t("desktop.system"),
-          meta: project.name,
-          icon: "system",
-          keywords: t("desktop.paletteKeywordsSystem"),
-          run: props.onOpenSystem,
-        },
+        ...(props.canDevelop() || props.canManage?.()
+          ? [
+              {
+                id: "space:system",
+                group: "Spaces" as const,
+                label: t("desktop.system"),
+                meta: project.name,
+                icon: "system" as const,
+                keywords: t("desktop.paletteKeywordsSystem"),
+                run: props.onOpenSystem,
+              },
+            ]
+          : []),
         {
           id: "space:wiki",
           group: "Spaces",

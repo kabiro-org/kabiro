@@ -340,8 +340,8 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                 onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
                 onOpenSettings={(category) =>
                   model.openSettings(
-                    category === "monitoring"
-                      ? { scope: "project", category: "monitoring" }
+                    category === "monitoring" || category === "deployTargets"
+                      ? { scope: "project", category }
                       : undefined,
                   )
                 }

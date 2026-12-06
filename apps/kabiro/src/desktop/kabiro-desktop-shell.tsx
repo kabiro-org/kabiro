@@ -153,7 +153,12 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
     "s",
     () => {
       clearChord();
-      if (topDockModel.selectedProject()) topDockModel.openSystem(false);
+      if (
+        topDockModel.selectedProject() &&
+        (topDockModel.canDevelopProject() || topDockModel.canManageProject())
+      ) {
+        topDockModel.openSystem(false);
+      }
     },
     { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
   );
@@ -244,6 +249,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           tickets={() => projectBoardModel.scopedTickets()}
           boardStatus={projectBoardModel.boardStatus}
           canDevelop={topDockModel.canDevelopProject}
+          canManage={topDockModel.canManageProject}
           hasLiveApp={topDockModel.hasLiveApp}
           boardHistoryOpen={projectBoardModel.boardHistoryOpen}
           onSelectTicket={(ticketID) =>

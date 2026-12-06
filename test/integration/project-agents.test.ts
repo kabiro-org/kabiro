@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { createDeployTargetsController } from "../../apps/kabiro/src/deploy-targets/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
 import { createProjectAgentsController } from "../../apps/kabiro/src/project-agents/controller";
+import { createSystemTopologyController } from "../../apps/kabiro/src/system-topology/controller";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test("Project Agents Studio controller supports CRUD, knowledge conversion, evals, and role boundaries", async () => {
@@ -208,6 +210,59 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       outputTokens: 45,
       inputText: "Refund for [redacted-email]?",
     });
+
+    // 8. System Topology + Deploy Targets role boundaries (Contributor forbidden; Dev plans & applies staging; PM approves production)
+    const developerOnly = crypto.randomUUID();
+    await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
+      VALUES(${developerOnly},'Pure Developer',${`${developerOnly}@agents.test`},true)`;
+    await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
+      VALUES(${projectID},${developerOnly},'developer',false,${manager})`;
+
+    const topology = createSystemTopologyController({ database });
+    await expect(topology.snapshot(contributor, projectID)).rejects.toThrow(
+      /Developer or Project Manager/i,
+    );
+    const topoSnap = await topology.snapshot(developerOnly, projectID);
+    expect(topoSnap.nodes.some((n) => n.id === "agent:support-assistant")).toBe(true);
+
+    const deployTargets = createDeployTargetsController({ database });
+    await expect(deployTargets.list(contributor, projectID)).rejects.toThrow(
+      /Developer or Project Manager/i,
+    );
+    await expect(
+      deployTargets.save(developerOnly, projectID, {
+        name: "Prod EU",
+        provider: "kubernetes",
+        environment: "production",
+      }),
+    ).rejects.toThrow(/Project Manager/i);
+
+    const prodTarget = await deployTargets.save(manager, projectID, {
+      name: "Prod EU",
+      provider: "kubernetes",
+      environment: "production",
+      runtimeSecrets: [{ name: "SLACK_BOT_TOKEN", value: "xoxb-secret-never-returned" }],
+    });
+    expect(prodTarget.stateBackendMode).toBe("garage");
+    expect(prodTarget.secretKeys).toEqual(["SLACK_BOT_TOKEN"]);
+
+    const prodPlan = await deployTargets.plan(developerOnly, projectID, prodTarget.id);
+    expect(prodPlan.state).toBe("plan_ready");
+    expect(prodPlan.planHash).toBeTruthy();
+
+    // Developer cannot approve production deploy; Project Manager can
+    await expect(
+      deployTargets.approveAndApply(developerOnly, projectID, prodPlan.id, prodPlan.planHash ?? ""),
+    ).rejects.toThrow(/Project Manager approval/i);
+
+    const applied = await deployTargets.approveAndApply(
+      manager,
+      projectID,
+      prodPlan.id,
+      prodPlan.planHash ?? "",
+    );
+    expect(applied.promotion.state).toBe("succeeded");
+    expect(applied.target.lastReleaseVersion).toBe(prodPlan.releaseVersion);
   } finally {
     await database.client.end();
   }

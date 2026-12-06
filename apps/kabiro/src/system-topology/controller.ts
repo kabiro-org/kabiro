@@ -16,6 +16,7 @@ import {
 } from "#domain/project/system-topology";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
+import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
 
 function repositoryNameFromURL(rawUrl: string): string | null {
@@ -33,7 +34,15 @@ export function createSystemTopologyController(dependencies: {
 
   return {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
-      await database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
+      const access = await database.client.begin(async (sql) =>
+        projectAccessIn(sql, userID, projectID),
+      );
+      if (!access.develop && !access.manage) {
+        throw new CommandError(
+          "forbidden",
+          "Developer or Project Manager permission is required to view System topology.",
+        );
+      }
 
       const [[proj], hooks, agents, prodRuns, incidents, releases] = await Promise.all([
         database.db

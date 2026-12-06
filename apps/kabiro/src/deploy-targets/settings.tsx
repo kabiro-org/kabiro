@@ -1,0 +1,510 @@
+import { createEffect, createSignal, For, Show } from "solid-js";
+import type {
+  DeployTargetAuthMode,
+  DeployTargetEnvironment,
+  DeployTargetProvider,
+  DeployTargetView,
+} from "#domain/project/deploy-targets";
+import { plainErrorMessage } from "../command-error";
+import { formatTime, t } from "../i18n/client";
+import { Icon } from "../icon";
+import {
+  deleteProjectDeployTarget,
+  listProjectDeployTargets,
+  saveProjectDeployTarget,
+} from "../server-functions/deploy-targets";
+import { serverCall } from "../server-functions/result";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { ChoiceSelect } from "../ui/select";
+
+const PROVIDERS: ReadonlyArray<{ value: DeployTargetProvider; label: string }> = [
+  { value: "kubernetes", label: "Kubernetes" },
+  { value: "aws", label: "AWS" },
+  { value: "cloudflare", label: "Cloudflare" },
+  { value: "gcp", label: "Google Cloud (GCP)" },
+  { value: "hetzner", label: "Hetzner Cloud" },
+];
+
+const ENVIRONMENTS: ReadonlyArray<{ value: DeployTargetEnvironment; label: string }> = [
+  { value: "staging", label: "Staging" },
+  { value: "production", label: "Production" },
+  { value: "development", label: "Development" },
+];
+
+export function DeployTargetSettings(props: { projectID: string; active?: boolean | undefined }) {
+  const [targets, setTargets] = createSignal<DeployTargetView[]>([]);
+  const [canManage, setCanManage] = createSignal(false);
+  const [loading, setLoading] = createSignal(true);
+  const [saving, setSaving] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [formOpen, setFormOpen] = createSignal(false);
+  const [editingId, setEditingId] = createSignal<string | undefined>(undefined);
+
+  // Smooth default form fields
+  const [name, setName] = createSignal("");
+  const [provider, setProvider] = createSignal<DeployTargetProvider>("kubernetes");
+  const [environment, setEnvironment] = createSignal<DeployTargetEnvironment>("staging");
+  const [authMode, setAuthMode] = createSignal<DeployTargetAuthMode>("token");
+  const [oidcRoleArn, setOidcRoleArn] = createSignal("");
+  const [providerToken, setProviderToken] = createSignal("");
+  const [secretRows, setSecretRows] = createSignal<Array<{ name: string; value: string }>>([]);
+
+  // Collapsed Advanced fields
+  const [workingDir, setWorkingDir] = createSignal("infra");
+  const [stackName, setStackName] = createSignal("");
+  const [stateBackendUrl, setStateBackendUrl] = createSignal("");
+  const [externalSecretRefs, setExternalSecretRefs] = createSignal("");
+
+  async function refresh() {
+    if (!props.projectID) return;
+    setLoading(true);
+    setError("");
+    try {
+      const data = await serverCall(listProjectDeployTargets({ data: [props.projectID] }));
+      setTargets(data.targets);
+      setCanManage(data.canManage);
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  createEffect(
+    () => [props.projectID, props.active] as const,
+    ([id, active]) => {
+      if (!id || active === false) return;
+      void refresh();
+    },
+  );
+
+  function openNew() {
+    setEditingId(undefined);
+    setName("");
+    setProvider("kubernetes");
+    setEnvironment("staging");
+    setAuthMode("token");
+    setOidcRoleArn("");
+    setProviderToken("");
+    setSecretRows([]);
+    setWorkingDir("infra");
+    setStackName("");
+    setStateBackendUrl("");
+    setExternalSecretRefs("");
+    setError("");
+    setFormOpen(true);
+  }
+
+  function openEdit(target: DeployTargetView) {
+    setEditingId(target.id);
+    setName(target.name);
+    setProvider(target.provider);
+    setEnvironment(target.environment);
+    setAuthMode(target.authMode);
+    setOidcRoleArn(target.oidcRoleArn ?? "");
+    setProviderToken("");
+    setSecretRows([]);
+    setWorkingDir(target.workingDir);
+    setStackName(target.stackName);
+    setStateBackendUrl(target.stateBackendUrl ?? "");
+    setExternalSecretRefs(target.externalSecretRefs.join(", "));
+    setError("");
+    setFormOpen(true);
+  }
+
+  async function submitForm(event: Event) {
+    event.preventDefault();
+    if (!name().trim() || saving()) return;
+    setSaving(true);
+    setError("");
+    try {
+      const cleanedSecrets = secretRows()
+        .map((row) => ({ name: row.name.trim(), value: row.value }))
+        .filter((row) => row.name.length > 0 && row.value.length > 0);
+      const refs = externalSecretRefs()
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      await serverCall(
+        saveProjectDeployTarget({
+          data: [
+            props.projectID,
+            {
+              ...(editingId() ? { id: editingId() } : {}),
+              name: name().trim(),
+              provider: provider(),
+              environment: environment(),
+              authMode: authMode(),
+              ...(authMode() === "oidc" && oidcRoleArn().trim()
+                ? { oidcRoleArn: oidcRoleArn().trim() }
+                : {}),
+              ...(providerToken().trim() ? { providerToken: providerToken().trim() } : {}),
+              ...(cleanedSecrets.length > 0 ? { runtimeSecrets: cleanedSecrets } : {}),
+              workingDir: workingDir().trim() || "infra",
+              ...(stackName().trim() ? { stackName: stackName().trim() } : {}),
+              stateBackendUrl: stateBackendUrl().trim(),
+              externalSecretRefs: refs,
+            },
+          ],
+        }),
+      );
+      setFormOpen(false);
+      await refresh();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function removeTarget(target: DeployTargetView) {
+    setError("");
+    try {
+      await serverCall(deleteProjectDeployTarget({ data: [props.projectID, target.id] }));
+      await refresh();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  return (
+    <div class="mx-auto grid w-full max-w-[var(--settings-canvas-max,52rem)] gap-6 px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-2 pb-10">
+      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-line-subtle pb-4">
+        <p class="m-0 max-w-[68ch] text-sm text-ink-muted">{t("desktop.deployTargetsSubtitle")}</p>
+        <Show when={canManage() && !formOpen()}>
+          <Button type="button" class="primary-button h-8 px-3 text-xs" onClick={openNew}>
+            <Icon name="plus" />
+            <span>{t("desktop.deployTargetsConnect")}</span>
+          </Button>
+        </Show>
+      </div>
+
+      <Show when={error()}>
+        {(msg) => (
+          <div class="rounded-md border border-line-danger bg-danger-surface px-3.5 py-2 text-xs text-danger">
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      <Show when={formOpen()}>
+        <form
+          class="grid gap-4 border-b border-line-subtle pb-6"
+          onSubmit={(e) => void submitForm(e)}
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="m-0 font-sans text-sm font-semibold text-ink">
+              {editingId()
+                ? t("desktop.deployTargetsEditTitle")
+                : t("desktop.deployTargetsNewTitle")}
+            </h2>
+            <button
+              type="button"
+              class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
+              onClick={() => setFormOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+
+          <div class="grid gap-3 sm:grid-cols-3">
+            <label class="grid gap-1">
+              <span class="text-xs font-medium text-ink-muted">
+                {t("desktop.deployTargetsFieldName")}
+              </span>
+              <Input
+                class="h-8.5 text-xs"
+                placeholder="Production EU"
+                value={name()}
+                onValueChange={setName}
+              />
+            </label>
+
+            <label class="grid gap-1">
+              <span class="text-xs font-medium text-ink-muted">
+                {t("desktop.deployTargetsFieldProvider")}
+              </span>
+              <ChoiceSelect
+                aria-label={t("desktop.deployTargetsFieldProvider")}
+                class="min-h-8.5 py-1 text-xs"
+                value={provider()}
+                options={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
+                onChange={(next) => {
+                  const p = next as DeployTargetProvider;
+                  setProvider(p);
+                  setAuthMode(p === "aws" || p === "gcp" ? "oidc" : "token");
+                }}
+              />
+            </label>
+
+            <label class="grid gap-1">
+              <span class="text-xs font-medium text-ink-muted">
+                {t("desktop.deployTargetsFieldEnv")}
+              </span>
+              <ChoiceSelect
+                aria-label={t("desktop.deployTargetsFieldEnv")}
+                class="min-h-8.5 py-1 text-xs"
+                value={environment()}
+                options={ENVIRONMENTS.map((e) => ({ value: e.value, label: e.label }))}
+                onChange={(next) => setEnvironment(next as DeployTargetEnvironment)}
+              />
+            </label>
+          </div>
+
+          <div class="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
+            <label class="grid gap-1">
+              <span class="text-xs font-medium text-ink-muted">
+                {t("desktop.deployTargetsFieldAuth")}
+              </span>
+              <ChoiceSelect
+                aria-label={t("desktop.deployTargetsFieldAuth")}
+                class="min-h-8.5 py-1 text-xs"
+                value={authMode()}
+                options={[
+                  { value: "oidc", label: "OIDC (short-lived)" },
+                  { value: "token", label: "Scoped Token / Kubeconfig" },
+                ]}
+                onChange={(next) => setAuthMode(next as DeployTargetAuthMode)}
+              />
+            </label>
+
+            <Show
+              when={authMode() === "oidc"}
+              fallback={
+                <label class="grid gap-1">
+                  <span class="text-xs font-medium text-ink-muted">
+                    {t("desktop.deployTargetsFieldToken")}
+                  </span>
+                  <Input
+                    type="password"
+                    class="h-8.5 font-mono text-xs"
+                    placeholder={
+                      editingId()
+                        ? t("desktop.deployTargetsTokenLeaveBlank")
+                        : t("desktop.deployTargetsTokenPlaceholder")
+                    }
+                    value={providerToken()}
+                    onValueChange={setProviderToken}
+                  />
+                </label>
+              }
+            >
+              <label class="grid gap-1">
+                <span class="text-xs font-medium text-ink-muted">
+                  {t("desktop.deployTargetsFieldOidcRole")}
+                </span>
+                <Input
+                  class="h-8.5 font-mono text-xs"
+                  placeholder="arn:aws:iam::123456789012:role/kabiro-deploy"
+                  value={oidcRoleArn()}
+                  onValueChange={setOidcRoleArn}
+                />
+              </label>
+            </Show>
+          </div>
+
+          {/* Write-Only Runtime Secrets (sealed in OpenBao, invisible to Coding Workspaces) */}
+          <div class="grid gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-ink-muted">
+                {t("desktop.deployTargetsRuntimeSecrets")}
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-river-deep hover:underline"
+                onClick={() => setSecretRows((rows) => [...rows, { name: "", value: "" }])}
+              >
+                + {t("desktop.deployTargetsAddSecret")}
+              </button>
+            </div>
+            <For each={secretRows()}>
+              {(row, idx) => (
+                <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2">
+                  <Input
+                    class="h-8 font-mono text-xs"
+                    placeholder="SLACK_BOT_TOKEN"
+                    value={row.name}
+                    onValueChange={(value) =>
+                      setSecretRows((list) =>
+                        list.map((item, i) => (i === idx() ? { ...item, name: value } : item)),
+                      )
+                    }
+                  />
+                  <Input
+                    type="password"
+                    class="h-8 font-mono text-xs"
+                    placeholder="••••••••"
+                    value={row.value}
+                    onValueChange={(value) =>
+                      setSecretRows((list) =>
+                        list.map((item, i) => (i === idx() ? { ...item, value } : item)),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                    aria-label="Remove secret"
+                    onClick={() => setSecretRows((list) => list.filter((_, i) => i !== idx()))}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+
+          {/* Collapsed Advanced Options (90% of users never need to open this) */}
+          <details class="rounded-md border border-line-subtle bg-card/50 px-3.5 py-2.5 text-xs">
+            <summary class="cursor-pointer font-medium text-ink-muted select-none hover:text-ink">
+              {t("desktop.deployTargetsAdvancedSummary")}
+            </summary>
+            <div class="mt-3 grid gap-3">
+              <div class="grid gap-3 sm:grid-cols-2">
+                <label class="grid gap-1">
+                  <span class="text-xs text-ink-muted">
+                    {t("desktop.deployTargetsFieldWorkingDir")}
+                  </span>
+                  <Input
+                    class="h-8 font-mono text-xs"
+                    placeholder="infra"
+                    value={workingDir()}
+                    onValueChange={setWorkingDir}
+                  />
+                </label>
+                <label class="grid gap-1">
+                  <span class="text-xs text-ink-muted">{t("desktop.deployTargetsFieldStack")}</span>
+                  <Input
+                    class="h-8 font-mono text-xs"
+                    placeholder="prod-eu"
+                    value={stackName()}
+                    onValueChange={setStackName}
+                  />
+                </label>
+              </div>
+              <label class="grid gap-1">
+                <span class="text-xs text-ink-muted">
+                  {t("desktop.deployTargetsFieldStateBackend")}
+                </span>
+                <Input
+                  class="h-8 font-mono text-xs"
+                  placeholder="s3://my-company-infra-state (optional — defaults to Kabiro Garage)"
+                  value={stateBackendUrl()}
+                  onValueChange={setStateBackendUrl}
+                />
+              </label>
+              <label class="grid gap-1">
+                <span class="text-xs text-ink-muted">
+                  {t("desktop.deployTargetsFieldExternalRefs")}
+                </span>
+                <Input
+                  class="h-8 font-mono text-xs"
+                  placeholder="prod/db-url, prod/slack-bot-token"
+                  value={externalSecretRefs()}
+                  onValueChange={setExternalSecretRefs}
+                />
+              </label>
+            </div>
+          </details>
+
+          <div class="flex justify-end gap-2">
+            <Button
+              type="button"
+              class="quiet-button h-8 px-3 text-xs"
+              onClick={() => setFormOpen(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="submit"
+              class="primary-button h-8 px-3.5 text-xs"
+              disabled={saving() || !name().trim()}
+            >
+              {saving() ? t("common.saving") : t("desktop.deployTargetsSave")}
+            </Button>
+          </div>
+        </form>
+      </Show>
+
+      <Show
+        when={!loading()}
+        fallback={<p class="m-0 text-xs text-ink-muted">{t("common.loading")}</p>}
+      >
+        <Show
+          when={targets().length > 0}
+          fallback={
+            <div class="grid justify-items-start gap-2 py-4">
+              <p class="m-0 text-sm text-ink-muted">{t("desktop.deployTargetsEmpty")}</p>
+            </div>
+          }
+        >
+          <div class="divide-y divide-line-subtle border-y border-line-subtle">
+            <For each={targets()}>
+              {(target) => (
+                <article class="flex flex-wrap items-center justify-between gap-4 py-3.5">
+                  <div class="grid min-w-0 gap-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <strong class="text-sm font-semibold text-ink">{target.name}</strong>
+                      <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] text-ink-soft">
+                        {target.provider}
+                      </span>
+                      <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10.5px] font-medium text-river-deep">
+                        {target.environment}
+                      </span>
+                      <Show when={target.lastReleaseVersion}>
+                        {(ver) => (
+                          <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>
+                        )}
+                      </Show>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
+                      <span>{target.authMode === "oidc" ? "OIDC" : "OpenBao token"}</span>
+                      <span>·</span>
+                      <span>
+                        {target.stateBackendMode === "external"
+                          ? target.stateBackendUrl
+                          : t("desktop.deployTargetsStateGarage")}
+                      </span>
+                      <Show when={target.secretKeys.length > 0}>
+                        <span>·</span>
+                        <span>{target.secretKeys.length} secret(s)</span>
+                      </Show>
+                      <Show when={target.lastDeployedAt}>
+                        {(at) => (
+                          <>
+                            <span>·</span>
+                            <span>{formatTime(at())}</span>
+                          </>
+                        )}
+                      </Show>
+                    </div>
+                  </div>
+                  <Show when={canManage()}>
+                    <div class="flex items-center gap-2">
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink"
+                        onClick={() => openEdit(target)}
+                      >
+                        {t("common.edit")}
+                      </button>
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-faint hover:text-danger"
+                        onClick={() => void removeTarget(target)}
+                      >
+                        {t("common.delete")}
+                      </button>
+                    </div>
+                  </Show>
+                </article>
+              )}
+            </For>
+          </div>
+        </Show>
+      </Show>
+    </div>
+  );
+}

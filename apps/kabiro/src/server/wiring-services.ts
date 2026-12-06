@@ -8,6 +8,7 @@ import { createBootstrapService } from "../bootstrap/service";
 import { kabiroBuildDirectory } from "../build-directory";
 import { createTicketService } from "../change/service";
 import { createDeliveryService } from "../delivery/service";
+import { createDeployTargetsController } from "../deploy-targets/controller";
 import { createInboxService } from "../inbox/service";
 import { installationInMaintenance } from "../installation/maintenance";
 import { createKnowledgeService } from "../knowledge/service";
@@ -82,6 +83,11 @@ export async function wireServices({
     forge: platform.forgeClient,
     forgeOwner,
     mcpConnections: platform.mcpConnections,
+  });
+  const deployTargetsController = createDeployTargetsController({
+    database,
+    forge: platform.forgeClient,
+    forgeOwner,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();
@@ -161,6 +167,7 @@ export async function wireServices({
       }),
       projectAgents: projectAgentsController,
       systemTopology: systemTopologyController,
+      deployTargets: deployTargetsController,
       tickets: createTicketService({
         database,
         access: platform.accessController,

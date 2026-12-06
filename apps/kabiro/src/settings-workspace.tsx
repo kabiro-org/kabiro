@@ -12,6 +12,7 @@ type Category =
   | "environment"
   | "monitoring"
   | "releases"
+  | "deployTargets"
   | "people"
   | "setup"
   | "models"
@@ -36,6 +37,9 @@ const PANELS = {
   models: definePanel(async () => (await import("./models/settings")).ModelSettings),
   skills: definePanel(async () => (await import("./skills/library")).SkillLibrary),
   releases: definePanel(async () => (await import("./releases/settings")).ReleaseSettings),
+  deployTargets: definePanel(
+    async () => (await import("./deploy-targets/settings")).DeployTargetSettings,
+  ),
   mcp: definePanel(async () => (await import("./mcp/library")).MCPLibrary),
   monitoring: definePanel(async () => (await import("./monitoring/settings")).MonitoringSettings),
   security: definePanel(async () => (await import("./access/security-settings")).SecuritySettings),
@@ -59,7 +63,9 @@ export function SettingsWorkspace(props: {
   developer: boolean;
   onModelsChanged?: (() => Promise<void>) | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
-  initialSelection?: { scope: Scope; category: "people" | "security" | "monitoring" } | undefined;
+  initialSelection?:
+    | { scope: Scope; category: "people" | "security" | "monitoring" | "deployTargets" }
+    | undefined;
 }) {
   let root: HTMLElement | undefined;
   let sidebar: HTMLElement | undefined;
@@ -188,6 +194,17 @@ export function SettingsWorkspace(props: {
       available: () => Boolean(props.project),
       render: () => (
         <PANELS.releases.View projectID={props.project?.id ?? ""} active={tabActive("releases")} />
+      ),
+    },
+    {
+      id: "deployTargets",
+      label: () => t("settingsCore.navDeployTargets"),
+      available: () => Boolean((props.developer || canManage()) && props.project),
+      render: () => (
+        <PANELS.deployTargets.View
+          projectID={props.project?.id ?? ""}
+          active={tabActive("deployTargets")}
+        />
       ),
     },
     {
@@ -332,6 +349,7 @@ export function SettingsWorkspace(props: {
               ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
               "monitoring",
               "releases",
+              ...(props.developer || canManage() ? (["deployTargets"] as Category[]) : []),
               ...(canManage() ? (["people"] as Category[]) : []),
             ] as Category[],
           },

@@ -7,6 +7,7 @@ import type { Bootstrap } from "../bootstrap/contracts";
 import type { createBootstrapService } from "../bootstrap/service";
 import type { createTicketService } from "../change/service";
 import type { createDeliveryService } from "../delivery/service";
+import type { createDeployTargetsController } from "../deploy-targets/controller";
 import type { createEnvironmentController } from "../environments/controller";
 import type { createInboxService } from "../inbox/service";
 import type { createKnowledgeService } from "../knowledge/service";
@@ -60,6 +61,7 @@ export type KabiroServices = {
   conversations: ReturnType<typeof createConversationService>;
   projectAgents: ReturnType<typeof createProjectAgentsController>;
   systemTopology: ReturnType<typeof createSystemTopologyController>;
+  deployTargets: ReturnType<typeof createDeployTargetsController>;
 };
 
 export type KabiroFunctionContext = KabiroServices & {

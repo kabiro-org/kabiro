@@ -9,6 +9,7 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   navEnvironments: "Umgebungen",
   navInputsDelivery: "Signale & Veröffentlichung",
   navReleases: "Releases",
+  navDeployTargets: "Deploy-Ziele",
   navAccounts: "Konten",
   navMembers: "Mitglieder",
   navSetup: "Einrichtung",

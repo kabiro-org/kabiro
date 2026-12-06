@@ -41,8 +41,8 @@ Kabiro owns the full software delivery lifecycle up to immutable releases (`apps
   - **Managed (Greenfield / Pulumi — Stage 2):** Overlays structured `+ / ~ / -` `Plan` diffs, approval gates, `Apply` status, and live URLs onto the exact same canvas, and automatically wires `KABIRO_OTEL_ENDPOINT`, `service.version`, and `deployment.environment.name` into deployed production targets so app errors feed `monitoring/` and `gen_ai.*` traces feed Agents Studio.
 
 ### 7. Role boundaries
-- **Contributor:** Read-only access to the `System` canvas, diffs, live URLs, and OTLP health.
-- **Developer:** May evolve IaC via the Orchestrator, run `Plan`, and apply non-production targets (`dev` / `staging`).
+- **Contributor:** No access to the `System` canvas, infrastructure targets, or deployments (same boundary as IDE and Environments).
+- **Developer:** May inspect the `System` canvas, evolve IaC via the Orchestrator, run `Plan`, and apply non-production targets (`development` / `staging`).
 - **Project Manager:** Configures Deploy Targets in streamlined Project Settings and holds the mandatory approval gate for `production` applies.
 
 ## Phased Rollout
