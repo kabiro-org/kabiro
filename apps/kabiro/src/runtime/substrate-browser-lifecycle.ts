@@ -4,7 +4,9 @@ import type { RuntimeHub } from "./hub";
 import { absentBoundNativeResource } from "./substrate-bound-provisioning";
 import {
   bindBrowserSession,
+  isOomOrMemoryCrash,
   readSavedBrowserBinding,
+  recordAttemptBrowserOom,
   requireSavedBrowserBinding,
   updateBrowserBinding,
 } from "./substrate-browser-binding";
@@ -138,12 +140,29 @@ export async function prepareBrowserConnection(
     await updateBrowserBinding(deps.database, scope, { resumeAttemptedAt: true });
     // Pinned official ResumeActorRequest accepts only the Actor ref;
     // UID/version preconditions exist on Delete, not on Resume.
-    await admitBrowserCall(authorize, () => deps.call("ResumeActor", { actor: ref }));
+    try {
+      await admitBrowserCall(authorize, () => deps.call("ResumeActor", { actor: ref }));
+    } catch (cause) {
+      if (isOomOrMemoryCrash(cause)) {
+        recordAttemptBrowserOom(scope.attemptID, {
+          cpuMilli: row.cpuMilli,
+          memoryMiB: row.memoryMiB,
+        });
+      }
+      throw cause;
+    }
     row = await requireSavedBrowserBinding(deps.database, deps.installation, scope);
   }
   actor = verifyOriginalActor(await deps.call("GetActor", { actor: ref }), row);
-  if (actor.status.state !== "ACTOR_STATE_RUNNING")
+  if (actor.status.state !== "ACTOR_STATE_RUNNING") {
+    if (isOomOrMemoryCrash(null, actor.status.state)) {
+      recordAttemptBrowserOom(scope.attemptID, {
+        cpuMilli: row.cpuMilli,
+        memoryMiB: row.memoryMiB,
+      });
+    }
     throw new Error("Native Browser Resume is unconfirmed; its RPC was not repeated");
+  }
   if (!row.resumeConfirmedAt)
     await updateBrowserBinding(deps.database, scope, { resumeConfirmedAt: true });
   // A restart never adopts an old control socket. This durable attempt

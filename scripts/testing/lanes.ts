@@ -73,6 +73,7 @@ const noApplicationBuildExceptions = new Set([
   "project-release-store.test.ts",
   "retained-stop-maintenance.test.ts",
   "substrate-browser.test.ts",
+  "substrate-factory-e2e.test.ts",
   "usage-journal.test.ts",
   "usage-policy.test.ts",
 ]);

@@ -145,7 +145,7 @@ test("native MCP facade exposes and dispatches desktop computer-use and shell to
     {
       authorize: async (_id: string, bearer: string | null) =>
         bearer === "Bearer owned" ? { session: { turnID }, ownerToken: "owned-lease" } : null,
-      callDesktop: async (_session, _ownerToken, call) => {
+      callDesktop: async (_session: unknown, _ownerToken: unknown, call: { name: string }) => {
         dispatched.push(call);
         return { content: [{ type: "text", text: `ok:${call.name}` }] };
       },

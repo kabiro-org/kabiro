@@ -98,7 +98,7 @@ export function createBuildBrowserController(
         session,
         ownerToken,
         "desktop-call",
-        { name: parsed.name, arguments: parsed.arguments },
+        parsed,
         signal,
       );
       if (parsed.name === "desktop_shell") {

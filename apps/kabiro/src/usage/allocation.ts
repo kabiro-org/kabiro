@@ -16,7 +16,8 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
           AND attempt.observation#>'{status,workerAssignment}' IS NULL),false)
         AND (${projectID}::uuid IS NULL OR project_id=${projectID})
       UNION ALL
-      SELECT (browser.payload->>'cpuMilli')::int AS cpu,(browser.payload->>'memoryMiB')::int AS memory
+      SELECT coalesce((browser.payload->>'reservedCpuMilli')::int,(browser.payload->>'cpuMilli')::int) AS cpu,
+        coalesce((browser.payload->>'reservedMemoryMiB')::int,(browser.payload->>'memoryMiB')::int) AS memory
       FROM kabiro.operation browser
         JOIN kabiro.build_browser_session session ON session.id=browser.id
         JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
@@ -24,7 +25,8 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
         AND (browser.payload->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
       UNION ALL
-      SELECT (preview.payload->>'cpuMilli')::int AS cpu,(preview.payload->>'memoryMiB')::int AS memory
+      SELECT coalesce((preview.payload->>'reservedCpuMilli')::int,(preview.payload->>'cpuMilli')::int) AS cpu,
+        coalesce((preview.payload->>'reservedMemoryMiB')::int,(preview.payload->>'memoryMiB')::int) AS memory
       FROM kabiro.operation preview
         JOIN kabiro.runtime_attempt attempt ON attempt.id::text=preview.scope_id
       WHERE preview.kind='runtime.preview_desktop'

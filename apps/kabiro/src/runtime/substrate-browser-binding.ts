@@ -8,7 +8,13 @@ import {
   runtimeAttempt,
   substrateProvision,
 } from "#db/schema";
+import {
+  type ComputeSize,
+  computeTierResources,
+  nextOomStepUp,
+} from "#domain/conversation/execution-policy";
 import { systemContract } from "#domain/system-contract/system-contract";
+import { policyIn } from "../usage/api";
 import { admitComputeIn } from "../usage/compute";
 import type { RuntimeHub } from "./hub";
 import { substrateTemplateSHA256 } from "./substrate";
@@ -39,6 +45,38 @@ import {
   substrateBrowserResources as resources,
 } from "./substrate-browser-template";
 import type { SubstrateInstallationConfiguration } from "./substrate-workspaces";
+
+const OOM_MESSAGE_PATTERN =
+  /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|actor_state_crashed|crashed/i;
+
+const attemptBrowserEscalations = new Map<string, ComputeSize>();
+
+export function isOomOrMemoryCrash(cause: unknown, actorState?: string): boolean {
+  if (actorState === "ACTOR_STATE_CRASHED") return true;
+  const text = cause instanceof Error ? cause.message : String(cause ?? "");
+  return OOM_MESSAGE_PATTERN.test(text);
+}
+
+export function recordAttemptBrowserOom(
+  attemptID: string,
+  failed: ComputeSize,
+): ComputeSize | null {
+  const next = nextOomStepUp(failed);
+  if (!next) return null;
+  const current = attemptBrowserEscalations.get(attemptID);
+  if (!current || next.memoryMiB > current.memoryMiB) {
+    attemptBrowserEscalations.set(attemptID, next);
+  }
+  return attemptBrowserEscalations.get(attemptID) ?? null;
+}
+
+export function getAttemptBrowserStepUp(attemptID: string): ComputeSize | undefined {
+  return attemptBrowserEscalations.get(attemptID);
+}
+
+export function clearAttemptBrowserStepUp(attemptID: string): void {
+  attemptBrowserEscalations.delete(attemptID);
+}
 
 export async function readSavedBrowserBinding(
   database: BrowserDatabase,
@@ -271,7 +309,20 @@ export async function bindBrowserSession(
     if (!apps.every((app) => deps.hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");
     const selected = browserInstallation.parse(deps.browser ?? configuredSubstrateBrowser());
-    const allocatedResources = deps.installation.browserResources ?? resources;
+    const policy = await policyIn(sql, parent.projectID);
+    const tierResources = computeTierResources(policy.effective.computeTier, "browser");
+    const baseResources =
+      policy.effective.computeTier === "small"
+        ? (deps.installation.browserResources ?? resources)
+        : tierResources;
+    const escalated = getAttemptBrowserStepUp(scope.attemptID);
+    const allocatedResources =
+      escalated && escalated.memoryMiB > baseResources.memoryMiB
+        ? {
+            cpuMilli: Math.max(baseResources.cpuMilli, escalated.cpuMilli),
+            memoryMiB: escalated.memoryMiB,
+          }
+        : baseResources;
     const rendered = renderSubstrateBrowserTemplate({
       atespace: parent.atespace,
       image: selected.image,
@@ -286,7 +337,9 @@ export async function bindBrowserSession(
       token: deps.token(scope.id),
       apps,
     });
-    await admitComputeIn(sql, parent.projectID, allocatedResources);
+    const reserved = await admitComputeIn(sql, parent.projectID, allocatedResources, {
+      burstable: true,
+    });
     await db
       .insert(operationTable)
       .values({
@@ -301,6 +354,8 @@ export async function bindBrowserSession(
           atespace: parent.atespace,
           actorName: rendered.metadata.name,
           ...allocatedResources,
+          reservedCpuMilli: reserved.cpuMilli,
+          reservedMemoryMiB: reserved.memoryMiB,
           intent: {
             version: 1,
             parent: frozen,

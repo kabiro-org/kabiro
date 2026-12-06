@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
 import type { BuildBrowserCall } from "#domain/conversation/browser-tools";
+import type { DesktopCall } from "#domain/conversation/desktop-tools";
 import type { createReviewMedia } from "../review/api";
 import type { createSubstrateBrowsers } from "../runtime/api";
 import { RuntimeParentOperationError } from "../runtime/transport-api";
@@ -38,13 +39,16 @@ export type BrowserAuthorizationPurpose = "active" | "reopen" | "facade";
 
 export type BrowserAction =
   | "browser-call"
+  | "desktop-call"
   | "browser-renew"
   | "browser-recording-start"
   | "browser-recording-finish"
-  | "browser-recording-chunk";
+  | "browser-recording-chunk"
+  | "terminal-recording-finish";
 
 export type BrowserOperationCall =
   | BuildBrowserCall
+  | DesktopCall
   | { name: "recording_chunk"; arguments: { offset: number } };
 
 export type BrowserDispatchFn = (

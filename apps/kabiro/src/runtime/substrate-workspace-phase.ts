@@ -1,13 +1,15 @@
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { developmentWorkspace, runtimeAttempt, substrateProvision } from "#db/schema";
+import { computeTierResources } from "#domain/conversation/execution-policy";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/workspace/workspace";
+import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
+import { policyIn } from "../usage/api";
 import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/source-api";
 import {
   absentBoundNativeResource,
@@ -210,9 +212,19 @@ export async function classifyWorkspaceProvisionPhase(options: {
       prior = undefined;
     }
   }
+  let freshConfiguration = desiredConfiguration;
+  if (!prior) {
+    const projectPolicy = await policyIn(sql, desiredConfiguration.projectID);
+    if (projectPolicy.effective.computeTier !== "small") {
+      freshConfiguration = {
+        ...desiredConfiguration,
+        resources: computeTierResources(projectPolicy.effective.computeTier, "workspace"),
+      };
+    }
+  }
   const config = prior
     ? retainedSubstrateConfiguration(desiredConfiguration, prior.intent.configuration)
-    : desiredConfiguration;
+    : freshConfiguration;
   const atespace = substrateAtespaceName(attemptID, config.atespace);
   if (!prior && !recordStart)
     await options.capacity?.requireReady(substrateResourceReservation(config));

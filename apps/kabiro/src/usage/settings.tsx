@@ -1,5 +1,9 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
-import { type ExecutionPolicy, executionPolicy } from "#domain/conversation/execution-policy";
+import {
+  type ComputeTier,
+  type ExecutionPolicy,
+  executionPolicy,
+} from "#domain/conversation/execution-policy";
 import type { currentComputeView, UsageSettingsView } from "#domain/conversation/usage-view";
 import { plainErrorMessage } from "../command-error";
 import {
@@ -142,7 +146,12 @@ export function UsageSettings(props: {
     setView(value);
     setPolicy(
       activeProjectID()
-        ? (value.project ?? executionPolicy.parse({ finishPercent: value.kabiro.finishPercent }))
+        ? (value.project ??
+            executionPolicy.parse({
+              finishPercent: value.kabiro.finishPercent,
+              computeTier: value.kabiro.computeTier,
+              overcommitPercent: value.kabiro.overcommitPercent,
+            }))
         : value.kabiro,
     );
     setTimezone(value.timezone);
@@ -249,6 +258,18 @@ export function UsageSettings(props: {
       parts.push(t("settingsCore.usageSummaryCpu", { count: value.effective.cpuMilli }));
     if (value.effective.memoryMiB !== null)
       parts.push(t("settingsCore.usageSummaryMemory", { count: value.effective.memoryMiB }));
+    parts.push(
+      t("settingsCore.usageSummaryComputeTier", {
+        tier: value.effective.computeTier,
+      }),
+    );
+    if (value.effective.overcommitPercent > 100) {
+      parts.push(
+        t("settingsCore.usageSummaryOvercommit", {
+          percent: value.effective.overcommitPercent,
+        }),
+      );
+    }
     parts.push(
       t("settingsCore.usageSummaryFinishReserve", { percent: value.effective.finishPercent }),
     );
@@ -668,6 +689,38 @@ export function UsageSettings(props: {
                         </label>
                       )}
                     </For>
+                    <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
+                      {t("settingsCore.usageComputeTier")}
+                      <select
+                        value={policy().computeTier}
+                        onChange={(event) =>
+                          setPolicy((previous) => ({
+                            ...previous,
+                            computeTier: event.currentTarget.value as ComputeTier,
+                          }))
+                        }
+                      >
+                        <option value="small">{t("settingsCore.usageComputeTierSmall")}</option>
+                        <option value="medium">{t("settingsCore.usageComputeTierMedium")}</option>
+                        <option value="large">{t("settingsCore.usageComputeTierLarge")}</option>
+                      </select>
+                    </label>
+                    <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
+                      {t("settingsCore.usageOvercommitPercent")}
+                      <select
+                        value={String(policy().overcommitPercent)}
+                        onChange={(event) =>
+                          setPolicy((previous) => ({
+                            ...previous,
+                            overcommitPercent: Number(event.currentTarget.value),
+                          }))
+                        }
+                      >
+                        <option value="100">{t("settingsCore.usageOvercommitStrict")}</option>
+                        <option value="150">{t("settingsCore.usageOvercommitBalanced")}</option>
+                        <option value="200">{t("settingsCore.usageOvercommitHigh")}</option>
+                      </select>
+                    </label>
                     <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
                       {t("settingsCore.usageFinishReserve")}
                       <div class="flex items-center gap-2">

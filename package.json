@@ -54,6 +54,7 @@
     "substrate:check": "cd services/substrate-control && mise exec -- go test -p 2 -race ./... && mise exec -- go vet -p 2 ./...",
     "test:unit": "bun scripts/testing/lanes.ts unit",
     "test:controllers": "bun scripts/testing/lanes.ts controllers",
+    "test:factory-e2e": "bun test test/integration/substrate-factory-e2e.test.ts",
     "test:browser": "mise exec -- bun --no-env-file scripts/testing/browser.ts",
     "test:native": "bun scripts/testing/lanes.ts native",
     "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native",

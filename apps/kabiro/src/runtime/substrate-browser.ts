@@ -3,6 +3,11 @@ import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { operation as operationTable, runtimeAttempt, substrateProvision } from "#db/schema";
+import {
+  type ComputeSize,
+  computeTierResources,
+  nextOomStepUp,
+} from "#domain/conversation/execution-policy";
 import { systemContract } from "#domain/system-contract/system-contract";
 import {
   connectSubstrateBrowser,
@@ -14,9 +19,11 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
+import { policyIn } from "../usage/api";
 import { admitComputeIn } from "../usage/compute";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { trackNativeOperation } from "./native-lock";
+import { isOomOrMemoryCrash } from "./substrate-browser-binding";
 import {
   type BrowserConnection,
   closeBrowserResources,
@@ -106,6 +113,7 @@ export function createSubstrateBrowsers(
     }
   >();
   const previewInFlight = new Map<string, Promise<string | undefined>>();
+  const previewEscalatedResources = new Map<string, ComputeSize>();
   const call = options.call ?? createPersistentSubstrateControl(installation.connection);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
@@ -246,195 +254,238 @@ export function createSubstrateBrowsers(
         }));
         if (!apps.every((app) => hub.hasAppChannel(attemptID, app.name))) return undefined;
 
-        const sessionId = crypto.randomUUID();
-        const turnId = crypto.randomUUID();
-        const ownerId = createHmac("sha256", secret)
-          .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
-          .digest("hex");
-        const allocated = installation.browserResources
-          ? {
-              cpuMilli: Math.min(
-                installation.browserResources.cpuMilli,
-                substratePreviewDesktopResources.cpuMilli,
-              ),
-              memoryMiB: Math.min(
-                installation.browserResources.memoryMiB,
-                substratePreviewDesktopResources.memoryMiB,
-              ),
-            }
-          : substratePreviewDesktopResources;
-        const rendered = renderSubstrateBrowserTemplate({
-          atespace: parent.atespace,
-          image: selected.data.image,
-          workerSelector: frozen.actorSelector,
-          resources: allocated,
-          runtimeAttemptId: attemptID,
-          generation: parent.generation,
-          sessionId,
-          turnId,
-          agentSessionId: `ses_preview_${sessionId.slice(0, 8)}`,
-          ownerId,
-          token: token(sessionId),
-          apps,
-        });
-        const actorName = rendered.metadata.name;
-        const ref = { atespace: parent.atespace, name: actorName };
+        const projectPolicy = await policyIn(database.client, parent.projectID);
+        const tierPreview = computeTierResources(projectPolicy.effective.computeTier, "preview");
+        const baseAllocated: ComputeSize =
+          projectPolicy.effective.computeTier === "small" && installation.browserResources
+            ? {
+                cpuMilli: Math.min(
+                  installation.browserResources.cpuMilli,
+                  substratePreviewDesktopResources.cpuMilli,
+                ),
+                memoryMiB: Math.min(
+                  installation.browserResources.memoryMiB,
+                  substratePreviewDesktopResources.memoryMiB,
+                ),
+              }
+            : tierPreview;
+        const priorEscalation = previewEscalatedResources.get(attemptID);
+        let allocated: ComputeSize =
+          priorEscalation && priorEscalation.memoryMiB > baseAllocated.memoryMiB
+            ? {
+                cpuMilli: Math.max(baseAllocated.cpuMilli, priorEscalation.cpuMilli),
+                memoryMiB: priorEscalation.memoryMiB,
+              }
+            : baseAllocated;
+        let steppedUpFrom: ComputeSize | null = null;
+        const maxOomStepUps = 2;
 
-        // Persist intent and admit compute budget BEFORE creating any external
-        // Substrate resource so pod restarts can always reconcile orphans.
-        await database.client.begin(async (sql) => {
-          await admitComputeIn(sql, parent.projectID, allocated);
-          await drizzleTransaction(sql)
-            .insert(operationTable)
-            .values({
+        for (let stepAttempt = 0; ; stepAttempt++) {
+          const sessionId = crypto.randomUUID();
+          const turnId = crypto.randomUUID();
+          const ownerId = createHmac("sha256", secret)
+            .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
+            .digest("hex");
+          const rendered = renderSubstrateBrowserTemplate({
+            atespace: parent.atespace,
+            image: selected.data.image,
+            workerSelector: frozen.actorSelector,
+            resources: allocated,
+            runtimeAttemptId: attemptID,
+            generation: parent.generation,
+            sessionId,
+            turnId,
+            agentSessionId: `ses_preview_${sessionId.slice(0, 8)}`,
+            ownerId,
+            token: token(sessionId),
+            apps,
+          });
+          const actorName = rendered.metadata.name;
+          const ref = { atespace: parent.atespace, name: actorName };
+
+          // Persist intent and admit compute budget (with burstable overcommit)
+          // BEFORE creating any external Substrate resource so pod restarts can
+          // always reconcile orphans.
+          await database.client.begin(async (sql) => {
+            const reserved = await admitComputeIn(sql, parent.projectID, allocated, {
+              burstable: true,
+            });
+            await drizzleTransaction(sql)
+              .insert(operationTable)
+              .values({
+                id: sessionId,
+                kind: PREVIEW_DESKTOP_KIND,
+                scopeType: PREVIEW_DESKTOP_SCOPE,
+                scopeId: attemptID,
+                idempotencyKey: `${PREVIEW_DESKTOP_KIND}:${sessionId}`,
+                activeKey: null,
+                state: "intended",
+                payload: {
+                  atespace: parent.atespace,
+                  actorName,
+                  templateName: actorName,
+                  actorUid: null,
+                  templateUid: null,
+                  actorDeletedAt: null,
+                  templateDeletedAt: null,
+                  ...allocated,
+                  reservedCpuMilli: reserved.cpuMilli,
+                  reservedMemoryMiB: reserved.memoryMiB,
+                  ...(steppedUpFrom ? { oomStepUpFrom: steppedUpFrom } : {}),
+                },
+                result: null,
+                completedAt: null,
+              });
+          });
+
+          const patchPreviewIntent = (patch: Record<string, unknown>) =>
+            database.db
+              .update(operationTable)
+              .set({
+                payload: query`${operationTable.payload} || ${JSON.stringify(patch)}::jsonb`,
+              })
+              .where(
+                and(
+                  eq(operationTable.id, sessionId),
+                  eq(operationTable.kind, PREVIEW_DESKTOP_KIND),
+                ),
+              )
+              .catch(() => {});
+
+          let templateUid: string | undefined;
+          let actorUid: string | undefined;
+          try {
+            const createdTemplate = (await call("CreateActorTemplate", {
+              actorTemplate: rendered,
+            })) as { metadata: { uid: string } };
+            templateUid = createdTemplate.metadata.uid;
+            await patchPreviewIntent({ templateUid });
+            const created = (await call("CreateActor", {
+              actor: { metadata: ref, spec: { templateName: actorName } },
+            })) as { metadata: { uid: string } };
+            actorUid = created.metadata.uid;
+            await patchPreviewIntent({ actorUid });
+            await call("ResumeActor", { actor: ref });
+
+            const { image: _image, ...transport } = selected.data;
+            const scope: BrowserExecutionScope = {
               id: sessionId,
-              kind: PREVIEW_DESKTOP_KIND,
-              scopeType: PREVIEW_DESKTOP_SCOPE,
-              scopeId: attemptID,
-              idempotencyKey: `${PREVIEW_DESKTOP_KIND}:${sessionId}`,
-              activeKey: null,
-              state: "intended",
-              payload: {
+              turnID: turnId,
+              changeID: null,
+              attemptID,
+              generation: parent.generation,
+              agentSessionID: `ses_preview_${sessionId.slice(0, 8)}`,
+              ownerID: ownerId,
+            };
+            const client = await connect(
+              {
+                ...transport,
                 atespace: parent.atespace,
                 actorName,
-                templateName: actorName,
-                actorUid: null,
-                templateUid: null,
-                actorDeletedAt: null,
-                templateDeletedAt: null,
-                ...allocated,
+                actorUID: actorUid,
+                runtimeAttemptId: attemptID,
+                generation: parent.generation,
+                scope: {
+                  sessionId,
+                  turnId,
+                  agentSessionId: scope.agentSessionID,
+                  ownerId,
+                },
+                token: token(sessionId),
+                apps: apps.map((app) => app.name),
               },
-              result: null,
-              completedAt: null,
-            });
-        });
-
-        const patchPreviewIntent = (patch: Record<string, unknown>) =>
-          database.db
-            .update(operationTable)
-            .set({
-              payload: query`${operationTable.payload} || ${JSON.stringify(patch)}::jsonb`,
-            })
-            .where(
-              and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)),
-            )
-            .catch(() => {});
-
-        let templateUid: string | undefined;
-        let actorUid: string | undefined;
-        try {
-          const createdTemplate = (await call("CreateActorTemplate", {
-            actorTemplate: rendered,
-          })) as { metadata: { uid: string } };
-          templateUid = createdTemplate.metadata.uid;
-          await patchPreviewIntent({ templateUid });
-          const created = (await call("CreateActor", {
-            actor: { metadata: ref, spec: { templateName: actorName } },
-          })) as { metadata: { uid: string } };
-          actorUid = created.metadata.uid;
-          await patchPreviewIntent({ actorUid });
-          await call("ResumeActor", { actor: ref });
-
-          const { image: _image, ...transport } = selected.data;
-          const scope: BrowserExecutionScope = {
-            id: sessionId,
-            turnID: turnId,
-            changeID: null,
-            attemptID,
-            generation: parent.generation,
-            agentSessionID: `ses_preview_${sessionId.slice(0, 8)}`,
-            ownerID: ownerId,
-          };
-          const client = await connect(
-            {
-              ...transport,
+              {
+                async openAppSocket(app, request, path) {
+                  const declared = apps.find((value) => value.name === app);
+                  if (!declared) throw new Error("Preview Desktop App is not declared");
+                  return hub.openBrowserAppSocket(
+                    attemptID,
+                    app,
+                    request,
+                    path,
+                    {
+                      actorUID: parent.uid ?? "",
+                      generation: parent.generation,
+                      target: declared.target,
+                    },
+                    async (send) => send(),
+                  );
+                },
+                async requestApp(app, request, path) {
+                  if (!apps.some((value) => value.name === app))
+                    throw new Error("Preview Desktop App is not declared");
+                  return hub.requestBrowserApp(attemptID, app, request, path, async (send) =>
+                    send(),
+                  );
+                },
+                async inspect() {
+                  return {};
+                },
+              },
+              AbortSignal.timeout(30_000),
+            );
+            connections.set(sessionId, { scope, actorUID: actorUid, client });
+            previewSessions.set(attemptID, {
+              sessionId,
               atespace: parent.atespace,
               actorName,
-              actorUID: actorUid,
-              runtimeAttemptId: attemptID,
-              generation: parent.generation,
-              scope: {
-                sessionId,
-                turnId,
-                agentSessionId: scope.agentSessionID,
-                ownerId,
-              },
-              token: token(sessionId),
-              apps: apps.map((app) => app.name),
-            },
-            {
-              async openAppSocket(app, request, path) {
-                const declared = apps.find((value) => value.name === app);
-                if (!declared) throw new Error("Preview Desktop App is not declared");
-                return hub.openBrowserAppSocket(
-                  attemptID,
-                  app,
-                  request,
-                  path,
-                  {
-                    actorUID: parent.uid ?? "",
-                    generation: parent.generation,
-                    target: declared.target,
-                  },
-                  async (send) => send(),
-                );
-              },
-              async requestApp(app, request, path) {
-                if (!apps.some((value) => value.name === app))
-                  throw new Error("Preview Desktop App is not declared");
-                return hub.requestBrowserApp(attemptID, app, request, path, async (send) => send());
-              },
-              async inspect() {
-                return {};
-              },
-            },
-            AbortSignal.timeout(30_000),
-          );
-          connections.set(sessionId, { scope, actorUID: actorUid, client });
-          previewSessions.set(attemptID, {
-            sessionId,
-            atespace: parent.atespace,
-            actorName,
-            uid: actorUid,
-            templateName: actorName,
-            templateUid,
-          });
-          await database.db
-            .update(operationTable)
-            .set({ state: "active" })
-            .where(
-              and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)),
-            )
-            .catch(() => {});
-          return sessionId;
-        } catch (cause) {
-          const now = new Date().toISOString();
-          const actorGone = actorUid
-            ? await deletePreviewResource(call, "actor", ref, actorUid)
-            : true;
-          const templateGone = templateUid
-            ? await deletePreviewResource(
-                call,
-                "template",
-                { atespace: parent.atespace, name: actorName },
-                templateUid,
+              uid: actorUid,
+              templateName: actorName,
+              templateUid,
+            });
+            await database.db
+              .update(operationTable)
+              .set({ state: "active" })
+              .where(
+                and(
+                  eq(operationTable.id, sessionId),
+                  eq(operationTable.kind, PREVIEW_DESKTOP_KIND),
+                ),
               )
-            : true;
-          await database.db
-            .update(operationTable)
-            .set({
-              state: "failed",
-              completedAt: actorGone && templateGone ? query`now()` : null,
-              payload: query`${operationTable.payload} || ${JSON.stringify({
-                ...(actorGone ? { actorDeletedAt: now } : {}),
-                ...(templateGone ? { templateDeletedAt: now } : {}),
-              })}::jsonb`,
-            })
-            .where(
-              and(eq(operationTable.id, sessionId), eq(operationTable.kind, PREVIEW_DESKTOP_KIND)),
-            )
-            .catch(() => {});
-          throw cause;
+              .catch(() => {});
+            return sessionId;
+          } catch (cause) {
+            const now = new Date().toISOString();
+            const actorGone = actorUid
+              ? await deletePreviewResource(call, "actor", ref, actorUid)
+              : true;
+            const templateGone = templateUid
+              ? await deletePreviewResource(
+                  call,
+                  "template",
+                  { atespace: parent.atespace, name: actorName },
+                  templateUid,
+                )
+              : true;
+            await database.db
+              .update(operationTable)
+              .set({
+                state: "failed",
+                completedAt: actorGone && templateGone ? query`now()` : null,
+                payload: query`${operationTable.payload} || ${JSON.stringify({
+                  ...(actorGone ? { actorDeletedAt: now } : {}),
+                  ...(templateGone ? { templateDeletedAt: now } : {}),
+                })}::jsonb`,
+              })
+              .where(
+                and(
+                  eq(operationTable.id, sessionId),
+                  eq(operationTable.kind, PREVIEW_DESKTOP_KIND),
+                ),
+              )
+              .catch(() => {});
+
+            if (stepAttempt < maxOomStepUps && isOomOrMemoryCrash(cause)) {
+              const nextSize = nextOomStepUp(allocated);
+              if (nextSize) {
+                steppedUpFrom = allocated;
+                allocated = nextSize;
+                previewEscalatedResources.set(attemptID, nextSize);
+                continue;
+              }
+            }
+            throw cause;
+          }
         }
       })();
       previewInFlight.set(attemptID, task);

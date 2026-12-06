@@ -40,6 +40,7 @@ export function renderVerifiedBrowserTemplate(
     atespace: row.atespace,
     image: row.intent.installation.image,
     workerSelector: row.intent.parent.actorSelector,
+    resources: { cpuMilli: row.cpuMilli, memoryMiB: row.memoryMiB },
     runtimeAttemptId: scope.attemptID,
     generation: scope.generation,
     sessionId: scope.id,

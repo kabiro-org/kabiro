@@ -7,7 +7,7 @@ export type BrowserDatabase = ReturnType<typeof createDatabase>;
 export type BrowserExecutionScope = {
   id: string;
   turnID: string;
-  changeID: string;
+  changeID: string | null;
   attemptID: string;
   generation: number;
   agentSessionID: string;
