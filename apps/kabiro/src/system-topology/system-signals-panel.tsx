@@ -46,14 +46,14 @@ export function SystemSignalsPanel(props: {
         </div>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto grid w-full max-w-[54rem] gap-8 px-6 py-6">
+        <div class="grid w-full max-w-[920px] gap-6 px-7 py-5">
           {/* Live Production Incidents Strip with 1-Click Fix in Thread */}
           <Show when={incidents().length > 0}>
             <section class="grid gap-3">
               <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
                 {t("desktop.systemRecentSignalsTitle")}
               </h2>
-              <div class="divide-y divide-line-subtle border-y border-line-subtle">
+              <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={incidents().slice(0, 10)}>
                   {(inc) => {
                     const isOpen = () =>

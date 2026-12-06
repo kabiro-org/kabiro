@@ -79,7 +79,7 @@ export function SystemReleasesPanel(props: {
         </div>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="mx-auto grid w-full max-w-[54rem] gap-8 px-6 py-6">
+        <div class="grid w-full max-w-[920px] gap-6 px-7 py-5">
           <Show when={error()}>
             {(msg) => (
               <div class="rounded-md border border-line-danger bg-danger-surface px-3.5 py-2 text-xs text-danger">
@@ -94,7 +94,7 @@ export function SystemReleasesPanel(props: {
               <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
                 {t("desktop.systemStagePromotions")}
               </h2>
-              <div class="divide-y divide-line-subtle border-y border-line-subtle">
+              <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={releases().slice(0, 8)}>
                   {(rel, idx) => (
                     <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
@@ -143,7 +143,7 @@ export function SystemReleasesPanel(props: {
               <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
                 {t("desktop.systemAuditTrail")}
               </h2>
-              <div class="divide-y divide-line-subtle border-y border-line-subtle">
+              <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={promotions().slice(0, 12)}>
                   {(promo) => (
                     <div class="grid gap-1 py-2.5 text-xs">
@@ -192,7 +192,9 @@ export function SystemReleasesPanel(props: {
           </Show>
 
           {/* Immutable Release Publisher & Access */}
-          <ReleaseSettings projectID={props.projectID} active={props.active} />
+          <div class="border-t border-line-subtle pt-5">
+            <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
+          </div>
         </div>
       </div>
     </div>

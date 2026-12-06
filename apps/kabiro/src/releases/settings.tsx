@@ -6,23 +6,41 @@ import { ReleaseAccessPanel } from "./settings-access";
 import { ReleasePublishPanel } from "./settings-publish";
 import { createReleaseSettingsState } from "./settings-state";
 
-export function ReleaseSettings(props: { projectID: string; active: boolean }) {
+export function ReleaseSettings(props: {
+  projectID: string;
+  active: boolean;
+  embedded?: boolean | undefined;
+}) {
   const state = createReleaseSettingsState(props);
 
   return (
     <section
-      class="release-settings grid gap-5 min-w-0 text-sm leading-[var(--leading-body)] max-[760px]:px-4"
+      class={`release-settings grid gap-5 min-w-0 text-sm leading-[var(--leading-body)] max-[760px]:px-4${
+        props.embedded
+          ? " [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-t [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card-header]:px-0 [&_.settings-card-footer]:px-0 [&_.settings-card-footer]:bg-transparent"
+          : ""
+      }`}
       aria-label={t("settingsOps.releaseSectionAria")}
       aria-busy={state.busy() ? "true" : "false"}
     >
-      <div class="settings-scope-bar">
-        <p class="release-note m-0 max-w-[72ch] text-ink-muted font-normal">
+      <div
+        class={
+          props.embedded
+            ? "flex flex-wrap items-center justify-between gap-3 pt-1"
+            : "settings-scope-bar"
+        }
+      >
+        <p class="release-note m-0 max-w-[72ch] text-xs font-normal text-ink-muted">
           {t("settingsOps.releaseIntro")}
         </p>
         <div class="settings-section-actions">
           <button
             type="button"
-            class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+            class={
+              props.embedded
+                ? "quiet-button h-7.5 px-2.5 text-xs cursor-pointer"
+                : "quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+            }
             disabled={state.busy()}
             onClick={() => state.refresh()}
           >

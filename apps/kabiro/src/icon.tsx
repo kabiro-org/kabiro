@@ -36,7 +36,10 @@ export type IconName =
   | "fullscreen"
   | "send"
   | "preview"
+  | "release"
   | "settings"
+  | "signal"
+  | "cloud"
   | "system"
   | "search"
   | "stop"
@@ -98,6 +101,16 @@ export function Icon(props: { name: IconName }) {
           <path d="m12 3-8.5 4.7L12 12.4l8.5-4.7L12 3Z" />
           <path d="m3.5 12.2 8.5 4.7 8.5-4.7" />
           <path d="m3.5 16.5 8.5 4.7 8.5-4.7" />
+        </Match>
+        <Match when={props.name === "release"}>
+          <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" />
+          <path d="M12 12 4 7.5M12 12l8-4.5M12 12v9" />
+        </Match>
+        <Match when={props.name === "signal"}>
+          <path d="M3 12h4l2.5-6.5L14 18.5 16.5 12H21" />
+        </Match>
+        <Match when={props.name === "cloud"}>
+          <path d="M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 8.6 3.5 3.5 0 0 0 7 18Z" />
         </Match>
         <Match when={props.name === "chevron"}>
           <path d="m8 10 4 4 4-4" />

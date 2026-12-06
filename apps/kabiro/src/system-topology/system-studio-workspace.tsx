@@ -31,9 +31,9 @@ const TABS: ReadonlyArray<{
     | "desktop.systemNavTargets";
 }> = [
   { id: "topology", icon: "system", labelKey: "desktop.systemNavTopology" },
-  { id: "releases", icon: "check", labelKey: "desktop.systemNavReleases" },
-  { id: "signals", icon: "inbox", labelKey: "desktop.systemNavSignals" },
-  { id: "targets", icon: "link", labelKey: "desktop.systemNavTargets" },
+  { id: "releases", icon: "release", labelKey: "desktop.systemNavReleases" },
+  { id: "signals", icon: "signal", labelKey: "desktop.systemNavSignals" },
+  { id: "targets", icon: "cloud", labelKey: "desktop.systemNavTargets" },
 ];
 
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {

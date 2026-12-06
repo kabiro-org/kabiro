@@ -34,7 +34,11 @@ export function MonitoringSettings(props: {
 
   return (
     <section
-      class="input-settings model-settings-body text-sm leading-[var(--leading-body)] caret-focus [scrollbar-color:var(--line-strong)_transparent] selection:bg-accent-strong selection:text-ink [&_svg]:size-4! [&_svg]:fill-none! [&_svg]:stroke-current! [&_svg]:stroke-[1.6]! [&_svg]:shrink-0 [&_[tabindex]:focus-visible]:outline-2 [&_[tabindex]:focus-visible]:outline-focus [&_[tabindex]:focus-visible]:outline-offset-[3px] [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] @max-[600px]/workspace:px-4 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_summary]:min-h-11 [&_.input-delivery-settings]:grid [&_.input-delivery-settings]:mt-6 [&_.input-delivery-settings]:min-w-0 [&_.input-delivery-settings_p]:m-0 [&_.input-delivery-settings_p]:max-w-[70ch] [&_.input-delivery-settings_p]:wrap-anywhere [&_.input-delivery-settings_.input-help]:text-ink-muted [&_.input-delivery-settings_.input-help]:text-sm [&_.input-delivery-settings_.input-error]:text-danger"
+      class={`input-settings model-settings-body text-sm leading-[var(--leading-body)] caret-focus [scrollbar-color:var(--line-strong)_transparent] selection:bg-accent-strong selection:text-ink [&_svg]:size-4! [&_svg]:fill-none! [&_svg]:stroke-current! [&_svg]:stroke-[1.6]! [&_svg]:shrink-0 [&_[tabindex]:focus-visible]:outline-2 [&_[tabindex]:focus-visible]:outline-focus [&_[tabindex]:focus-visible]:outline-offset-[3px] [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] @max-[600px]/workspace:px-4 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_summary]:min-h-11 [&_.input-delivery-settings]:grid [&_.input-delivery-settings]:mt-6 [&_.input-delivery-settings]:min-w-0 [&_.input-delivery-settings_p]:m-0 [&_.input-delivery-settings_p]:max-w-[70ch] [&_.input-delivery-settings_p]:wrap-anywhere [&_.input-delivery-settings_.input-help]:text-ink-muted [&_.input-delivery-settings_.input-help]:text-sm [&_.input-delivery-settings_.input-error]:text-danger${
+        props.embedded
+          ? " [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-t [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card]:mt-6 [&_.settings-card-header]:px-0 [&_.settings-card-header]:pt-5 [&_.settings-card-header]:pb-2 [&_.settings-card-header]:border-b-0 [&_.settings-card-footer]:px-0 [&_.settings-card-footer]:bg-transparent [&_.settings-card-footer]:border-t-0 [&_.settings-card-footer]:pt-3 [&_.input-row]:px-0 [&_.input-event]:px-0 [&_.input-empty]:px-0"
+          : ""
+      }`}
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={state.loading() || state.running() ? "true" : "false"}
     >
@@ -90,20 +94,91 @@ export function MonitoringSettings(props: {
         <MonitoringSecretView secret={activeSecret} state={state} />
       </Show>
       <Show when={!activeSecret()}>
-        <header class="input-overview-heading workspace-heading mb-5">
-          <div class="workspace-heading-title basis-auto">
-            <h2
-              class={
-                props.embedded
-                  ? "m-0 text-sm font-semibold tracking-[var(--tracking-tight)] text-ink"
-                  : "input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink"
-              }
-            >
-              {t("settingsOps.monitoringTitle")}
-            </h2>
-            <div class="workspace-action-leading">{props.navigation}</div>
-          </div>
-          <WorkspaceActionBar label={t("settingsOps.monitoringActionsAria")}>
+        <header
+          class={
+            props.embedded
+              ? "flex flex-wrap items-start justify-between gap-4 pb-2"
+              : "input-overview-heading workspace-heading mb-5"
+          }
+        >
+          <Show
+            when={props.embedded}
+            fallback={
+              <>
+                <div class="workspace-heading-title basis-auto">
+                  <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
+                    {t("settingsOps.monitoringTitle")}
+                  </h2>
+                  <div class="workspace-action-leading">{props.navigation}</div>
+                </div>
+                <WorkspaceActionBar label={t("settingsOps.monitoringActionsAria")}>
+                  <Show
+                    when={state.view()}
+                    fallback={
+                      <span
+                        class="settings-skeleton-bar h-8 w-28 rounded-control"
+                        aria-hidden="true"
+                      />
+                    }
+                  >
+                    {(current) => (
+                      <Show when={current().canManage}>
+                        <button
+                          ref={(element) => {
+                            state.refs.addButton = element;
+                          }}
+                          type="button"
+                          class="primary-button h-8 px-3.5 text-xs"
+                          disabled={state.blocked()}
+                          onClick={() => state.edit()}
+                        >
+                          {t("settingsOps.monitoringAddInputBtn")}
+                        </button>
+                      </Show>
+                    )}
+                  </Show>
+                </WorkspaceActionBar>
+                <div class="workspace-heading-meta input-heading-meta mt-2 flex flex-wrap items-center justify-between gap-y-2 gap-x-3 border-b border-line-subtle pb-3">
+                  <p class="m-0 max-w-[68ch] wrap-anywhere text-xs text-ink-muted">
+                    {t("settingsOps.monitoringSubtitle")}
+                  </p>
+                  <Show
+                    when={state.view()}
+                    fallback={
+                      <span
+                        class="settings-skeleton-bar h-6 w-28 rounded-pill"
+                        aria-hidden="true"
+                      />
+                    }
+                  >
+                    {(current) => (
+                      <SettingsAuthorityBadge
+                        label={
+                          current().canManage
+                            ? t("settingsOps.monitoringBadgeManager")
+                            : t("settingsOps.monitoringBadgeReadOnly")
+                        }
+                        tone={current().canManage ? "project" : "readonly"}
+                        detail={
+                          current().canManage
+                            ? t("settingsOps.monitoringBadgeManagerDetail")
+                            : t("settingsOps.monitoringBadgeReadOnlyDetail")
+                        }
+                      />
+                    )}
+                  </Show>
+                </div>
+              </>
+            }
+          >
+            <div class="grid min-w-0 gap-1">
+              <h2 class="m-0 text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {t("settingsOps.monitoringTitle")}
+              </h2>
+              <p class="m-0 max-w-[68ch] wrap-anywhere text-xs text-ink-muted">
+                {t("settingsOps.monitoringSubtitle")}
+              </p>
+            </div>
             <Show
               when={state.view()}
               fallback={
@@ -117,7 +192,7 @@ export function MonitoringSettings(props: {
                       state.refs.addButton = element;
                     }}
                     type="button"
-                    class="primary-button h-8 px-3.5 text-xs"
+                    class="primary-button h-7.5 flex-none px-3 text-xs"
                     disabled={state.blocked()}
                     onClick={() => state.edit()}
                   >
@@ -126,34 +201,7 @@ export function MonitoringSettings(props: {
                 </Show>
               )}
             </Show>
-          </WorkspaceActionBar>
-          <div class="workspace-heading-meta input-heading-meta mt-2 flex flex-wrap items-center justify-between gap-y-2 gap-x-3 border-b border-line-subtle pb-3">
-            <p class="m-0 max-w-[68ch] wrap-anywhere text-xs text-ink-muted">
-              {t("settingsOps.monitoringSubtitle")}
-            </p>
-            <Show
-              when={state.view()}
-              fallback={
-                <span class="settings-skeleton-bar h-6 w-28 rounded-pill" aria-hidden="true" />
-              }
-            >
-              {(current) => (
-                <SettingsAuthorityBadge
-                  label={
-                    current().canManage
-                      ? t("settingsOps.monitoringBadgeManager")
-                      : t("settingsOps.monitoringBadgeReadOnly")
-                  }
-                  tone={current().canManage ? "project" : "readonly"}
-                  detail={
-                    current().canManage
-                      ? t("settingsOps.monitoringBadgeManagerDetail")
-                      : t("settingsOps.monitoringBadgeReadOnlyDetail")
-                  }
-                />
-              )}
-            </Show>
-          </div>
+          </Show>
         </header>
         <Show
           when={state.view()}

@@ -193,7 +193,7 @@ export function DeliverySettings(props: { projectID: string; active: boolean }) 
                 </Show>
                 <button
                   type="button"
-                  class={value().enabled ? "quiet-button" : "primary-button"}
+                  class="quiet-button h-8 px-3 text-xs"
                   aria-describedby={blocked(value()) ? "delivery-authority-reason" : undefined}
                   disabled={busy() || Boolean(blocked(value()))}
                   onClick={() =>
