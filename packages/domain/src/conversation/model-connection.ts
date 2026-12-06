@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { codingReasoningInput, modelIdInput } from "./model-settings";
+import { modelIdInput, planningReasoningInput } from "./model-settings";
 
 export const modelProvider = z.enum(["openai", "anthropic", "deepseek"]);
 export type ModelProvider = z.output<typeof modelProvider>;
@@ -75,14 +75,20 @@ export const modelRoleConnectionInput = modelConnectionReference
     settingsVersion: z.number().int().nonnegative(),
     role: z.enum(["planning", "build"]),
     modelId: modelIdInput,
-    reasoningEffort: codingReasoningInput.optional(),
+    reasoningEffort: planningReasoningInput.optional(),
     confirmInference: z.literal(true),
   })
   .strict()
-  .refine((input) => input.role === "build" || input.reasoningEffort === undefined, {
-    message: "Reasoning selection is only available for Coding",
-    path: ["reasoningEffort"],
-  });
+  .refine(
+    (input) =>
+      input.role === "planning" ||
+      input.reasoningEffort === undefined ||
+      input.reasoningEffort !== "low",
+    {
+      message: "Coding reasoning must be medium or higher",
+      path: ["reasoningEffort"],
+    },
+  );
 
 export const modelRoleConnectionView = z
   .object({

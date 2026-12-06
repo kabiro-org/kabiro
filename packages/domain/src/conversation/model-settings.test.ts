@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { modelRoleConnectionInput } from "./model-connection";
 import { approvedModelCatalogue, modelDefaultsInput, modelRulesInput } from "./model-settings";
 
-test("model checks accept Coding reasoning only for the Coding role and enforce its floor", () => {
+test("model checks accept reasoning for Planning and Coding while enforcing Coding floor", () => {
   const input = {
     commandID: crypto.randomUUID(),
     connectionID: crypto.randomUUID(),
@@ -18,9 +18,13 @@ test("model checks accept Coding reasoning only for the Coding role and enforce 
   for (const reasoningEffort of ["low", "none", "invalid"])
     expect(modelRoleConnectionInput.safeParse({ ...input, reasoningEffort }).success).toBe(false);
   expect(
-    modelRoleConnectionInput.safeParse({ ...input, role: "planning", reasoningEffort: "high" })
-      .success,
-  ).toBe(false);
+    modelRoleConnectionInput.parse({ ...input, role: "planning", reasoningEffort: "low" })
+      .reasoningEffort,
+  ).toBe("low");
+  expect(
+    modelRoleConnectionInput.parse({ ...input, role: "planning", reasoningEffort: "high" })
+      .reasoningEffort,
+  ).toBe("high");
 });
 
 test("Coding reasoning defaults to medium and cannot be disabled or lowered", () => {

@@ -213,7 +213,11 @@ export const settingsCoreEn = {
   modelsReplacementKeyPlaceholder: "Enter a replacement key",
   modelsApiKeyPlaceholder: "Provider API key",
   modelsEndpointLabel: "Approved HTTPS endpoint (optional)",
-  modelsEndpointPlaceholder: "Use the provider's default endpoint (or custom / Azure URL)",
+  modelsEndpointPlaceholder: "Leave blank for official API, or paste Azure / OpenRouter / vLLM URL",
+  modelsEndpointHint:
+    "Works with OpenAI, Anthropic, DeepSeek, or any OpenAI-compatible endpoint (Azure OpenAI, OpenRouter, LiteLLM, vLLM).",
+  modelsReasoningLow: "Low",
+  modelsReCheck: "Re-check",
   modelsRetrySameSave: "Retry same save",
   modelsSaveConnection: "Save connection",
 

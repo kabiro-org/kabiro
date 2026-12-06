@@ -4,7 +4,7 @@ import type {
   ModelProbeResult,
   ModelProvider,
 } from "#domain/conversation/model-connection";
-import type { CodingReasoning, ModelSettingsView } from "#domain/conversation/model-settings";
+import type { ModelSettingsView, PlanningReasoning } from "#domain/conversation/model-settings";
 import type { getModelConnections } from "../server-functions/models";
 import { modelProbeExplanation } from "./probe-explanation";
 
@@ -18,7 +18,7 @@ export type ModelRole = "planning" | "build";
 export type RoleSelection = {
   connectionID: string;
   modelId: string;
-  reasoningEffort?: CodingReasoning;
+  reasoningEffort?: PlanningReasoning;
 };
 
 export type PendingAdoption = {
@@ -34,7 +34,7 @@ export type PendingCheck = {
   version: number;
   role: ModelRole;
   modelId: string;
-  reasoningEffort?: CodingReasoning;
+  reasoningEffort?: PlanningReasoning;
   confirmInference: true;
 };
 
@@ -75,7 +75,7 @@ export type RoleDraftState = {
   connectionID: string;
   model: string;
   custom: boolean;
-  reasoning: CodingReasoning;
+  reasoning: PlanningReasoning;
   dirty: boolean;
   result?: ModelProbeResult | undefined;
 };
@@ -123,7 +123,10 @@ export function initialRoleDraft(
       "",
     model: role?.modelId ?? environment?.modelId ?? "",
     custom: false,
-    reasoning: settings.rules.build.reasoningEffort,
+    reasoning:
+      roleName === "planning"
+        ? (settings.rules.planning.reasoningEffort ?? "medium")
+        : settings.rules.build.reasoningEffort,
     dirty: false,
   };
 }

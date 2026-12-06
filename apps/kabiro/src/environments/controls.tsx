@@ -53,16 +53,6 @@ export function EnvironmentHeader(props: {
           >
             {t("settingsCore.envImportButton")}
           </button>
-          <button
-            ref={props.addButtonRef}
-            type="button"
-            class="workspace-action justify-self-start max-[600px]:min-h-11"
-            data-primary="true"
-            disabled={!props.canEditDraft}
-            onClick={props.onAddVariable}
-          >
-            {t("settingsCore.envAddVariable")}
-          </button>
         </Show>
       </WorkspaceActionBar>
       <div class="workspace-heading-meta environment-header-meta flex flex-wrap items-center justify-between gap-y-2 gap-x-4 mt-2 mb-3 pb-3 border-b border-line-subtle">

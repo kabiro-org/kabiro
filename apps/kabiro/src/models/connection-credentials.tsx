@@ -7,7 +7,6 @@ import {
 import { t } from "../i18n/client";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsCard } from "../ui/settings-controls";
-import { SettingsDialog } from "../ui/settings-dialog";
 import {
   type Catalogue,
   type ConnectionFormState,
@@ -49,17 +48,21 @@ export function ModelConnectionCredentials(props: {
         </Show>
       }
       footer={
-        <button type="button" class="quiet-button" disabled={locked()} onClick={props.onAdd}>
-          {t("settingsCore.modelsAddConnection")}
-        </button>
+        <Show when={!activeForm()}>
+          <button type="button" class="quiet-button" disabled={locked()} onClick={props.onAdd}>
+            {t("settingsCore.modelsAddConnection")}
+          </button>
+        </Show>
       }
     >
       <Show
         when={configuredConnections().length}
         fallback={
-          <p class="model-settings-note m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
-            {t("settingsCore.modelsNoConnections")}
-          </p>
+          <Show when={!activeForm()}>
+            <p class="model-settings-note m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
+              {t("settingsCore.modelsNoConnections")}
+            </p>
+          </Show>
         }
       >
         <div class="settings-rows">
@@ -91,32 +94,29 @@ export function ModelConnectionCredentials(props: {
         </div>
       </Show>
 
-      <SettingsDialog
-        open={props.active !== false && Boolean(activeForm())}
-        title={
-          activeForm()?.target
-            ? t("settingsCore.modelsUpdateConnectionKeyTitle")
-            : t("settingsCore.modelsAddConnection")
-        }
-        subtitle={t("settingsCore.modelsApiConnectionsDescription")}
-        closeDisabled={props.form.kind === "saving"}
-        onClose={props.onCancel}
-      >
-        <Show when={activeForm()}>
-          {(form) => (
-            <form
-              class="model-credential-form grid grid-cols-[minmax(0,1fr)] gap-3 [&>details]:col-span-full [&>footer]:col-span-full"
-              onSubmit={props.onSubmit}
-            >
+      <Show when={props.active !== false ? activeForm() : undefined}>
+        {(form) => (
+          <form
+            class="model-credential-form grid grid-cols-[minmax(0,1fr)] gap-3 mt-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4"
+            onSubmit={props.onSubmit}
+          >
+            <div class="flex items-baseline justify-between gap-2">
+              <strong class="text-sm font-semibold text-ink">
+                {form().target
+                  ? t("settingsCore.modelsUpdateConnectionKeyTitle")
+                  : t("settingsCore.modelsAddConnection")}
+              </strong>
               <Show when={form().target}>
                 {(entry) => (
-                  <p class="model-settings-note m-0 text-xs leading-[var(--leading-body)] text-ink-muted">
+                  <small class="text-xs text-ink-muted">
                     {t("settingsCore.modelsReplacingKeyNote", {
                       connection: connectionLabel(entry()),
                     })}
-                  </p>
+                  </small>
                 )}
               </Show>
+            </div>
+            <div class="grid grid-cols-[minmax(9rem,0.45fr)_minmax(0,1fr)] gap-3 max-[640px]:grid-cols-1">
               <div class="model-role grid gap-1.5 border-t-0 py-0">
                 <label
                   for="connection-provider"
@@ -156,55 +156,54 @@ export function ModelConnectionCredentials(props: {
                   onInput={(event) => props.onKeyChange(event.currentTarget.value)}
                 />
               </div>
-              <div class="model-role grid gap-1.5 border-t-0 py-0">
-                <label
-                  for="connection-endpoint"
-                  class="grid gap-1 text-xs font-medium text-ink-muted"
-                >
-                  {t("settingsCore.modelsEndpointLabel")}
-                </label>
-                <input
-                  id="connection-endpoint"
-                  class="w-full"
-                  type="url"
-                  value={form().endpoint}
-                  disabled={locked()}
-                  placeholder={t("settingsCore.modelsEndpointPlaceholder")}
-                  onInput={(event) => props.onEndpointChange(event.currentTarget.value)}
-                />
-              </div>
-              <Show when={props.saveError}>
-                <p role="alert" class="model-settings-error mt-4 text-sm text-danger">
-                  {props.saveError}
-                </p>
-              </Show>
-              <footer class="model-settings-actions flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
-                <div class="control-actions ms-auto">
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={props.form.kind === "saving"}
-                    onClick={props.onCancel}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="submit"
-                    class="primary-button"
-                    disabled={props.disabled || (!form().apiKey.trim() && !form().pendingSave)}
-                  >
-                    {form().kind === "saving"
-                      ? t("common.saving")
-                      : form().pendingSave
-                        ? t("settingsCore.modelsRetrySameSave")
-                        : t("settingsCore.modelsSaveConnection")}
-                  </button>
-                </div>
-              </footer>
-            </form>
-          )}
-        </Show>
-      </SettingsDialog>
+            </div>
+            <div class="model-role grid gap-1.5 border-t-0 py-0">
+              <label
+                for="connection-endpoint"
+                class="grid gap-1 text-xs font-medium text-ink-muted"
+              >
+                {t("settingsCore.modelsEndpointLabel")}
+              </label>
+              <input
+                id="connection-endpoint"
+                class="w-full"
+                type="url"
+                value={form().endpoint}
+                disabled={locked()}
+                placeholder={t("settingsCore.modelsEndpointPlaceholder")}
+                onInput={(event) => props.onEndpointChange(event.currentTarget.value)}
+              />
+              <small class="text-xs text-ink-muted">{t("settingsCore.modelsEndpointHint")}</small>
+            </div>
+            <Show when={props.saveError}>
+              <p role="alert" class="model-settings-error m-0 text-sm text-danger">
+                {props.saveError}
+              </p>
+            </Show>
+            <footer class="model-settings-actions flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-line-subtle">
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={props.form.kind === "saving"}
+                onClick={props.onCancel}
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                class="primary-button"
+                disabled={props.disabled || (!form().apiKey.trim() && !form().pendingSave)}
+              >
+                {form().kind === "saving"
+                  ? t("common.saving")
+                  : form().pendingSave
+                    ? t("settingsCore.modelsRetrySameSave")
+                    : t("settingsCore.modelsSaveConnection")}
+              </button>
+            </footer>
+          </form>
+        )}
+      </Show>
     </SettingsCard>
   );
 }

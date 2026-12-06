@@ -17,9 +17,11 @@ export const modelRuleInput = z
   .strict();
 export const codingReasoningInput = z.enum(["medium", "high", "xhigh", "max"]);
 export type CodingReasoning = z.infer<typeof codingReasoningInput>;
+export const planningReasoningInput = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export type PlanningReasoning = z.infer<typeof planningReasoningInput>;
 export const modelRulesInput = z
   .object({
-    planning: modelRuleInput,
+    planning: modelRuleInput.extend({ reasoningEffort: planningReasoningInput.optional() }),
     build: modelRuleInput.extend({ reasoningEffort: codingReasoningInput.default("medium") }),
   })
   .strict();

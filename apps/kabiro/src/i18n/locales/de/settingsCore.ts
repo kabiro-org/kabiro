@@ -231,7 +231,12 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   modelsReplacementKeyPlaceholder: "Ersatz-Key eingeben",
   modelsApiKeyPlaceholder: "Provider-API-Key",
   modelsEndpointLabel: "Freigegebener HTTPS-Endpunkt (optional)",
-  modelsEndpointPlaceholder: "Standard-Endpunkt des Providers nutzen (oder eigene / Azure-URL)",
+  modelsEndpointPlaceholder:
+    "Leer lassen für offizielle API, oder Azure- / OpenRouter- / vLLM-URL einfügen",
+  modelsEndpointHint:
+    "Funktioniert mit OpenAI, Anthropic, DeepSeek oder jedem OpenAI-kompatiblen Endpunkt (Azure OpenAI, OpenRouter, LiteLLM, vLLM).",
+  modelsReasoningLow: "Niedrig",
+  modelsReCheck: "Erneut prüfen",
   modelsRetrySameSave: "Speichervorgang wiederholen",
   modelsSaveConnection: "Verbindung speichern",
 

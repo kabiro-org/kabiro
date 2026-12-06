@@ -1,9 +1,10 @@
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { ModelProbeResult } from "#domain/conversation/model-connection";
 import {
-  type CodingReasoning,
   codingReasoningInput,
   type ModelSettingsView,
+  type PlanningReasoning,
+  planningReasoningInput,
 } from "#domain/conversation/model-settings";
 import { t } from "../i18n/client";
 import { ChoiceSelect } from "../ui/select";
@@ -55,8 +56,10 @@ function localizedProbeExplanation(
   }
 }
 
-function localizedReasoningLabel(value: CodingReasoning): string {
+function localizedReasoningLabel(value: PlanningReasoning): string {
   switch (value) {
+    case "low":
+      return t("settingsCore.modelsReasoningLow");
     case "medium":
       return t("settingsCore.modelsReasoningMedium");
     case "high":
@@ -121,15 +124,19 @@ export function ModelRoleSettingsCard(props: {
     setDraft((current) => ({ ...current, ...patch, dirty: true, result: undefined }));
   }
 
+  const supportsReasoning = () => connection()?.provider === "openai";
+  const reasoningOptions = () =>
+    props.role === "planning" ? planningReasoningInput.options : codingReasoningInput.options;
+  const needsPrimaryAction = () =>
+    draft().dirty || props.checking || active()?.check?.result?.status !== "ready";
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     const current = draft();
     const checked = await props.onSave({
       connectionID: current.connectionID,
       modelId: current.model.trim(),
-      ...(props.role === "build" && connection()?.provider === "openai"
-        ? { reasoningEffort: current.reasoning }
-        : {}),
+      ...(supportsReasoning() ? { reasoningEffort: current.reasoning } : {}),
     });
     if (!checked) return;
     setDraft((state) => ({
@@ -173,7 +180,7 @@ export function ModelRoleSettingsCard(props: {
       <form class="grid grid-cols-[minmax(0,1fr)] gap-3" onSubmit={(event) => void save(event)}>
         <div
           class={`model-choice-row grid min-w-0 gap-3 ${
-            props.role === "build" && connection()?.provider === "openai"
+            supportsReasoning()
               ? "with-reasoning grid-cols-[repeat(2,minmax(0,1fr))_minmax(6.5rem,0.6fr)]"
               : "grid-cols-[repeat(2,minmax(0,1fr))]"
           } max-[720px]:grid-cols-[minmax(0,1fr)]`}
@@ -247,23 +254,29 @@ export function ModelRoleSettingsCard(props: {
               }}
             />
           </div>
-          <Show when={props.role === "build" && connection()?.provider === "openai"}>
+          <Show when={supportsReasoning()}>
             <div class="model-role grid gap-1.5 border-t-0 py-0">
-              <label for="coding-reasoning" class="grid gap-1 text-xs font-medium text-ink-muted">
+              <label
+                for={`${props.role}-reasoning`}
+                class="grid gap-1 text-xs font-medium text-ink-muted"
+              >
                 {t("settingsCore.modelsReasoningLabel")}
               </label>
               <ChoiceSelect
-                id="coding-reasoning"
+                id={`${props.role}-reasoning`}
                 class="w-full"
                 value={draft().reasoning}
                 disabled={props.disabled}
-                options={codingReasoningInput.options.map((value) => ({
+                options={reasoningOptions().map((value) => ({
                   value,
                   label: localizedReasoningLabel(value),
                 }))}
                 onChange={(value) =>
                   updateDraft({
-                    reasoning: codingReasoningInput.parse(value),
+                    reasoning:
+                      props.role === "planning"
+                        ? planningReasoningInput.parse(value)
+                        : codingReasoningInput.parse(value),
                   })
                 }
               />
@@ -296,15 +309,28 @@ export function ModelRoleSettingsCard(props: {
                 {t("settingsCore.modelsStopCheck")}
               </button>
             </Show>
-            <button
-              type="submit"
-              class="primary-button"
-              disabled={props.disabled || !connection() || !draft().model.trim()}
+            <Show
+              when={needsPrimaryAction()}
+              fallback={
+                <button
+                  type="submit"
+                  class="quiet-button text-xs!"
+                  disabled={props.disabled || !connection() || !draft().model.trim()}
+                >
+                  {t("settingsCore.modelsReCheck")}
+                </button>
+              }
             >
-              {props.checking
-                ? t("settingsCore.modelsChecking")
-                : t("settingsCore.modelsSaveAndCheck")}
-            </button>
+              <button
+                type="submit"
+                class="primary-button"
+                disabled={props.disabled || !connection() || !draft().model.trim()}
+              >
+                {props.checking
+                  ? t("settingsCore.modelsChecking")
+                  : t("settingsCore.modelsSaveAndCheck")}
+              </button>
+            </Show>
           </div>
         </footer>
         <Show when={draft().result}>

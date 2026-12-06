@@ -7,7 +7,7 @@ import {
   modelProbeResult,
   modelRoleConnectionInput,
 } from "#domain/conversation/model-connection";
-import type { CodingReasoning } from "#domain/conversation/model-settings";
+import type { CodingReasoning, PlanningReasoning } from "#domain/conversation/model-settings";
 import { unknownCounters } from "#domain/conversation/usage";
 import { CommandError } from "../command-error";
 import { createUsageJournal } from "../usage/api";
@@ -44,8 +44,8 @@ async function admitRoleProbe(
   database: ModelsDatabase,
   userID: string,
   input: RoleSelectionInput,
-): Promise<{ result: ModelProbeResult } | { reasoningEffort: CodingReasoning }> {
-  let reasoningEffort: CodingReasoning = "medium";
+): Promise<{ result: ModelProbeResult } | { reasoningEffort: PlanningReasoning }> {
+  let reasoningEffort: PlanningReasoning = "medium";
   const replayed = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
     await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
@@ -87,12 +87,13 @@ async function admitRoleProbe(
     if ((defaults?.version ?? 0) !== input.settingsVersion) throw connectionConflict();
     if (input.role === "build")
       reasoningEffort = input.reasoningEffort ?? (await codingReasoningIn(sql));
+    else if (input.reasoningEffort) reasoningEffort = input.reasoningEffort;
     const selected = await readCurrentConnectionVersion(sql, input.connectionID);
     if (selected?.version !== input.version) throw connectionConflict();
     if (input.reasoningEffort && selected.provider !== "openai")
       throw new CommandError(
         "conflict",
-        "Reasoning selection is available for OpenAI Coding models only.",
+        "Reasoning selection is available for OpenAI models only.",
       );
     const [maintenance] = await db
       .select({ state: operationTable.state })
@@ -137,7 +138,7 @@ async function settleRoleProbe(params: {
   database: ModelsDatabase;
   userID: string;
   input: RoleSelectionInput;
-  reasoningEffort: CodingReasoning;
+  reasoningEffort: PlanningReasoning;
   result: ModelProbeResult;
 }): Promise<void> {
   const { database, userID, input, reasoningEffort, result } = params;
@@ -209,7 +210,11 @@ async function settleRoleProbe(params: {
       });
     const { rules } = await createModelSettingsController(database).get(sql);
     rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
-    if (input.role === "build") rules.build.reasoningEffort = reasoningEffort;
+    if (input.role === "build") {
+      rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
+    } else if (input.reasoningEffort) {
+      rules.planning.reasoningEffort = input.reasoningEffort;
+    }
     if (defaults) {
       const field = input.role === "planning" ? "planningModelId" : "buildModelId";
       await db
@@ -256,7 +261,9 @@ export async function selectModelRole(params: {
     modelId: input.modelId,
     signal,
     role: input.role,
-    ...(input.role === "build" ? { reasoningEffort: admitted.reasoningEffort } : {}),
+    ...(input.role === "build"
+      ? { reasoningEffort: admitted.reasoningEffort as CodingReasoning }
+      : {}),
     usageSink: recordedMastraUsage(database, {
       engine: input.role === "build" ? "opencode" : "mastra",
       id: `probe:${input.commandID}`,
