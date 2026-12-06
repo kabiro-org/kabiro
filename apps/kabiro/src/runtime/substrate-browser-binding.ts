@@ -271,10 +271,12 @@ export async function bindBrowserSession(
     if (!apps.every((app) => deps.hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");
     const selected = browserInstallation.parse(deps.browser ?? configuredSubstrateBrowser());
+    const allocatedResources = deps.installation.browserResources ?? resources;
     const rendered = renderSubstrateBrowserTemplate({
       atespace: parent.atespace,
       image: selected.image,
       workerSelector: frozen.actorSelector,
+      resources: allocatedResources,
       runtimeAttemptId: scope.attemptID,
       generation: scope.generation,
       sessionId: scope.id,
@@ -284,7 +286,7 @@ export async function bindBrowserSession(
       token: deps.token(scope.id),
       apps,
     });
-    await admitComputeIn(sql, parent.projectID, resources);
+    await admitComputeIn(sql, parent.projectID, allocatedResources);
     await db
       .insert(operationTable)
       .values({
@@ -298,7 +300,7 @@ export async function bindBrowserSession(
         payload: {
           atespace: parent.atespace,
           actorName: rendered.metadata.name,
-          ...resources,
+          ...allocatedResources,
           intent: {
             version: 1,
             parent: frozen,

@@ -31,8 +31,8 @@ type browserAppRoute struct {
 	dial   url.URL
 }
 
-// The browser will have no network interface outside loopback. Its only App
-// connection is a Unix socket to this proxy, outside the browser container.
+// The browser worker has no outbound egress outside loopback. Its only App
+// connection is a Unix socket to the gateway proxy inside the isolated Actor.
 // Never dial a hostname or destination supplied by a page or an agent.
 const (
 	browserMaxApps = 8
@@ -193,7 +193,7 @@ func (proxy *browserAppProxy) ServeHTTP(w http.ResponseWriter, request *http.Req
 			if !ok {
 				return errBrowserTargetDenied
 			}
-			// Keep redirects on the declared App identity, not its Docker IP.
+			// Keep redirects on the declared App identity, never a loopback or internal host.
 			canonical, _ := url.Parse(redirectRoute.origin)
 			redirect.Host = canonical.Host
 			response.Header.Set("Location", redirect.String())

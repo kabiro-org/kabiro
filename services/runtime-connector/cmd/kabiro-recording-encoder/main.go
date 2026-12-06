@@ -9,11 +9,11 @@ import (
 	"time"
 )
 
-// Keep the pinned encoder unchanged. This fixed adapter limits its worker
-// threads inside the existing one-CPU browser container and measures the actual
-// child process. Measurements live only in the ephemeral browser filesystem.
+// Keep the pinned encoder unchanged. This fixed adapter sizes worker threads
+// dynamically from available container CPUs and measures the actual child
+// process. Measurements live only in the ephemeral browser filesystem.
 func main() {
-	args, recording := recordingArguments(os.Args[1:])
+	args, recording := recordingArguments(os.Args[1:], runtime.NumCPU())
 	command := exec.Command("/usr/bin/ffmpeg", args...)
 	command.Env = []string{"PATH=/usr/bin:/bin", "HOME=/tmp"}
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr

@@ -319,7 +319,10 @@ export async function focusFeedbackEntry(
   stage?.pause();
   await stage?.exitFullscreen();
   const annotation = item.annotation;
-  if (annotation?.source === "recording" && annotation.recordingId === view?.recording?.id) {
+  if (
+    (annotation?.source === "recording" || annotation?.source === "terminal") &&
+    annotation.recordingId === view?.recording?.id
+  ) {
     stage?.pause();
     stage?.seek(annotation.timestampMs / 1000);
   }
@@ -336,7 +339,11 @@ export function seekFeedbackOnStage(
   stage: RecordingStageHandle | undefined,
 ) {
   const annotation = item.annotation;
-  if (annotation?.source !== "recording" || annotation.recordingId !== recordingID || !stage)
+  if (
+    (annotation?.source !== "recording" && annotation?.source !== "terminal") ||
+    annotation.recordingId !== recordingID ||
+    !stage
+  )
     return;
   stage.pause();
   stage.seek(annotation.timestampMs / 1000);

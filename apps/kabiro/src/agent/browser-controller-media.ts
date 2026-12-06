@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
+import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import { buildBrowserSession, candidateReview, reviewMedia } from "#db/schema";
 import { maximumRecordingBytes } from "../review/api";
 import {
@@ -204,5 +205,102 @@ export async function finishBrowserRecording(
       { kind: "recording", id: recording.id },
       "QA recording unavailable. App observations and review results are separate.",
     );
+  }
+}
+
+const terminalRecordingManifestInput = z.object({
+  bytes: z.number().int().positive().max(maximumRecordingBytes),
+  durationMs: z.number().int().nonnegative(),
+  format: z.literal("terminal"),
+  cast: z.string().min(1),
+});
+
+export async function finishTerminalRecording(
+  ctx: BrowserMediaContext,
+  session: BrowserSession,
+  ownerToken: string,
+  signal?: AbortSignal,
+) {
+  const [existingComplete] = await ctx.database.db
+    .select({ id: reviewMedia.id })
+    .from(reviewMedia)
+    .where(
+      and(
+        eq(reviewMedia.browserSessionId, session.id),
+        eq(reviewMedia.kind, "recording"),
+        eq(reviewMedia.state, "complete"),
+      ),
+    );
+  if (existingComplete) return;
+
+  let mediaID: string | undefined;
+  try {
+    const output = await ctx.dispatch(
+      session,
+      ownerToken,
+      "terminal-recording-finish",
+      undefined,
+      signal,
+    );
+    const manifest = terminalRecordingManifestInput.parse(JSON.parse(output.data ?? ""));
+    const bytes = new TextEncoder().encode(manifest.cast);
+    validateTerminalCastBytes(bytes);
+
+    const allowed = await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+      await ctx.validateCurrentIn(sql, session, ownerToken);
+      const db = drizzleTransaction(sql);
+      const [intent] = await db
+        .insert(reviewMedia)
+        .select(
+          db
+            .select({
+              id: query<string>`${session.id}::uuid`.as("id"),
+              changeId: candidateReview.changeId,
+              reviewId: candidateReview.id,
+              browserSessionId: query<string>`${session.id}::uuid`.as("browser_session_id"),
+              createdBy: query<null>`NULL::uuid`.as("created_by"),
+              kind: query<string>`'recording'::text`.as("kind"),
+              commitSha: candidateReview.commitSha,
+              runtimeAttemptId: query<string>`${session.attemptID}::uuid`.as("runtime_attempt_id"),
+              sourceContext: query<Record<string, unknown>>`'{"format":"terminal"}'::jsonb`.as(
+                "source_context",
+              ),
+              state: query<string>`'intended'::text`.as("state"),
+              byteLength: query<null>`NULL::integer`.as("byte_length"),
+              sha256: query<null>`NULL::text`.as("sha256"),
+              durationMs: query<null>`NULL::integer`.as("duration_ms"),
+              reason: query<null>`NULL::text`.as("reason"),
+              createdAt: query<Date>`clock_timestamp()`.as("created_at"),
+              completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
+              deletedAt: query<null>`NULL::timestamptz`.as("deleted_at"),
+            })
+            .from(candidateReview)
+            .where(
+              and(
+                eq(candidateReview.turnId, session.turnID),
+                isNull(candidateReview.findingSourceId),
+              ),
+            ),
+        )
+        .onConflictDoNothing()
+        .returning({ id: reviewMedia.id });
+      mediaID = intent?.id;
+    });
+    if (!allowed || !mediaID) return;
+    const proof = await ctx.media.stage(mediaID, bytes);
+    signal?.throwIfAborted();
+    await ctx.turns.validateExecution(session.turnID, ownerToken, async (sql) => {
+      await ctx.validateCurrentIn(sql, session, ownerToken);
+      await ctx.media.complete(proof, manifest.durationMs, sql);
+      await ctx.validateCurrentIn(sql, session, ownerToken);
+    });
+  } catch {
+    if (mediaID) {
+      await interruptRecordings(
+        ctx.database,
+        { kind: "recording", id: mediaID },
+        "Terminal replay unavailable. QA observations and review results are separate.",
+      );
+    }
   }
 }

@@ -941,3 +941,49 @@ for (const ended of [
     }
   });
 }
+
+test("native Browser client multiplexes VNC streams with readOnly enforcement over mTLS WSS", async () => {
+  const config = scope();
+  const receivedFromServer: Uint8Array[] = [];
+  const serverSawData = Promise.withResolvers<Uint8Array>();
+  const closed = Promise.withResolvers<string | undefined>();
+  const target = peer(config, {
+    message(frame, socket) {
+      if (frame.type === "vnc-open") {
+        expect(frame.readOnly).toBe(true);
+        socket.send(JSON.stringify({ type: "vnc-ready", id: frame.id, readOnly: true }));
+        socket.send(
+          JSON.stringify({
+            type: "vnc-data",
+            id: frame.id,
+            data: Buffer.from("RFB 003.008\n").toString("base64"),
+          }),
+        );
+      } else if (frame.type === "vnc-data") {
+        serverSawData.resolve(Buffer.from(String(frame.data ?? ""), "base64"));
+      } else if (frame.type === "vnc-close") {
+        socket.send(JSON.stringify({ type: "vnc-close", id: frame.id }));
+      }
+    },
+  });
+  const connection = await connectSubstrateBrowser(config, noRelay);
+  try {
+    const vnc = await connection.openVncStream({
+      readOnly: true,
+      onData(chunk) {
+        receivedFromServer.push(chunk);
+      },
+      onClose(reason) {
+        closed.resolve(reason);
+      },
+    });
+    vnc.send(new TextEncoder().encode("RFB 003.008\n"));
+    const echoed = await serverSawData.promise;
+    expect(new TextDecoder().decode(echoed)).toBe("RFB 003.008\n");
+    expect(receivedFromServer.map((b) => new TextDecoder().decode(b))).toEqual(["RFB 003.008\n"]);
+    vnc.close();
+  } finally {
+    connection.close();
+    await target.server.stop(true);
+  }
+});

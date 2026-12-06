@@ -298,6 +298,7 @@ export const candidateReviewPermissions = [
     effect: "allow" as const,
   })),
   { action: "kabiro_browser_browser_*", resource: "*", effect: "allow" as const },
+  { action: "kabiro_browser_desktop_*", resource: "*", effect: "allow" as const },
   { action: "kabiro_browser_attachment_list", resource: "*", effect: "allow" as const },
   { action: "kabiro_browser_attachment_read", resource: "*", effect: "allow" as const },
 ];

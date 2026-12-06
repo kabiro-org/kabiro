@@ -76,6 +76,8 @@ const frameInput = z.object({
   data: z.string().optional(),
   messageType: z.union([z.literal(1), z.literal(2)]).optional(),
   protocol: z.string().max(128).optional(),
+  readOnly: z.boolean().optional(),
+  error: z.string().max(1024).optional(),
 });
 
 export type SubstrateBrowserConfiguration = z.infer<typeof configurationInput>;
@@ -192,6 +194,14 @@ async function openNativeBrowserSocket(
     }
   >();
   const seen = new Set<string>();
+  const vncStreams = new Map<
+    string,
+    {
+      ready: ReturnType<typeof Promise.withResolvers<void>>;
+      onData: (chunk: Uint8Array) => void;
+      onClose: (reason?: string) => void;
+    }
+  >();
   const end = (reason = "Native Browser connection ended; do not replay unknown operations") => {
     if (closed) return;
     closed = true;
@@ -202,6 +212,11 @@ async function openNativeBrowserSocket(
     for (const controller of active.values()) controller.abort(reason);
     active.clear();
     appSockets.clear();
+    for (const stream of vncStreams.values()) {
+      stream.ready.reject(new Error(reason));
+      stream.onClose(reason);
+    }
+    vncStreams.clear();
     for (const operation of pending.values()) {
       clearTimeout(operation.timer);
       operation.reject(new Error(reason));
@@ -470,6 +485,20 @@ async function openNativeBrowserSocket(
             current.queued--;
             current.bytes -= value.data.length;
           });
+      } else if (frame.type === "vnc-ready" && frame.id) {
+        vncStreams.get(frame.id)?.ready.resolve();
+      } else if (frame.type === "vnc-data" && frame.id) {
+        const stream = vncStreams.get(frame.id);
+        if (stream && frame.data) {
+          stream.onData(Buffer.from(frame.data, "base64"));
+        }
+      } else if (frame.type === "vnc-close" && frame.id) {
+        const stream = vncStreams.get(frame.id);
+        if (stream) {
+          vncStreams.delete(frame.id);
+          stream.ready.reject(new Error(frame.error ?? "VNC session closed"));
+          stream.onClose(frame.error);
+        }
       } else if (["app-request", "inspection-request", "app-socket-open"].includes(frame.type)) {
         void forward(frame).catch(() => end("Native Browser relay scope was not confirmed"));
       } else throw new Error("Unsupported Native Browser frame");
@@ -528,6 +557,51 @@ async function openNativeBrowserSocket(
         );
       }
       return result.promise;
+    },
+    async openVncStream(options: {
+      readOnly: boolean;
+      onData: (chunk: Uint8Array) => void;
+      onClose: (reason?: string) => void;
+    }) {
+      const id = crypto.randomUUID();
+      const streamReady = Promise.withResolvers<void>();
+      vncStreams.set(id, {
+        ready: streamReady,
+        onData: options.onData,
+        onClose: options.onClose,
+      });
+      const timer = setTimeout(() => {
+        if (vncStreams.delete(id)) {
+          streamReady.reject(new Error("Timed out opening virtual desktop VNC stream"));
+        }
+      }, 10_000);
+      try {
+        send({ type: "vnc-open", id, readOnly: options.readOnly });
+        await streamReady.promise;
+      } catch (cause) {
+        vncStreams.delete(id);
+        throw cause;
+      } finally {
+        clearTimeout(timer);
+      }
+      return {
+        send(chunk: Uint8Array) {
+          if (closed || !vncStreams.has(id)) return;
+          for (let offset = 0; offset < chunk.byteLength; offset += 48 << 10) {
+            const slice = chunk.subarray(offset, offset + (48 << 10));
+            send({ type: "vnc-data", id, data: Buffer.from(slice).toString("base64") });
+          }
+        },
+        close() {
+          if (vncStreams.delete(id) && !closed) {
+            try {
+              send({ type: "vnc-close", id });
+            } catch {
+              // Socket already closing.
+            }
+          }
+        },
+      };
     },
     close: end,
   };

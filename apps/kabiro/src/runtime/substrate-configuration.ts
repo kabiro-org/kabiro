@@ -28,6 +28,7 @@ const installationConfiguration = z.strictObject({
   kabiroCAFile: z.string().startsWith("/"),
   workloadImage: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
   resources: substrateResources.optional(),
+  browserResources: substrateResources.optional(),
   profile: z.string().min(1).max(63),
   runtime: nativeRuntime,
   workerSelector: z
@@ -75,6 +76,8 @@ export function retainedSubstrateConfiguration(
     selected.egressHosts = retained.egressHosts;
   if (retained.resources) selected.resources = retained.resources;
   else delete selected.resources;
+  if (retained.browserResources) selected.browserResources = retained.browserResources;
+  else delete selected.browserResources;
   if (retained.atespace) selected.atespace = retained.atespace;
   else delete selected.atespace;
   if (!isDeepStrictEqual(retained, selected))

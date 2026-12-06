@@ -15,6 +15,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import {
   agentTurn,
   buildBrowserSession,
@@ -39,9 +40,15 @@ export const stillContextInput = z.discriminatedUnion("source", [
   z.strictObject({
     source: z.literal("preview"),
     attemptId: z.uuid(),
-    representation: z.literal("dom-reconstruction").optional(),
+    representation: z.enum(["original", "dom-reconstruction"]).optional(),
   }),
 ]);
+
+function recordingContentType(kind: string, context: Record<string, unknown> | null): string {
+  if (kind === "still") return "image/jpeg";
+  if (context?.["format"] === "terminal") return "application/x-asciicast; charset=utf-8";
+  return "video/webm";
+}
 
 // Parse JPEG dimensions without trusting the browser's supplied MIME or size.
 export function jpegDimensions(data: Uint8Array) {
@@ -84,7 +91,12 @@ export function createReviewMedia(
     const sha = createHash("sha256").update(data).digest("hex");
     const proof = { id, sha, bytes: data.byteLength };
     const [intent] = await database.db
-      .select({ state: reviewMedia.state, sha: reviewMedia.sha256, kind: reviewMedia.kind })
+      .select({
+        state: reviewMedia.state,
+        sha: reviewMedia.sha256,
+        kind: reviewMedia.kind,
+        context: expression<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
+      })
       .from(reviewMedia)
       .where(eq(reviewMedia.id, id));
     if (intent?.sha && intent.sha !== sha)
@@ -94,6 +106,13 @@ export function createReviewMedia(
       throw new CommandError("conflict", "Media publication is no longer current");
     if (data.byteLength < 1 || data.byteLength > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
+    if (intent.kind === "recording" && intent.context?.["format"] === "terminal") {
+      try {
+        validateTerminalCastBytes(data);
+      } catch {
+        throw new CommandError("conflict", "Terminal replay is not valid asciicast v2");
+      }
+    }
     const [claimed] = await database.db
       .update(reviewMedia)
       .set({ sha256: sha, byteLength: data.byteLength })
@@ -107,7 +126,7 @@ export function createReviewMedia(
       .returning({ id: reviewMedia.id });
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
-    await objects.put(await key(id), data, intent.kind === "still" ? "image/jpeg" : "video/webm");
+    await objects.put(await key(id), data, recordingContentType(intent.kind, intent.context));
     return proof;
   }
   async function complete(
@@ -292,7 +311,11 @@ export function createReviewMedia(
       const media = await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID);
         const [media] = await drizzleTransaction(sql)
-          .select({ kind: reviewMedia.kind, bytes: expression<number>`${reviewMedia.byteLength}` })
+          .select({
+            kind: reviewMedia.kind,
+            bytes: expression<number>`${reviewMedia.byteLength}`,
+            context: expression<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
+          })
           .from(reviewMedia)
           .where(
             and(
@@ -305,7 +328,7 @@ export function createReviewMedia(
       });
       if (!media) return new Response(null, { status: 404 });
       const headers = new Headers({
-        "content-type": media.kind === "still" ? "image/jpeg" : "video/webm",
+        "content-type": recordingContentType(media.kind, media.context),
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
         "accept-ranges": "bytes",

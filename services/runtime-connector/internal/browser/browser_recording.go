@@ -164,7 +164,13 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 	switch action {
 	case "browser-recording-start":
 		if runtime.recordingStarted.IsZero() {
-			if err := tool("screencast_start", map[string]any{"filePath": browserRecordingPath}); err != nil {
+			if desktopDisplayActive() {
+				recorder := newDesktopX11Recorder(desktopDisplay, browserRecordingPath)
+				if err := recorder.Start(runtime.ctx); err != nil {
+					return "", err
+				}
+				runtime.desktopRecorder = recorder
+			} else if err := tool("screencast_start", map[string]any{"filePath": browserRecordingPath}); err != nil {
 				return "", err
 			}
 			runtime.recordingStarted = time.Now()
@@ -176,7 +182,11 @@ func runBrowserRecordingOperation(runtime *browserRuntime, scope browserRuntimeR
 			return "", errors.New("recording was not started")
 		}
 		if runtime.recordingEnded.IsZero() {
-			if err := tool("screencast_stop", map[string]any{}); err != nil {
+			if runtime.desktopRecorder != nil {
+				if err := runtime.desktopRecorder.Stop(runtime.ctx); err != nil {
+					return "", err
+				}
+			} else if err := tool("screencast_stop", map[string]any{}); err != nil {
 				return "", err
 			}
 			runtime.recordingEnded = time.Now()

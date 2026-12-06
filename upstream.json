@@ -88,6 +88,11 @@
     "integrity": "sha512-Yf4qhS0+2oo7c+gOySMDHQt4ZL/yKXG2Mxxzjk0gcArINtcQ3tLiQVzAW6g2nsyQzAGhkcLwWWBAtlx3Bg+Spg==",
     "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/b1e35e3ab1774664dfc66a2cb813a392535fe160"
   },
+  "agentDesktop": {
+    "version": "1.4.0",
+    "integrity": "sha512-Etg1Djy8Ii+oSebkFtuGPi4IQpgpuI/KJYffl/un4pMJVo79NqEZ+wIzYudQGHyzUjLfzkSUbl/LSnbQpmYKlg==",
+    "source": "https://github.com/vercel-labs/agent-desktop"
+  },
   "browserBundle": {
     "version": "1.65.1",
     "image": "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"

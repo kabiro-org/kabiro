@@ -87,7 +87,17 @@ export function FeedbackItem(props: {
   };
   const timestamp = () => {
     const annotation = props.item.annotation;
-    return annotation?.source === "recording" ? annotation.timestampMs : undefined;
+    return annotation?.source === "recording" || annotation?.source === "terminal"
+      ? annotation.timestampMs
+      : undefined;
+  };
+  const annotationMediaId = () => {
+    const annotation = props.item.annotation;
+    return annotation && annotation.source !== "terminal" ? annotation.mediaId : undefined;
+  };
+  const terminalExcerpt = () => {
+    const annotation = props.item.annotation;
+    return annotation?.source === "terminal" ? annotation.excerpt : undefined;
   };
   const status = () => feedbackThreadStatus(props.item);
   const readyForRecheck = () =>
@@ -175,9 +185,13 @@ export function FeedbackItem(props: {
                 }}
               >
                 <Icon name="play" />
-                {t("workspace.feedbackVideoTime", {
-                  time: reviewTime((timestamp() ?? 0) / 1000, true),
-                })}
+                {props.item.annotation?.source === "terminal"
+                  ? t("workspace.feedbackTerminalTime", {
+                      time: reviewTime((timestamp() ?? 0) / 1000, true),
+                    })
+                  : t("workspace.feedbackVideoTime", {
+                      time: reviewTime((timestamp() ?? 0) / 1000, true),
+                    })}
               </button>
             </Show>
             <Popover open={contextOpen()} onOpenChange={setContextOpen}>
@@ -190,7 +204,7 @@ export function FeedbackItem(props: {
                     : t("workspace.feedbackContextSaved")
                 }
               >
-                <Show when={!thumbnailFailed() && props.item.annotation?.mediaId}>
+                <Show when={!thumbnailFailed() && annotationMediaId()}>
                   {(mediaID) => (
                     <img
                       class="review-context-thumbnail w-8 h-6 object-cover rounded-xs bg-panel"
@@ -211,9 +225,13 @@ export function FeedbackItem(props: {
                           element: props.item.annotation.element,
                         })
                       : t("workspace.feedbackLivePreview")
-                    : t("workspace.feedbackVideoTime", {
-                        time: reviewTime((timestamp() ?? 0) / 1000, true),
-                      })}
+                    : props.item.annotation?.source === "terminal"
+                      ? t("workspace.feedbackTerminalTime", {
+                          time: reviewTime((timestamp() ?? 0) / 1000, true),
+                        })
+                      : t("workspace.feedbackVideoTime", {
+                          time: reviewTime((timestamp() ?? 0) / 1000, true),
+                        })}
                 </Show>
                 <Show when={props.canSeek && thumbnailFailed()}>
                   <Icon name="preview" />
@@ -251,23 +269,36 @@ export function FeedbackItem(props: {
                   {(annotation) => (
                     <>
                       <Show
-                        when={annotation().mediaId}
-                        fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
+                        when={annotationMediaId()}
+                        fallback={
+                          <Show
+                            when={terminalExcerpt()}
+                            fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
+                          >
+                            {(excerpt) => (
+                              <pre class="my-2 p-2.5 rounded-xs bg-[#0d1016] text-[#e6edf3] font-mono text-[11px] leading-[1.45] overflow-auto max-h-40 whitespace-pre-wrap">
+                                {excerpt()}
+                              </pre>
+                            )}
+                          </Show>
+                        }
                       >
-                        {(mediaID) => (
-                          <div class="review-saved-frame-window max-h-none overflow-visible my-2">
-                            <FrameRegion
-                              image={props.mediaURL(mediaID())}
-                              region={
-                                representation() === "dom-reconstruction"
-                                  ? undefined
-                                  : annotation().region
-                              }
-                              pinLabel={props.pinLabel}
-                              reconstructed={representation() === "dom-reconstruction"}
-                            />
-                          </div>
-                        )}
+                        {(mediaID) => {
+                          const current = annotation();
+                          const region = current.source !== "terminal" ? current.region : undefined;
+                          return (
+                            <div class="review-saved-frame-window max-h-none overflow-visible my-2">
+                              <FrameRegion
+                                image={props.mediaURL(mediaID())}
+                                region={
+                                  representation() === "dom-reconstruction" ? undefined : region
+                                }
+                                pinLabel={props.pinLabel}
+                                reconstructed={representation() === "dom-reconstruction"}
+                              />
+                            </div>
+                          );
+                        }}
                       </Show>
                       <small>{annotation().page}</small>
                       <Show when={annotation().source === "preview"}>

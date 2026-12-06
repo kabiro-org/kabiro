@@ -303,6 +303,7 @@ export function RecordingStage(props: {
               paused={paused()}
               ready={duration() > 0 && !videoFailed()}
               fullscreen={fullscreen()}
+              hideFullscreen={Boolean(props.onRequestStageFullscreen)}
               scenarios={current().view.scenarios}
               feedback={current().view.feedback}
               recordingID={current().recording.id}

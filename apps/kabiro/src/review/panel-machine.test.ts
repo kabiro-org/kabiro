@@ -25,7 +25,13 @@ import {
   startVideoMarking,
   updateMediaMetadata,
 } from "./panel-machine";
-import type { PanelReviewCapture } from "./panel-state";
+import {
+  buildFeedbackAnnotation,
+  composerSourceLabel,
+  isFeedbackSeekable,
+  type PanelReviewCapture,
+} from "./panel-state";
+import { defaultReviewStageTab, resolveReviewStagePresentation } from "./stage-mode";
 
 const recordingCapture: PanelReviewCapture = {
   id: "cap-1",
@@ -148,4 +154,171 @@ test("review command state helpers and session tracker guard concurrent reads an
   firstDeferred.reject(new Error("stale"));
   await stale.catch(() => {});
   expect(published).toBe(0);
+});
+
+test.each([
+  [
+    "live QA with active VNC session",
+    {
+      recording: {
+        id: crypto.randomUUID(),
+        state: "recording" as const,
+        format: "video" as const,
+        liveVncSessionId: crypto.randomUUID(),
+        commitSha: "a".repeat(40),
+        durationMs: null,
+        reason: null,
+      },
+      scenarios: [],
+      hasLivePreview: true,
+    },
+    "live-vnc",
+    "recording",
+  ],
+  [
+    "complete desktop QA video",
+    {
+      recording: {
+        id: crypto.randomUUID(),
+        state: "complete" as const,
+        format: "video" as const,
+        liveVncSessionId: null,
+        commitSha: "a".repeat(40),
+        durationMs: 5000,
+        reason: null,
+      },
+      scenarios: [],
+      hasLivePreview: true,
+    },
+    "video",
+    "recording",
+  ],
+  [
+    "complete terminal replay for API/CLI fix",
+    {
+      recording: {
+        id: crypto.randomUUID(),
+        state: "complete" as const,
+        format: "terminal" as const,
+        liveVncSessionId: null,
+        commitSha: "a".repeat(40),
+        durationMs: 3200,
+        reason: null,
+      },
+      scenarios: [],
+      hasLivePreview: false,
+    },
+    "terminal",
+    "recording",
+  ],
+  [
+    "running QA without VNC shows live progress",
+    {
+      recording: {
+        id: crypto.randomUUID(),
+        state: "intended" as const,
+        commitSha: "a".repeat(40),
+        durationMs: null,
+        reason: null,
+      },
+      scenarios: [],
+      hasLivePreview: true,
+    },
+    "live-progress",
+    "recording",
+  ],
+  [
+    "pre-QA with live preview defaults directly to preview",
+    {
+      recording: null,
+      scenarios: [],
+      hasLivePreview: true,
+    },
+    "preview",
+    "preview",
+  ],
+  [
+    "pure source/docs change with no recording or preview collapses empty stage",
+    {
+      recording: null,
+      scenarios: [
+        {
+          id: "source-check",
+          title: "Verify API contract",
+          category: "normal" as const,
+          observationKind: "source" as const,
+          startedMs: 0,
+          endedMs: null,
+          status: "passed" as const,
+        },
+      ],
+      hasLivePreview: false,
+    },
+    "collapsed",
+    "recording",
+  ],
+])("adaptive review stage presentation: %s", (_label, input, expectedPresentation, expectedTab) => {
+  const presentation = resolveReviewStagePresentation(input);
+  expect(presentation).toBe(expectedPresentation as typeof presentation);
+  expect(defaultReviewStageTab(presentation, input.hasLivePreview)).toBe(
+    expectedTab as "recording" | "preview",
+  );
+});
+
+test("terminal capture builds terminal annotation, label, and seekability", () => {
+  const recID = crypto.randomUUID();
+  const capture: PanelReviewCapture = {
+    id: crypto.randomUUID(),
+    context: {
+      source: "terminal",
+      recordingId: recID,
+      timestampMs: 4200,
+      excerpt: "HTTP/1.1 200 OK",
+      scenarioId: "health-check",
+    },
+    page: "Terminal · Health check",
+    timestampMs: 4200,
+  };
+  expect(composerSourceLabel(capture)).toBe("Terminal · 0:04.2");
+  expect(buildFeedbackAnnotation(capture, undefined)).toEqual({
+    source: "terminal",
+    recordingId: recID,
+    timestampMs: 4200,
+    page: "Terminal · Health check",
+    excerpt: "HTTP/1.1 200 OK",
+    scenarioId: "health-check",
+  });
+  expect(
+    isFeedbackSeekable(
+      {
+        id: crypto.randomUUID(),
+        kind: "thread",
+        state: "open",
+        version: 1,
+        authorId: "u1",
+        author: "Alex",
+        commitSha: "b".repeat(40),
+        annotation: {
+          source: "terminal",
+          recordingId: recID,
+          timestampMs: 4200,
+          page: "Terminal · Health check",
+        },
+        createdAt: new Date().toISOString(),
+        messages: [],
+      },
+      {
+        feedback: [],
+        recording: {
+          id: recID,
+          state: "complete",
+          format: "terminal",
+          commitSha: "b".repeat(40),
+          durationMs: 8000,
+          reason: null,
+        },
+        scenarios: [],
+      },
+    ),
+  ).toBe(true);
 });

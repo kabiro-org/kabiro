@@ -72,6 +72,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@napi-rs/canvas": "1.2.0",
+    "@novnc/novnc": "1.7.0",
     "@opencode/ai": "2.3.2",
     "@opencode/client": "2.3.2",
     "@plantuml/mcp-js": "0.2.4",

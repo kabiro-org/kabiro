@@ -45,9 +45,9 @@ func readBrowserAuthority(path string) (browserAuthority, error) {
 	return authority, nil
 }
 
-// Both fixed containers enforce this independently of the Docker client and
-// parent process. A lost controller cannot leave background page requests alive.
-// The parent atomically replaces this ephemeral lease file, never a database log.
+// Both the gateway and unprivileged worker enforce this lease independently.
+// A lost controller cannot leave background page requests alive.
+// The gateway atomically replaces this ephemeral lease file, never a database log.
 func browserAuthorityContext(parent context.Context, path string) (context.Context, context.CancelFunc, error) {
 	authority, err := readBrowserAuthority(path)
 	if err != nil {

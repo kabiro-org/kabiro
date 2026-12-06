@@ -91,7 +91,17 @@ func publishPosition(position int64) error {
 	return os.Rename(positionPath+".tmp", positionPath)
 }
 
-func recordingArguments(arguments []string) ([]string, bool) {
+func encoderThreads(cpus int) string {
+	if cpus < 1 {
+		return "1"
+	}
+	if cpus > 4 {
+		return "4"
+	}
+	return strconv.Itoa(cpus)
+}
+
+func recordingArguments(arguments []string, cpus int) ([]string, bool) {
 	args := append([]string(nil), arguments...)
 	recording := false
 	for index := 0; index+1 < len(args); index++ {
@@ -119,9 +129,10 @@ func recordingArguments(arguments []string) ([]string, bool) {
 		}
 		filtered = append(filtered, args[index])
 	}
-	args = append([]string{"-threads", "1", "-filter_threads", "1"}, filtered...)
+	threads := encoderThreads(cpus)
+	args = append([]string{"-threads", threads, "-filter_threads", threads}, filtered...)
 	last := args[len(args)-1]
-	args = append(args[:len(args)-1], "-threads", "1", "-stats_period", "0.1",
+	args = append(args[:len(args)-1], "-threads", threads, "-stats_period", "0.1",
 		"-progress", "/tmp/kabiro-recording-progress.txt", last)
 	return args, true
 }

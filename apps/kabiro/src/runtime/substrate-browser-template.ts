@@ -1,11 +1,13 @@
 import { z } from "zod";
+import { substrateResources } from "./substrate-resources";
 
-export const substrateBrowserResources = { cpuMilli: 1000, memoryMiB: 1536 } as const;
+export const substrateBrowserResources = { cpuMilli: 2000, memoryMiB: 2048 } as const;
 
 const browserInput = z.strictObject({
   atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
   image: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
   workerSelector: z.record(z.string(), z.string()).refine((value) => Object.keys(value).length > 0),
+  resources: substrateResources.optional(),
   runtimeAttemptId: z.uuid(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   sessionId: z.uuid(),
@@ -63,6 +65,7 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     apps: value.apps,
     token: value.token,
   };
+  const allocated = value.resources ?? substrateBrowserResources;
   return {
     metadata: {
       atespace: value.atespace,
@@ -71,8 +74,8 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     workerSelector: { matchLabels: { ...value.workerSelector } },
     resources: {
       limits: {
-        cpuMillicores: String(substrateBrowserResources.cpuMilli),
-        memoryBytes: String(substrateBrowserResources.memoryMiB * 1024 ** 2),
+        cpuMillicores: String(allocated.cpuMilli),
+        memoryBytes: String(allocated.memoryMiB * 1024 ** 2),
       },
     },
     // Browser state is ephemeral per execution owner. Kabiro deletes this

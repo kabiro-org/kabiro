@@ -564,7 +564,12 @@ test("image-free Preview anchors are idempotent and retain only their own Change
       annotation: { ...annotation, representation: "unavailable" },
       state: "open",
     });
-    expect(view.feedback[0]?.annotation?.mediaId).toBeUndefined();
+    const savedAnnotation = view.feedback[0]?.annotation;
+    expect(
+      savedAnnotation && savedAnnotation.source !== "terminal"
+        ? savedAnnotation.mediaId
+        : undefined,
+    ).toBeUndefined();
     expect(view.currentCommitSha).toBe(f.commit);
     await expect(
       controller.create(f.changeID, f.userID, {

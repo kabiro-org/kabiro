@@ -11,7 +11,9 @@ import {
   restoreUnknownDetail,
   restoreUnknownHeadline,
 } from "./preview-status";
+import { ReviewPanel } from "./review/panel";
 import { PreviewReview } from "./review/preview";
+import { type VncConnectionState, VncStage } from "./review/vnc-stage";
 import type { AppPreview, RuntimeAttempt } from "./runtime/contracts";
 import { appRuntimeOrigin } from "./runtime-origins";
 import {
@@ -190,6 +192,7 @@ export function RuntimeWorkspace(props: {
 }) {
   const [retrying, setRetrying] = createSignal(false);
   const [retryError, setRetryError] = createSignal("");
+  const [standaloneDesktop, setStandaloneDesktop] = createSignal(false);
   let autoRetries = 0;
   let lastAttemptKey: string | undefined;
   async function retry() {
@@ -233,25 +236,47 @@ export function RuntimeWorkspace(props: {
       <Show
         when={props.url}
         fallback={
-          <div class="empty-workspace runtime-start-state" role="status">
-            <p>{retrying() ? t("workspace.runtimeStartingMainPreview") : props.loadingLabel}</p>
-            <Show when={props.loadingDetail}>{(detail) => <p aria-live="off">{detail()}</p>}</Show>
-            <Show when={props.failure}>{(failure) => <p role="note">{failure()}</p>}</Show>
-            <Show when={retryError()}>{(error) => <p role="alert">{error()}</p>}</Show>
-            <Show when={props.onRetry && (props.failure || retryError())}>
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={retrying()}
-                onClick={() => {
-                  autoRetries = 0;
-                  void retry();
-                }}
-              >
-                {t("common.retry")}
-              </button>
-            </Show>
-          </div>
+          <Show
+            when={standaloneDesktop() && props.attemptID && props.attempt?.state === "ready"}
+            fallback={
+              <div class="empty-workspace runtime-start-state" role="status">
+                <p>{retrying() ? t("workspace.runtimeStartingMainPreview") : props.loadingLabel}</p>
+                <Show when={props.loadingDetail}>
+                  {(detail) => <p aria-live="off">{detail()}</p>}
+                </Show>
+                <Show when={props.failure}>{(failure) => <p role="note">{failure()}</p>}</Show>
+                <Show when={retryError()}>{(error) => <p role="alert">{error()}</p>}</Show>
+                <Show when={props.attemptID && props.attempt?.state === "ready"}>
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    onClick={() => setStandaloneDesktop(true)}
+                  >
+                    {t("workspace.runtimeOpenRemoteDesktop")}
+                  </button>
+                </Show>
+                <Show when={props.onRetry && (props.failure || retryError())}>
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    disabled={retrying()}
+                    onClick={() => {
+                      autoRetries = 0;
+                      void retry();
+                    }}
+                  >
+                    {t("common.retry")}
+                  </button>
+                </Show>
+              </div>
+            }
+          >
+            <VncStage
+              url={`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/runtime/${encodeURIComponent(props.attemptID ?? "")}/desktop/vnc`}
+              mode="preview"
+              active={props.active !== false}
+            />
+          </Show>
         }
       >
         {(url) => (
@@ -529,7 +554,28 @@ function AttachedRuntimeFrame(props: {
     processState() === "failed" || processState() === "stopped" || startingProcess();
   const restoreUnknown = () =>
     props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
-  const overlayActive = () => frameState().kind !== "loaded" || Boolean(props.reconnecting);
+  const [previewSurface, setPreviewSurface] = createSignal<"browser" | "desktop">("browser");
+  const [vncStatus, setVncStatus] = createSignal<VncConnectionState>("disconnected");
+  const [vncScaleFit, setVncScaleFit] = createSignal(true);
+  const [vncAttempt, setVncAttempt] = createSignal(0);
+  let captureVncFrame: (() => Promise<void>) | undefined;
+  const [vncCapture, setVncCapture] = createSignal<
+    | {
+        id: string;
+        frame: Blob;
+        context: { source: "preview"; attemptId: string; representation: "original" };
+        page: string;
+      }
+    | undefined
+  >(undefined);
+  const previewVncURL = () => {
+    if (!props.attemptID) return "";
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${protocol}//${location.host}/runtime/${encodeURIComponent(props.attemptID)}/desktop/vnc`;
+  };
+  const overlayActive = () =>
+    previewSurface() === "browser" &&
+    (frameState().kind !== "loaded" || Boolean(props.reconnecting));
   const [overlayMounted, setOverlayMounted] = createSignal(untrack(overlayActive));
   createEffect(overlayActive, (active) => {
     if (active) {
@@ -550,195 +596,331 @@ function AttachedRuntimeFrame(props: {
         role="toolbar"
         aria-label={t("workspace.runtimePreviewNavAria")}
       >
-        <div class="flex flex-none items-center gap-0.5">
-          <button
-            type="button"
-            class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink"
-            aria-label={t("common.back")}
-            title={t("common.back")}
-            onClick={() => navigatePreview("back")}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              class="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M10 3.5 5.5 8 10 12.5" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink"
-            aria-label={t("workspace.runtimeForward")}
-            title={t("workspace.runtimeForward")}
-            onClick={() => navigatePreview("forward")}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              class="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M6 3.5 10.5 8 6 12.5" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3.5"
-            aria-label={t("workspace.runtimeReloadPreview")}
-            title={t("workspace.runtimeReloadPreview")}
-            onClick={() => reload()}
-          >
-            <Icon name="refresh" />
-          </button>
-        </div>
+        <Show
+          when={previewSurface() === "desktop"}
+          fallback={
+            <>
+              <div class="flex flex-none items-center gap-0.5">
+                <button
+                  type="button"
+                  class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink"
+                  aria-label={t("common.back")}
+                  title={t("common.back")}
+                  onClick={() => navigatePreview("back")}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    class="size-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M10 3.5 5.5 8 10 12.5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink"
+                  aria-label={t("workspace.runtimeForward")}
+                  title={t("workspace.runtimeForward")}
+                  onClick={() => navigatePreview("forward")}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    class="size-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M6 3.5 10.5 8 6 12.5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class="bare-icon inline-grid size-6 place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink [&_svg]:size-3.5"
+                  aria-label={t("workspace.runtimeReloadPreview")}
+                  title={t("workspace.runtimeReloadPreview")}
+                  onClick={() => reload()}
+                >
+                  <Icon name="refresh" />
+                </button>
+              </div>
 
-        <form class="flex min-w-0 flex-1 items-center" onSubmit={submitRoute}>
-          <input
-            type="text"
-            class="h-6 min-h-0 w-full min-w-0 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-input)_78%,transparent)] px-2.5 py-0 font-mono text-[11.5px] text-ink shadow-none outline-none transition-[border-color,background-color] duration-150 focus:border-line-accent focus:bg-input"
-            aria-label={t("workspace.runtimePreviewPathAria")}
-            value={draftPath()}
-            onFocus={(event) => {
-              setEditingRoute(true);
-              event.currentTarget.select();
-            }}
-            onBlur={() => {
-              setEditingRoute(false);
-              setDraftPath(routePath());
-            }}
-            onInput={(event) => setDraftPath(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setEditingRoute(false);
-                setDraftPath(routePath());
-                event.currentTarget.blur();
-              }
-            }}
-          />
-        </form>
+              <form class="flex min-w-0 flex-1 items-center" onSubmit={submitRoute}>
+                <input
+                  type="text"
+                  class="h-6 min-h-0 w-full min-w-0 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-input)_78%,transparent)] px-2.5 py-0 font-mono text-[11.5px] text-ink shadow-none outline-none transition-[border-color,background-color] duration-150 focus:border-line-accent focus:bg-input"
+                  aria-label={t("workspace.runtimePreviewPathAria")}
+                  value={draftPath()}
+                  onFocus={(event) => {
+                    setEditingRoute(true);
+                    event.currentTarget.select();
+                  }}
+                  onBlur={() => {
+                    setEditingRoute(false);
+                    setDraftPath(routePath());
+                  }}
+                  onInput={(event) => setDraftPath(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setEditingRoute(false);
+                      setDraftPath(routePath());
+                      event.currentTarget.blur();
+                    }
+                  }}
+                />
+              </form>
 
-        <Show when={unhealthyProcess() && props.onViewLogsInIDE}>
-          <button
-            type="button"
-            class={`inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border px-2 py-0 text-[11px] font-medium hover:opacity-90 ${
-              startingProcess()
-                ? "border-line-subtle bg-chrome text-ink-muted hover:text-ink"
-                : "border-line-danger bg-danger-soft text-danger"
-            }`}
-            onClick={() => props.onViewLogsInIDE?.(props.appChannel ?? "app")}
-            title={t("workspace.runtimeOpenIdeLogsTitle")}
-          >
-            <span
-              class={`size-1.5 rounded-pill ${startingProcess() ? "bg-ink-faint" : "bg-danger"}`}
-              aria-hidden="true"
-            />
-            <span>
-              {startingProcess()
-                ? t("workspace.runtimeStartingShort")
-                : t("workspace.runtimeLogsShort")}
-            </span>
-          </button>
-        </Show>
+              <Show when={unhealthyProcess() && props.onViewLogsInIDE}>
+                <button
+                  type="button"
+                  class={`inline-flex h-6 min-h-0 flex-none items-center gap-1.5 rounded-pill border px-2 py-0 text-[11px] font-medium hover:opacity-90 ${
+                    startingProcess()
+                      ? "border-line-subtle bg-chrome text-ink-muted hover:text-ink"
+                      : "border-line-danger bg-danger-soft text-danger"
+                  }`}
+                  onClick={() => props.onViewLogsInIDE?.(props.appChannel ?? "app")}
+                  title={t("workspace.runtimeOpenIdeLogsTitle")}
+                >
+                  <span
+                    class={`size-1.5 rounded-pill ${startingProcess() ? "bg-ink-faint" : "bg-danger"}`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {startingProcess()
+                      ? t("workspace.runtimeStartingShort")
+                      : t("workspace.runtimeLogsShort")}
+                  </span>
+                </button>
+              </Show>
 
-        <fieldset
-          class="m-0 flex flex-none items-center gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] p-0.5"
-          aria-label={t("workspace.runtimeViewportSizeAria")}
+              <fieldset
+                class="m-0 flex flex-none items-center gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] p-0.5"
+                aria-label={t("workspace.runtimeViewportSizeAria")}
+              >
+                <button
+                  type="button"
+                  class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
+                    viewport() === "desktop"
+                      ? "bg-segment-active text-ink shadow-segment-active"
+                      : "bg-transparent text-ink-muted hover:text-ink"
+                  }`}
+                  aria-label={t("workspace.runtimeViewportDesktopAria")}
+                  aria-pressed={viewport() === "desktop" ? "true" : "false"}
+                  title={t("workspace.runtimeViewportDesktopTitle")}
+                  onClick={() => setViewport("desktop")}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    class="size-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    aria-hidden="true"
+                  >
+                    <rect x="2" y="2.5" width="12" height="8.5" rx="1.2" />
+                    <path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
+                    viewport() === "tablet"
+                      ? "bg-segment-active text-ink shadow-segment-active"
+                      : "bg-transparent text-ink-muted hover:text-ink"
+                  }`}
+                  aria-label={t("workspace.runtimeViewportTabletAria")}
+                  aria-pressed={viewport() === "tablet" ? "true" : "false"}
+                  title={t("workspace.runtimeViewportTabletTitle")}
+                  onClick={() => setViewport("tablet")}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    class="size-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    aria-hidden="true"
+                  >
+                    <rect x="3.2" y="2" width="9.6" height="12" rx="1.4" />
+                    <circle cx="8" cy="11.8" r="0.6" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
+                    viewport() === "mobile"
+                      ? "bg-segment-active text-ink shadow-segment-active"
+                      : "bg-transparent text-ink-muted hover:text-ink"
+                  }`}
+                  aria-label={t("workspace.runtimeViewportMobileAria")}
+                  aria-pressed={viewport() === "mobile" ? "true" : "false"}
+                  title={t("workspace.runtimeViewportMobileTitle")}
+                  onClick={() => setViewport("mobile")}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    class="size-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    aria-hidden="true"
+                  >
+                    <rect x="4.5" y="1.8" width="7" height="12.4" rx="1.4" />
+                    <path d="M7.2 12h1.6" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </fieldset>
+              <Show when={props.attemptID}>
+                <button
+                  type="button"
+                  class="inline-flex h-6 min-h-0 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] px-2 py-0 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer"
+                  title={t("workspace.runtimeRemoteDesktopTitle")}
+                  onClick={() => {
+                    setVncCapture(undefined);
+                    setPreviewSurface("desktop");
+                  }}
+                >
+                  <span>{t("workspace.runtimeRemoteDesktop")}</span>
+                </button>
+              </Show>
+            </>
+          }
         >
           <button
             type="button"
-            class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
-              viewport() === "desktop"
-                ? "bg-segment-active text-ink shadow-segment-active"
-                : "bg-transparent text-ink-muted hover:text-ink"
-            }`}
-            aria-label={t("workspace.runtimeViewportDesktopAria")}
-            aria-pressed={viewport() === "desktop" ? "true" : "false"}
-            title={t("workspace.runtimeViewportDesktopTitle")}
-            onClick={() => setViewport("desktop")}
+            class="inline-flex h-6 min-h-0 flex-none items-center gap-1 rounded-pill border border-line-subtle bg-card px-2 py-0 text-[11px] font-medium text-ink hover:border-line-strong transition-colors cursor-pointer"
+            title={t("workspace.runtimeRemoteDesktopTitle")}
+            onClick={() => {
+              setVncCapture(undefined);
+              setPreviewSurface("browser");
+            }}
           >
-            <svg
-              viewBox="0 0 16 16"
-              class="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.4"
-              aria-hidden="true"
-            >
-              <rect x="2" y="2.5" width="12" height="8.5" rx="1.2" />
-              <path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round" />
-            </svg>
+            <span>{t("workspace.runtimeRemoteDesktopActive")}</span>
           </button>
-          <button
-            type="button"
-            class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
-              viewport() === "tablet"
-                ? "bg-segment-active text-ink shadow-segment-active"
-                : "bg-transparent text-ink-muted hover:text-ink"
-            }`}
-            aria-label={t("workspace.runtimeViewportTabletAria")}
-            aria-pressed={viewport() === "tablet" ? "true" : "false"}
-            title={t("workspace.runtimeViewportTabletTitle")}
-            onClick={() => setViewport("tablet")}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              class="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.4"
+          <div class="flex min-w-0 flex-1 items-center gap-2 px-1 text-xs text-ink-muted">
+            <span
+              class={`inline-block size-2 rounded-full flex-none ${
+                vncStatus() === "connected"
+                  ? "bg-emerald-500"
+                  : vncStatus() === "connecting"
+                    ? "bg-amber-500 animate-pulse"
+                    : "bg-ink-faint"
+              }`}
               aria-hidden="true"
+            />
+            <span class="truncate">
+              {vncStatus() === "connected"
+                ? t("workspace.vncInteractiveConnected")
+                : vncStatus() === "connecting"
+                  ? t("workspace.vncConnecting")
+                  : t("workspace.vncDisconnected")}
+            </span>
+          </div>
+          <div class="flex flex-none items-center gap-1">
+            <button
+              type="button"
+              class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
+              aria-pressed={vncScaleFit() ? "true" : "false"}
+              onClick={() => setVncScaleFit((prev) => !prev)}
             >
-              <rect x="3.2" y="2" width="9.6" height="12" rx="1.4" />
-              <circle cx="8" cy="11.8" r="0.6" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors ${
-              viewport() === "mobile"
-                ? "bg-segment-active text-ink shadow-segment-active"
-                : "bg-transparent text-ink-muted hover:text-ink"
-            }`}
-            aria-label={t("workspace.runtimeViewportMobileAria")}
-            aria-pressed={viewport() === "mobile" ? "true" : "false"}
-            title={t("workspace.runtimeViewportMobileTitle")}
-            onClick={() => setViewport("mobile")}
-          >
-            <svg
-              viewBox="0 0 16 16"
-              class="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.4"
-              aria-hidden="true"
+              {vncScaleFit() ? t("workspace.vncScaleFit") : t("workspace.vncScaleActual")}
+            </button>
+            <Show when={props.review}>
+              <button
+                type="button"
+                class="inline-flex h-6 min-h-0 items-center gap-1 px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink disabled:opacity-40 cursor-pointer [&>svg]:size-3 [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6]"
+                disabled={vncStatus() !== "connected"}
+                onClick={() => void captureVncFrame?.()}
+              >
+                <Icon name="comment" />
+                <span>{t("workspace.recordingComment")}</span>
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
+              onClick={() => setVncAttempt((n) => n + 1)}
             >
-              <rect x="4.5" y="1.8" width="7" height="12.4" rx="1.4" />
-              <path d="M7.2 12h1.6" stroke-linecap="round" />
-            </svg>
-          </button>
-        </fieldset>
+              {t("workspace.vncReconnect")}
+            </button>
+          </div>
+        </Show>
       </div>
 
       <div
         class={`runtime-frame relative flex flex-1 min-w-0 min-h-0 justify-center overflow-auto ${
-          viewport() !== "desktop"
+          previewSurface() === "browser" && viewport() !== "desktop"
             ? "p-3 bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]"
             : ""
         }`}
-        aria-busy={frameState().kind === "loading" || props.reconnecting ? "true" : "false"}
+        aria-busy={
+          previewSurface() === "browser" && (frameState().kind === "loading" || props.reconnecting)
+            ? "true"
+            : "false"
+        }
       >
+        <Show when={previewSurface() === "desktop" && props.attemptID}>
+          {(attemptID) => (
+            <div class="relative flex-1 min-w-0 min-h-0 w-full h-full">
+              <VncStage
+                url={previewVncURL()}
+                mode="preview"
+                active={props.active !== false}
+                hideToolbar
+                scaleToFit={vncScaleFit()}
+                connectAttempt={vncAttempt()}
+                onStatusChange={setVncStatus}
+                onRegisterCapture={(fn) => {
+                  captureVncFrame = fn;
+                }}
+                canComment={Boolean(props.review)}
+                onCaptureFrame={(frame) => {
+                  setVncCapture({
+                    id: crypto.randomUUID(),
+                    frame,
+                    context: {
+                      source: "preview",
+                      attemptId: attemptID(),
+                      representation: "original",
+                    },
+                    page: `Remote Desktop · ${routePath()}`,
+                  });
+                }}
+              />
+              <Show when={props.review && vncCapture()}>
+                {(capture) => (
+                  <section
+                    class="preview-comment-popover absolute end-4 bottom-4 z-20 w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto rounded-md bg-popover shadow-float"
+                    aria-label={t("workspace.previewFeedbackAria")}
+                  >
+                    <ReviewPanel
+                      projectID={props.review?.projectID}
+                      changeID={props.review?.changeID ?? ""}
+                      userID={props.review?.userID ?? ""}
+                      canDevelop={props.review?.canDevelop ?? false}
+                      capture={capture()}
+                      active={props.active !== false}
+                      compact
+                      viewID={`${attemptID()}:desktop-vnc`}
+                      onCaptureCleared={() => setVncCapture(undefined)}
+                      onClose={() => setVncCapture(undefined)}
+                    />
+                  </section>
+                )}
+              </Show>
+            </div>
+          )}
+        </Show>
         <iframe
           ref={frame}
+          hidden={previewSurface() !== "browser"}
           class={`min-w-0 h-full min-h-0 border-0 bg-[var(--terminal-background)] [&[inert]]:invisible ${
             viewport() === "desktop"
               ? "w-full flex-1"
@@ -793,7 +975,10 @@ function AttachedRuntimeFrame(props: {
         />
         <Show
           when={
-            props.review && props.attemptID && frameState().kind === "loaded"
+            previewSurface() === "browser" &&
+            props.review &&
+            props.attemptID &&
+            frameState().kind === "loaded"
               ? { review: props.review, attemptID: props.attemptID }
               : undefined
           }

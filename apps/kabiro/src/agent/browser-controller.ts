@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
+import { type DesktopCall, desktopCallInput } from "#domain/conversation/desktop-tools";
 import { buildBrowserSession } from "#db/schema";
 import { createReviewMedia } from "../review/api";
 import {
@@ -12,6 +13,7 @@ import { createBrowserSessionCloser } from "./browser-controller-cleanup";
 import {
   type BrowserMediaContext,
   finishBrowserRecording,
+  finishTerminalRecording,
   interruptRecordings,
 } from "./browser-controller-media";
 import {
@@ -37,6 +39,7 @@ export function createBuildBrowserController(
 ) {
   const turns = createAgentTurnStore(database);
   const renewing = new Set<string>();
+  const terminalSessions = new Set<string>();
   const guard = createBrowserCallGuard();
   const sessionCtx = { database, secret, turns, native };
   const cleanup = createBrowserSessionCloser(sessionCtx, (id) => guard.clearObservation(id));
@@ -83,8 +86,39 @@ export function createBuildBrowserController(
       return executeBrowserCall(actionCtx, session, ownerToken, input, requestID, signal);
     },
 
-    finishRecording(session: BrowserSession, ownerToken: string, signal?: AbortSignal) {
-      return finishBrowserRecording(mediaCtx, session, ownerToken, signal);
+    async callDesktop(
+      session: BrowserSession,
+      ownerToken: string,
+      input: DesktopCall,
+      signal?: AbortSignal,
+    ): Promise<BuildBrowserResult> {
+      const parsed = desktopCallInput.parse(input);
+      const output = await dispatchBrowserOperation(
+        sessionCtx,
+        session,
+        ownerToken,
+        "desktop-call",
+        { name: parsed.name, arguments: parsed.arguments },
+        signal,
+      );
+      if (parsed.name === "desktop_shell") {
+        terminalSessions.add(session.id);
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: (output.data ?? "{}").slice(0, 32_768),
+          },
+        ],
+      };
+    },
+
+    async finishRecording(session: BrowserSession, ownerToken: string, signal?: AbortSignal) {
+      await finishBrowserRecording(mediaCtx, session, ownerToken, signal);
+      if (terminalSessions.delete(session.id)) {
+        await finishTerminalRecording(mediaCtx, session, ownerToken, signal);
+      }
     },
 
     async finishTurnRecording(turnID: string, ownerToken: string, signal?: AbortSignal) {

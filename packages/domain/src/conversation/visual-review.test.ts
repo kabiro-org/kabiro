@@ -1,9 +1,17 @@
 import { expect, test } from "bun:test";
 import {
+  encodeTerminalCast,
+  parseTerminalCast,
+  terminalExcerptAt,
+  terminalLinesAt,
+  validateTerminalCastBytes,
+} from "./terminal-replay";
+import {
   annotationInput,
   feedbackCreateInput,
   pendingReviewThreads,
   type ReviewFeedback,
+  visualReviewSchema,
 } from "./visual-review";
 
 test("Preview feedback retains its anchor without requiring an image", () => {
@@ -81,4 +89,92 @@ test("a revision batch contains only actionable Threads, never notes or repeated
       { ...thread, correctionState: "sent" },
     ]),
   ).toEqual([thread, pending, retry]);
+});
+
+test.each([
+  [
+    "valid terminal annotation with excerpt",
+    {
+      source: "terminal" as const,
+      page: "Terminal · POST /api/items",
+      recordingId: crypto.randomUUID(),
+      timestampMs: 2400,
+      excerpt: "HTTP/1.1 400 Bad Request",
+      scenarioId: "invalid-payload",
+    },
+    true,
+  ],
+  [
+    "missing recordingId rejected",
+    {
+      source: "terminal" as const,
+      page: "Terminal",
+      timestampMs: 1000,
+    },
+    false,
+  ],
+  [
+    "negative timestamp rejected",
+    {
+      source: "terminal" as const,
+      page: "Terminal",
+      recordingId: crypto.randomUUID(),
+      timestampMs: -5,
+    },
+    false,
+  ],
+])("terminal feedback annotation validation: %s", (_label, candidate, expected) => {
+  expect(annotationInput.safeParse(candidate).success).toBe(expected);
+});
+
+test.each([
+  ["video format with live VNC", "video" as const, crypto.randomUUID()],
+  ["terminal format without VNC", "terminal" as const, null],
+  ["omitted legacy format", undefined, undefined],
+])("visual review schema accepts recording format: %s", (_label, format, liveVncSessionId) => {
+  const parsed = visualReviewSchema.parse({
+    feedback: [],
+    recording: {
+      id: crypto.randomUUID(),
+      state: "complete",
+      ...(format !== undefined ? { format } : {}),
+      ...(liveVncSessionId !== undefined ? { liveVncSessionId } : {}),
+      commitSha: "a".repeat(40),
+      durationMs: 4200,
+      reason: null,
+    },
+    scenarios: [],
+  });
+  expect(parsed.recording?.format).toBe(format);
+  expect(parsed.recording?.liveVncSessionId).toBe(liveVncSessionId);
+});
+
+test("asciicast v2 terminal replay parses, renders ANSI spans, and extracts excerpts", () => {
+  const raw = encodeTerminalCast({ version: 2, width: 100, height: 30, title: "API QA" }, [
+    { timeMs: 0, kind: "o", data: "$ curl -i /api/health\r\n" },
+    { timeMs: 650, kind: "o", data: "\x1b[1;32mHTTP/1.1 200 OK\x1b[0m\r\n" },
+    { timeMs: 1200, kind: "o", data: '{"ok":true}\r\n' },
+  ]);
+  const parsed = validateTerminalCastBytes(new TextEncoder().encode(raw));
+  expect(parsed.durationMs).toBe(1200);
+  expect(parsed.events).toHaveLength(3);
+
+  const midLines = terminalLinesAt(parsed, 700);
+  expect(midLines.map((line) => line.plain)).toEqual([
+    "$ curl -i /api/health",
+    "HTTP/1.1 200 OK",
+    "",
+  ]);
+  expect(midLines[1]?.spans[0]).toEqual({ text: "HTTP/1.1 200 OK", fg: "green", bold: true });
+  expect(terminalExcerptAt(parsed, 1200, 2)).toBe('HTTP/1.1 200 OK\n{"ok":true}');
+});
+
+test.each([
+  ["empty input", ""],
+  ["invalid json header", "{not-json"],
+  ["wrong version", '{"version":1,"width":80,"height":24}\n'],
+  ["invalid event type", '{"version":2,"width":80,"height":24}\n[0.1,"z","bad"]\n'],
+  ["negative timestamp", '{"version":2,"width":80,"height":24}\n[-1,"o","bad"]\n'],
+])("parseTerminalCast rejects malformed cast: %s", (_label, raw) => {
+  expect(() => parseTerminalCast(raw)).toThrow();
 });

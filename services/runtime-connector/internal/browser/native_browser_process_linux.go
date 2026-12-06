@@ -43,7 +43,9 @@ func restrictNativeBrowserWorker() error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errors.New("browser privilege escalation could not be disabled")
 	}
-	if unix.Setrlimit(unix.RLIMIT_NPROC, &unix.Rlimit{Cur: 256, Max: 256}) != nil {
+	// Bound total threads per UID 1000 across Xvnc, openbox, Chromium,
+	// agent-desktop, and FFmpeg without starving multi-CPU desktop sessions.
+	if unix.Setrlimit(unix.RLIMIT_NPROC, &unix.Rlimit{Cur: 1024, Max: 1024}) != nil {
 		return errors.New("browser process count could not be bounded")
 	}
 	return nil

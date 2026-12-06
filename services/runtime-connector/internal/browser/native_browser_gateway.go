@@ -186,6 +186,8 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	}
 	defer worker.close()
 	defer peer.close()
+	vnc := newVNCRelay(live, defaultVNCAddress, peer.send)
+	defer vnc.closeAll()
 	if peer.send(nativeBrowserFrame{Type: "browser-connected", ActorUID: gateway.uid,
 		SessionID: gateway.bootstrap.Scope.SessionID}) != nil {
 		return
@@ -226,6 +228,12 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 		decoder.DisallowUnknownFields()
 		if kind != websocket.TextMessage || decoder.Decode(&frame) != nil || decoder.Decode(new(any)) != io.EOF {
 			return
+		}
+		if frame.Type == "vnc-open" || frame.Type == "vnc-data" || frame.Type == "vnc-close" {
+			if vnc.handle(frame) != nil {
+				return
+			}
+			continue
 		}
 		if frame.Type != "operation-request" {
 			if peer.receive(frame) != nil {

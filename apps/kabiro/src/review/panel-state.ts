@@ -24,7 +24,18 @@ export type PanelReviewCapture = {
   selector?: string;
   context:
     | { source: "recording"; recordingId: string; timestampMs: number }
-    | { source: "preview"; attemptId: string; representation?: "dom-reconstruction" };
+    | {
+        source: "terminal";
+        recordingId: string;
+        timestampMs: number;
+        excerpt?: string;
+        scenarioId?: string;
+      }
+    | {
+        source: "preview";
+        attemptId: string;
+        representation?: "original" | "dom-reconstruction";
+      };
   page: string;
   element?: string;
   timestampMs?: number;
@@ -114,15 +125,29 @@ export function countOpenThreads(feedback: readonly ReviewFeedback[]): number {
 
 export function composerSourceLabel(capture: PanelReviewCapture | undefined): string | undefined {
   if (!capture) return undefined;
-  return capture.context.source === "recording"
-    ? `Video · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`
-    : (capture.element ?? capture.page);
+  if (capture.context.source === "recording") {
+    return `Video · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`;
+  }
+  if (capture.context.source === "terminal") {
+    return `Terminal · ${reviewTime((capture.timestampMs ?? 0) / 1000, true)}`;
+  }
+  return capture.element ?? capture.page;
 }
 
 export function buildFeedbackAnnotation(
   frozen: PanelReviewCapture,
   media: { id: string; page?: string | undefined } | undefined,
 ): Record<string, unknown> {
+  if (frozen.context.source === "terminal") {
+    return {
+      source: "terminal",
+      recordingId: frozen.context.recordingId,
+      timestampMs: frozen.context.timestampMs,
+      page: frozen.page,
+      ...(frozen.context.excerpt ? { excerpt: frozen.context.excerpt } : {}),
+      ...(frozen.context.scenarioId ? { scenarioId: frozen.context.scenarioId } : {}),
+    };
+  }
   return {
     source: frozen.context.source,
     ...(media ? { mediaId: media.id } : {}),
@@ -143,7 +168,7 @@ export function buildFeedbackAnnotation(
 export function isFeedbackSeekable(item: ReviewFeedback, view: VisualReview | undefined): boolean {
   const annotation = item.annotation;
   return (
-    annotation?.source === "recording" &&
+    (annotation?.source === "recording" || annotation?.source === "terminal") &&
     annotation.recordingId === view?.recording?.id &&
     view?.recording?.state === "complete"
   );

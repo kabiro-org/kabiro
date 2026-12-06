@@ -17,6 +17,20 @@ RUN tarball="$(npm pack --silent --ignore-scripts chrome-devtools-mcp@1.13.0)" \
   && node -e "const fs=require('fs'),p=require('./package.json');fs.symlinkSync(p.bin['chrome-devtools-mcp'],'entrypoint.js')" \
   && test "$(node entrypoint.js --version)" = "1.13.0"
 
+FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS agent-desktop
+ARG TARGETARCH
+WORKDIR /tmp/agent-desktop
+COPY upstream.json /tmp/upstream.json
+RUN arch="x64"; if [ "$TARGETARCH" = "arm64" ]; then arch="arm64"; fi \
+  && tarball="$(npm pack --silent --ignore-scripts agent-desktop@1.4.0)" \
+  && node -e "const fs=require('fs'),crypto=require('crypto');const expected=JSON.parse(fs.readFileSync('/tmp/upstream.json')).agentDesktop.integrity;const actual='sha512-'+crypto.createHash('sha512').update(fs.readFileSync(process.argv[1])).digest('base64');if(actual!==expected)throw new Error('agent-desktop integrity mismatch')" "$tarball" \
+  && tar -xzf "$tarball" --strip-components=1 \
+  && printf '%s  bin/agent-desktop-linux-%s\n' "$(tr -d '[:space:]' < "bin/agent-desktop-linux-${arch}.sha256")" "$arch" | sha256sum -c - \
+  && printf '%s  bin/agent-desktop-linux-clipboard-owner-linux-%s\n' "$(tr -d '[:space:]' < "bin/agent-desktop-linux-clipboard-owner-linux-${arch}.sha256")" "$arch" | sha256sum -c - \
+  && install -m 0755 "bin/agent-desktop-linux-${arch}" /agent-desktop \
+  && install -m 0755 "bin/agent-desktop-linux-clipboard-owner-linux-${arch}" /agent-desktop-linux-clipboard-owner \
+  && /agent-desktop --version
+
 FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 AS browsers
 # Copy the unmodified, digest-pinned Chromium distribution, not the upstream
 # image's other browsers and development tools. Deleting inherited layers would
@@ -26,13 +40,17 @@ RUN chromium="$(find /ms-playwright -type f -path '/ms-playwright/chromium-*/chr
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 # Playwright's minimal encoder cannot decode Puppeteer's PNG frames. Use the
-# exact Debian FFmpeg package, without changing Chromium or the MCP upstream.
+# exact Debian FFmpeg package, alongside TigerVNC Xvnc, openbox, AT-SPI, and
+# xdotool for full virtual desktop recording, visible cursor, and VNC streaming.
 RUN apt-get update && apt-get install --yes --no-install-recommends \
-    ca-certificates fonts-liberation fonts-noto-color-emoji ffmpeg=7:5.1.9-0+deb12u1 \
+    at-spi2-core ca-certificates dbus-x11 fonts-liberation fonts-noto-color-emoji \
+    ffmpeg=7:5.1.9-0+deb12u1 openbox tigervnc-standalone-server xdotool \
     libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 \
     libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 libpango-1.0-0 \
     libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
   && rm -rf /var/lib/apt/lists/*
+COPY --from=agent-desktop /agent-desktop /usr/local/bin/agent-desktop
+COPY --from=agent-desktop /agent-desktop-linux-clipboard-owner /usr/local/bin/agent-desktop-linux-clipboard-owner
 COPY --from=browsers /chromium /opt/kabiro/chromium-bin
 COPY --from=mcp /opt/kabiro/browser-mcp /opt/kabiro/browser-mcp
 COPY --from=worker /kabiro-browser-worker /usr/local/bin/kabiro-browser-worker
@@ -41,6 +59,7 @@ COPY --from=worker /kabiro-recording-encoder /usr/local/bin/kabiro-recording-enc
 RUN ln -s /opt/kabiro/chromium-bin/chrome /opt/kabiro/chromium \
   && ln -s /usr/bin/ffmpeg /usr/local/bin/ffmpeg \
   && node --version \
+  && /usr/local/bin/agent-desktop --version \
   && /opt/kabiro/chromium --version \
   && test "$(/opt/kabiro/chromium --version | awk '{print $NF}' | cut -d . -f 1)" -ge 149
 USER 0:0

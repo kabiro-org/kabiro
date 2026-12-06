@@ -6,6 +6,11 @@ import {
   buildBrowserToolCatalogue,
 } from "#domain/conversation/browser-tools";
 import { candidateReviewCallInput } from "#domain/conversation/candidate-review";
+import {
+  type DesktopCall,
+  desktopCallInput,
+  desktopToolCatalogue,
+} from "#domain/conversation/desktop-tools";
 import { verificationToolCallInput } from "#domain/conversation/verification";
 import { feedbackToolCallInput } from "#domain/conversation/visual-review";
 import type { createAttachmentTools } from "../attachments/tools-api";
@@ -107,7 +112,14 @@ export function createBuildBrowserEndpoint(
     ReturnType<typeof createBuildBrowserController>,
     "authorize" | "authorizeRuntime" | "call"
   > &
-    Partial<Pick<ReturnType<typeof createBuildBrowserController>, "finishRecording">>,
+    Partial<Pick<ReturnType<typeof createBuildBrowserController>, "finishRecording">> & {
+      callDesktop?: (
+        session: Parameters<ReturnType<typeof createBuildBrowserController>["call"]>[0],
+        ownerToken: string,
+        call: DesktopCall,
+        signal?: AbortSignal,
+      ) => Promise<BuildBrowserResult>;
+    },
   review?: ReturnType<typeof createCandidateReviewController>,
   feedback?: ReturnType<typeof createVisualReviewController>,
   attachments?: ReturnType<typeof createAttachmentTools>,
@@ -165,6 +177,7 @@ export function createBuildBrowserEndpoint(
         return reply({
           tools: [
             ...buildBrowserToolCatalogue,
+            ...(controller.callDesktop && review ? desktopToolCatalogue : []),
             ...((await review?.tools(authorized.session.turnID)) ?? []),
             ...((await feedback?.tools(authorized.session.turnID)) ?? []),
             ...(attachments?.tools() ?? []),
@@ -199,8 +212,16 @@ export function createBuildBrowserEndpoint(
               arguments: envelope.data.arguments,
             })
           : undefined;
+        const desktopCall =
+          envelope.success && controller.callDesktop
+            ? desktopCallInput.safeParse({
+                name: envelope.data.name,
+                arguments: envelope.data.arguments,
+              })
+            : undefined;
         if (
           !call &&
+          (!controller.callDesktop || !desktopCall?.success) &&
           (!review || !reviewCall?.success) &&
           (!feedback || !feedbackCall?.success) &&
           (!attachments || !attachmentCall?.success) &&
@@ -208,6 +229,17 @@ export function createBuildBrowserEndpoint(
         )
           return fail(-32602, "Unsupported browser tool or arguments");
         try {
+          if (controller.callDesktop && desktopCall?.success) {
+            const browserAuthority = await authorize("browser");
+            if (!browserAuthority) return json({ error: "No active Build browser authority" }, 403);
+            const result = await controller.callDesktop(
+              browserAuthority.session,
+              browserAuthority.ownerToken,
+              desktopCall.data,
+              request.signal,
+            );
+            return reply(browserMcpResult(result));
+          }
           if (verification && verificationCall?.success)
             return reply(
               await verification.call(

@@ -10,6 +10,7 @@ export function ReviewPlayerControls(props: {
   paused: boolean;
   ready: boolean;
   fullscreen: boolean;
+  hideFullscreen?: boolean | undefined;
   scenarios: VisualReview["scenarios"];
   feedback: ReviewFeedback[];
   recordingID: string;
@@ -66,7 +67,7 @@ export function ReviewPlayerControls(props: {
           {(item, index) => {
             const moment = () => {
               const annotation = item.annotation;
-              return annotation?.source === "recording" &&
+              return (annotation?.source === "recording" || annotation?.source === "terminal") &&
                 annotation.recordingId === props.recordingID
                 ? { seconds: annotation.timestampMs / 1000 }
                 : undefined;
@@ -145,22 +146,29 @@ export function ReviewPlayerControls(props: {
           class="review-clock ms-1 text-xs whitespace-nowrap tabular-nums @max-[24rem]/review-recording:ms-2 [&>span]:text-ink-muted"
           aria-live="off"
         >
-          {reviewTime(props.time)} <span>/ {reviewTime(props.duration)}</span>
+          {reviewTime(props.time, props.duration > 0 && props.duration < 10)}{" "}
+          <span>/ {reviewTime(props.duration, props.duration > 0 && props.duration < 10)}</span>
         </span>
-        <button
-          type="button"
-          class="bare-icon review-fullscreen size-8 flex-none ms-1 @max-[24rem]/review-recording:ms-auto pointer-coarse:size-[var(--touch-target)]"
-          aria-label={
-            props.fullscreen ? t("workspace.playerExitFullScreen") : t("workspace.playerFullScreen")
-          }
-          title={
-            props.fullscreen ? t("workspace.playerExitFullScreen") : t("workspace.playerFullScreen")
-          }
-          disabled={!props.ready}
-          onClick={props.onFullscreen}
-        >
-          <Icon name="fullscreen" />
-        </button>
+        <Show when={!props.hideFullscreen}>
+          <button
+            type="button"
+            class="bare-icon review-fullscreen size-8 flex-none ms-1 @max-[24rem]/review-recording:ms-auto pointer-coarse:size-[var(--touch-target)]"
+            aria-label={
+              props.fullscreen
+                ? t("workspace.playerExitFullScreen")
+                : t("workspace.playerFullScreen")
+            }
+            title={
+              props.fullscreen
+                ? t("workspace.playerExitFullScreen")
+                : t("workspace.playerFullScreen")
+            }
+            disabled={!props.ready}
+            onClick={props.onFullscreen}
+          >
+            <Icon name="fullscreen" />
+          </button>
+        </Show>
       </div>
     </fieldset>
   );

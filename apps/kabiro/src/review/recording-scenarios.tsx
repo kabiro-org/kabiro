@@ -15,7 +15,7 @@ function chapterIcon(status: VisualReview["scenarios"][number]["status"]): strin
   if (status === "passed") return "✓";
   if (status === "failed") return "✕";
   if (status === "unverified") return "○";
-  return "·";
+  return "●";
 }
 
 function compactScenarioNote(scenario: VisualReview["scenarios"][number]): string | undefined {
@@ -174,7 +174,7 @@ export function RecordingScenarioSummary(props: {
                     ? "text-danger"
                     : status() === "unverified"
                       ? "text-warning"
-                      : "";
+                      : "text-river-deep animate-pulse text-[9px]";
               return (
                 <button
                   type="button"

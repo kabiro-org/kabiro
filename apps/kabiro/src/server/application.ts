@@ -86,6 +86,7 @@ export async function createKabiroApplication() {
     requireSession: platform.requireSession,
     reviewMedia: runtime.reviewMedia,
     reviewMediaRoutes: runtime.reviewMediaRoutes,
+    desktopVncHandler: runtime.desktopVncHandler,
     runtimeAccess: runtime.runtimeAccess,
     runtimeController: runtime.runtimeController,
     runtimeEnvironmentEndpoint: runtime.runtimeEnvironmentEndpoint,

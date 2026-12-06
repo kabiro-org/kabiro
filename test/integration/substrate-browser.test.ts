@@ -215,6 +215,9 @@ async function ownedBrowser() {
                 }),
               };
             },
+            async openVncStream() {
+              return { send() {}, close() {} };
+            },
             close() {
               emitted.push("disconnect");
             },

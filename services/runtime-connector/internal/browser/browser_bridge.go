@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// Chrome's loopback HTTP proxy has one fixed Unix connection to the App proxy
-// outside its network namespace. It cannot create a TCP connection to an App,
-// the workspace daemon, Kabiro, or the public network.
+// Chrome's loopback HTTP proxy has one fixed Unix connection to the gateway's
+// App proxy. It cannot create a TCP connection to an App, the workspace daemon,
+// Kabiro, or the public network.
 func newBrowserLoopbackBridge(socket string) (*httputil.ReverseProxy, *browserHTTPTransport) {
 	transport := newBrowserHTTPTransport(&http.Transport{
 		// Proxy mode retains the absolute request URL across the Unix connection.

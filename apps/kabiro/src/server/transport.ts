@@ -6,6 +6,7 @@ import { json, maximumHTTPRequestBytes, sameKabiroOrigin } from "../http";
 import { serveKabiro } from "../http-listener";
 import { installationInMaintenance } from "../installation/maintenance";
 import { kabiroRequestURL } from "../request-origin";
+import type { DesktopVncSocketData } from "../runtime/api";
 import { createRuntimeWriterBoundary } from "../runtime/browser-writer";
 import { appRuntimeSocketContext, RuntimeHub, type RuntimeSocketData } from "../runtime/hub";
 import { runtimeAppRequest } from "../runtime-app-request";
@@ -25,12 +26,14 @@ type KabiroTransportServices = KabiroProtocolServices &
     "kabiroHost" | "runtimeController" | "startFetch" | "staticAssets" | "serverFunctionEndpoint"
   > & {
     voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
+    desktopVncHandler?: KabiroApplication["desktopVncHandler"];
   };
 
 export function startKabiroTransport(application: KabiroTransportServices) {
   const {
     accessController,
     database,
+    desktopVncHandler,
     developerIDEEdge,
     kabiroHost,
     kabiroOrigin,
@@ -43,7 +46,11 @@ export function startKabiroTransport(application: KabiroTransportServices) {
   } = application;
   const protocols = createKabiroProtocols(application);
   const { KABIRO_PORT } = process.env;
-  type KabiroSocketData = RuntimeSocketData | DeveloperEditorSocketData | VoiceStreamSocketData;
+  type KabiroSocketData =
+    | RuntimeSocketData
+    | DeveloperEditorSocketData
+    | VoiceStreamSocketData
+    | DesktopVncSocketData;
   const runtimeWriter = createRuntimeWriterBoundary(runtimeHub, async (data, send) => {
     if (data.kind !== "browser" || !data.accessToken)
       throw new Error("Interactive identity is required");
@@ -194,6 +201,82 @@ export function startKabiroTransport(application: KabiroTransportServices) {
         }
         return undefined;
       }
+      const liveVncMatch = url.pathname.match(/^\/api\/changes\/([0-9a-f-]+)\/review\/live-vnc$/);
+      if (liveVncMatch && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        if (!sameKabiroOrigin(request))
+          return json({ error: "Cross-origin WebSocket rejected" }, 403);
+        const session = await requireSession(request);
+        if (!session) return json({ error: "Authentication required" }, 401);
+        try {
+          await accessController.authorizeAPI(request, session.user.id);
+        } catch (cause) {
+          if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
+          return json({ error: "Live QA desktop authorization failed" }, 503);
+        }
+        const sessionId = url.searchParams.get("sessionId") ?? undefined;
+        if (!desktopVncHandler || !sessionId || !/^[0-9a-f-]{36}$/i.test(sessionId)) {
+          return json({ error: "Live QA desktop stream is unavailable" }, 404);
+        }
+        const vncProto = request.headers
+          .get("sec-websocket-protocol")
+          ?.split(",")
+          .map((value) => value.trim())
+          .find((value) => value === "binary");
+        if (
+          !server.upgrade(connectionRequest, {
+            ...(vncProto ? { headers: { "sec-websocket-protocol": vncProto } } : {}),
+            data: {
+              kind: "desktop-vnc",
+              mode: "qa-live",
+              readOnly: true,
+              userID: session.user.id,
+              sessionId,
+            },
+          })
+        ) {
+          return json({ error: "Live QA desktop upgrade failed" }, 500);
+        }
+        return undefined;
+      }
+      const previewVncMatch = url.pathname.match(/^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/);
+      if (previewVncMatch && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        if (!sameKabiroOrigin(request))
+          return json({ error: "Cross-origin WebSocket rejected" }, 403);
+        const session = await requireSession(request);
+        if (!session) return json({ error: "Authentication required" }, 401);
+        const attemptID = previewVncMatch[1];
+        if (!attemptID || !desktopVncHandler)
+          return json({ error: "Remote desktop preview is unavailable" }, 404);
+        try {
+          await accessController.authorizeAPI(request, session.user.id);
+        } catch (cause) {
+          if (cause instanceof CommandError) return json({ error: cause.message }, cause.status);
+          return json({ error: "Remote desktop authorization failed" }, 503);
+        }
+        if (!(await runtimeReady(attemptID))) {
+          return json({ error: "Runtime is not ready" }, 409);
+        }
+        const vncProto = request.headers
+          .get("sec-websocket-protocol")
+          ?.split(",")
+          .map((value) => value.trim())
+          .find((value) => value === "binary");
+        if (
+          !server.upgrade(connectionRequest, {
+            ...(vncProto ? { headers: { "sec-websocket-protocol": vncProto } } : {}),
+            data: {
+              kind: "desktop-vnc",
+              mode: "preview",
+              readOnly: false,
+              userID: session.user.id,
+              attemptID,
+            },
+          })
+        ) {
+          return json({ error: "Remote desktop preview upgrade failed" }, 500);
+        }
+        return undefined;
+      }
       if (
         developerIDEEdge.matches(url.pathname) &&
         request.headers.get("upgrade")?.toLowerCase() === "websocket"
@@ -291,6 +374,10 @@ export function startKabiroTransport(application: KabiroTransportServices) {
           voiceStreamHandler?.open(socket as ServerWebSocket<VoiceStreamSocketData>);
           return;
         }
+        if (socket.data.kind === "desktop-vnc") {
+          desktopVncHandler?.open(socket as ServerWebSocket<DesktopVncSocketData>);
+          return;
+        }
         if (socket.data.kind === "developer-editor") {
           developerIDEEdge.open(socket as ServerWebSocket<DeveloperEditorSocketData>);
           return;
@@ -310,6 +397,10 @@ export function startKabiroTransport(application: KabiroTransportServices) {
           voiceStreamHandler?.message(socket as ServerWebSocket<VoiceStreamSocketData>, message);
           return;
         }
+        if (socket.data.kind === "desktop-vnc") {
+          desktopVncHandler?.message(socket as ServerWebSocket<DesktopVncSocketData>, message);
+          return;
+        }
         if (socket.data.kind === "developer-editor")
           developerIDEEdge.message(socket as ServerWebSocket<DeveloperEditorSocketData>, message);
         else runtimeWriter.message(socket as ServerWebSocket<RuntimeSocketData>, message);
@@ -318,6 +409,10 @@ export function startKabiroTransport(application: KabiroTransportServices) {
         activeWebSockets = Math.max(0, activeWebSockets - 1);
         if (socket.data.kind === "voice-stream") {
           voiceStreamHandler?.close(socket as ServerWebSocket<VoiceStreamSocketData>);
+          return;
+        }
+        if (socket.data.kind === "desktop-vnc") {
+          desktopVncHandler?.close(socket as ServerWebSocket<DesktopVncSocketData>);
           return;
         }
         if (socket.data.kind === "developer-editor")

@@ -292,6 +292,8 @@ export function createVisualReviewController(
             durationMs: reviewMedia.durationMs,
             reason: reviewMedia.reason,
             reviewId: reviewMedia.reviewId,
+            browserSessionId: reviewMedia.browserSessionId,
+            sourceContext: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
           })
           .from(reviewMedia)
           .where(and(eq(reviewMedia.changeId, changeID), eq(reviewMedia.kind, "recording")))
@@ -403,6 +405,24 @@ export function createVisualReviewController(
                 )
                 .orderBy(scenario.createdAt, query`${scenario.payload}->>'id'`)
             : [];
+        const formattedRecording = recording
+          ? {
+              id: recording.id,
+              state: recording.state,
+              format:
+                recording.sourceContext?.["format"] === "terminal"
+                  ? ("terminal" as const)
+                  : ("video" as const),
+              liveVncSessionId:
+                recording.state === "recording" &&
+                recording.sourceContext?.["format"] !== "terminal"
+                  ? (recording.browserSessionId ?? null)
+                  : null,
+              commitSha: recording.commitSha,
+              durationMs: recording.durationMs,
+              reason: recording.reason,
+            }
+          : null;
         return visualReviewSchema.parse({
           feedback,
           readOnly: !["active", "starting", "branch-pending"].includes(change.state),
@@ -410,7 +430,7 @@ export function createVisualReviewController(
           canSendCorrections:
             !busy && ["active", "starting", "branch-pending"].includes(change.state),
           recordingCurrent: Boolean(recording && recording["reviewId"] === review?.id),
-          recording: recording ?? null,
+          recording: formattedRecording,
           scenarios,
         });
       });
@@ -424,65 +444,106 @@ export function createVisualReviewController(
         let commitSHA = change.commitSHA;
         let annotation = input.annotation;
         if (input.annotation) {
-          const [media] = input.annotation.mediaId
-            ? await db
-                .select({
-                  commitSHA: reviewMedia.commitSha,
-                  attemptID: reviewMedia.runtimeAttemptId,
-                  context: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
-                })
-                .from(reviewMedia)
-                .where(
-                  and(
-                    eq(reviewMedia.id, input.annotation.mediaId),
-                    eq(reviewMedia.changeId, changeID),
-                    eq(reviewMedia.kind, "still"),
-                    eq(reviewMedia.state, "complete"),
-                    eq(reviewMedia.createdBy, userID),
-                  ),
-                )
-            : [];
-          if (input.annotation.mediaId && !media)
-            throw new CommandError("conflict", "Annotation needs its saved original frame");
-          if (media) commitSHA = media.commitSHA;
-          if (media?.context?.["source"] && media.context["source"] !== input.annotation.source)
-            throw new CommandError("conflict", "Annotation changed its original frame source");
-          if (input.annotation.source === "recording") {
-            if (media?.context?.["source"] !== "recording")
+          if (input.annotation.source === "terminal") {
+            const [terminalRecording] = await db
+              .select({
+                commitSHA: reviewMedia.commitSha,
+                durationMs: reviewMedia.durationMs,
+              })
+              .from(reviewMedia)
+              .where(
+                and(
+                  eq(reviewMedia.id, input.annotation.recordingId),
+                  eq(reviewMedia.changeId, changeID),
+                  eq(reviewMedia.kind, "recording"),
+                  inArray(reviewMedia.state, ["complete", "deleted"]),
+                ),
+              );
+            if (!terminalRecording)
               throw new CommandError(
                 "conflict",
-                "Video annotations need their original recording frame",
+                "Terminal annotation needs its original recorded terminal replay",
               );
-            if (media.context["timestampMs"] !== input.annotation.timestampMs)
-              throw new CommandError("conflict", "Annotation changed its original frame timestamp");
-            annotation = {
-              ...input.annotation,
-              recordingId: z.uuid().parse(media.context["recordingId"]),
-              ...(typeof media.context["page"] === "string" ? { page: media.context["page"] } : {}),
-            };
+            if (
+              terminalRecording.durationMs !== null &&
+              input.annotation.timestampMs > terminalRecording.durationMs + 100
+            )
+              throw new CommandError("conflict", "Terminal timestamp exceeds the original replay");
+            commitSHA = terminalRecording.commitSHA;
+            annotation = input.annotation;
           } else {
-            const attemptID = input.annotation.attemptId ?? media?.attemptID;
-            if (!attemptID || (media && media.attemptID !== attemptID))
-              throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
-            const [attempt] = await db
-              .select({ commitSHA: runtimeAttempt.revision })
-              .from(runtimeAttempt)
-              .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.changeId, changeID)));
-            if (!attempt?.commitSHA)
-              throw new CommandError("conflict", "Preview does not belong to this Ticket Change");
-            commitSHA = attempt.commitSHA;
-            annotation = {
-              ...input.annotation,
-              attemptId: attemptID,
-              representation: media
-                ? media.context?.["representation"] === "dom-reconstruction"
-                  ? "dom-reconstruction"
-                  : "original"
-                : "unavailable",
-            };
+            const mediaID = input.annotation.mediaId;
+            const [media] = mediaID
+              ? await db
+                  .select({
+                    commitSHA: reviewMedia.commitSha,
+                    attemptID: reviewMedia.runtimeAttemptId,
+                    context: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
+                  })
+                  .from(reviewMedia)
+                  .where(
+                    and(
+                      eq(reviewMedia.id, mediaID),
+                      eq(reviewMedia.changeId, changeID),
+                      eq(reviewMedia.kind, "still"),
+                      eq(reviewMedia.state, "complete"),
+                      eq(reviewMedia.createdBy, userID),
+                    ),
+                  )
+              : [];
+            if (mediaID && !media)
+              throw new CommandError("conflict", "Annotation needs its saved original frame");
+            if (media) commitSHA = media.commitSHA;
+            if (media?.context?.["source"] && media.context["source"] !== input.annotation.source)
+              throw new CommandError("conflict", "Annotation changed its original frame source");
+            if (input.annotation.source === "recording") {
+              if (media?.context?.["source"] !== "recording")
+                throw new CommandError(
+                  "conflict",
+                  "Video annotations need their original recording frame",
+                );
+              if (media.context["timestampMs"] !== input.annotation.timestampMs)
+                throw new CommandError(
+                  "conflict",
+                  "Annotation changed its original frame timestamp",
+                );
+              annotation = {
+                ...input.annotation,
+                recordingId: z.uuid().parse(media.context["recordingId"]),
+                ...(typeof media.context["page"] === "string"
+                  ? { page: media.context["page"] }
+                  : {}),
+              };
+            } else {
+              const attemptID = input.annotation.attemptId ?? media?.attemptID;
+              if (!attemptID || (media && media.attemptID !== attemptID))
+                throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
+              const [attempt] = await db
+                .select({ commitSHA: runtimeAttempt.revision })
+                .from(runtimeAttempt)
+                .where(
+                  and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.changeId, changeID)),
+                );
+              if (!attempt?.commitSHA)
+                throw new CommandError("conflict", "Preview does not belong to this Ticket Change");
+              commitSHA = attempt.commitSHA;
+              annotation = {
+                ...input.annotation,
+                attemptId: attemptID,
+                representation: media
+                  ? media.context?.["representation"] === "dom-reconstruction"
+                    ? "dom-reconstruction"
+                    : "original"
+                  : "unavailable",
+              };
+            }
           }
         }
         const id = crypto.randomUUID();
+        const annotationMediaId =
+          input.annotation && input.annotation.source !== "terminal"
+            ? (input.annotation.mediaId ?? null)
+            : null;
         await db.insert(reviewFeedback).values({
           id,
           changeId: changeID,
@@ -490,7 +551,7 @@ export function createVisualReviewController(
           kind: input.kind,
           commitSha: commitSHA,
           annotation: annotation ?? null,
-          mediaId: input.annotation?.mediaId ?? null,
+          mediaId: annotationMediaId,
         });
         await db.insert(auditEvent).values({
           id: crypto.randomUUID(),

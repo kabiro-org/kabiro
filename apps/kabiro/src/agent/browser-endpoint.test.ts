@@ -137,3 +137,46 @@ test("native tool content includes bounded trusted checkout provenance beside th
   const error = { isError: true, content: [{ type: "text" as const, text: "No App action ran" }] };
   expect(browserMcpResult(error)).toBe(error);
 });
+
+test("native MCP facade exposes and dispatches desktop computer-use and shell tools during QA review", async () => {
+  const turnID = crypto.randomUUID();
+  const dispatched: unknown[] = [];
+  const endpoint = createBuildBrowserEndpoint(
+    {
+      authorize: async (_id: string, bearer: string | null) =>
+        bearer === "Bearer owned" ? { session: { turnID }, ownerToken: "owned-lease" } : null,
+      callDesktop: async (_session, _ownerToken, call) => {
+        dispatched.push(call);
+        return { content: [{ type: "text", text: `ok:${call.name}` }] };
+      },
+    } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
+    {
+      tools: async () => [],
+      call: async () => ({ content: [] }),
+      observeBrowser: async () => {},
+    } as unknown as NonNullable<Parameters<typeof createBuildBrowserEndpoint>[1]>,
+  );
+  const rpc = (method: string, params: unknown) =>
+    endpoint(
+      new Request("https://kabiro.invalid/internal/build-browser/owned", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer owned" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      }),
+      "owned",
+    );
+
+  const listed = (await (await rpc("tools/list", {})).json()) as {
+    result: { tools: Array<{ name: string }> };
+  };
+  expect(listed.result.tools.some((tool) => tool.name === "desktop_snapshot")).toBe(true);
+  expect(listed.result.tools.some((tool) => tool.name === "desktop_shell")).toBe(true);
+
+  const res = (await (
+    await rpc("tools/call", { name: "desktop_shell", arguments: { command: "curl /health" } })
+  ).json()) as { result: { content: Array<{ text: string }> } };
+  expect(res.result.content[0]?.text).toBe("ok:desktop_shell");
+  expect(dispatched).toEqual([
+    { name: "desktop_shell", arguments: { command: "curl /health", timeoutMs: 30_000 } },
+  ]);
+});

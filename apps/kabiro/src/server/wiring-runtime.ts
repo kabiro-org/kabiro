@@ -28,7 +28,7 @@ import { kabiroRequestURL } from "../request-origin";
 import { createVisualReviewController } from "../review/controller";
 import { createReviewMedia } from "../review/media";
 import { createReviewMediaRoutes } from "../review/media-routes";
-import { createSubstrateBrowsers } from "../runtime/api";
+import { createDesktopVncHandler, createSubstrateBrowsers } from "../runtime/api";
 import { createRuntimeController } from "../runtime/controller";
 import { createRuntimeDemand } from "../runtime/demand";
 import { RuntimeHub } from "../runtime/hub";
@@ -138,10 +138,21 @@ export async function wireRuntime({
   const attachmentRoutes = createAttachmentRoutes(attachmentStore);
   const visualReview = createVisualReviewController(database, reviewMedia.bytes);
 
+  const substrateBrowsers = createSubstrateBrowsers(
+    database,
+    runtimeHub,
+    runtimeSecret,
+    nativeSetup,
+  );
+  const desktopVncHandler = createDesktopVncHandler(substrateBrowsers, {
+    ensurePreviewSession: (attemptID, userID) =>
+      substrateBrowsers.ensurePreviewDesktop(attemptID, userID),
+    onPreviewIdle: (attemptID) => substrateBrowsers.closePreviewDesktop(attemptID),
+  });
   const buildBrowserController = createBuildBrowserController(
     database,
     runtimeSecret,
-    createSubstrateBrowsers(database, runtimeHub, runtimeSecret, nativeSetup),
+    substrateBrowsers,
   );
   hooks.registerBuildBrowserReady((attemptID) => buildBrowserController.recover(attemptID));
 
@@ -290,7 +301,11 @@ export async function wireRuntime({
     sweepRuntime: () => runtimeAccess.sweep(),
     reconcileEditor: (userID) => developerIDEEdge.sweep(userID),
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
-    stopRuntime: (attemptID) => runtimeController.stop(attemptID),
+    stopRuntime: async (attemptID) => {
+      desktopVncHandler.cleanupAttempt(attemptID);
+      await substrateBrowsers.closePreviewDesktop(attemptID).catch(() => {});
+      return runtimeController.stop(attemptID);
+    },
     stopAgent: (changeID) => hooks.tryStopCoding(changeID),
     reconcileForge: async (userID) => forgeAccess?.reconcile(userID),
   });
@@ -348,6 +363,7 @@ export async function wireRuntime({
     attachmentStore,
     attachmentRoutes,
     visualReview,
+    desktopVncHandler,
     buildBrowserController,
     mcpSourceEndpoint,
     buildBrowserEndpoint,

@@ -69,6 +69,10 @@ func (worker *nativeBrowserWorker) handle(ctx context.Context, message protocol.
 		switch message.Action {
 		case "browser-call":
 			response.Data, err = worker.call(scope)
+		case "desktop-call":
+			response.Data, err = worker.callDesktop(ctx, scope)
+		case "terminal-recording-finish":
+			response.Data, err = worker.finishTerminalCast()
 		case "browser-renew":
 			// Renewal before the first tool call must not create execution.
 			worker.runtime.authority.Lock()
@@ -310,6 +314,7 @@ func (worker *nativeBrowserWorker) call(scope browserRuntimeRequest) (string, er
 	if page := browserObservedPage(raw, runtime.app, runtime.pageID); page != "" {
 		runtime.pagePath = page
 	}
+	mirrorCursorForBrowserCall(bounded, scope.Call.Name, raw)
 	result.StructuredContent, err = worker.observe(bounded, scope, runtime.app)
 	if err != nil {
 		runtime.cancel()
@@ -327,6 +332,57 @@ func (worker *nativeBrowserWorker) call(scope browserRuntimeRequest) (string, er
 	context.RecordingTimeMS, context.Page = position, runtime.pagePath
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
+}
+
+func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browserRuntimeRequest) (string, error) {
+	runtime := worker.runtime
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if runtime.closed || runtime.ctx.Err() != nil {
+		return "", errors.New("desktop session is no longer active")
+	}
+	if scope.Call.Name == "desktop_shell" {
+		if runtime.terminalCast == nil {
+			runtime.terminalCast = newTerminalCastRecorder(100, 30, "QA Terminal Session")
+		}
+		return runDisposableShell(ctx, runtime.terminalCast, scope.Call.Arguments)
+	}
+	if runtime.desktopDriver == nil {
+		runtime.desktopDriver = newAgentDesktopDriver(desktopDisplay, os.Getenv("AGENT_DESKTOP_SESSION"))
+	}
+	output, err := runtime.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
+	if err != nil {
+		return "", err
+	}
+	return string(output), nil
+}
+
+func (worker *nativeBrowserWorker) finishTerminalCast() (string, error) {
+	runtime := worker.runtime
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	if runtime.terminalCast == nil {
+		return "", errors.New("no terminal replay recorded in this session")
+	}
+	raw := runtime.terminalCast.Bytes()
+	if len(raw) == 0 || len(raw) > desktopCastMaxBytes {
+		return "", errors.New("terminal replay exceeds its bound")
+	}
+	if err := os.WriteFile(desktopCastPath, raw, 0600); err != nil {
+		return "", errors.New("terminal replay file could not be persisted")
+	}
+	runtime.terminalBytes = int64(len(raw))
+	durationMs := time.Since(runtime.terminalCast.started).Milliseconds()
+	if durationMs < 100 {
+		durationMs = 100
+	}
+	data, _ := json.Marshal(map[string]any{
+		"bytes":      runtime.terminalBytes,
+		"durationMs": durationMs,
+		"format":     "terminal",
+		"cast":       string(raw),
+	})
+	return string(data), nil
 }
 
 func (worker *nativeBrowserWorker) close() error {
