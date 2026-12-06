@@ -64,13 +64,25 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
   await expect(page.getByPlaceholder(/Message Customer Support Agent/i)).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "studio-agent-detail-desktop.png") });
 
-  // 3. Knowledge upload & Skills are directly visible in the flat left document (no hidden tabs!)
+  // 3. Reference docs upload, inline prompt revision diff & Skills are directly visible in the flat left document
+  await expect(page.getByRole("heading", { name: /^Reference docs \(0\)/i })).toBeVisible();
+  await expect(page.getByText(/connect an MCP server in Settings/i)).toBeVisible();
   await page.locator('.agents-workspace input[type="file"]').setInputFiles({
     name: "faq.md",
     mimeType: "text/markdown",
     buffer: Buffer.from("# FAQ\n\nShipping takes 2 business days.\n"),
   });
   await expect(page.getByText("faq.md")).toBeVisible();
+
+  await page.getByRole("button", { name: "Save snapshot" }).click();
+  await expect(page.getByRole("button", { name: /Prompt history/i })).toBeVisible();
+  const promptBox = page.locator("#agent-instructions-input");
+  const originalPrompt = await promptBox.inputValue();
+  await promptBox.fill(`${originalPrompt}\nAlways cite the order number.`);
+  await page.getByRole("button", { name: /Prompt history/i }).click();
+  await page.getByRole("button", { name: "Diff", exact: true }).first().click();
+  await expect(page.locator('[data-diff-kind="add"]').first()).toContainText("order number");
+  await page.getByRole("button", { name: "Close prompt history" }).click();
 
   await page.getByRole("button", { name: "Add skill" }).click();
   await page.getByPlaceholder(/Skill name/i).fill("Polite Handoff");
@@ -87,13 +99,24 @@ test("Agents Studio provides streamlined tree nav, 2-column flat document editor
   await expect(page.getByText(/Automatic \(Recommended\)/i)).toBeVisible();
   await page.getByRole("button", { name: "Cancel" }).click();
 
-  // 5. Add an Eval test case on the right workbench
+  // 5. Add an Eval test case + Batch CSV import on the right workbench
   await page.getByRole("button", { name: /^Tests \(0\)/ }).click();
   await page.getByPlaceholder(/Test name/i).fill("Shipping duration");
   await page.getByPlaceholder(/User message/i).fill("How long does shipping take?");
   await page.getByPlaceholder(/What must a good answer/i).fill("Mentions 2 business days");
   await page.getByRole("button", { name: "Add test" }).click();
   await expect(page.getByText("Shipping duration")).toBeVisible();
+
+  await page.getByRole("button", { name: /Import CSV \/ JSON/i }).click();
+  await page
+    .getByPlaceholder(/name,prompt,expected/i)
+    .fill(
+      'name,prompt,expected\nReturn window,"Can I return after 14 days?","Mentions 30-day window"\nVIP escalation,"Refund 900 EUR","Escalates to billing"',
+    );
+  await expect(page.getByText("2 test cases ready")).toBeVisible();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(page.getByText("Return window")).toBeVisible();
+  await expect(page.getByText("VIP escalation")).toBeVisible();
 
   // 6. Navigate back to Studio overview & verify Workflows, Tools & MCPs, Tests & Traces
   await page.getByRole("button", { name: "← Studio" }).click();
@@ -272,6 +295,7 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
   await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
   await expect(page.getByText("Version comparison")).toBeVisible();
+  await expect(page.getByText("~$1.77 / 1k")).toBeVisible();
   await expect(page.getByText("Rating 96%")).toBeVisible();
   await expect(page.getByText(/\[redacted-email\]/)).toBeVisible();
   await page.getByRole("button", { name: "Turn into test" }).first().click();
@@ -310,7 +334,31 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
         projectId: projectID,
         agents: [],
         evals: [],
-        runs: [],
+        runs: [
+          {
+            id: crypto.randomUUID(),
+            projectId: projectID,
+            agentId: null,
+            threadId: "customer-support",
+            source: "studio",
+            environment: null,
+            promptVersion: null,
+            feedbackScore: null,
+            traceId: null,
+            kind: "workflow",
+            entityName: "Customer Support Triage & Escalation",
+            status: "ok",
+            inputText: '{"message":"Replay VIP refund","amountEur":920}',
+            outputText: "Approved refund of 920 EUR.",
+            errorMessage: null,
+            modelId: null,
+            durationMs: 240,
+            inputTokens: null,
+            outputTokens: null,
+            steps: [],
+            createdAt: new Date().toISOString(),
+          },
+        ],
         mcpConnections: [],
         mastraRoots: ["src/mastra"],
         repoTargetFolders: [],
@@ -664,4 +712,13 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
   );
   await page.waitForTimeout(200);
   await page.screenshot({ path: resolve(screenshotDir, "studio-workflow-completed.png") });
+
+  // Trace-to-Workflow Replay: Traces -> Replay workflow -> lands in Workflows Run tab with pre-filled input (no auto-run)
+  await page.getByRole("button", { name: "← Studio" }).click();
+  await nav.getByRole("button", { name: /Tests & Traces/ }).click();
+  await page.getByRole("button", { name: /^Traces \(1\)/ }).click();
+  await page.getByRole("button", { name: /Replay workflow/i }).click();
+  await expect(page.getByText(/Input loaded from trace/i)).toBeVisible();
+  await expect(page.getByLabel(/Test input \(JSON\)/i)).toHaveValue(/Replay VIP refund/);
+  await expect(page.getByRole("button", { name: /Run workflow/i })).toBeVisible();
 });

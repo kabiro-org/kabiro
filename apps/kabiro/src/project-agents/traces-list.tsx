@@ -10,7 +10,7 @@ import { Button } from "../ui/button";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
-import { formatDuration } from "./format";
+import { estimateCostPer1kRuns, formatDuration } from "./format";
 
 export function TracesList(props: {
   projectID: string;
@@ -19,6 +19,7 @@ export function TracesList(props: {
   hasMonitoringHook: boolean;
   onCreatedEval?: (() => Promise<void>) | undefined;
   onReplayInChat?: ((agentId: string, prompt: string) => void) | undefined;
+  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
   onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }) {
@@ -57,8 +58,10 @@ export function TracesList(props: {
         count: number;
         errors: number;
         durationSum: number;
-        tokenSum: number;
+        inputTokenSum: number;
+        outputTokenSum: number;
         tokenCount: number;
+        modelId: string | null;
         scoreSum: number;
         scoreCount: number;
       }
@@ -73,16 +76,20 @@ export function TracesList(props: {
         count: 0,
         errors: 0,
         durationSum: 0,
-        tokenSum: 0,
+        inputTokenSum: 0,
+        outputTokenSum: 0,
         tokenCount: 0,
+        modelId: null,
         scoreSum: 0,
         scoreCount: 0,
       };
       item.count += 1;
       if (run.status === "error") item.errors += 1;
       item.durationSum += run.durationMs;
+      if (run.modelId && !item.modelId) item.modelId = run.modelId;
       if (run.inputTokens !== null || run.outputTokens !== null) {
-        item.tokenSum += (run.inputTokens ?? 0) + (run.outputTokens ?? 0);
+        item.inputTokenSum += run.inputTokens ?? 0;
+        item.outputTokenSum += run.outputTokens ?? 0;
         item.tokenCount += 1;
       }
       if (run.feedbackScore !== null) {
@@ -91,15 +98,29 @@ export function TracesList(props: {
       }
       groups.set(version, item);
     }
-    return [...groups.values()].map((g) => ({
-      version: g.version,
-      count: g.count,
-      errorRatePct: Math.round((g.errors / g.count) * 100),
-      avgDurationMs: Math.round(g.durationSum / g.count),
-      avgTokens: g.tokenCount > 0 ? Math.round(g.tokenSum / g.tokenCount) : null,
-      avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
-    }));
+    return [...groups.values()].map((g) => {
+      const avgInputTokens = g.tokenCount > 0 ? g.inputTokenSum / g.tokenCount : null;
+      const avgOutputTokens = g.tokenCount > 0 ? g.outputTokenSum / g.tokenCount : null;
+      return {
+        version: g.version,
+        count: g.count,
+        errorRatePct: Math.round((g.errors / g.count) * 100),
+        avgDurationMs: Math.round(g.durationSum / g.count),
+        avgTokens:
+          g.tokenCount > 0 ? Math.round((g.inputTokenSum + g.outputTokenSum) / g.tokenCount) : null,
+        avgScorePct: g.scoreCount > 0 ? Math.round((g.scoreSum / g.scoreCount) * 100) : null,
+        costPer1k: estimateCostPer1kRuns({
+          avgInputTokens,
+          avgOutputTokens,
+          modelId: g.modelId,
+        }),
+      };
+    });
   });
+
+  const hasVersionCostData = createMemo(() =>
+    versionSummaries().some((row) => row.costPer1k !== null),
+  );
 
   async function promoteToEval(run: ProjectAgentRunView) {
     const targetAgentId = run.agentId ?? props.agents[0]?.id;
@@ -199,11 +220,9 @@ export function TracesList(props: {
                 return (
                   <button
                     type="button"
-                    class={`grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 px-2 py-2.5 text-left transition-colors sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(92px,auto))] ${
-                      active()
-                        ? "bg-accent/55"
-                        : "bg-transparent hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)]"
-                    }`}
+                    data-active={active() ? "true" : "false"}
+                    data-has-cost={hasVersionCostData() ? "true" : "false"}
+                    class="grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-cost=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))]"
                     onClick={() => setVersionFilter(active() ? "all" : row.version)}
                   >
                     <div class="flex min-w-0 items-center gap-2.5">
@@ -267,6 +286,17 @@ export function TracesList(props: {
                           {t("desktop.agentsTracesMetricScore")}
                         </span>
                         <span class="font-mono font-medium text-ink">{row.avgScorePct}%</span>
+                      </div>
+                    </Show>
+
+                    <Show when={hasVersionCostData()}>
+                      <div class="hidden items-baseline justify-end gap-1.5 text-xs tabular-nums sm:flex">
+                        <span class="text-[11px] text-ink-faint">
+                          {t("desktop.agentsTracesMetricCost")}
+                        </span>
+                        <span class="font-mono font-medium text-ink">
+                          {row.costPer1k?.label ?? "—"}
+                        </span>
                       </div>
                     </Show>
                   </button>
@@ -444,12 +474,34 @@ export function TracesList(props: {
 
                     <Show
                       when={
-                        props.agents.length > 0 || props.onReplayInChat || props.onInvestigateWithAI
+                        props.agents.length > 0 ||
+                        props.onReplayInChat ||
+                        props.onReplayWorkflow ||
+                        props.onInvestigateWithAI
                       }
                     >
                       <div class="flex flex-none flex-wrap items-center gap-1">
+                        <Show when={props.onReplayWorkflow && run.kind === "workflow"}>
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft transition-colors hover:bg-code hover:text-ink"
+                            onClick={() =>
+                              props.onReplayWorkflow?.(
+                                run.threadId || run.entityName,
+                                run.inputText || "{}",
+                              )
+                            }
+                          >
+                            {t("desktop.agentsTraceReplayWorkflow")}
+                          </button>
+                        </Show>
                         <Show
-                          when={props.onReplayInChat && props.agents.length > 0 && run.inputText}
+                          when={
+                            props.onReplayInChat &&
+                            run.kind !== "workflow" &&
+                            props.agents.length > 0 &&
+                            run.inputText
+                          }
                         >
                           <button
                             type="button"

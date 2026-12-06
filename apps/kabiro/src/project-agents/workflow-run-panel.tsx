@@ -11,6 +11,8 @@ import { Input } from "../ui/input";
 export function WorkflowRunPanel(props: {
   inputJson: string;
   onInputJsonChange: (next: string) => void;
+  replayHintVisible?: boolean | undefined;
+  onDismissReplayHint?: (() => void) | undefined;
   running: boolean;
   error: string;
   result: ProjectAgentWorkflowRunResult | null;
@@ -23,6 +25,20 @@ export function WorkflowRunPanel(props: {
 }) {
   return (
     <div class="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
+      <Show when={props.replayHintVisible}>
+        <div class="flex items-center justify-between gap-2 rounded-sm border border-line-subtle bg-accent/55 px-3 py-1.5 text-xs text-ink">
+          <span>{t("desktop.agentsWorkflowReplayBanner")}</span>
+          <button
+            type="button"
+            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+            aria-label="Dismiss replay notice"
+            onClick={() => props.onDismissReplayHint?.()}
+          >
+            ×
+          </button>
+        </div>
+      </Show>
+
       <label class="grid gap-1.5">
         <span class="text-xs font-medium text-ink-soft">
           {t("desktop.agentsWorkflowRunInputLabel")}

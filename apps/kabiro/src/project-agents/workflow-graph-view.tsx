@@ -35,6 +35,7 @@ export interface WorkflowGraphViewProps {
   projectID?: string | undefined;
   workflows: readonly RepoWorkflowSummary[];
   selectedWorkflowId?: string | undefined;
+  replayInput?: { id: string; inputJson: string } | undefined;
   onSelectWorkflow?: ((workflowId: string) => void) | undefined;
   onWorkflowRunCompleted?: (() => Promise<void>) | undefined;
   onBackToStudio?: (() => void) | undefined;
@@ -126,6 +127,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
   const [runInputJson, setRunInputJson] = createSignal(
     '{\n  "message": "I need a 780 EUR refund.",\n  "amountEur": 780\n}',
   );
+  const [replayHintVisible, setReplayHintVisible] = createSignal(false);
   const [runResult, setRunResult] = createSignal<ProjectAgentWorkflowRunResult | null>(null);
   const [runError, setRunError] = createSignal("");
   const [runningWorkflow, setRunningWorkflow] = createSignal(false);
@@ -152,8 +154,22 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     setInsertMenu(null);
     setRunResult(null);
     setRunError("");
+    setReplayHintVisible(false);
     props.onSelectWorkflow?.(id);
   }
+
+  createEffect(
+    () => props.replayInput?.id,
+    (replayId) => {
+      if (!replayId || !props.replayInput) return;
+      setInspectorOpen(true);
+      setInspectorTab("run");
+      setRunResult(null);
+      setRunError("");
+      setRunInputJson(props.replayInput.inputJson);
+      setReplayHintVisible(true);
+    },
+  );
 
   const runStepByNodeId = createMemo(() => {
     const map = new Map<string, ProjectAgentWorkflowStepState>();
@@ -169,6 +185,7 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
     if (!wf || !projectID || runningWorkflow()) return;
     setRunningWorkflow(true);
     setRunError("");
+    setReplayHintVisible(false);
     try {
       const result = await serverCall(
         runProjectAgentWorkflow({
@@ -813,6 +830,8 @@ export function WorkflowGraphView(props: WorkflowGraphViewProps) {
                   <WorkflowRunPanel
                     inputJson={runInputJson()}
                     onInputJsonChange={setRunInputJson}
+                    replayHintVisible={replayHintVisible()}
+                    onDismissReplayHint={() => setReplayHintVisible(false)}
                     running={runningWorkflow()}
                     error={runError()}
                     result={runResult()}

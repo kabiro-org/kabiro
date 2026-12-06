@@ -1,3 +1,4 @@
+import { diffWords } from "diff";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   isAgentSyncedWithRepo,
@@ -40,7 +41,7 @@ import { AgentExtensionsStrip } from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
 import { AgentStudioChatPane, type AgentStudioChatTurn } from "./agent-studio-chat-pane";
 import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
-import { formatBytes } from "./format";
+import { formatBytes, type ParsedEvalCase } from "./format";
 
 export interface UnifiedAgentOption {
   key: string;
@@ -101,19 +102,8 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-function lineDiff(before: string, after: string): Array<{ kind: "del" | "add"; text: string }> {
-  const prevLines = before.split("\n");
-  const nextLines = after.split("\n");
-  const nextSet = new Set(nextLines);
-  const prevSet = new Set(prevLines);
-  const rows: Array<{ kind: "del" | "add"; text: string }> = [];
-  for (const line of prevLines) {
-    if (!nextSet.has(line) && line.trim()) rows.push({ kind: "del", text: line });
-  }
-  for (const line of nextLines) {
-    if (!prevSet.has(line) && line.trim()) rows.push({ kind: "add", text: line });
-  }
-  return rows.slice(0, 24);
+function wordDiffParts(before: string, after: string) {
+  return diffWords(before, after);
 }
 
 export function AgentStudioDetail(props: AgentStudioDetailProps) {
@@ -220,7 +210,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         setHistoryOpen(false);
         setDiffVersion(null);
       }
-      if (switchedAgent || saveState() !== "saving") {
+      if (switchedAgent || (saveState() !== "saving" && !autosaveTimer)) {
         setName(initialName());
         setDescription(initialDesc());
         setInstructions(initialInstructions());
@@ -400,10 +390,10 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
           ],
         }),
       );
-      setSaveState("saved");
+      if (!autosaveTimer) setSaveState("saved");
       await props.onChanged();
     } catch (cause) {
-      setSaveState("idle");
+      if (!autosaveTimer) setSaveState("idle");
       setError(errorText(cause));
     }
   }
@@ -672,6 +662,49 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     } catch (cause) {
       setError(errorText(cause));
     }
+  }
+
+  async function importEvalBatch(
+    cases: readonly ParsedEvalCase[],
+    onProgress: (done: number, total: number) => void,
+  ): Promise<{ created: number; failed: number; error?: string }> {
+    setError("");
+    let created = 0;
+    let failed = 0;
+    let firstError: string | undefined;
+    try {
+      const target = props.agent ?? (await props.onEnsureMaterialized());
+      for (let i = 0; i < cases.length; i += 1) {
+        const item = cases[i];
+        if (!item) continue;
+        try {
+          await serverCall(
+            createProjectAgentEval({
+              data: [
+                props.projectID,
+                target.id,
+                {
+                  name: item.name,
+                  prompt: item.prompt,
+                  expected: item.expected,
+                },
+              ],
+            }),
+          );
+          created += 1;
+        } catch (cause) {
+          failed += 1;
+          if (!firstError) firstError = errorText(cause);
+        }
+        onProgress(i + 1, cases.length);
+      }
+      if (created > 0) await props.onChanged();
+    } catch (cause) {
+      failed = cases.length - created;
+      firstError = errorText(cause);
+    }
+    if (firstError) setError(firstError);
+    return { created, failed, ...(firstError ? { error: firstError } : {}) };
   }
 
   async function runEvals(evalID?: string) {
@@ -1073,90 +1106,127 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                 }}
               />
 
-              {/* Prompt history & diff panel when opened */}
+              {/* Prompt history & inline word diff panel when opened */}
               <Show when={historyOpen() && revisions().length > 0}>
-                <div class="grid gap-2 rounded-lg border border-line-subtle bg-card p-3.5 shadow-card">
-                  <div class="flex items-center justify-between">
+                <div class="grid gap-1 border-y border-line-subtle py-2.5">
+                  <div class="flex items-center justify-between pb-1">
                     <span class="text-xs font-semibold text-ink">
                       {t("desktop.agentsRevisionsHeading")}
                     </span>
                     <button
                       type="button"
-                      class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
+                      class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                      aria-label="Close prompt history"
                       onClick={() => setHistoryOpen(false)}
                     >
                       ×
                     </button>
                   </div>
-                  <For each={revisions().slice().reverse().slice(0, 6)}>
-                    {(rev) => {
-                      const diffRows = () => lineDiff(rev.instructions, instructions());
-                      const isShowingDiff = () => diffVersion() === rev.version;
-                      return (
-                        <div class="grid gap-1.5 rounded-md border border-line-subtle bg-window px-3 py-2 text-xs">
-                          <div class="flex items-center justify-between gap-2">
-                            <span class="font-mono text-[11px] font-semibold text-ink">
-                              v{rev.version} · {formatTime(rev.savedAt)}
-                              <Show when={rev.evalTotal && rev.evalTotal > 0}>
-                                <span class="ml-1.5 font-normal text-ink-muted">
-                                  ({rev.evalPassed ?? 0}/{rev.evalTotal})
-                                </span>
-                              </Show>
-                            </span>
-                            <div class="flex items-center gap-2">
-                              <Show when={diffRows().length > 0}>
+                  <div class="divide-y divide-line-subtle">
+                    <For each={revisions().slice().reverse().slice(0, 6)}>
+                      {(rev) => {
+                        const prevRev = () => {
+                          const list = revisions();
+                          const idx = list.findIndex((r) => r.version === rev.version);
+                          return idx > 0 ? list[idx - 1] : undefined;
+                        };
+                        const diffMeta = createMemo(() => {
+                          const draft = instructions();
+                          if (rev.instructions !== draft) {
+                            return {
+                              label: t("desktop.agentsRevisionsDiffVsDraft", {
+                                version: rev.version,
+                              }),
+                              parts: wordDiffParts(rev.instructions, draft),
+                            };
+                          }
+                          const prior = prevRev();
+                          if (prior && prior.instructions !== rev.instructions) {
+                            return {
+                              label: t("desktop.agentsRevisionsDiffVsPrev", {
+                                from: prior.version,
+                                to: rev.version,
+                              }),
+                              parts: wordDiffParts(prior.instructions, rev.instructions),
+                            };
+                          }
+                          return null;
+                        });
+                        const isShowingDiff = () => diffVersion() === rev.version;
+                        return (
+                          <div class="grid gap-1.5 py-2 text-xs">
+                            <div class="flex items-center justify-between gap-2">
+                              <span class="font-mono text-[11px] font-semibold text-ink">
+                                v{rev.version} · {formatTime(rev.savedAt)}
+                                <Show when={rev.evalTotal && rev.evalTotal > 0}>
+                                  <span class="ml-1.5 font-normal text-ink-muted">
+                                    ({rev.evalPassed ?? 0}/{rev.evalTotal})
+                                  </span>
+                                </Show>
+                              </span>
+                              <div class="flex items-center gap-2">
+                                <Show when={Boolean(diffMeta())}>
+                                  <button
+                                    type="button"
+                                    class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink"
+                                    onClick={() =>
+                                      setDiffVersion(isShowingDiff() ? null : rev.version)
+                                    }
+                                  >
+                                    {isShowingDiff()
+                                      ? t("desktop.agentsRevisionsDiffHide")
+                                      : t("desktop.agentsRevisionsDiffShow")}
+                                  </button>
+                                </Show>
                                 <button
                                   type="button"
-                                  class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink"
-                                  onClick={() =>
-                                    setDiffVersion(isShowingDiff() ? null : rev.version)
-                                  }
+                                  class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
+                                  onClick={() => {
+                                    setInstructions(rev.instructions);
+                                    if (rev.modelId !== undefined) setModelId(rev.modelId ?? "");
+                                    void persistNow(false);
+                                  }}
                                 >
-                                  {isShowingDiff()
-                                    ? t("desktop.agentsRevisionsDiffHide")
-                                    : t("desktop.agentsRevisionsDiffShow")}
+                                  {t("desktop.agentsRevisionsRestore")}
                                 </button>
-                              </Show>
-                              <button
-                                type="button"
-                                class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
-                                onClick={() => {
-                                  setInstructions(rev.instructions);
-                                  if (rev.modelId !== undefined) setModelId(rev.modelId ?? "");
-                                  void persistNow(false);
-                                }}
-                              >
-                                {t("desktop.agentsRevisionsRestore")}
-                              </button>
+                              </div>
                             </div>
-                          </div>
-                          <Show when={isShowingDiff()}>
-                            <div class="grid gap-0.5 rounded-sm border border-line-subtle bg-card p-2 font-mono text-[11px]">
-                              <For each={diffRows()}>
-                                {(row) => (
-                                  <div
-                                    class={`px-1.5 py-0.5 ${
-                                      row.kind === "add"
-                                        ? "bg-[color-mix(in_srgb,var(--color-success)_14%,transparent)] text-ink"
-                                        : "bg-[color-mix(in_srgb,var(--color-danger)_12%,transparent)] text-ink-muted line-through"
-                                    }`}
-                                  >
-                                    {row.kind === "add" ? "+ " : "− "}
-                                    {row.text}
+                            <Show when={isShowingDiff() && diffMeta()}>
+                              {(meta) => (
+                                <div class="grid gap-1 pt-0.5">
+                                  <span class="font-mono text-[10.5px] text-ink-faint">
+                                    {meta().label}
+                                  </span>
+                                  <div class="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] px-2.5 py-2 font-sans text-xs leading-relaxed text-ink-soft">
+                                    <For each={meta().parts}>
+                                      {(part) => (
+                                        <Show
+                                          when={part.added || part.removed}
+                                          fallback={<span>{part.value}</span>}
+                                        >
+                                          <span
+                                            data-diff-kind={part.added ? "add" : "del"}
+                                            class="rounded-[2px] px-0.5 data-[diff-kind=add]:bg-[color-mix(in_srgb,var(--color-success)_18%,transparent)] data-[diff-kind=add]:text-ink data-[diff-kind=del]:bg-[color-mix(in_srgb,var(--color-danger)_16%,transparent)] data-[diff-kind=del]:text-ink-muted data-[diff-kind=del]:line-through"
+                                          >
+                                            {part.value}
+                                          </span>
+                                        </Show>
+                                      )}
+                                    </For>
                                   </div>
-                                )}
-                              </For>
-                            </div>
-                          </Show>
-                        </div>
-                      );
-                    }}
-                  </For>
+                                </div>
+                              )}
+                            </Show>
+                          </div>
+                        );
+                      }}
+                    </For>
+                  </div>
                 </div>
               </Show>
             </section>
 
-            {/* 3. Knowledge Files */}
+            {/* 3. Reference docs */}
             <section class="grid gap-2.5 border-t border-line-subtle pt-5">
               <div class="flex items-center justify-between gap-2">
                 <h2 class="m-0 text-xs font-semibold tracking-wide text-ink-soft uppercase">
@@ -1184,6 +1254,9 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                   </span>
                 </button>
               </div>
+              <p class="m-0 text-xs leading-relaxed text-ink-muted">
+                {t("desktop.agentsKnowledgeHint")}
+              </p>
 
               <Show
                 when={knowledgeDocs().length > 0}
@@ -1529,6 +1602,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                 onRun={(evalID) => void runEvals(evalID)}
                 onDelete={(evalID) => void removeEval(evalID)}
                 onSubmitAdd={(event) => void addEval(event)}
+                onImportBatch={(cases, onProgress) => importEvalBatch(cases, onProgress)}
               />
             }
           >

@@ -1,9 +1,10 @@
-import { For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ProjectAgentEvalView } from "#domain/project/agents";
-import { t } from "../i18n/client";
+import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { type ParsedEvalCase, parseEvalImportText } from "./format";
 
 export function AgentStudioEvalsPane(props: {
   evals: readonly ProjectAgentEvalView[];
@@ -22,7 +23,70 @@ export function AgentStudioEvalsPane(props: {
   onRun: (evalID?: string) => void;
   onDelete: (evalID: string) => void;
   onSubmitAdd: (event: Event) => void;
+  onImportBatch: (
+    cases: readonly ParsedEvalCase[],
+    onProgress: (done: number, total: number) => void,
+  ) => Promise<{ created: number; failed: number; error?: string }>;
 }) {
+  const [importOpen, setImportOpen] = createSignal(false);
+  const [importText, setImportText] = createSignal("");
+  const [importing, setImporting] = createSignal(false);
+  const [importProgress, setImportProgress] = createSignal<{ done: number; total: number } | null>(
+    null,
+  );
+  const [importError, setImportError] = createSignal("");
+
+  let importFileInput: HTMLInputElement | undefined;
+
+  const parsedImport = createMemo(() => {
+    const raw = importText().trim();
+    if (!raw) return null;
+    return parseEvalImportText(raw);
+  });
+
+  async function handleImportFile(file: File | undefined) {
+    if (!file) return;
+    setImportError("");
+    try {
+      const content = await file.text();
+      setImportText(content);
+    } catch {
+      setImportError("Failed to read file.");
+    } finally {
+      if (importFileInput) importFileInput.value = "";
+    }
+  }
+
+  async function submitBatchImport(event: Event) {
+    event.preventDefault();
+    if (importing()) return;
+    const parsed = parseEvalImportText(importText());
+    if (!parsed.ok) {
+      setImportError(parsed.error);
+      return;
+    }
+    setImporting(true);
+    setImportError("");
+    setImportProgress({ done: 0, total: parsed.cases.length });
+    try {
+      const outcome = await props.onImportBatch(parsed.cases, (done, total) => {
+        setImportProgress({ done, total });
+      });
+      if (outcome.failed > 0) {
+        setImportError(
+          outcome.error
+            ? `${outcome.created}/${parsed.cases.length} imported: ${outcome.error}`
+            : `${outcome.created}/${parsed.cases.length} imported.`,
+        );
+      } else {
+        setImportText("");
+        setImportOpen(false);
+      }
+    } finally {
+      setImporting(false);
+      setImportProgress(null);
+    }
+  }
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-window/50 px-5 py-2.5">
@@ -142,20 +206,144 @@ export function AgentStudioEvalsPane(props: {
             </div>
           </Show>
 
-          <Show when={props.evals.length > 0 && !props.formOpen}>
-            <div class="flex justify-start">
+          <Show when={props.evals.length > 0 && !props.formOpen && !importOpen()}>
+            <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 class="inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                onClick={() => props.onFormOpenChange(true)}
+                onClick={() => {
+                  setImportOpen(false);
+                  props.onFormOpenChange(true);
+                }}
               >
                 <Icon name="plus" />
                 <span>{t("desktop.agentsEvalsNewToggle")}</span>
               </button>
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                onClick={() => {
+                  props.onFormOpenChange(false);
+                  setImportError("");
+                  setImportOpen(true);
+                }}
+              >
+                <Icon name="attachment" />
+                <span>{t("desktop.agentsEvalsImportToggle")}</span>
+              </button>
             </div>
           </Show>
 
-          <Show when={props.formOpen || props.evals.length === 0}>
+          <Show when={importOpen()}>
+            <form
+              class="grid gap-2 border-t border-line-subtle pt-3"
+              onSubmit={(e) => void submitBatchImport(e)}
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-ink">
+                  {t("desktop.agentsEvalsImportTitle")}
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <input
+                    ref={importFileInput}
+                    type="file"
+                    accept=".csv,.json,text/csv,application/json"
+                    class="sr-only"
+                    onChange={(e) => void handleImportFile(e.currentTarget.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                    disabled={importing()}
+                    onClick={() => importFileInput?.click()}
+                  >
+                    <Icon name="attachment" />
+                    <span>{t("desktop.agentsEvalsImportFile")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                    aria-label="Close import"
+                    disabled={importing()}
+                    onClick={() => setImportOpen(false)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                rows={5}
+                class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 font-mono text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
+                placeholder={t("desktop.agentsEvalsImportPlaceholder")}
+                value={importText()}
+                disabled={importing()}
+                onInput={(e) => {
+                  setImportText(e.currentTarget.value);
+                  setImportError("");
+                }}
+              />
+
+              <Show when={importError()}>
+                {(err) => (
+                  <p class="m-0 text-xs font-medium text-danger" role="alert">
+                    {err()}
+                  </p>
+                )}
+              </Show>
+
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs text-ink-muted">
+                  <Show when={importProgress()}>
+                    {(prog) =>
+                      t("desktop.agentsEvalsImportProgress", {
+                        done: prog().done,
+                        total: prog().total,
+                      })
+                    }
+                  </Show>
+                  <Show when={!importProgress() && parsedImport()}>
+                    {(res) => {
+                      const current = () => res();
+                      const count = () => {
+                        const value = current();
+                        return value.ok ? value.cases.length : 0;
+                      };
+                      const errText = () => {
+                        const value = current();
+                        return value.ok ? "" : value.error;
+                      };
+                      return (
+                        <Show
+                          when={current().ok}
+                          fallback={<span class="text-danger">{errText()}</span>}
+                        >
+                          {formatPlural(count(), {
+                            one: "desktop.agentsEvalsImportReadyOne",
+                            other: "desktop.agentsEvalsImportReadyOther",
+                          })}
+                        </Show>
+                      );
+                    }}
+                  </Show>
+                </span>
+                <Button
+                  type="submit"
+                  class="primary-button h-7.5 px-3 text-xs"
+                  disabled={importing() || !parsedImport()?.ok}
+                >
+                  {importing() && importProgress()
+                    ? t("desktop.agentsEvalsImportProgress", {
+                        done: importProgress()?.done ?? 0,
+                        total: importProgress()?.total ?? 0,
+                      })
+                    : t("desktop.agentsEvalsImportSubmit")}
+                </Button>
+              </div>
+            </form>
+          </Show>
+
+          <Show when={!importOpen() && (props.formOpen || props.evals.length === 0)}>
             <form
               class="grid gap-2 border-t border-line-subtle pt-3"
               onSubmit={(e) => props.onSubmitAdd(e)}
@@ -164,15 +352,29 @@ export function AgentStudioEvalsPane(props: {
                 <span class="text-xs font-semibold text-ink">
                   {t("desktop.agentsEvalsAddTitle")}
                 </span>
-                <Show when={props.evals.length > 0}>
+                <div class="flex items-center gap-1.5">
                   <button
                     type="button"
-                    class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
-                    onClick={() => props.onFormOpenChange(false)}
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-xs border-0 bg-transparent px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                    onClick={() => {
+                      props.onFormOpenChange(false);
+                      setImportError("");
+                      setImportOpen(true);
+                    }}
                   >
-                    ×
+                    <Icon name="attachment" />
+                    <span>{t("desktop.agentsEvalsImportToggle")}</span>
                   </button>
-                </Show>
+                  <Show when={props.evals.length > 0}>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                      onClick={() => props.onFormOpenChange(false)}
+                    >
+                      ×
+                    </button>
+                  </Show>
+                </div>
               </div>
               <Input
                 class="h-8 text-xs"

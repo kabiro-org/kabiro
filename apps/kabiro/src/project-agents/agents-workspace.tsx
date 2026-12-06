@@ -64,6 +64,9 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   const [replayPrompt, setReplayPrompt] = createSignal<{ id: string; text: string } | undefined>(
     undefined,
   );
+  const [replayWorkflowInput, setReplayWorkflowInput] = createSignal<
+    { id: string; inputJson: string } | undefined
+  >(undefined);
   // Optional user override to show the project tree alongside an open Agent or Workflow
   const [sidebarPinnedOpen, setSidebarPinnedOpen] = createSignal(false);
 
@@ -96,6 +99,8 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     () => {
       setSelectedAgentKey(null);
       setSelectedWorkflowId(undefined);
+      setReplayPrompt(undefined);
+      setReplayWorkflowInput(undefined);
       setSection("agents");
       setSidebarPinnedOpen(false);
       void refresh();
@@ -749,11 +754,13 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   projectID={props.projectID}
                   workflows={snap().repoWorkflows}
                   selectedWorkflowId={selectedWorkflowId()}
+                  replayInput={replayWorkflowInput()}
                   onSelectWorkflow={(id) => setSelectedWorkflowId(id)}
                   onWorkflowRunCompleted={refresh}
                   onBackToStudio={() => {
                     setSection("agents");
                     setSelectedAgentKey(null);
+                    setReplayWorkflowInput(undefined);
                     setSidebarPinnedOpen(false);
                   }}
                   onToggleSidebar={() => setSidebarPinnedOpen((v) => !v)}
@@ -799,6 +806,24 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   onReplayInChat={(agentID, prompt) => {
                     setReplayPrompt({ id: crypto.randomUUID(), text: prompt });
                     openAgentBySlugOrId(agentID);
+                  }}
+                  onReplayWorkflow={(workflowIdentifier, inputJson) => {
+                    const workflows = snap().repoWorkflows;
+                    const normalized = slugifyAgentName(workflowIdentifier);
+                    const match = workflows.find(
+                      (wf) =>
+                        wf.id === workflowIdentifier ||
+                        wf.name === workflowIdentifier ||
+                        slugifyAgentName(wf.id) === normalized ||
+                        slugifyAgentName(wf.name) === normalized,
+                    );
+                    setSelectedWorkflowId(match?.id ?? workflows[0]?.id);
+                    setReplayWorkflowInput({
+                      id: crypto.randomUUID(),
+                      inputJson: inputJson || "{}",
+                    });
+                    setSelectedAgentKey(null);
+                    setSection("workflows");
                   }}
                   onRefresh={refresh}
                   onInvestigateWithAI={props.onBuildWithOrchestrator}

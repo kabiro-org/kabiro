@@ -237,6 +237,7 @@ export function ActivityCatalogView(props: {
   hasMonitoringHook: boolean;
   onSelectAgent: (agentID: string) => void;
   onReplayInChat?: ((agentID: string, prompt: string) => void) | undefined;
+  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
   onRefresh: () => Promise<void>;
   onInvestigateWithAI: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
@@ -290,6 +291,7 @@ export function ActivityCatalogView(props: {
               hasMonitoringHook={props.hasMonitoringHook}
               onCreatedEval={props.onRefresh}
               onReplayInChat={props.onReplayInChat}
+              onReplayWorkflow={props.onReplayWorkflow}
               onInvestigateWithAI={props.onInvestigateWithAI}
               onOpenSettings={props.onOpenSettings}
             />

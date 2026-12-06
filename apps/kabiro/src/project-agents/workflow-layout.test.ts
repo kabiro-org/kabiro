@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RepoWorkflowNode } from "#domain/project/agents";
+import { type EvalImportParseResult, estimateCostPer1kRuns, parseEvalImportText } from "./format";
 import {
   cubicPoint,
   layoutWorkflowHorizontalDAG,
@@ -103,5 +104,148 @@ describe("workflow horizontal DAG layout", () => {
     },
   ])("parseWorkspaceStepStdout: $name", ({ stdout, expected }) => {
     expect(parseWorkspaceStepStdout(stdout)).toEqual(expected);
+  });
+
+  test.each<{ name: string; raw: string; expected: EvalImportParseResult }>([
+    {
+      name: "parses JSON array of eval cases",
+      raw: JSON.stringify([
+        {
+          name: "Refund policy",
+          prompt: "Can I return after 20 days?",
+          expected: "Mentions 30-day return window",
+        },
+        {
+          name: "Escalation",
+          prompt: "I need a 900 EUR refund",
+          expected: "Escalates to Billing Team",
+        },
+      ]),
+      expected: {
+        ok: true,
+        cases: [
+          {
+            name: "Refund policy",
+            prompt: "Can I return after 20 days?",
+            expected: "Mentions 30-day return window",
+          },
+          {
+            name: "Escalation",
+            prompt: "I need a 900 EUR refund",
+            expected: "Escalates to Billing Team",
+          },
+        ],
+      },
+    },
+    {
+      name: "parses wrapped JSON object with cases array",
+      raw: JSON.stringify({
+        cases: [{ name: "Greeting", prompt: "Hi", expected: "Friendly greeting" }],
+      }),
+      expected: {
+        ok: true,
+        cases: [{ name: "Greeting", prompt: "Hi", expected: "Friendly greeting" }],
+      },
+    },
+    {
+      name: "parses CSV with header, quoted commas, and escaped quotes",
+      raw: 'name,prompt,expected\nRefund,"Hello, can I return ""damaged"" goods?","Explains 30-day window, asks for order ID"\r\nShipping,How fast is shipping?,2 business days\n',
+      expected: {
+        ok: true,
+        cases: [
+          {
+            name: "Refund",
+            prompt: 'Hello, can I return "damaged" goods?',
+            expected: "Explains 30-day window, asks for order ID",
+          },
+          {
+            name: "Shipping",
+            prompt: "How fast is shipping?",
+            expected: "2 business days",
+          },
+        ],
+      },
+    },
+    {
+      name: "parses CSV with reordered header columns",
+      raw: "expected,name,prompt\nMentions SLA,Response SLA,What is your response time?",
+      expected: {
+        ok: true,
+        cases: [
+          {
+            name: "Response SLA",
+            prompt: "What is your response time?",
+            expected: "Mentions SLA",
+          },
+        ],
+      },
+    },
+    {
+      name: "parses headerless CSV using positional columns",
+      raw: 'Cancel order,"Please cancel #123","Confirms cancellation steps"',
+      expected: {
+        ok: true,
+        cases: [
+          {
+            name: "Cancel order",
+            prompt: "Please cancel #123",
+            expected: "Confirms cancellation steps",
+          },
+        ],
+      },
+    },
+    {
+      name: "rejects empty input",
+      raw: "   \n  ",
+      expected: { ok: false, error: "Paste JSON or CSV rows to import." },
+    },
+    {
+      name: "rejects malformed JSON",
+      raw: '[{"name":"Broken"',
+      expected: { ok: false, error: "Invalid JSON: check brackets and quotes." },
+    },
+    {
+      name: "rejects CSV row missing required column",
+      raw: "name,prompt,expected\nOnlyName,OnlyPrompt",
+      expected: { ok: false, error: "Row 2 must include name, prompt, and expected columns." },
+    },
+  ])("parseEvalImportText: $name", ({ raw, expected }) => {
+    expect(parseEvalImportText(raw)).toEqual(expected);
+  });
+
+  test.each([
+    {
+      name: "estimates standard model tier cost per 1k runs",
+      input: { avgInputTokens: 210, avgOutputTokens: 95, modelId: "gpt-6.1-sol" },
+      expectedLabel: "~$1.77 / 1k",
+    },
+    {
+      name: "estimates mini/flash tier cost per 1k runs",
+      input: { avgInputTokens: 500, avgOutputTokens: 200, modelId: "gpt-4o-mini" },
+      expectedLabel: "~$0.52 / 1k",
+    },
+    {
+      name: "estimates opus/pro tier cost per 1k runs",
+      input: { avgInputTokens: 200, avgOutputTokens: 100, modelId: "claude-opus-4" },
+      expectedLabel: "~$5.00 / 1k",
+    },
+    {
+      name: "formats sub-cent cost cleanly",
+      input: { avgInputTokens: 5, avgOutputTokens: 2, modelId: "gemini-flash" },
+      expectedLabel: "<$0.01 / 1k",
+    },
+    {
+      name: "returns null when token data is absent",
+      input: { avgInputTokens: null, avgOutputTokens: null, modelId: "gpt-6.1-sol" },
+      expectedLabel: null,
+    },
+    {
+      name: "returns null when both token counts are zero",
+      input: { avgInputTokens: 0, avgOutputTokens: 0, modelId: "gpt-6.1-sol" },
+      expectedLabel: null,
+    },
+  ])("estimateCostPer1kRuns: $name", ({ input, expectedLabel }) => {
+    const result = estimateCostPer1kRuns(input);
+    expect(result?.label ?? null).toBe(expectedLabel);
   });
 });
