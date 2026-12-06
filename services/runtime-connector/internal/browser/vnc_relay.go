@@ -13,7 +13,7 @@ import (
 
 const (
 	defaultVNCAddress  = "127.0.0.1:5900"
-	vncMaxChunkBytes   = 48 << 10
+	vncMaxChunkBytes   = 128 << 10
 	vncMaxSessions     = 4
 	vncDialTimeout     = 3 * time.Second
 	vncMaxCutTextBytes = 1 << 20
@@ -127,11 +127,12 @@ type vncStream struct {
 }
 
 type vncRelay struct {
-	ctx      context.Context
-	dial     func(context.Context) (net.Conn, error)
-	send     func(nativeBrowserFrame) error
-	mu       sync.Mutex
-	sessions map[string]*vncStream
+	ctx          context.Context
+	onBeforeDial func(context.Context) error
+	dial         func(context.Context) (net.Conn, error)
+	send         func(nativeBrowserFrame) error
+	mu           sync.Mutex
+	sessions     map[string]*vncStream
 }
 
 func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame) error) *vncRelay {
@@ -186,6 +187,13 @@ func (relay *vncRelay) open(id string, readOnly bool) error {
 	relay.mu.Unlock()
 
 	streamCtx, cancel := context.WithCancel(relay.ctx)
+	if relay.onBeforeDial != nil {
+		if err := relay.onBeforeDial(streamCtx); err != nil {
+			cancel()
+			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: err.Error()})
+			return nil
+		}
+	}
 	conn, err := relay.dial(streamCtx)
 	if err != nil {
 		cancel()

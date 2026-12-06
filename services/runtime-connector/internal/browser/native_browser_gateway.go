@@ -187,6 +187,9 @@ func (gateway *nativeBrowserGateway) ServeHTTP(writer http.ResponseWriter, reque
 	defer worker.close()
 	defer peer.close()
 	vnc := newVNCRelay(live, defaultVNCAddress, peer.send)
+	if strings.HasPrefix(gateway.bootstrap.Scope.AgentSessionID, "ses_preview_") {
+		vnc.onBeforeDial = worker.ensurePreviewDesktop
+	}
 	defer vnc.closeAll()
 	if peer.send(nativeBrowserFrame{Type: "browser-connected", ActorUID: gateway.uid,
 		SessionID: gateway.bootstrap.Scope.SessionID}) != nil {

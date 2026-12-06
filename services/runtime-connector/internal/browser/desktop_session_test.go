@@ -76,11 +76,11 @@ func TestDesktopX11CaptureArgsDrawMouseAndFeedImage2Pipe(t *testing.T) {
 	grabArgs, encodeArgs := desktopX11CaptureArgs(":99")
 	grab := strings.Join(grabArgs, " ")
 	encode := strings.Join(encodeArgs, " ")
-	if !strings.Contains(grab, "-f x11grab") || !strings.Contains(grab, "-draw_mouse 1") || !strings.Contains(grab, ":99.0") {
-		t.Fatalf("expected x11grab with visible cursor on :99.0, got: %s", grab)
+	if !strings.Contains(grab, "-f x11grab") || !strings.Contains(grab, "-draw_mouse 1") || !strings.Contains(grab, ":99.0") || !strings.Contains(grab, "-compression_level 0") {
+		t.Fatalf("expected low-CPU x11grab with visible cursor on :99.0, got: %s", grab)
 	}
-	if !strings.Contains(encode, "-f image2pipe") || !strings.Contains(encode, "-vcodec png") {
-		t.Fatalf("expected PNG image2pipe input for kabiro-recording-encoder compaction, got: %s", encode)
+	if !strings.Contains(encode, "-f image2pipe") || !strings.Contains(encode, "-vcodec png") || !strings.Contains(encode, "-vcodec libvpx -deadline realtime -cpu-used 8") {
+		t.Fatalf("expected fast realtime VP8 encoder fed by PNG image2pipe, got: %s", encode)
 	}
 }
 

@@ -285,8 +285,8 @@ test("native Browser product owner freezes intent, provisions once, observes Sou
     expect(binding.template_uid).toBe(f.template().metadata.uid);
     const allocated = await computeAllocationIn(f.database.client, f.projectID);
     expect(allocated.sandboxes).toBe(before.sandboxes + 1);
-    expect(allocated.cpuMilli).toBe(before.cpuMilli + 2000);
-    expect(allocated.memoryMiB).toBe(before.memoryMiB + 2048);
+    expect(allocated.cpuMilli).toBe(before.cpuMilli + 1500);
+    expect(allocated.memoryMiB).toBe(before.memoryMiB + 1536);
     await f.controller.closeTurn(f.turn.id);
     expect(f.actor()).toBeUndefined();
     expect(f.template()).toBeUndefined();
@@ -563,8 +563,8 @@ test("Preview Desktop persists intent, tracks compute allocation, reconciles orp
     expect(sessionId).toBeTruthy();
     const active = await f.database.client.begin((sql) => computeAllocationIn(sql, f.projectID));
     expect(active.sandboxes).toBe(baseline.sandboxes + 1);
-    expect(active.cpuMilli).toBe(baseline.cpuMilli + 2000);
-    expect(active.memoryMiB).toBe(baseline.memoryMiB + 2048);
+    expect(active.cpuMilli).toBe(baseline.cpuMilli + 1000);
+    expect(active.memoryMiB).toBe(baseline.memoryMiB + 1024);
 
     // Simulate a Kabiro pod restart: a fresh browser controller has no in-memory
     // connections and must reconcile the orphaned preview desktop with strict

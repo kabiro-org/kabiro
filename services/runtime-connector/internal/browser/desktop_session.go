@@ -298,14 +298,13 @@ func desktopX11CaptureArgs(display string) ([]string, []string) {
 		"-nostdin", "-hide_banner", "-loglevel", "error",
 		"-f", "x11grab", "-framerate", "15", "-video_size", desktopGeometry,
 		"-draw_mouse", "1", "-i", display + ".0",
-		"-f", "image2pipe", "-vcodec", "png", "pipe:1",
+		"-f", "image2pipe", "-vcodec", "png", "-compression_level", "0", "-pred", "none", "pipe:1",
 	}
 	encodeArgs := []string{
 		"-hide_banner", "-loglevel", "error", "-y",
 		"-framerate", "15", "-f", "image2pipe", "-vcodec", "png", "-i", "pipe:0",
-		"-an", "-vcodec", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
-		"-crf", "32", "-b:v", "0", "-pix_fmt", "yuv420p",
-		"-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+		"-an", "-vcodec", "libvpx", "-deadline", "realtime", "-cpu-used", "8",
+		"-lag-in-frames", "0", "-crf", "30", "-b:v", "1200k", "-pix_fmt", "yuv420p",
 		"-f", "webm", browserRecordingPath,
 	}
 	return grabArgs, encodeArgs
@@ -532,24 +531,36 @@ func runDisposableShell(ctx context.Context, cast *terminalCastRecorder, raw jso
 // and agent-desktop cursor-overlay asynchronously so Chromium boots immediately.
 // All session metadata is encapsulated in desktopSessionState (zero os.Setenv).
 func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool) {
+	return startVirtualDesktopMode(ctx, true)
+}
+
+// startPreviewVirtualDesktop starts only Xvnc + openbox (no D-Bus or
+// agent-desktop) for ultra-lean, fast interactive Preview Remote Desktops.
+func startPreviewVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool) {
+	return startVirtualDesktopMode(ctx, false)
+}
+
+func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (desktopSessionState, func(), bool) {
 	xvnc, err := exec.LookPath("Xvnc")
 	if err != nil {
 		return desktopSessionState{}, func() {}, false
 	}
-	// Start private D-Bus in parallel with Xvnc so neither blocks the other.
+	// Start private D-Bus in parallel with Xvnc only when agent-desktop is enabled.
 	var dbusCmd *exec.Cmd
 	dbusAddr := ""
-	if dbusDaemon, lookErr := exec.LookPath("dbus-daemon"); lookErr == nil {
-		dbusSocket := "/tmp/kabiro-dbus-session.sock"
-		_ = os.Remove(dbusSocket)
-		dbusAddr = "unix:path=" + dbusSocket
-		dbusCmd = exec.CommandContext(ctx, dbusDaemon, "--session", "--nofork", "--address="+dbusAddr)
-		dbusCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + desktopDisplay}
-		dbusCmd.Stdout = io.Discard
-		dbusCmd.Stderr = io.Discard
-		if dbusCmd.Start() != nil {
-			dbusAddr = ""
-			dbusCmd = nil
+	if withAgentDesktop {
+		if dbusDaemon, lookErr := exec.LookPath("dbus-daemon"); lookErr == nil {
+			dbusSocket := "/tmp/kabiro-dbus-session.sock"
+			_ = os.Remove(dbusSocket)
+			dbusAddr = "unix:path=" + dbusSocket
+			dbusCmd = exec.CommandContext(ctx, dbusDaemon, "--session", "--nofork", "--address="+dbusAddr)
+			dbusCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + desktopDisplay}
+			dbusCmd.Stdout = io.Discard
+			dbusCmd.Stderr = io.Discard
+			if dbusCmd.Start() != nil {
+				dbusAddr = ""
+				dbusCmd = nil
+			}
 		}
 	}
 
@@ -563,7 +574,9 @@ func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool
 		"-AlwaysShared",
 		"-AcceptPointerEvents",
 		"-AcceptKeyEvents",
-		"-FrameRate", "30",
+		"-FrameRate", "24",
+		"-ZlibLevel", "1",
+		"-CompareFB", "1",
 		"-dpi", "96",
 	)
 	xvncCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
@@ -618,31 +631,33 @@ func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool
 	// Bootstrap agent-desktop session + visible cursor overlay asynchronously so
 	// Chromium startup is never delayed waiting for AT-SPI initialization.
 	var overlayDone sync.WaitGroup
-	if ad, lookErr := exec.LookPath("agent-desktop"); lookErr == nil {
-		overlayDone.Add(1)
-		go func(base desktopSessionState) {
-			defer overlayDone.Done()
-			startSess := exec.CommandContext(ctx, ad, "session", "start")
-			startSess.Env = base.env()
-			out, err := startSess.Output()
-			if err != nil {
-				return
-			}
-			var parsed struct {
-				Data struct {
-					SessionID string `json:"session_id"`
-				} `json:"data"`
-			}
-			if json.Unmarshal(out, &parsed) != nil || parsed.Data.SessionID == "" {
-				return
-			}
-			updated := base
-			updated.AgentSessionID = parsed.Data.SessionID
-			_ = writeDesktopSessionState(desktopReadyPath, updated)
-			overlay := exec.CommandContext(ctx, ad, "--session", updated.AgentSessionID, "cursor-overlay", "enable")
-			overlay.Env = updated.env()
-			_ = overlay.Run()
-		}(state)
+	if withAgentDesktop {
+		if ad, lookErr := exec.LookPath("agent-desktop"); lookErr == nil {
+			overlayDone.Add(1)
+			go func(base desktopSessionState) {
+				defer overlayDone.Done()
+				startSess := exec.CommandContext(ctx, ad, "session", "start")
+				startSess.Env = base.env()
+				out, err := startSess.Output()
+				if err != nil {
+					return
+				}
+				var parsed struct {
+					Data struct {
+						SessionID string `json:"session_id"`
+					} `json:"data"`
+				}
+				if json.Unmarshal(out, &parsed) != nil || parsed.Data.SessionID == "" {
+					return
+				}
+				updated := base
+				updated.AgentSessionID = parsed.Data.SessionID
+				_ = writeDesktopSessionState(desktopReadyPath, updated)
+				overlay := exec.CommandContext(ctx, ad, "--session", updated.AgentSessionID, "cursor-overlay", "enable")
+				overlay.Env = updated.env()
+				_ = overlay.Run()
+			}(state)
+		}
 	}
 
 	cleanup := func() {

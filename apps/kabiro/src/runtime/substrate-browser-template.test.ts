@@ -38,8 +38,8 @@ test("native Browser template has its own Actor, immutable image and no Project/
     drop: ["ALL"],
     add: ["SETUID", "SETGID", "CHOWN", "KILL", "NET_BIND_SERVICE"],
   });
-  expect(template.resources.limits.cpuMillicores).toBe("2000");
-  expect(template.resources.limits.memoryBytes).toBe(String(2048 * 1024 ** 2));
+  expect(template.resources.limits.cpuMillicores).toBe("1500");
+  expect(template.resources.limits.memoryBytes).toBe(String(1536 * 1024 ** 2));
   const custom = renderSubstrateBrowserTemplate({
     ...admitted,
     resources: { cpuMilli: 3000, memoryMiB: 3072 },

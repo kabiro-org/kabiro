@@ -102,6 +102,75 @@ func RunBrowserWorker(ctx context.Context) error {
 	}
 }
 
+// RunPreviewDesktopWorker runs an ultra-lean interactive Remote Desktop for
+// human Preview sessions: Xvnc + openbox + loopback app proxy + lean Chromium
+// directly on the primary declared app (no Node.js, chrome-devtools-mcp, D-Bus,
+// or agent-desktop overhead).
+func RunPreviewDesktopWorker(ctx context.Context) error {
+	if err := restrictNativeBrowserWorker(); err != nil {
+		return err
+	}
+	channels, err := readBrowserApps()
+	if err != nil {
+		return err
+	}
+	desktopState, stopDesktop, desktopLive := startPreviewVirtualDesktop(ctx)
+	defer stopDesktop()
+	if !desktopLive {
+		return errors.New("virtual desktop VNC is unavailable")
+	}
+	bridge, transport := newBrowserLoopbackBridge(browserSocketPath)
+	defer transport.CloseIdleConnections()
+	listener, err := net.Listen("tcp", "127.0.0.1:3128")
+	if err != nil {
+		return errors.New("browser loopback bridge unavailable")
+	}
+	server := &http.Server{
+		Handler: bridge, ReadHeaderTimeout: 3 * time.Second,
+		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
+	defer server.Close()
+	go server.Serve(listener)
+
+	primaryApp := channels[0].Name
+	for _, ch := range channels {
+		if ch.Name == "app" {
+			primaryApp = ch.Name
+			break
+		}
+	}
+	appURL := "http://" + primaryApp + ".kabiro.invalid/"
+	chromeArgs := []string{
+		"--no-sandbox", "--no-zygote", "--disable-dev-shm-usage",
+		"--window-size=1280,720", "--window-position=0,0",
+		"--disable-gpu", "--in-process-gpu", "--renderer-process-limit=2",
+		"--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=<-loopback>", "--disable-quic",
+		"--disable-background-networking", "--disable-sync", "--disable-extensions",
+		"--disable-default-apps", "--disable-component-update", "--disable-breakpad",
+		"--no-first-run", "--no-default-browser-check", "--mute-audio",
+		"--disk-cache-size=16777216", "--media-cache-size=16777216",
+		"--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
+		"--user-data-dir=/tmp/kabiro-preview-profile",
+		"--app=" + appURL,
+	}
+	chrome := exec.Command("/opt/kabiro/chromium", chromeArgs...)
+	chrome.Env = append(desktopState.env(),
+		"TMPDIR=/tmp", "XDG_CONFIG_HOME=/tmp/config", "XDG_CACHE_HOME=/tmp/cache",
+	)
+	chrome.Stdout, chrome.Stderr = io.Discard, io.Discard
+	procutil.PrepareAssignedProcess(chrome)
+	if err := chrome.Start(); err == nil {
+		defer procutil.StopAssignedProcess(chrome)
+		go func() { _ = chrome.Wait() }()
+	}
+	<-ctx.Done()
+	server.Close()
+	if chrome.Process != nil {
+		procutil.TerminateAssignedProcess(chrome)
+	}
+	return nil
+}
+
 // Chromium's fast JPEG encoder emits separate baseline component scans. Some
 // model image readers render those otherwise valid JPEGs as green stripes.
 // Re-encode only inline screenshots with Go's interleaved baseline encoder.
@@ -250,6 +319,13 @@ func browserWorkerArgumentsWithDesktop(channels []protocol.Channel, desktop bool
 		"--proxy-server=http://127.0.0.1:3128", "--viewport=1280x720",
 		"--chrome-arg=--proxy-bypass-list=<-loopback>", "--chrome-arg=--disable-quic",
 		"--chrome-arg=--no-sandbox", "--chrome-arg=--disable-dev-shm-usage",
+		"--chrome-arg=--disable-background-networking", "--chrome-arg=--disable-sync",
+		"--chrome-arg=--disable-extensions", "--chrome-arg=--disable-default-apps",
+		"--chrome-arg=--disable-component-update", "--chrome-arg=--disable-breakpad",
+		"--chrome-arg=--no-first-run", "--chrome-arg=--no-default-browser-check",
+		"--chrome-arg=--mute-audio", "--chrome-arg=--renderer-process-limit=2",
+		"--chrome-arg=--disk-cache-size=16777216", "--chrome-arg=--media-cache-size=16777216",
+		"--chrome-arg=--disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AudioServiceOutOfProcess",
 		"--no-usage-statistics", "--no-performance-crux", "--no-source-maps",
 		"--no-javascript-evaluation", "--no-category-performance", "--no-category-memory",
 		"--no-category-extensions", "--no-category-experimental-webmcp", "--no-category-experimental-third-party",

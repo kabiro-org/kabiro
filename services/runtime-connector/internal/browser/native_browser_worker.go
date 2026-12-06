@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -385,6 +386,66 @@ func (worker *nativeBrowserWorker) finishTerminalCast() (string, error) {
 		"cast":       string(raw),
 	})
 	return string(data), nil
+}
+
+// ensurePreviewDesktop starts the lightweight --preview desktop worker on
+// demand when a human viewer connects over VNC to a Preview Desktop Actor.
+func (worker *nativeBrowserWorker) ensurePreviewDesktop(ctx context.Context) error {
+	runtime := worker.runtime
+	runtime.mu.Lock()
+	if runtime.closed || runtime.ctx.Err() != nil {
+		runtime.mu.Unlock()
+		return errors.New("preview desktop session is no longer active")
+	}
+	if runtime.command == nil {
+		if worker.startProxy == nil {
+			runtime.mu.Unlock()
+			return errors.New("native Browser relay is unavailable")
+		}
+		config, _ := json.Marshal(worker.assignment.Channels)
+		if err := writeBrowserConfig(runtime.directory, "apps.json", config); err != nil {
+			runtime.mu.Unlock()
+			return errors.New("browser App assignment could not be written")
+		}
+		cleanup, err := worker.startProxy(runtime.ctx)
+		if err != nil {
+			runtime.mu.Unlock()
+			return err
+		}
+		worker.proxyStop = cleanup
+		command := exec.Command("/usr/local/bin/kabiro-browser-worker", "--preview")
+		if err := prepareNativeBrowserProcess(command); err != nil {
+			cleanup()
+			worker.proxyStop = nil
+			runtime.mu.Unlock()
+			return err
+		}
+		command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "CI=1"}
+		command.Dir, command.Stdout, command.Stderr = "/tmp", io.Discard, io.Discard
+		if err := command.Start(); err != nil {
+			cleanup()
+			worker.proxyStop = nil
+			runtime.mu.Unlock()
+			return errors.New("preview desktop worker failed to start")
+		}
+		runtime.command, runtime.wait = command, make(chan error, 1)
+		go func() { runtime.wait <- command.Wait() }()
+	}
+	runtime.mu.Unlock()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		conn, err := net.DialTimeout("tcp", defaultVNCAddress, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return errors.New("virtual desktop VNC did not become ready in time")
 }
 
 func (worker *nativeBrowserWorker) close() error {

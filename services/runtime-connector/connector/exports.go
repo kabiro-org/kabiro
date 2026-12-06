@@ -69,6 +69,10 @@ func RunBrowserWorker(ctx context.Context) error {
 	return browser.RunBrowserWorker(ctx)
 }
 
+func RunPreviewDesktopWorker(ctx context.Context) error {
+	return browser.RunPreviewDesktopWorker(ctx)
+}
+
 func RunNativeBrowserGateway(ctx context.Context) error {
 	return browser.RunNativeBrowserGateway(ctx)
 }

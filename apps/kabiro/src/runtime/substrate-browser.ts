@@ -35,7 +35,7 @@ import {
 } from "./substrate-browser-state";
 import {
   renderSubstrateBrowserTemplate,
-  substrateBrowserResources,
+  substratePreviewDesktopResources,
 } from "./substrate-browser-template";
 import type { SubstrateInstallationConfiguration } from "./substrate-workspaces";
 
@@ -251,7 +251,18 @@ export function createSubstrateBrowsers(
         const ownerId = createHmac("sha256", secret)
           .update(`preview-desktop:${attemptID}:${userID}:${sessionId}`)
           .digest("hex");
-        const allocated = installation.browserResources ?? substrateBrowserResources;
+        const allocated = installation.browserResources
+          ? {
+              cpuMilli: Math.min(
+                installation.browserResources.cpuMilli,
+                substratePreviewDesktopResources.cpuMilli,
+              ),
+              memoryMiB: Math.min(
+                installation.browserResources.memoryMiB,
+                substratePreviewDesktopResources.memoryMiB,
+              ),
+            }
+          : substratePreviewDesktopResources;
         const rendered = renderSubstrateBrowserTemplate({
           atespace: parent.atespace,
           image: selected.data.image,

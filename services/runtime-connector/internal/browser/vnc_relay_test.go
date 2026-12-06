@@ -166,6 +166,13 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 		}
 		return nil
 	})
+	var beforeCalls int
+	relay.onBeforeDial = func(context.Context) error {
+		mu.Lock()
+		beforeCalls++
+		mu.Unlock()
+		return nil
+	}
 	relay.dial = func(context.Context) (net.Conn, error) {
 		a, b := net.Pipe()
 		go func() {
@@ -193,7 +200,11 @@ func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
 	}
 	mu.Lock()
 	gotErrors := append([]string(nil), errorsSeen...)
+	gotBefore := beforeCalls
 	mu.Unlock()
+	if gotBefore != vncMaxSessions {
+		t.Fatalf("expected onBeforeDial called %d times, got %d", vncMaxSessions, gotBefore)
+	}
 	if len(gotErrors) != 1 || gotErrors[0] != "VNC viewer limit reached" {
 		t.Fatalf("expected viewer limit error, got %v", gotErrors)
 	}

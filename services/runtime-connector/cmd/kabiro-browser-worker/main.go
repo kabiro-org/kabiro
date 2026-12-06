@@ -11,7 +11,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 1 {
+	preview := len(os.Args) == 2 && os.Args[1] == "--preview"
+	if len(os.Args) != 1 && !preview {
 		fmt.Fprintln(os.Stderr, "browser worker accepts no command arguments")
 		os.Exit(1)
 	}
@@ -21,7 +22,11 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if err := connector.RunBrowserWorker(ctx); err != nil {
+	run := connector.RunBrowserWorker
+	if preview {
+		run = connector.RunPreviewDesktopWorker
+	}
+	if err := run(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

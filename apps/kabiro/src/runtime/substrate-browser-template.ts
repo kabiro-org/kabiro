@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { substrateResources } from "./substrate-resources";
 
-export const substrateBrowserResources = { cpuMilli: 2000, memoryMiB: 2048 } as const;
+export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
+export const substratePreviewDesktopResources = { cpuMilli: 1000, memoryMiB: 1024 } as const;
 
 const browserInput = z.strictObject({
   atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),

@@ -89,7 +89,7 @@ export function VncStage(props: {
       instance.resizeSession = !readOnly;
       instance.showDotCursor = !readOnly;
       instance.background = "#0d1016";
-      instance.qualityLevel = 6;
+      instance.qualityLevel = 5;
       instance.compressionLevel = 1;
 
       const onConnect = () => {
