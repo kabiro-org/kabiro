@@ -335,6 +335,9 @@ export async function wireRuntime({
     runtimeController.recover(),
     workspaceSources.recover(),
     developerEditors.recover(),
+    substrateBrowsers
+      .reconcilePreviewDesktops()
+      .catch(reportFailure("Preview desktop cleanup recovery is unavailable")),
   ]);
 
   function sameRuntimeOrigin(request: Request) {

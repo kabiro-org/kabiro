@@ -39,7 +39,7 @@ func RunBrowserWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	stopDesktop, desktopLive := startVirtualDesktop(ctx)
+	desktopState, stopDesktop, desktopLive := startVirtualDesktop(ctx)
 	defer stopDesktop()
 	arguments, err := browserWorkerArgumentsWithDesktop(channels, desktopLive)
 	if err != nil {
@@ -66,9 +66,9 @@ func RunBrowserWorker(ctx context.Context) error {
 		"CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS=1", "CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS=1",
 	}
 	if desktopLive {
-		command.Env = append(command.Env, "DISPLAY="+desktopDisplay, "ACCESSIBILITY_ENABLED=1")
-		if dbus := os.Getenv("DBUS_SESSION_BUS_ADDRESS"); dbus != "" {
-			command.Env = append(command.Env, "DBUS_SESSION_BUS_ADDRESS="+dbus)
+		command.Env = append(command.Env, "DISPLAY="+desktopState.Display, "ACCESSIBILITY_ENABLED=1")
+		if desktopState.DBusAddress != "" {
+			command.Env = append(command.Env, "DBUS_SESSION_BUS_ADDRESS="+desktopState.DBusAddress)
 		}
 	}
 	output := &browserScreenshotOutput{writer: os.Stdout, cancel: cancel}

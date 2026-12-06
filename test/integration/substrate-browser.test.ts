@@ -285,7 +285,8 @@ test("native Browser product owner freezes intent, provisions once, observes Sou
     expect(binding.template_uid).toBe(f.template().metadata.uid);
     const allocated = await computeAllocationIn(f.database.client, f.projectID);
     expect(allocated.sandboxes).toBe(before.sandboxes + 1);
-    expect(allocated.cpuMilli).toBe(before.cpuMilli + 1000);
+    expect(allocated.cpuMilli).toBe(before.cpuMilli + 2000);
+    expect(allocated.memoryMiB).toBe(before.memoryMiB + 2048);
     await f.controller.closeTurn(f.turn.id);
     expect(f.actor()).toBeUndefined();
     expect(f.template()).toBeUndefined();
@@ -550,6 +551,47 @@ test("Stop during an admitted native template Create prevents Actor dispatch and
     expect(f.emitted).not.toContain("connect");
   } finally {
     release.resolve();
+    await f.dispose();
+  }
+});
+
+test("Preview Desktop persists intent, tracks compute allocation, reconciles orphans after restart, and rolls back failed starts", async () => {
+  const f = await ownedBrowser();
+  try {
+    const baseline = await f.database.client.begin((sql) => computeAllocationIn(sql, f.projectID));
+    const sessionId = await f.native.ensurePreviewDesktop(f.attemptID, f.userID);
+    expect(sessionId).toBeTruthy();
+    const active = await f.database.client.begin((sql) => computeAllocationIn(sql, f.projectID));
+    expect(active.sandboxes).toBe(baseline.sandboxes + 1);
+    expect(active.cpuMilli).toBe(baseline.cpuMilli + 2000);
+    expect(active.memoryMiB).toBe(baseline.memoryMiB + 2048);
+
+    // Simulate a Kabiro pod restart: a fresh browser controller has no in-memory
+    // connections and must reconcile the orphaned preview desktop with strict
+    // Substrate UID + version delete preconditions.
+    await f.makeNative().reconcilePreviewDesktops();
+    expect(f.calls.filter((call) => call.method === "DeleteActor")).toHaveLength(1);
+    expect(f.calls.filter((call) => call.method === "DeleteActorTemplate")).toHaveLength(1);
+    const afterReconcile = await f.database.client.begin((sql) =>
+      computeAllocationIn(sql, f.projectID),
+    );
+    expect(afterReconcile).toEqual(baseline);
+
+    // Failed start mid-ResumeActor must roll back both Actor and ActorTemplate
+    // with strict preconditions and release compute allocation immediately.
+    f.tweaks.before = async (method) => {
+      if (method === "ResumeActor") throw new Error("Simulated Substrate resume failure");
+    };
+    await expect(f.makeNative().ensurePreviewDesktop(f.attemptID, f.userID)).rejects.toThrow(
+      "Simulated Substrate resume failure",
+    );
+    expect(f.calls.filter((call) => call.method === "DeleteActor")).toHaveLength(2);
+    expect(f.calls.filter((call) => call.method === "DeleteActorTemplate")).toHaveLength(2);
+    const afterRollback = await f.database.client.begin((sql) =>
+      computeAllocationIn(sql, f.projectID),
+    );
+    expect(afterRollback).toEqual(baseline);
+  } finally {
     await f.dispose();
   }
 });

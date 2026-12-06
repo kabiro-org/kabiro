@@ -347,8 +347,10 @@ func (worker *nativeBrowserWorker) callDesktop(ctx context.Context, scope browse
 		}
 		return runDisposableShell(ctx, runtime.terminalCast, scope.Call.Arguments)
 	}
-	if runtime.desktopDriver == nil {
-		runtime.desktopDriver = newAgentDesktopDriver(desktopDisplay, os.Getenv("AGENT_DESKTOP_SESSION"))
+	if state, ok := readDesktopSessionState(desktopReadyPath); ok {
+		runtime.desktopDriver = newAgentDesktopDriverFromState(state)
+	} else if runtime.desktopDriver == nil {
+		runtime.desktopDriver = newAgentDesktopDriver(desktopDisplay, "")
 	}
 	output, err := runtime.desktopDriver.Execute(ctx, scope.Call.Name, scope.Call.Arguments)
 	if err != nil {

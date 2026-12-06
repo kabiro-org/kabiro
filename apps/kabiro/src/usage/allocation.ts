@@ -23,6 +23,14 @@ export async function computeAllocationIn(sql: SQL, projectID: string | null) {
       WHERE browser.kind='runtime.browser'
         AND (browser.payload->>'actorDeletedAt') IS NULL
         AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
+      UNION ALL
+      SELECT (preview.payload->>'cpuMilli')::int AS cpu,(preview.payload->>'memoryMiB')::int AS memory
+      FROM kabiro.operation preview
+        JOIN kabiro.runtime_attempt attempt ON attempt.id::text=preview.scope_id
+      WHERE preview.kind='runtime.preview_desktop'
+        AND preview.scope_type='runtime_attempt'
+        AND (preview.payload->>'actorDeletedAt') IS NULL
+        AND (${projectID}::uuid IS NULL OR attempt.project_id=${projectID})
     ) SELECT count(*)::int AS sandboxes,coalesce(sum(cpu),0)::int AS "cpuMilli",coalesce(sum(memory),0)::int AS "memoryMiB" FROM allocations`;
   if (!allocation) throw new Error("Compute allocation is unavailable");
   return allocation;

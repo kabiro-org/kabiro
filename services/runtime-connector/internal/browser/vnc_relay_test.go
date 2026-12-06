@@ -151,3 +151,69 @@ func TestVNCRelayBridgesInteractiveAndEnforcesReadOnly(t *testing.T) {
 		t.Fatal("timed out waiting for filtered client bytes")
 	}
 }
+
+func TestVNCRelayEnforcesMaxSessionsAndRapidCloseWithoutRace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var errorsSeen []string
+	relay := newVNCRelay(ctx, "", func(frame nativeBrowserFrame) error {
+		if frame.Type == "vnc-close" && frame.Error != "" {
+			mu.Lock()
+			errorsSeen = append(errorsSeen, frame.Error)
+			mu.Unlock()
+		}
+		return nil
+	})
+	relay.dial = func(context.Context) (net.Conn, error) {
+		a, b := net.Pipe()
+		go func() {
+			defer a.Close()
+			buf := make([]byte, 64)
+			for {
+				if _, err := a.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+		return b, nil
+	}
+	defer relay.closeAll()
+
+	for i := range vncMaxSessions {
+		id := "s-" + string(rune('a'+i))
+		if err := relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: id, ReadOnly: false}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 5th stream exceeds vncMaxSessions and returns a clean vnc-close error.
+	if err := relay.handle(nativeBrowserFrame{Type: "vnc-open", ID: "overflow", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotErrors := append([]string(nil), errorsSeen...)
+	mu.Unlock()
+	if len(gotErrors) != 1 || gotErrors[0] != "VNC viewer limit reached" {
+		t.Fatalf("expected viewer limit error, got %v", gotErrors)
+	}
+	// Rapid concurrent close + write must not race.
+	var wg sync.WaitGroup
+	for i := range vncMaxSessions {
+		id := "s-" + string(rune('a'+i))
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = relay.handle(nativeBrowserFrame{
+				Type: "vnc-data",
+				ID:   id,
+				Data: base64.StdEncoding.EncodeToString([]byte{3, 0, 0, 0, 0, 0, 0, 10, 0, 10}),
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			_ = relay.handle(nativeBrowserFrame{Type: "vnc-close", ID: id})
+		}()
+	}
+	wg.Wait()
+}

@@ -142,7 +142,13 @@ func newVNCRelay(ctx context.Context, addr string, send func(nativeBrowserFrame)
 	return &vncRelay{
 		ctx: ctx,
 		dial: func(dialCtx context.Context) (net.Conn, error) {
-			return (&net.Dialer{Timeout: vncDialTimeout}).DialContext(dialCtx, "tcp", target)
+			conn, err := (&net.Dialer{Timeout: vncDialTimeout}).DialContext(dialCtx, "tcp", target)
+			if err == nil {
+				if tcp, ok := conn.(*net.TCPConn); ok {
+					_ = tcp.SetNoDelay(true)
+				}
+			}
+			return conn, err
 		},
 		send:     send,
 		sessions: make(map[string]*vncStream),

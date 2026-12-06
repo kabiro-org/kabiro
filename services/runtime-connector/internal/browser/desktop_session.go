@@ -21,11 +21,57 @@ const (
 	desktopDisplay       = ":99"
 	desktopGeometry      = "1280x720"
 	desktopRFBPort       = 5900
-	desktopReadyPath     = "/tmp/kabiro-desktop-display.ready"
+	desktopReadyPath     = "/tmp/kabiro-desktop-display.json"
 	desktopCastPath      = "/tmp/kabiro-review.cast"
 	desktopCastMaxBytes  = 8 << 20
 	desktopShellMaxBytes = 256 << 10
 )
+
+// desktopSessionState holds the explicit, immutable session environment for a
+// virtual desktop (display, D-Bus socket, agent-desktop session ID, RFB addr).
+// Persisted atomically to desktopReadyPath so separate UID 0/UID 1000 processes
+// in the same Actor coordinate without global os.Setenv mutation.
+type desktopSessionState struct {
+	Display        string `json:"display"`
+	DBusAddress    string `json:"dbusAddress,omitempty"`
+	AgentSessionID string `json:"agentSessionId,omitempty"`
+	RFBAddress     string `json:"rfbAddress"`
+}
+
+func (s desktopSessionState) env() []string {
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + s.Display, "ACCESSIBILITY_ENABLED=1"}
+	if s.DBusAddress != "" {
+		env = append(env, "DBUS_SESSION_BUS_ADDRESS="+s.DBusAddress)
+	}
+	if s.AgentSessionID != "" {
+		env = append(env, "AGENT_DESKTOP_SESSION="+s.AgentSessionID)
+	}
+	return env
+}
+
+func writeDesktopSessionState(path string, state desktopSessionState) error {
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func readDesktopSessionState(path string) (desktopSessionState, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return desktopSessionState{}, false
+	}
+	var state desktopSessionState
+	if json.Unmarshal(raw, &state) != nil || state.Display == "" {
+		return desktopSessionState{}, false
+	}
+	return state, true
+}
 
 // desktopDriver abstracts the underlying desktop automation engine so Kabiro
 // stays insulated from upstream driver changes (agent-desktop default,
@@ -37,17 +83,33 @@ type desktopDriver interface {
 }
 
 type agentDesktopDriver struct {
-	binary  string
-	display string
-	session string
+	binary    string
+	statePath string
+	state     desktopSessionState
 }
 
 func newAgentDesktopDriver(display, session string) *agentDesktopDriver {
 	return &agentDesktopDriver{
-		binary:  "/usr/local/bin/agent-desktop",
-		display: display,
-		session: session,
+		binary: "/usr/local/bin/agent-desktop",
+		state:  desktopSessionState{Display: display, AgentSessionID: session, RFBAddress: defaultVNCAddress},
 	}
+}
+
+func newAgentDesktopDriverFromState(state desktopSessionState) *agentDesktopDriver {
+	return &agentDesktopDriver{
+		binary:    "/usr/local/bin/agent-desktop",
+		statePath: desktopReadyPath,
+		state:     state,
+	}
+}
+
+func (d *agentDesktopDriver) effectiveState() desktopSessionState {
+	if d.statePath != "" {
+		if latest, ok := readDesktopSessionState(d.statePath); ok {
+			return latest
+		}
+	}
+	return d.state
 }
 
 func (d *agentDesktopDriver) Name() string { return "agent-desktop" }
@@ -57,10 +119,10 @@ func (d *agentDesktopDriver) Available() bool {
 	return err == nil && !info.IsDir() && info.Mode()&0111 != 0
 }
 
-func (d *agentDesktopDriver) commandArgs(tool string, raw json.RawMessage) ([]string, error) {
+func (d *agentDesktopDriver) commandArgsFor(state desktopSessionState, tool string, raw json.RawMessage) ([]string, error) {
 	base := []string{"--headed"}
-	if d.session != "" {
-		base = append(base, "--session", d.session)
+	if state.AgentSessionID != "" {
+		base = append(base, "--session", state.AgentSessionID)
 	}
 	switch tool {
 	case "desktop_snapshot":
@@ -181,16 +243,21 @@ func (d *agentDesktopDriver) commandArgs(tool string, raw json.RawMessage) ([]st
 	}
 }
 
+func (d *agentDesktopDriver) commandArgs(tool string, raw json.RawMessage) ([]string, error) {
+	return d.commandArgsFor(d.effectiveState(), tool, raw)
+}
+
 func (d *agentDesktopDriver) Execute(ctx context.Context, tool string, raw json.RawMessage) ([]byte, error) {
 	if !d.Available() {
 		return nil, errors.New("agent-desktop binary is unavailable in this environment")
 	}
-	args, err := d.commandArgs(tool, raw)
+	state := d.effectiveState()
+	args, err := d.commandArgsFor(state, tool, raw)
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, d.binary, args...)
-	cmd.Env = append(os.Environ(), "DISPLAY="+d.display, "ACCESSIBILITY_ENABLED=1")
+	cmd.Env = state.env()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -375,13 +442,18 @@ func (t *terminalCastRecorder) Bytes() []byte {
 // desktopDisplayActive returns true only when Kabiro's own TigerVNC Xvnc
 // session and recording encoder are active inside this Actor container.
 func desktopDisplayActive() bool {
-	if _, err := os.Stat(desktopReadyPath); err != nil {
+	state, ok := readDesktopSessionState(desktopReadyPath)
+	if !ok {
 		return false
 	}
 	if _, err := os.Stat("/usr/local/bin/kabiro-recording-encoder"); err != nil {
 		return false
 	}
-	conn, err := net.DialTimeout("tcp", defaultVNCAddress, 80*time.Millisecond)
+	addr := state.RFBAddress
+	if addr == "" {
+		addr = defaultVNCAddress
+	}
+	conn, err := net.DialTimeout("tcp", addr, 80*time.Millisecond)
 	if err != nil {
 		return false
 	}
@@ -455,53 +527,16 @@ func runDisposableShell(ctx context.Context, cast *terminalCastRecorder, raw jso
 	return string(payload), nil
 }
 
-// startVirtualDesktop starts TigerVNC Xvnc (:99, loopback port 5900) and openbox
-// when the Xvnc binary is installed in the container image. Returns a cleanup func
-// and true if the desktop is live.
-func startVirtualDesktop(ctx context.Context) (func(), bool) {
+// startVirtualDesktop launches TigerVNC Xvnc (:99, loopback port 5900) and a
+// private D-Bus session concurrently for fast cold starts, then starts openbox
+// and agent-desktop cursor-overlay asynchronously so Chromium boots immediately.
+// All session metadata is encapsulated in desktopSessionState (zero os.Setenv).
+func startVirtualDesktop(ctx context.Context) (desktopSessionState, func(), bool) {
 	xvnc, err := exec.LookPath("Xvnc")
 	if err != nil {
-		return func() {}, false
+		return desktopSessionState{}, func() {}, false
 	}
-	xvncCmd := exec.CommandContext(ctx, xvnc,
-		desktopDisplay,
-		"-geometry", desktopGeometry,
-		"-depth", "24",
-		"-rfbport", strconv.Itoa(desktopRFBPort),
-		"-localhost",
-		"-SecurityTypes", "None",
-		"-AlwaysShared",
-		"-AcceptPointerEvents",
-		"-AcceptKeyEvents",
-		"-dpi", "96",
-	)
-	xvncCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
-	xvncCmd.Stdout = io.Discard
-	xvncCmd.Stderr = io.Discard
-	if err := xvncCmd.Start(); err != nil {
-		return func() {}, false
-	}
-
-	// Wait briefly for loopback RFB port 5900 to listen.
-	deadline := time.Now().Add(4 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		conn, dialErr := net.DialTimeout("tcp", defaultVNCAddress, 150*time.Millisecond)
-		if dialErr == nil {
-			_ = conn.Close()
-			ready = true
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if !ready {
-		_ = xvncCmd.Process.Kill()
-		_ = xvncCmd.Wait()
-		return func() {}, false
-	}
-
-	// Start a private session D-Bus for AT-SPI2 so agent-desktop can read
-	// accessibility trees and render its X11 cursor overlay inside this Actor.
+	// Start private D-Bus in parallel with Xvnc so neither blocks the other.
 	var dbusCmd *exec.Cmd
 	dbusAddr := ""
 	if dbusDaemon, lookErr := exec.LookPath("dbus-daemon"); lookErr == nil {
@@ -512,54 +547,106 @@ func startVirtualDesktop(ctx context.Context) (func(), bool) {
 		dbusCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + desktopDisplay}
 		dbusCmd.Stdout = io.Discard
 		dbusCmd.Stderr = io.Discard
-		if dbusCmd.Start() == nil {
-			_ = os.Setenv("DBUS_SESSION_BUS_ADDRESS", dbusAddr)
-		} else {
+		if dbusCmd.Start() != nil {
 			dbusAddr = ""
 			dbusCmd = nil
 		}
 	}
 
+	xvncCmd := exec.CommandContext(ctx, xvnc,
+		desktopDisplay,
+		"-geometry", desktopGeometry,
+		"-depth", "24",
+		"-rfbport", strconv.Itoa(desktopRFBPort),
+		"-localhost",
+		"-SecurityTypes", "None",
+		"-AlwaysShared",
+		"-AcceptPointerEvents",
+		"-AcceptKeyEvents",
+		"-FrameRate", "30",
+		"-dpi", "96",
+	)
+	xvncCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
+	xvncCmd.Stdout = io.Discard
+	xvncCmd.Stderr = io.Discard
+	if err := xvncCmd.Start(); err != nil {
+		if dbusCmd != nil && dbusCmd.Process != nil {
+			_ = dbusCmd.Process.Kill()
+			_ = dbusCmd.Wait()
+		}
+		return desktopSessionState{}, func() {}, false
+	}
+
+	// Tight 15ms readiness poll so Chromium starts immediately once Xvnc binds.
+	deadline := time.Now().Add(4 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", defaultVNCAddress, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			ready = true
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !ready {
+		_ = xvncCmd.Process.Kill()
+		_ = xvncCmd.Wait()
+		if dbusCmd != nil && dbusCmd.Process != nil {
+			_ = dbusCmd.Process.Kill()
+			_ = dbusCmd.Wait()
+		}
+		return desktopSessionState{}, func() {}, false
+	}
+
+	state := desktopSessionState{
+		Display:     desktopDisplay,
+		DBusAddress: dbusAddr,
+		RFBAddress:  defaultVNCAddress,
+	}
+	_ = writeDesktopSessionState(desktopReadyPath, state)
+
 	var wmCmd *exec.Cmd
 	if openbox, lookErr := exec.LookPath("openbox"); lookErr == nil {
 		wmCmd = exec.CommandContext(ctx, openbox)
-		wmCmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + desktopDisplay}
-		if dbusAddr != "" {
-			wmCmd.Env = append(wmCmd.Env, "DBUS_SESSION_BUS_ADDRESS="+dbusAddr)
-		}
+		wmCmd.Env = state.env()
 		wmCmd.Stdout = io.Discard
 		wmCmd.Stderr = io.Discard
 		_ = wmCmd.Start()
 	}
 
-	// Start an agent-desktop session, capture its generated session_id, and
-	// enable its X11 cursor overlay so both desktop actions and mirrored CDP
-	// clicks show a visible pointer.
+	// Bootstrap agent-desktop session + visible cursor overlay asynchronously so
+	// Chromium startup is never delayed waiting for AT-SPI initialization.
+	var overlayDone sync.WaitGroup
 	if ad, lookErr := exec.LookPath("agent-desktop"); lookErr == nil {
-		adEnv := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + desktopDisplay}
-		if dbusAddr != "" {
-			adEnv = append(adEnv, "DBUS_SESSION_BUS_ADDRESS="+dbusAddr)
-		}
-		startSess := exec.CommandContext(ctx, ad, "session", "start")
-		startSess.Env = adEnv
-		if out, err := startSess.Output(); err == nil {
+		overlayDone.Add(1)
+		go func(base desktopSessionState) {
+			defer overlayDone.Done()
+			startSess := exec.CommandContext(ctx, ad, "session", "start")
+			startSess.Env = base.env()
+			out, err := startSess.Output()
+			if err != nil {
+				return
+			}
 			var parsed struct {
 				Data struct {
 					SessionID string `json:"session_id"`
 				} `json:"data"`
 			}
-			if json.Unmarshal(out, &parsed) == nil && parsed.Data.SessionID != "" {
-				_ = os.Setenv("AGENT_DESKTOP_SESSION", parsed.Data.SessionID)
-				overlay := exec.CommandContext(ctx, ad, "--session", parsed.Data.SessionID, "cursor-overlay", "enable")
-				overlay.Env = append(adEnv, "AGENT_DESKTOP_SESSION="+parsed.Data.SessionID)
-				_ = overlay.Run()
+			if json.Unmarshal(out, &parsed) != nil || parsed.Data.SessionID == "" {
+				return
 			}
-		}
+			updated := base
+			updated.AgentSessionID = parsed.Data.SessionID
+			_ = writeDesktopSessionState(desktopReadyPath, updated)
+			overlay := exec.CommandContext(ctx, ad, "--session", updated.AgentSessionID, "cursor-overlay", "enable")
+			overlay.Env = updated.env()
+			_ = overlay.Run()
+		}(state)
 	}
 
-	_ = os.WriteFile(desktopReadyPath, []byte(desktopDisplay), 0600)
-
 	cleanup := func() {
+		overlayDone.Wait()
 		_ = os.Remove(desktopReadyPath)
 		if wmCmd != nil && wmCmd.Process != nil {
 			_ = wmCmd.Process.Kill()
@@ -574,7 +661,7 @@ func startVirtualDesktop(ctx context.Context) (func(), bool) {
 			_ = xvncCmd.Wait()
 		}
 	}
-	return cleanup, true
+	return state, cleanup, true
 }
 
 // mirrorVisibleCursor moves the X11 pointer smoothly to (x, y) on the virtual

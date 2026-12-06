@@ -2,6 +2,7 @@ package browser
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,5 +124,41 @@ func TestExtractBrowserActionCoordinates(t *testing.T) {
 	}
 	if _, _, ok3 := extractBrowserActionCoordinates(json.RawMessage(`{"content":[]}`)); ok3 {
 		t.Fatal("expected missing coordinates to return false")
+	}
+}
+
+func TestDesktopSessionStateAtomicPersistenceAndEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktop-display.json")
+	want := desktopSessionState{
+		Display:        ":99",
+		DBusAddress:    "unix:path=/tmp/kabiro-dbus-session.sock",
+		AgentSessionID: "run-12345",
+		RFBAddress:     "127.0.0.1:5900",
+	}
+	if err := writeDesktopSessionState(path, want); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := readDesktopSessionState(path)
+	if !ok || got != want {
+		t.Fatalf("readDesktopSessionState = (%+v, %v), want (%+v, true)", got, ok, want)
+	}
+	env := got.env()
+	for _, entry := range []string{
+		"DISPLAY=:99",
+		"ACCESSIBILITY_ENABLED=1",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/kabiro-dbus-session.sock",
+		"AGENT_DESKTOP_SESSION=run-12345",
+	} {
+		if !slices.Contains(env, entry) {
+			t.Fatalf("desktopSessionState.env() missing %q: %v", entry, env)
+		}
+	}
+	driver := newAgentDesktopDriverFromState(got)
+	args, err := driver.commandArgs("desktop_snapshot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(args, "run-12345") {
+		t.Fatalf("expected driver args to include persisted agentSessionId, got %v", args)
 	}
 }
