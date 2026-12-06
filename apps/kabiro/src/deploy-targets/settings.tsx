@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   buildProviderSetupSnippet,
@@ -42,6 +43,7 @@ const ENVIRONMENTS: ReadonlyArray<{ value: DeployTargetEnvironment; label: strin
 export function DeployTargetSettings(props: {
   projectID: string;
   projectSlug?: string | undefined;
+  headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
   autoOpenNew?: boolean | undefined;
   onAutoOpenConsumed?: (() => void) | undefined;
@@ -260,13 +262,17 @@ export function DeployTargetSettings(props: {
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-window text-ink">
-      <header class="flex h-12 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
+      <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
         <div class="flex min-w-0 items-center gap-2.5">
-          <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
-            {t("desktop.systemNavTargets")}
-          </h1>
-          <Show when={targets().length > 0}>
-            <span class="font-mono text-[11px] text-ink-faint">{targets().length}</span>
+          <Show
+            when={props.headerNav}
+            fallback={
+              <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {t("desktop.systemNavTargets")}
+              </h1>
+            }
+          >
+            {props.headerNav}
           </Show>
         </div>
         <Show when={canManage() && !formOpen()}>
@@ -278,14 +284,14 @@ export function DeployTargetSettings(props: {
       </header>
 
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="grid w-full max-w-[920px] gap-5 px-7 py-5">
-          <p class="m-0 max-w-[68ch] text-xs text-ink-muted">
-            {t("desktop.deployTargetsSubtitle")}
-          </p>
+        <div class="grid w-full gap-0">
+          <div class="border-b border-line-subtle px-6 py-3">
+            <p class="m-0 text-xs text-ink-muted">{t("desktop.deployTargetsSubtitle")}</p>
+          </div>
 
           <Show when={notice()}>
             {(msg) => (
-              <div class="rounded-md border border-line-subtle bg-card px-3.5 py-2 text-xs text-ink-soft">
+              <div class="border-b border-line-subtle bg-card/60 px-6 py-2.5 text-xs text-ink-soft">
                 {msg()}
               </div>
             )}
@@ -293,321 +299,326 @@ export function DeployTargetSettings(props: {
 
           <Show when={error()}>
             {(msg) => (
-              <div class="rounded-md border border-line-danger bg-danger-surface px-3.5 py-2 text-xs text-danger">
+              <div class="border-b border-line-danger bg-danger-surface px-6 py-2.5 text-xs text-danger">
                 {msg()}
               </div>
             )}
           </Show>
 
           <Show when={formOpen()}>
-            <form
-              class="grid gap-4 border-b border-line-subtle pb-6"
-              onSubmit={(e) => void submitForm(e)}
-            >
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                  {editingId()
-                    ? t("desktop.deployTargetsEditTitle")
-                    : t("desktop.deployTargetsNewTitle")}
-                </h2>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
-                  onClick={() => setFormOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-
-              <div class="grid gap-3 sm:grid-cols-3">
-                <label class="grid gap-1">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("desktop.deployTargetsFieldName")}
-                  </span>
-                  <Input
-                    class="h-8.5 text-xs"
-                    placeholder="Production EU"
-                    value={name()}
-                    onValueChange={setName}
-                  />
-                </label>
-
-                <label class="grid gap-1">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("desktop.deployTargetsFieldProvider")}
-                  </span>
-                  <ChoiceSelect
-                    aria-label={t("desktop.deployTargetsFieldProvider")}
-                    class="min-h-8.5 py-1 text-xs"
-                    value={provider()}
-                    options={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
-                    onChange={(next) => {
-                      const p = next as DeployTargetProvider;
-                      setProvider(p);
-                      setAuthMode(providerSupportsOidc(p) ? "oidc" : "token");
-                    }}
-                  />
-                </label>
-
-                <label class="grid gap-1">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("desktop.deployTargetsFieldEnv")}
-                  </span>
-                  <ChoiceSelect
-                    aria-label={t("desktop.deployTargetsFieldEnv")}
-                    class="min-h-8.5 py-1 text-xs"
-                    value={environment()}
-                    options={ENVIRONMENTS.map((e) => ({ value: e.value, label: e.label }))}
-                    onChange={(next) => setEnvironment(next as DeployTargetEnvironment)}
-                  />
-                </label>
-              </div>
-
-              <div class="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
-                <label class="grid gap-1">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("desktop.deployTargetsFieldAuth")}
-                  </span>
-                  <ChoiceSelect
-                    aria-label={t("desktop.deployTargetsFieldAuth")}
-                    class="min-h-8.5 py-1 text-xs"
-                    value={authMode()}
-                    options={[
-                      { value: "oidc", label: "OIDC (short-lived)" },
-                      { value: "token", label: "Scoped Token / Kubeconfig" },
-                    ]}
-                    onChange={(next) => setAuthMode(next as DeployTargetAuthMode)}
-                  />
-                </label>
-
-                <Show
-                  when={authMode() === "oidc"}
-                  fallback={
-                    <label class="grid gap-1">
-                      <span class="text-xs font-medium text-ink-muted">
-                        {t("desktop.deployTargetsFieldToken")}
-                      </span>
-                      <Input
-                        type="password"
-                        class="h-8.5 font-mono text-xs"
-                        placeholder={
-                          editingId()
-                            ? t("desktop.deployTargetsTokenLeaveBlank")
-                            : t("desktop.deployTargetsTokenPlaceholder")
-                        }
-                        value={providerToken()}
-                        onValueChange={setProviderToken}
-                      />
-                    </label>
-                  }
-                >
-                  <label class="grid gap-1">
-                    <span class="text-xs font-medium text-ink-muted">
-                      {t("desktop.deployTargetsFieldOidcRole")}
-                    </span>
-                    <Input
-                      class="h-8.5 font-mono text-xs"
-                      placeholder={
-                        provider() === "azure"
-                          ? "<client-id>/<tenant-id>/<subscription-id>"
-                          : provider() === "gcp"
-                            ? "deployer@my-project.iam.gserviceaccount.com"
-                            : "arn:aws:iam::123456789012:role/kabiro-deploy"
-                      }
-                      value={oidcRoleArn()}
-                      onValueChange={setOidcRoleArn}
-                    />
-                  </label>
-                </Show>
-              </div>
-
-              {/* Provider-guided Connection Setup (OIDC Trust Policy / Scoped Token guide) */}
-              <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2.5 text-xs">
-                <summary class="cursor-pointer font-medium text-ink-soft select-none">
-                  {t("desktop.deployTargetsSetupGuide")} — {setupGuide().title}
-                </summary>
-                <div class="mt-2.5 grid gap-2.5">
-                  <Show when={providerSupportsOidc(provider()) && authMode() === "oidc"}>
-                    <div class="grid gap-1 font-mono text-[11px] text-ink-muted">
-                      <div>
-                        <span class="text-ink-faint">{t("desktop.deployTargetsOidcIssuer")}: </span>
-                        <span class="text-ink select-all">
-                          {oidcIssuerUrl() || `${window.location.origin}/api/deploy-oidc`}
-                        </span>
-                      </div>
-                      <div>
-                        <span class="text-ink-faint">
-                          {t("desktop.deployTargetsOidcSubject")}:{" "}
-                        </span>
-                        <span class="text-ink select-all">{expectedOidcSubject()}</span>
-                      </div>
-                    </div>
-                    <Show when={!oidcPublicHttpsReady()}>
-                      <p class="m-0 text-[11px] text-ink-muted">
-                        {t("desktop.deployTargetsOidcLocalHint")}
-                      </p>
-                    </Show>
-                  </Show>
-                  <div class="flex items-center justify-end">
-                    <button
-                      type="button"
-                      class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-river-deep hover:bg-code"
-                      onClick={() => void copySetupSnippet()}
-                    >
-                      {copiedSnippet()
-                        ? t("desktop.deployTargetsCopied")
-                        : t("desktop.deployTargetsCopySnippet")}
-                    </button>
-                  </div>
-                  <pre class="m-0 max-h-48 overflow-auto rounded-md bg-code p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink-soft">
-                    {setupGuide().snippet}
-                  </pre>
-                </div>
-              </details>
-
-              {/* Write-Only Runtime Secrets (sealed in OpenBao, invisible to Coding Workspaces) */}
-              <div class="grid gap-2">
+            <div class="border-b border-line-subtle px-6 py-5">
+              <form class="grid max-w-3xl gap-4" onSubmit={(e) => void submitForm(e)}>
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-medium text-ink-muted">
-                    {t("desktop.deployTargetsRuntimeSecrets")}
-                  </span>
+                  <h2 class="m-0 font-sans text-sm font-semibold text-ink">
+                    {editingId()
+                      ? t("desktop.deployTargetsEditTitle")
+                      : t("desktop.deployTargetsNewTitle")}
+                  </h2>
                   <button
                     type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-river-deep hover:underline"
-                    onClick={() => setSecretRows((rows) => [...rows, { name: "", value: "" }])}
+                    class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
+                    onClick={() => setFormOpen(false)}
                   >
-                    + {t("desktop.deployTargetsAddSecret")}
+                    ×
                   </button>
                 </div>
-                <For each={secretRows()}>
-                  {(row, idx) => (
-                    <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2">
+
+                <div class="grid gap-3 sm:grid-cols-3">
+                  <label class="grid gap-1">
+                    <span class="text-xs font-medium text-ink-muted">
+                      {t("desktop.deployTargetsFieldName")}
+                    </span>
+                    <Input
+                      class="h-8.5 text-xs"
+                      placeholder="Production EU"
+                      value={name()}
+                      onValueChange={setName}
+                    />
+                  </label>
+
+                  <label class="grid gap-1">
+                    <span class="text-xs font-medium text-ink-muted">
+                      {t("desktop.deployTargetsFieldProvider")}
+                    </span>
+                    <ChoiceSelect
+                      aria-label={t("desktop.deployTargetsFieldProvider")}
+                      class="min-h-8.5 py-1 text-xs"
+                      value={provider()}
+                      options={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
+                      onChange={(next) => {
+                        const p = next as DeployTargetProvider;
+                        setProvider(p);
+                        setAuthMode(providerSupportsOidc(p) ? "oidc" : "token");
+                      }}
+                    />
+                  </label>
+
+                  <label class="grid gap-1">
+                    <span class="text-xs font-medium text-ink-muted">
+                      {t("desktop.deployTargetsFieldEnv")}
+                    </span>
+                    <ChoiceSelect
+                      aria-label={t("desktop.deployTargetsFieldEnv")}
+                      class="min-h-8.5 py-1 text-xs"
+                      value={environment()}
+                      options={ENVIRONMENTS.map((e) => ({ value: e.value, label: e.label }))}
+                      onChange={(next) => setEnvironment(next as DeployTargetEnvironment)}
+                    />
+                  </label>
+                </div>
+
+                <div class="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
+                  <label class="grid gap-1">
+                    <span class="text-xs font-medium text-ink-muted">
+                      {t("desktop.deployTargetsFieldAuth")}
+                    </span>
+                    <ChoiceSelect
+                      aria-label={t("desktop.deployTargetsFieldAuth")}
+                      class="min-h-8.5 py-1 text-xs"
+                      value={authMode()}
+                      options={[
+                        { value: "oidc", label: "OIDC (short-lived)" },
+                        { value: "token", label: "Scoped Token / Kubeconfig" },
+                      ]}
+                      onChange={(next) => setAuthMode(next as DeployTargetAuthMode)}
+                    />
+                  </label>
+
+                  <Show
+                    when={authMode() === "oidc"}
+                    fallback={
+                      <label class="grid gap-1">
+                        <span class="text-xs font-medium text-ink-muted">
+                          {t("desktop.deployTargetsFieldToken")}
+                        </span>
+                        <Input
+                          type="password"
+                          class="h-8.5 font-mono text-xs"
+                          placeholder={
+                            editingId()
+                              ? t("desktop.deployTargetsTokenLeaveBlank")
+                              : t("desktop.deployTargetsTokenPlaceholder")
+                          }
+                          value={providerToken()}
+                          onValueChange={setProviderToken}
+                        />
+                      </label>
+                    }
+                  >
+                    <label class="grid gap-1">
+                      <span class="text-xs font-medium text-ink-muted">
+                        {t("desktop.deployTargetsFieldOidcRole")}
+                      </span>
                       <Input
-                        class="h-8 font-mono text-xs"
-                        placeholder="SLACK_BOT_TOKEN"
-                        value={row.name}
-                        onValueChange={(value) =>
-                          setSecretRows((list) =>
-                            list.map((item, i) => (i === idx() ? { ...item, name: value } : item)),
-                          )
+                        class="h-8.5 font-mono text-xs"
+                        placeholder={
+                          provider() === "azure"
+                            ? "<client-id>/<tenant-id>/<subscription-id>"
+                            : provider() === "gcp"
+                              ? "deployer@my-project.iam.gserviceaccount.com"
+                              : "arn:aws:iam::123456789012:role/kabiro-deploy"
                         }
+                        value={oidcRoleArn()}
+                        onValueChange={setOidcRoleArn}
                       />
-                      <Input
-                        type="password"
-                        class="h-8 font-mono text-xs"
-                        placeholder="••••••••"
-                        value={row.value}
-                        onValueChange={(value) =>
-                          setSecretRows((list) =>
-                            list.map((item, i) => (i === idx() ? { ...item, value } : item)),
-                          )
-                        }
-                      />
+                    </label>
+                  </Show>
+                </div>
+
+                {/* Provider-guided Connection Setup (OIDC Trust Policy / Scoped Token guide) */}
+                <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2.5 text-xs">
+                  <summary class="cursor-pointer font-medium text-ink-soft select-none">
+                    {t("desktop.deployTargetsSetupGuide")} — {setupGuide().title}
+                  </summary>
+                  <div class="mt-2.5 grid gap-2.5">
+                    <Show when={providerSupportsOidc(provider()) && authMode() === "oidc"}>
+                      <div class="grid gap-1 font-mono text-[11px] text-ink-muted">
+                        <div>
+                          <span class="text-ink-faint">
+                            {t("desktop.deployTargetsOidcIssuer")}:{" "}
+                          </span>
+                          <span class="text-ink select-all">
+                            {oidcIssuerUrl() || `${window.location.origin}/api/deploy-oidc`}
+                          </span>
+                        </div>
+                        <div>
+                          <span class="text-ink-faint">
+                            {t("desktop.deployTargetsOidcSubject")}:{" "}
+                          </span>
+                          <span class="text-ink select-all">{expectedOidcSubject()}</span>
+                        </div>
+                      </div>
+                      <Show when={!oidcPublicHttpsReady()}>
+                        <p class="m-0 text-[11px] text-ink-muted">
+                          {t("desktop.deployTargetsOidcLocalHint")}
+                        </p>
+                      </Show>
+                    </Show>
+                    <div class="flex items-center justify-end">
                       <button
                         type="button"
-                        class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                        aria-label="Remove secret"
-                        onClick={() => setSecretRows((list) => list.filter((_, i) => i !== idx()))}
+                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-river-deep hover:bg-code"
+                        onClick={() => void copySetupSnippet()}
                       >
-                        ×
+                        {copiedSnippet()
+                          ? t("desktop.deployTargetsCopied")
+                          : t("desktop.deployTargetsCopySnippet")}
                       </button>
                     </div>
-                  )}
-                </For>
-              </div>
+                    <pre class="m-0 max-h-48 overflow-auto rounded-md bg-code p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink-soft">
+                      {setupGuide().snippet}
+                    </pre>
+                  </div>
+                </details>
 
-              {/* Collapsed Advanced Options (90% of users never need to open this) */}
-              <details class="rounded-md border border-line-subtle bg-card/50 px-3.5 py-2.5 text-xs">
-                <summary class="cursor-pointer font-medium text-ink-muted select-none hover:text-ink">
-                  {t("desktop.deployTargetsAdvancedSummary")}
-                </summary>
-                <div class="mt-3 grid gap-3">
-                  <div class="grid gap-3 sm:grid-cols-2">
+                {/* Write-Only Runtime Secrets (sealed in OpenBao, invisible to Coding Workspaces) */}
+                <div class="grid gap-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-medium text-ink-muted">
+                      {t("desktop.deployTargetsRuntimeSecrets")}
+                    </span>
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-river-deep hover:underline"
+                      onClick={() => setSecretRows((rows) => [...rows, { name: "", value: "" }])}
+                    >
+                      + {t("desktop.deployTargetsAddSecret")}
+                    </button>
+                  </div>
+                  <For each={secretRows()}>
+                    {(row, idx) => (
+                      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2">
+                        <Input
+                          class="h-8 font-mono text-xs"
+                          placeholder="SLACK_BOT_TOKEN"
+                          value={row.name}
+                          onValueChange={(value) =>
+                            setSecretRows((list) =>
+                              list.map((item, i) =>
+                                i === idx() ? { ...item, name: value } : item,
+                              ),
+                            )
+                          }
+                        />
+                        <Input
+                          type="password"
+                          class="h-8 font-mono text-xs"
+                          placeholder="••••••••"
+                          value={row.value}
+                          onValueChange={(value) =>
+                            setSecretRows((list) =>
+                              list.map((item, i) => (i === idx() ? { ...item, value } : item)),
+                            )
+                          }
+                        />
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
+                          aria-label="Remove secret"
+                          onClick={() =>
+                            setSecretRows((list) => list.filter((_, i) => i !== idx()))
+                          }
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+
+                {/* Collapsed Advanced Options (90% of users never need to open this) */}
+                <details class="rounded-md border border-line-subtle bg-card/50 px-3.5 py-2.5 text-xs">
+                  <summary class="cursor-pointer font-medium text-ink-muted select-none hover:text-ink">
+                    {t("desktop.deployTargetsAdvancedSummary")}
+                  </summary>
+                  <div class="mt-3 grid gap-3">
+                    <div class="grid gap-3 sm:grid-cols-2">
+                      <label class="grid gap-1">
+                        <span class="text-xs text-ink-muted">
+                          {t("desktop.deployTargetsFieldWorkingDir")}
+                        </span>
+                        <Input
+                          class="h-8 font-mono text-xs"
+                          placeholder="infra"
+                          value={workingDir()}
+                          onValueChange={setWorkingDir}
+                        />
+                      </label>
+                      <label class="grid gap-1">
+                        <span class="text-xs text-ink-muted">
+                          {t("desktop.deployTargetsFieldStack")}
+                        </span>
+                        <Input
+                          class="h-8 font-mono text-xs"
+                          placeholder="prod-eu"
+                          value={stackName()}
+                          onValueChange={setStackName}
+                        />
+                      </label>
+                    </div>
                     <label class="grid gap-1">
                       <span class="text-xs text-ink-muted">
-                        {t("desktop.deployTargetsFieldWorkingDir")}
+                        {t("desktop.deployTargetsFieldStateBackend")}
                       </span>
                       <Input
                         class="h-8 font-mono text-xs"
-                        placeholder="infra"
-                        value={workingDir()}
-                        onValueChange={setWorkingDir}
+                        placeholder="s3://my-company-infra-state (optional — defaults to Kabiro Garage)"
+                        value={stateBackendUrl()}
+                        onValueChange={setStateBackendUrl}
                       />
                     </label>
                     <label class="grid gap-1">
                       <span class="text-xs text-ink-muted">
-                        {t("desktop.deployTargetsFieldStack")}
+                        {t("desktop.deployTargetsFieldExternalRefs")}
                       </span>
                       <Input
                         class="h-8 font-mono text-xs"
-                        placeholder="prod-eu"
-                        value={stackName()}
-                        onValueChange={setStackName}
+                        placeholder="prod/db-url, prod/slack-bot-token"
+                        value={externalSecretRefs()}
+                        onValueChange={setExternalSecretRefs}
                       />
                     </label>
                   </div>
-                  <label class="grid gap-1">
-                    <span class="text-xs text-ink-muted">
-                      {t("desktop.deployTargetsFieldStateBackend")}
-                    </span>
-                    <Input
-                      class="h-8 font-mono text-xs"
-                      placeholder="s3://my-company-infra-state (optional — defaults to Kabiro Garage)"
-                      value={stateBackendUrl()}
-                      onValueChange={setStateBackendUrl}
-                    />
-                  </label>
-                  <label class="grid gap-1">
-                    <span class="text-xs text-ink-muted">
-                      {t("desktop.deployTargetsFieldExternalRefs")}
-                    </span>
-                    <Input
-                      class="h-8 font-mono text-xs"
-                      placeholder="prod/db-url, prod/slack-bot-token"
-                      value={externalSecretRefs()}
-                      onValueChange={setExternalSecretRefs}
-                    />
-                  </label>
-                </div>
-              </details>
+                </details>
 
-              <div class="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  class="quiet-button h-8 px-3 text-xs"
-                  onClick={() => setFormOpen(false)}
-                >
-                  {t("common.cancel")}
-                </Button>
-                <Button
-                  type="submit"
-                  class="primary-button h-8 px-3.5 text-xs"
-                  disabled={saving() || !name().trim()}
-                >
-                  {saving() ? t("common.saving") : t("desktop.deployTargetsSave")}
-                </Button>
-              </div>
-            </form>
+                <div class="flex justify-end gap-2">
+                  <Button
+                    type="button"
+                    class="quiet-button h-8 px-3 text-xs"
+                    onClick={() => setFormOpen(false)}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    type="submit"
+                    class="primary-button h-8 px-3.5 text-xs"
+                    disabled={saving() || !name().trim()}
+                  >
+                    {saving() ? t("common.saving") : t("desktop.deployTargetsSave")}
+                  </Button>
+                </div>
+              </form>
+            </div>
           </Show>
 
           <Show
             when={!loading()}
-            fallback={<p class="m-0 text-xs text-ink-muted">{t("common.loading")}</p>}
+            fallback={<p class="m-0 px-6 py-5 text-xs text-ink-muted">{t("common.loading")}</p>}
           >
             <Show
               when={targets().length > 0}
               fallback={
-                <div class="grid justify-items-start gap-2 py-4">
+                <div class="grid justify-items-start gap-2 px-6 py-8">
                   <p class="m-0 text-sm text-ink-muted">{t("desktop.deployTargetsEmpty")}</p>
                 </div>
               }
             >
-              <div class="divide-y divide-line-subtle border-t border-line-subtle">
+              <div class="divide-y divide-line-subtle border-b border-line-subtle">
                 <For each={targets()}>
                   {(target) => {
                     const testResult = () => testResults()[target.id];
                     return (
-                      <article class="grid gap-2 py-3.5">
+                      <article class="grid gap-2 px-6 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
                         <div class="flex flex-wrap items-center justify-between gap-4">
                           <div class="grid min-w-0 gap-1">
                             <div class="flex flex-wrap items-center gap-2">

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
 import type { SystemTopologyReleaseSummary } from "#domain/project/system-topology";
@@ -13,6 +14,7 @@ import { getProjectSystemTopology } from "../server-functions/system-topology";
 
 export function SystemReleasesPanel(props: {
   projectID: string;
+  headerNav?: JSX.Element | undefined;
   active: boolean;
   onPlanReady?: ((targetID: string) => void) | undefined;
 }) {
@@ -68,21 +70,26 @@ export function SystemReleasesPanel(props: {
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-window text-ink">
-      <header class="flex h-12 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
+      <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
         <div class="flex min-w-0 items-center gap-2.5">
-          <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
-            {t("desktop.systemNavReleases")}
-          </h1>
-          <Show when={releases().length > 0}>
-            <span class="font-mono text-[11px] text-ink-faint">{releases().length}</span>
+          <Show
+            when={props.headerNav}
+            fallback={
+              <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {t("desktop.systemNavReleases")}
+              </h1>
+            }
+          >
+            {props.headerNav}
           </Show>
         </div>
       </header>
+
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="grid w-full max-w-[920px] gap-6 px-7 py-5">
+        <div class="grid w-full">
           <Show when={error()}>
             {(msg) => (
-              <div class="rounded-md border border-line-danger bg-danger-surface px-3.5 py-2 text-xs text-danger">
+              <div class="border-b border-line-danger bg-danger-surface px-6 py-2.5 text-xs text-danger">
                 {msg()}
               </div>
             )}
@@ -90,14 +97,16 @@ export function SystemReleasesPanel(props: {
 
           {/* Stage Promotion & 1-Click Rollback */}
           <Show when={targets().length > 0 && releases().length > 0}>
-            <section class="grid gap-3">
-              <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
-                {t("desktop.systemStagePromotions")}
-              </h2>
+            <section class="grid border-b border-line-subtle">
+              <div class="px-6 pt-4 pb-2">
+                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                  {t("desktop.systemStagePromotions")}
+                </h2>
+              </div>
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={releases().slice(0, 8)}>
                   {(rel, idx) => (
-                    <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
                       <div class="flex items-center gap-2.5">
                         <strong class="font-mono text-ink">v{rel.version}</strong>
                         <span class="font-mono text-[11px] text-ink-faint">
@@ -139,51 +148,46 @@ export function SystemReleasesPanel(props: {
 
           {/* Promotion Audit Trail */}
           <Show when={promotions().length > 0}>
-            <section class="grid gap-3">
-              <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
-                {t("desktop.systemAuditTrail")}
-              </h2>
+            <section class="grid border-b border-line-subtle">
+              <div class="px-6 pt-4 pb-2">
+                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                  {t("desktop.systemAuditTrail")}
+                </h2>
+              </div>
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
                 <For each={promotions().slice(0, 12)}>
                   {(promo) => (
-                    <div class="grid gap-1 py-2.5 text-xs">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex flex-wrap items-center gap-2">
-                          <span
-                            class={`size-1.5 rounded-full ${
-                              promo.state === "succeeded"
-                                ? "bg-[var(--color-success)]"
-                                : promo.state === "plan_ready"
-                                  ? "bg-river-deep"
-                                  : promo.state === "uncertain" ||
-                                      promo.state === "failed" ||
-                                      promo.state === "plan_failed"
-                                    ? "bg-[var(--color-danger)]"
-                                    : "bg-ink-faint"
-                            }`}
-                          />
-                          <strong class="font-medium text-ink">
-                            {targetNameById(promo.targetId)}
-                          </strong>
-                          <span class="font-mono text-[11px] text-ink-muted">
-                            v{promo.releaseVersion}
-                          </span>
-                          <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10px] text-ink-soft">
-                            {promo.state}
-                          </span>
-                          <span class="font-mono text-[10px] text-ink-faint">
-                            {promo.executionMode}
-                          </span>
-                        </div>
-                        <span class="font-mono text-[10.5px] text-ink-faint">
-                          {formatTime(promo.updatedAt)}
+                    <div class="flex flex-wrap items-center justify-between gap-4 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                      <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${
+                            promo.state === "succeeded"
+                              ? "bg-[var(--color-success)]"
+                              : promo.state === "plan_ready"
+                                ? "bg-river-deep"
+                                : promo.state === "uncertain" ||
+                                    promo.state === "failed" ||
+                                    promo.state === "plan_failed"
+                                  ? "bg-[var(--color-danger)]"
+                                  : "bg-ink-faint"
+                          }`}
+                        />
+                        <strong class="font-medium text-ink">
+                          {targetNameById(promo.targetId)}
+                        </strong>
+                        <span class="font-mono text-[11px] text-ink-muted">
+                          v{promo.releaseVersion}
                         </span>
+                        <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10px] text-ink-soft">
+                          {promo.state}
+                        </span>
+                        <Show when={promo.summaryMessage}>
+                          <span class="truncate text-ink-muted">{promo.summaryMessage}</span>
+                        </Show>
                       </div>
-                      <Show when={promo.summaryMessage}>
-                        <p class="m-0 pl-3.5 text-[11.5px] text-ink-muted">
-                          {promo.summaryMessage}
-                        </p>
-                      </Show>
+                      <span class="flex-none font-mono text-[11px] tabular-nums text-ink-faint">
+                        {formatTime(promo.updatedAt)}
+                      </span>
                     </div>
                   )}
                 </For>
@@ -192,7 +196,7 @@ export function SystemReleasesPanel(props: {
           </Show>
 
           {/* Immutable Release Publisher & Access */}
-          <div class="border-t border-line-subtle pt-5">
+          <div class="px-6 py-5">
             <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
           </div>
         </div>

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { SystemTopologyIncidentRef } from "#domain/project/system-topology";
 import { formatTime, t } from "../i18n/client";
@@ -8,6 +9,7 @@ import { getProjectSystemTopology } from "../server-functions/system-topology";
 export function SystemSignalsPanel(props: {
   projectID: string;
   projectName: string;
+  headerNav?: JSX.Element | undefined;
   active: boolean;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
@@ -21,7 +23,7 @@ export function SystemSignalsPanel(props: {
       const snap = await serverCall(getProjectSystemTopology({ data: [props.projectID] }));
       setIncidents(snap.recentIncidents ?? []);
     } catch {
-      /* MonitoringSettings below remains usable even if topology read fails */
+      /* MonitoringSettings remains usable even if topology read fails */
     }
   }
 
@@ -34,104 +36,79 @@ export function SystemSignalsPanel(props: {
   );
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-window text-ink">
-      <header class="flex h-12 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
-            {t("desktop.systemNavSignals")}
-          </h1>
-          <Show when={incidents().length > 0}>
-            <span class="font-mono text-[11px] text-ink-faint">{incidents().length}</span>
-          </Show>
-        </div>
-      </header>
-      <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="grid w-full max-w-[920px] gap-6 px-7 py-5">
-          {/* Live Production Incidents Strip with 1-Click Fix in Thread */}
-          <Show when={incidents().length > 0}>
-            <section class="grid gap-3">
-              <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
+    <MonitoringSettings
+      active={props.active}
+      embedded
+      headerNav={props.headerNav}
+      project={{ id: props.projectID, name: props.projectName }}
+      onOpenMCP={props.onOpenMCP}
+      onOpenTicket={props.onOpenTicket}
+      topContent={
+        <Show when={incidents().length > 0}>
+          <section class="grid border-b border-line-subtle">
+            <div class="px-6 pt-4 pb-2">
+              <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
                 {t("desktop.systemRecentSignalsTitle")}
               </h2>
-              <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={incidents().slice(0, 10)}>
-                  {(inc) => {
-                    const isOpen = () =>
-                      ["queued", "diagnosing", "implementing"].includes(inc.status);
-                    return (
-                      <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
-                        <div class="grid min-w-0 gap-0.5">
-                          <div class="flex flex-wrap items-center gap-2">
-                            <span
-                              class={`size-1.5 flex-none rounded-full ${
-                                isOpen() ? "bg-[var(--color-danger)]" : "bg-ink-faint"
-                              }`}
-                            />
-                            <strong class="truncate text-ink">{inc.title}</strong>
-                            <span class="font-mono text-[10.5px] text-ink-faint">
-                              {inc.service}
-                            </span>
-                            <Show when={inc.version}>
-                              <span class="font-mono text-[10.5px] text-ink-muted">
-                                {inc.version}
-                              </span>
-                            </Show>
-                          </div>
-                          <div class="flex flex-wrap items-center gap-2 pl-3.5 font-mono text-[10.5px] text-ink-faint">
-                            <Show when={inc.environment}>
-                              <span>{inc.environment}</span>
-                              <span>·</span>
-                            </Show>
-                            <Show when={inc.route}>
-                              <span>{inc.route}</span>
-                              <span>·</span>
-                            </Show>
-                            <span>{formatTime(inc.createdAt)}</span>
-                          </div>
-                        </div>
-                        <div class="flex items-center gap-2">
-                          <Show when={inc.ticketId && props.onOpenTicket}>
-                            <button
-                              type="button"
-                              class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
-                              onClick={() =>
-                                props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
-                              }
-                            >
-                              {t("desktop.systemOpenTicket")}
-                            </button>
-                          </Show>
+            </div>
+            <div class="divide-y divide-line-subtle border-t border-line-subtle">
+              <For each={incidents().slice(0, 10)}>
+                {(inc) => {
+                  const isOpen = () =>
+                    ["queued", "diagnosing", "implementing"].includes(inc.status);
+                  return (
+                    <div class="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                      <div class="flex min-w-0 flex-wrap items-center gap-2">
+                        <span
+                          class={`size-1.5 flex-none rounded-full ${
+                            isOpen() ? "bg-[var(--color-danger)]" : "bg-ink-faint"
+                          }`}
+                        />
+                        <strong class="truncate text-ink">{inc.title}</strong>
+                        <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
+                        <Show when={inc.version}>
+                          <span class="font-mono text-[10.5px] text-ink-muted">{inc.version}</span>
+                        </Show>
+                        <Show when={inc.route}>
+                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
+                        </Show>
+                      </div>
+                      <div class="flex flex-none items-center gap-2.5">
+                        <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
+                          {formatTime(inc.createdAt)}
+                        </span>
+                        <Show when={inc.ticketId && props.onOpenTicket}>
                           <button
                             type="button"
-                            class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
                             onClick={() =>
-                              props.onBuildWithOrchestrator({
-                                title: `Fix: ${inc.title}`,
-                                prompt: `Investigate and fix production incident **${inc.title}** on service \`${inc.service}\`${inc.version ? ` (version \`${inc.version}\`)` : ""}${inc.route ? ` at route \`${inc.route}\`` : ""}${inc.error ? `: ${inc.error}` : ""}. Add a regression test verifying the fix.`,
-                              })
+                              props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
                             }
                           >
-                            {t("desktop.systemFixInThread")}
+                            {t("desktop.systemOpenTicket")}
                           </button>
-                        </div>
+                        </Show>
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
+                          onClick={() =>
+                            props.onBuildWithOrchestrator({
+                              title: `Fix: ${inc.title}`,
+                              prompt: `Investigate and fix production incident **${inc.title}** on service \`${inc.service}\`${inc.version ? ` (version \`${inc.version}\`)` : ""}${inc.route ? ` at route \`${inc.route}\`` : ""}${inc.error ? `: ${inc.error}` : ""}. Add a regression test verifying the fix.`,
+                            })
+                          }
+                        >
+                          {t("desktop.systemFixInThread")}
+                        </button>
                       </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </section>
-          </Show>
-
-          {/* OpenTelemetry Endpoints & Delivery Rules */}
-          <MonitoringSettings
-            active={props.active}
-            embedded
-            project={{ id: props.projectID, name: props.projectName }}
-            onOpenMCP={props.onOpenMCP}
-            onOpenTicket={props.onOpenTicket}
-          />
-        </div>
-      </div>
-    </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </section>
+        </Show>
+      }
+    />
   );
 }

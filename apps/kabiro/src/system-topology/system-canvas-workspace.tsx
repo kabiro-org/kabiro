@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type {
   DeployPlanAction,
@@ -38,6 +39,7 @@ export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
 export type SystemCanvasWorkspaceProps = {
   projectID: string;
   projectName: string;
+  headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
   selectedTargetId?: string | null | undefined;
   refreshTrigger?: number | undefined;
@@ -375,12 +377,20 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
-      {/* Single calm Linear-style Top Toolbar */}
-      <header class="flex h-12 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
+      {/* Single calm 44px Linear Top Toolbar */}
+      <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
         <div class="flex min-w-0 items-center gap-2.5">
-          <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
-            {t("desktop.systemTitle")}
-          </h1>
+          <Show
+            when={props.headerNav}
+            fallback={
+              <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {t("desktop.systemTitle")}
+              </h1>
+            }
+          >
+            <h1 class="sr-only">{t("desktop.systemTitle")}</h1>
+            {props.headerNav}
+          </Show>
 
           <Show
             when={targets().length > 0}

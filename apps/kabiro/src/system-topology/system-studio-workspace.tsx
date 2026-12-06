@@ -63,7 +63,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
         releases: topo?.releases.length ?? 0,
       });
     } catch {
-      /* Sidebar counts are supplemental and must never block the Studio */
+      /* Tab counts are supplemental and must never block the Studio */
     }
   }
 
@@ -83,103 +83,104 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     return null;
   }
 
+  /** Linear-style horizontal view tabs rendered inline inside the single 44px top bar. */
+  const renderTabBar = () => (
+    <nav
+      aria-label={t("desktop.systemNavAria")}
+      class="flex flex-none items-center gap-0.5 overflow-x-auto"
+    >
+      <For each={TABS}>
+        {(tab) => {
+          const active = () => activeTab() === tab.id;
+          const badge = () => tabBadge(tab.id);
+          return (
+            <button
+              type="button"
+              aria-current={active() ? "page" : undefined}
+              data-active={active() ? "true" : "false"}
+              class="inline-flex h-7.5 flex-none cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&_svg]:size-3.5"
+              onClick={() => setActiveTab(tab.id)}
+            >
+              <Icon name={tab.icon} />
+              <span>{t(tab.labelKey)}</span>
+              <Show when={badge()}>
+                {(b) => (
+                  <span
+                    class={`font-mono text-[10.5px] tabular-nums ${
+                      b().danger ? "font-semibold text-danger" : "opacity-75"
+                    }`}
+                  >
+                    {b().count}
+                  </span>
+                )}
+              </Show>
+            </button>
+          );
+        }}
+      </For>
+    </nav>
+  );
+
   return (
-    <div class="col-span-full grid h-full min-h-0 w-full grid-cols-[var(--history-panel-width)_minmax(0,1fr)] bg-window text-ink max-[760px]:grid-cols-1 max-[760px]:grid-rows-[auto_minmax(0,1fr)]">
-      {/* Unified Studio Left Sidebar (matches Agents Studio & Settings grammar) */}
-      <nav
-        aria-label={t("desktop.systemNavAria")}
-        class="flex flex-col gap-0.5 border-r border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_52%,transparent)] px-3 py-4 max-[760px]:flex-row max-[760px]:overflow-x-auto max-[760px]:border-r-0 max-[760px]:border-b max-[760px]:px-3 max-[760px]:py-2"
-      >
-        <For each={TABS}>
-          {(tab) => {
-            const active = () => activeTab() === tab.id;
-            const badge = () => tabBadge(tab.id);
-            return (
-              <button
-                type="button"
-                aria-current={active() ? "page" : undefined}
-                data-active={active() ? "true" : "false"}
-                class="flex min-h-[var(--control-height)] w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-code [&:hover:not([aria-current='page'])]:text-ink max-[760px]:w-auto max-[760px]:flex-none [&_svg]:size-3.5"
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <span class="flex min-w-0 flex-1 items-center gap-2">
-                  <Icon name={tab.icon} />
-                  <span class="min-w-0 flex-1 truncate">{t(tab.labelKey)}</span>
-                </span>
-                <Show when={badge()}>
-                  {(b) => (
-                    <span
-                      class={`flex-none font-mono text-[11px] tabular-nums ${
-                        b().danger ? "font-semibold text-danger" : "text-ink-faint"
-                      }`}
-                    >
-                      {b().count}
-                    </span>
-                  )}
-                </Show>
-              </button>
-            );
-          }}
-        </For>
-      </nav>
+    <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
+      <Switch>
+        <Match when={activeTab() === "topology"}>
+          <SystemCanvasWorkspace
+            projectID={props.projectID}
+            projectName={props.projectName}
+            headerNav={renderTabBar()}
+            active={props.active !== false && activeTab() === "topology"}
+            selectedTargetId={selectedTargetId()}
+            refreshTrigger={refreshTrigger()}
+            onNavigateTab={(tab) => {
+              if (tab === "targets" && counts().targets === 0) {
+                setAutoOpenNewTarget(true);
+              }
+              setActiveTab(tab);
+            }}
+            onOpenAgents={props.onOpenAgents}
+            onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
+            onBuildWithOrchestrator={props.onBuildWithOrchestrator}
+          />
+        </Match>
 
-      {/* Active Studio Surface */}
-      <div class="min-h-0 min-w-0 overflow-hidden">
-        <Switch>
-          <Match when={activeTab() === "topology"}>
-            <SystemCanvasWorkspace
-              projectID={props.projectID}
-              projectName={props.projectName}
-              active={props.active !== false && activeTab() === "topology"}
-              selectedTargetId={selectedTargetId()}
-              refreshTrigger={refreshTrigger()}
-              onNavigateTab={(tab) => {
-                if (tab === "targets" && counts().targets === 0) {
-                  setAutoOpenNewTarget(true);
-                }
-                setActiveTab(tab);
-              }}
-              onOpenAgents={props.onOpenAgents}
-              onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
-              onBuildWithOrchestrator={props.onBuildWithOrchestrator}
-            />
-          </Match>
+        <Match when={activeTab() === "releases"}>
+          <SystemReleasesPanel
+            projectID={props.projectID}
+            headerNav={renderTabBar()}
+            active={props.active !== false && activeTab() === "releases"}
+            onPlanReady={(targetID) => {
+              setSelectedTargetId(targetID);
+              setRefreshTrigger((n) => n + 1);
+              setActiveTab("topology");
+            }}
+          />
+        </Match>
 
-          <Match when={activeTab() === "releases"}>
-            <SystemReleasesPanel
-              projectID={props.projectID}
-              active={props.active !== false && activeTab() === "releases"}
-              onPlanReady={(targetID) => {
-                setSelectedTargetId(targetID);
-                setRefreshTrigger((n) => n + 1);
-                setActiveTab("topology");
-              }}
-            />
-          </Match>
+        <Match when={activeTab() === "signals"}>
+          <SystemSignalsPanel
+            projectID={props.projectID}
+            projectName={props.projectName}
+            headerNav={renderTabBar()}
+            active={props.active !== false && activeTab() === "signals"}
+            onOpenMCP={() => props.onOpenSettings?.()}
+            onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
+            onBuildWithOrchestrator={props.onBuildWithOrchestrator}
+          />
+        </Match>
 
-          <Match when={activeTab() === "signals"}>
-            <SystemSignalsPanel
-              projectID={props.projectID}
-              projectName={props.projectName}
-              active={props.active !== false && activeTab() === "signals"}
-              onOpenMCP={() => props.onOpenSettings?.()}
-              onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
-              onBuildWithOrchestrator={props.onBuildWithOrchestrator}
-            />
-          </Match>
-
-          <Match when={activeTab() === "targets"}>
-            <DeployTargetSettings
-              projectID={props.projectID}
-              projectSlug={props.projectSlug}
-              active={props.active !== false && activeTab() === "targets"}
-              autoOpenNew={autoOpenNewTarget()}
-              onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
-              onTargetsChanged={() => setRefreshTrigger((n) => n + 1)}
-            />
-          </Match>
-        </Switch>
-      </div>
+        <Match when={activeTab() === "targets"}>
+          <DeployTargetSettings
+            projectID={props.projectID}
+            projectSlug={props.projectSlug}
+            headerNav={renderTabBar()}
+            active={props.active !== false && activeTab() === "targets"}
+            autoOpenNew={autoOpenNewTarget()}
+            onAutoOpenConsumed={() => setAutoOpenNewTarget(false)}
+            onTargetsChanged={() => setRefreshTrigger((n) => n + 1)}
+          />
+        </Match>
+      </Switch>
     </div>
   );
 }
