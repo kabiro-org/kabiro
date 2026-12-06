@@ -20,7 +20,7 @@ import {
   type SystemTopologySnapshot,
 } from "#domain/project/system-topology";
 import { plainErrorMessage } from "../command-error";
-import { ProviderIcon } from "../deploy-targets/provider-icon";
+import { InfraBrandIcon, ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { AgentOrb } from "../project-agents/agent-orb";
@@ -39,7 +39,14 @@ import {
 } from "../server-functions/system-topology";
 import { Button } from "../ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
-import { BlueprintInspectorSection } from "./blueprint-inspector";
+import { BlueprintCodeWorkspace, BlueprintInspectorSection } from "./blueprint-inspector";
+
+function detectInfraBrand(id: string, label: string): "postgres" | "redis" | null {
+  const hay = `${id} ${label}`.toLowerCase();
+  if (hay.includes("postgres")) return "postgres";
+  if (hay.includes("redis") || hay.includes("valkey")) return "redis";
+  return null;
+}
 
 export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
 
@@ -128,6 +135,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   );
   const [syncingBlueprint, setSyncingBlueprint] = createSignal(false);
   const [syncNotice, setSyncNotice] = createSignal("");
+  const [codeViewOpen, setCodeViewOpen] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
@@ -560,8 +568,9 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <button
               type="button"
               aria-expanded={addMenuOpen() ? "true" : "false"}
-              class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-[6px] border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
               onClick={() => {
+                setCodeViewOpen(false);
                 setAddMenuOpen((open) => !open);
               }}
             >
@@ -573,32 +582,57 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               <div
                 role="menu"
                 aria-label={t("desktop.systemAddComponentTitle")}
-                class="absolute top-[calc(100%+6px)] right-0 z-20 grid w-72 gap-1 rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-2 text-left shadow-float backdrop-blur-md"
+                class="absolute top-[calc(100%+6px)] right-0 z-20 grid w-72 gap-1 rounded-[10px] border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-2 text-left shadow-float backdrop-blur-md"
               >
                 <p class="m-0 px-2 pt-1 pb-1.5 text-[11px] leading-snug text-ink-faint">
                   {t("desktop.systemAddComponentMenuHint")}
                 </p>
                 <For each={SYSTEM_COMPONENT_CATALOG}>
-                  {(entry) => (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      class="flex cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-code"
-                      onClick={() => void dropCatalogComponent(entry)}
-                    >
-                      <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-3.5">
-                        <Icon name={kindIcon(entry.kind)} />
-                      </span>
-                      <span class="grid min-w-0">
-                        <strong class="truncate text-xs font-medium text-ink">{entry.label}</strong>
-                        <span class="truncate text-[11px] text-ink-muted">{entry.description}</span>
-                      </span>
-                    </button>
-                  )}
+                  {(entry) => {
+                    const brand = detectInfraBrand(entry.id, entry.label);
+                    return (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="flex cursor-pointer items-start gap-2.5 rounded-[6px] border-0 bg-transparent px-2 py-1.5 text-left shadow-none transition-colors hover:bg-code"
+                        onClick={() => void dropCatalogComponent(entry)}
+                      >
+                        <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-[5px] bg-code text-ink-soft [&_svg]:size-3.5">
+                          <Show when={brand} fallback={<Icon name={kindIcon(entry.kind)} />}>
+                            {(b) => <InfraBrandIcon brand={b()} size={14} />}
+                          </Show>
+                        </span>
+                        <span class="grid min-w-0">
+                          <strong class="truncate text-xs font-medium text-ink">
+                            {entry.label}
+                          </strong>
+                          <span class="truncate text-[11px] text-ink-muted">
+                            {entry.description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
           </div>
+
+          <Show when={blueprintComponents().length > 0}>
+            <button
+              type="button"
+              aria-pressed={codeViewOpen() ? "true" : "false"}
+              data-active={codeViewOpen() ? "true" : "false"}
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-[6px] border border-transparent bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-code hover:text-ink data-[active=true]:border-line-strong data-[active=true]:bg-code data-[active=true]:text-ink [&_svg]:size-3.5"
+              onClick={() => {
+                setAddMenuOpen(false);
+                setCodeViewOpen((open) => !open);
+              }}
+            >
+              <Icon name="ide" />
+              <span>{t("desktop.systemBlueprintTabCode")}</span>
+            </button>
+          </Show>
 
           {/* Quiet Linear Overflow Menu (Refresh, Auto-layout, Sync Blueprint, Manage Targets) */}
           <Menu>
@@ -684,735 +718,787 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         )}
       </Show>
 
-      {/* Main Split: 2D Railway-style Topology Canvas + Right Inspector */}
-      <div
-        class={`grid min-h-0 flex-1 ${
-          selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px]" : "grid-cols-1"
-        }`}
+      {/* Main Split: 2D Railway-style Topology Canvas + Right Inspector OR Spacious Full-Width Pulumi TS Code View */}
+      <Show
+        when={!codeViewOpen()}
+        fallback={
+          <BlueprintCodeWorkspace
+            projectSlug={props.projectSlug || "app"}
+            components={blueprintComponents()}
+            defaultProvider={activeTarget()?.provider ?? "hetzner"}
+            syncing={syncingBlueprint()}
+            syncNotice={syncNotice()}
+            onSyncToRepo={(provider) => void syncBlueprint(provider)}
+            onBackToCanvas={() => setCodeViewOpen(false)}
+          />
+        }
       >
         <div
-          ref={canvasRef}
-          role="application"
-          aria-label={t("desktop.systemTitle")}
-          tabindex={0}
-          class="relative min-h-0 overflow-hidden bg-[radial-gradient(circle_at_1px_1px,color-mix(in_srgb,var(--color-ink)_10%,transparent)_1px,transparent_0)] [background-size:22px_22px] select-none focus:outline-none"
-          onPointerDown={(event) => {
-            if ((event.target as HTMLElement).closest("[data-system-node],[data-canvas-dock]")) {
-              return;
-            }
-            dragStart = {
-              x: event.clientX,
-              y: event.clientY,
-              panX: pan().x,
-              panY: pan().y,
-            };
-          }}
-          onWheel={(event) => {
-            if (!event.ctrlKey && !event.metaKey) return;
-            event.preventDefault();
-            setZoom((z) =>
-              Math.max(0.55, Math.min(1.6, Number((z - event.deltaY * 0.0015).toFixed(2)))),
-            );
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-              event.preventDefault();
-              stepNode(1);
-            } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-              event.preventDefault();
-              stepNode(-1);
-            } else if (event.key === "Escape") {
-              setSelectedNodeId(null);
-            }
-          }}
+          class={`grid min-h-0 flex-1 ${
+            selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px]" : "grid-cols-1"
+          }`}
         >
-          <Show
-            when={!loading() || snapshot()}
-            fallback={
-              <div class="grid h-full place-items-center text-xs text-ink-muted">
-                {t("desktop.systemLoading")}
-              </div>
-            }
+          <div
+            ref={canvasRef}
+            role="application"
+            aria-label={t("desktop.systemTitle")}
+            tabindex={0}
+            class="relative min-h-0 overflow-hidden bg-[radial-gradient(circle_at_1px_1px,color-mix(in_srgb,var(--color-ink)_10%,transparent)_1px,transparent_0)] [background-size:22px_22px] select-none focus:outline-none"
+            onPointerDown={(event) => {
+              if ((event.target as HTMLElement).closest("[data-system-node],[data-canvas-dock]")) {
+                return;
+              }
+              dragStart = {
+                x: event.clientX,
+                y: event.clientY,
+                panX: pan().x,
+                panY: pan().y,
+              };
+            }}
+            onWheel={(event) => {
+              if (!event.ctrlKey && !event.metaKey) return;
+              event.preventDefault();
+              setZoom((z) =>
+                Math.max(0.55, Math.min(1.6, Number((z - event.deltaY * 0.0015).toFixed(2)))),
+              );
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+                event.preventDefault();
+                stepNode(1);
+              } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+                event.preventDefault();
+                stepNode(-1);
+              } else if (event.key === "Escape") {
+                setSelectedNodeId(null);
+              }
+            }}
           >
             <Show
-              when={graph().positioned.length > 0}
+              when={!loading() || snapshot()}
               fallback={
-                <div class="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
-                  <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
-                  <Show when={props.onNavigateTab || props.onOpenSettings}>
-                    <Button
-                      type="button"
-                      class="quiet-button h-8 px-3 text-xs"
-                      onClick={() => openTabOrSettings("signals", "monitoring")}
-                    >
-                      <Icon name="settings" />
-                      <span>{t("desktop.systemConnectOtel")}</span>
-                    </Button>
-                  </Show>
+                <div class="grid h-full place-items-center text-xs text-ink-muted">
+                  {t("desktop.systemLoading")}
                 </div>
               }
             >
-              <div
-                class="relative origin-top-left transition-transform duration-75 ease-out"
-                style={{
-                  width: `${graph().width}px`,
-                  height: `${graph().height}px`,
-                  transform: `translate(${pan().x}px, ${pan().y}px) scale(${zoom()})`,
-                }}
-              >
-                {/* Directional Pipes */}
-                <svg
-                  class="pointer-events-none absolute inset-0 overflow-visible"
-                  width={graph().width}
-                  height={graph().height}
-                  style={{
-                    width: `${graph().width}px`,
-                    height: `${graph().height}px`,
-                  }}
-                  aria-hidden="true"
-                >
-                  <For each={graph().edges}>
-                    {(item) => {
-                      const highlighted = () => {
-                        const sel = selectedNodeId();
-                        return Boolean(sel && (item.edge.from === sel || item.edge.to === sel));
-                      };
-                      const strokeColor = () =>
-                        highlighted()
-                          ? "var(--color-river-deep)"
-                          : "color-mix(in srgb, var(--color-ink) 26%, transparent)";
-                      const x1 = item.from.x + SYSTEM_NODE_WIDTH;
-                      const y1 = item.from.y + SYSTEM_NODE_HEIGHT / 2;
-                      const x2 = item.to.x;
-                      const y2 = item.to.y + SYSTEM_NODE_HEIGHT / 2;
-                      return (
-                        <g>
-                          <path
-                            d={item.path}
-                            fill="none"
-                            data-highlighted={highlighted() ? "true" : "false"}
-                            stroke={strokeColor()}
-                            stroke-width={highlighted() ? "2" : "1.5"}
-                          />
-                          <circle
-                            cx={x1}
-                            cy={y1}
-                            r="3.5"
-                            fill="rgb(var(--surface-rgb))"
-                            stroke={strokeColor()}
-                            stroke-width="1.5"
-                          />
-                          <circle
-                            cx={x2}
-                            cy={y2}
-                            r="3.5"
-                            fill="rgb(var(--surface-rgb))"
-                            stroke={strokeColor()}
-                            stroke-width="1.5"
-                          />
-                        </g>
-                      );
-                    }}
-                  </For>
-                </svg>
-
-                {/* Two-Zone Topology Nodes (Draggable + Live Plan Diff Markers) */}
-                <For each={graph().positioned}>
-                  {(item) => {
-                    const selected = () => selectedNodeId() === item.node.id;
-                    const dimmed = () =>
-                      Boolean(selectedNodeId() && !connectedNodeIds().has(item.node.id));
-                    const planAction = () => planActionByNodeId().get(item.node.id);
-                    return (
-                      <button
-                        type="button"
-                        data-system-node={item.node.id}
-                        data-selected={selected() ? "true" : "false"}
-                        data-dimmed={dimmed() ? "true" : "false"}
-                        class="absolute grid cursor-grab overflow-hidden rounded-xl border border-line-subtle bg-card p-0 text-left shadow-control transition-[border-color,box-shadow,opacity] hover:border-line-accent active:cursor-grabbing data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20"
-                        style={{
-                          left: `${item.x}px`,
-                          top: `${item.y}px`,
-                          width: `${SYSTEM_NODE_WIDTH}px`,
-                          height: `${SYSTEM_NODE_HEIGHT}px`,
-                        }}
-                        onPointerDown={(event) => {
-                          if (event.button !== 0) return;
-                          event.stopPropagation();
-                          setAddMenuOpen(false);
-                          nodeDrag = {
-                            id: item.node.id,
-                            startClientX: event.clientX,
-                            startClientY: event.clientY,
-                            origX: item.x,
-                            origY: item.y,
-                            moved: false,
-                          };
-                        }}
-                        onClick={() => {
-                          if (suppressNextNodeClick) {
-                            suppressNextNodeClick = false;
-                            return;
-                          }
-                          setSelectedNodeId(selected() ? null : item.node.id);
-                        }}
-                      >
-                        {/* Top Zone: Identity + Plan Diff Badge + Health */}
-                        <div class="flex min-w-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
-                          <div class="flex min-w-0 items-center gap-2">
-                            <Show
-                              when={item.node.kind === "agent"}
-                              fallback={
-                                <span class="inline-grid size-6 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-3.5">
-                                  <Icon name={kindIcon(item.node.kind)} />
-                                </span>
-                              }
-                            >
-                              <AgentOrb seed={item.node.label.toLowerCase()} size={22} />
-                            </Show>
-                            <div class="grid min-w-0">
-                              <strong class="truncate text-xs font-semibold text-ink">
-                                {item.node.label}
-                              </strong>
-                              <span class="truncate text-[10.5px] text-ink-faint">
-                                {kindLabel(item.node.kind)}
-                              </span>
-                            </div>
-                          </div>
-                          <div class="flex flex-none items-center gap-1.5">
-                            <Show when={planAction()}>
-                              {(act) => (
-                                <span
-                                  data-plan-marker={act()}
-                                  class={`inline-grid size-4.5 place-items-center rounded-full font-mono text-[10.5px] font-semibold ${
-                                    act() === "create"
-                                      ? "bg-success-surface text-[var(--color-success)]"
-                                      : act() === "delete"
-                                        ? "bg-danger-surface text-danger"
-                                        : "bg-accent text-river-deep"
-                                  }`}
-                                  title={`Planned: ${act()}`}
-                                >
-                                  {act() === "create"
-                                    ? "+"
-                                    : act() === "delete"
-                                      ? "-"
-                                      : act() === "replace"
-                                        ? "↻"
-                                        : "~"}
-                                </span>
-                              )}
-                            </Show>
-                            <span
-                              class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
-                              title={healthLabel(item.node.health)}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Bottom Zone: Version / OTLP Telemetry Strip */}
-                        <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-window/65 px-3 py-1.5 font-mono text-[10.5px] text-ink-muted">
-                          <span class="truncate">
-                            {item.node.version ||
-                              item.node.subtitle ||
-                              item.node.environment ||
-                              "—"}
-                          </span>
-                          <span class="flex-none tabular-nums">
-                            {item.node.metrics.openIncidents > 0
-                              ? `${item.node.metrics.openIncidents} err`
-                              : item.node.metrics.avgDurationMs !== null
-                                ? formatMs(item.node.metrics.avgDurationMs)
-                                : ""}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-          </Show>
-
-          {/* Floating Bottom-Center Promotion Action Pill + Expandable Diff & Logs Popover */}
-          <Show
-            when={
-              activeTarget() &&
-              activePromotion() &&
-              (activePromotion()?.state === "plan_ready" ||
-                activePromotion()?.state === "succeeded" ||
-                activePromotion()?.state === "plan_failed" ||
-                activePromotion()?.state === "failed" ||
-                activePromotion()?.state === "uncertain")
-            }
-          >
-            {(() => {
-              const target = () => activeTarget();
-              const promo = () => activePromotion();
-              const canApproveThis = () =>
-                target()?.environment !== "production" || canManageTargets();
-              const isErrorState = () => {
-                const s = promo()?.state;
-                return s === "plan_failed" || s === "failed" || s === "uncertain";
-              };
-              const hasDetails = () =>
-                Boolean((promo()?.plan?.resources.length ?? 0) > 0 || promo()?.logs);
-              return (
-                <div
-                  data-canvas-dock="true"
-                  class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 flex-col items-center gap-2"
-                >
-                  <Show when={planDetailsOpen() && hasDetails()}>
-                    <div class="w-[min(520px,calc(100vw-3rem))] max-h-[42vh] overflow-y-auto rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-3.5 text-xs shadow-float backdrop-blur-md">
-                      <div class="mb-2 flex items-center justify-between gap-2 border-b border-line-subtle pb-2">
-                        <div class="flex items-center gap-2">
-                          <span class="font-medium text-ink">
-                            {t("desktop.deployTargetsDetails")}
-                          </span>
-                          <Show when={promo()?.plan?.driftDetected}>
-                            <span class="rounded-pill bg-warning-surface px-2 py-0.5 font-mono text-[10px] font-medium text-warning">
-                              {t("desktop.deployTargetsDriftDetected")}
-                            </span>
-                          </Show>
-                        </div>
-                        <button
-                          type="button"
-                          class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
-                          aria-label="Close plan details"
-                          onClick={() => setPlanDetailsOpen(false)}
-                        >
-                          ×
-                        </button>
-                      </div>
-
-                      <Show when={(promo()?.plan?.resources.length ?? 0) > 0}>
-                        <div class="divide-y divide-line-subtle">
-                          <For each={promo()?.plan?.resources ?? []}>
-                            {(res) => (
-                              <div class="flex items-center justify-between gap-3 py-1.5 font-mono text-[11px]">
-                                <div class="flex min-w-0 items-center gap-2">
-                                  <span
-                                    class={
-                                      res.action === "create"
-                                        ? "text-[var(--color-success)]"
-                                        : res.action === "delete"
-                                          ? "text-danger"
-                                          : res.action === "same"
-                                            ? "text-ink-faint"
-                                            : "text-river-deep"
-                                    }
-                                  >
-                                    {res.action === "create"
-                                      ? "+"
-                                      : res.action === "delete"
-                                        ? "-"
-                                        : res.action === "replace"
-                                          ? "↻"
-                                          : res.action === "same"
-                                            ? "="
-                                            : "~"}
-                                  </span>
-                                  <span class="truncate text-ink">{res.name}</span>
-                                </div>
-                                <span class="truncate text-[10px] text-ink-faint">{res.type}</span>
-                              </div>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-
-                      <Show when={promo()?.logs}>
-                        {(logs) => (
-                          <div class="mt-2.5 border-t border-line-subtle pt-2.5">
-                            <span class="mb-1 block text-[10.5px] font-medium text-ink-faint">
-                              {t("desktop.deployTargetsRunnerLogs")}
-                            </span>
-                            <pre class="m-0 max-h-40 overflow-auto rounded-md bg-code p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-soft">
-                              {logs()}
-                            </pre>
-                          </div>
-                        )}
-                      </Show>
-                    </div>
-                  </Show>
-
-                  <div class="flex items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md">
-                    <Show
-                      when={promo()?.state === "plan_ready"}
-                      fallback={
-                        <>
-                          <button
-                            type="button"
-                            class="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-ink-soft hover:text-ink"
-                            disabled={!hasDetails()}
-                            onClick={() => {
-                              setPlanDetailsOpen((open) => !open);
-                            }}
-                          >
-                            <span
-                              class={`size-1.5 flex-none rounded-full ${
-                                isErrorState()
-                                  ? "bg-[var(--color-danger)]"
-                                  : "bg-[var(--color-success)]"
-                              }`}
-                            />
-                            <span class="truncate">{promo()?.summaryMessage}</span>
-                          </button>
-                          <Show when={isErrorState()}>
-                            <span class="h-3.5 w-px flex-none bg-line-subtle" />
-                            <button
-                              type="button"
-                              class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-                              disabled={planningTarget()}
-                              onClick={() =>
-                                void (promo()?.state === "uncertain" ? runReconcile() : runPlan())
-                              }
-                            >
-                              {t("desktop.deployTargetsReplan")}
-                            </button>
-                          </Show>
-                        </>
-                      }
-                    >
-                      <Show when={promo()?.plan}>
-                        {(plan) => (
-                          <button
-                            type="button"
-                            aria-expanded={planDetailsOpen() ? "true" : "false"}
-                            title={t("desktop.deployTargetsDetails")}
-                            class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] font-medium transition-colors hover:bg-code"
-                            onClick={() => {
-                              setPlanDetailsOpen((open) => !open);
-                            }}
-                          >
-                            <Show when={plan().summary.create > 0}>
-                              <span class="text-[var(--color-success)]">
-                                +{plan().summary.create}
-                              </span>
-                            </Show>
-                            <Show when={plan().summary.update > 0}>
-                              <span class="text-river-deep">~{plan().summary.update}</span>
-                            </Show>
-                            <Show when={plan().summary.replace > 0}>
-                              <span class="text-warning">↻{plan().summary.replace}</span>
-                            </Show>
-                            <Show when={plan().summary.delete > 0}>
-                              <span class="text-danger">-{plan().summary.delete}</span>
-                            </Show>
-                            <Show
-                              when={
-                                plan().summary.create === 0 &&
-                                plan().summary.update === 0 &&
-                                plan().summary.replace === 0 &&
-                                plan().summary.delete === 0
-                              }
-                            >
-                              <span class="text-ink-muted">0</span>
-                            </Show>
-                          </button>
-                        )}
-                      </Show>
-                      <span class="h-3.5 w-px flex-none bg-line-subtle" />
-                      <button
-                        type="button"
-                        class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-                        disabled={planningTarget() || applyingPromo()}
-                        onClick={() => void runPlan()}
-                      >
-                        {t("desktop.deployTargetsReplan")}
-                      </button>
+              <Show
+                when={graph().positioned.length > 0}
+                fallback={
+                  <div class="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
+                    <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
+                    <Show when={props.onNavigateTab || props.onOpenSettings}>
                       <Button
                         type="button"
-                        class="primary-button h-7 rounded-pill px-3 text-xs"
-                        disabled={applyingPromo() || !canApproveThis()}
-                        title={
-                          !canApproveThis()
-                            ? t("desktop.deployTargetsProdManagerRequired")
-                            : undefined
-                        }
-                        onClick={() => void runApproveAndApply()}
+                        class="quiet-button h-8 px-3 text-xs"
+                        onClick={() => openTabOrSettings("signals", "monitoring")}
                       >
-                        <Icon name="check" />
-                        <span>
-                          {applyingPromo()
-                            ? t("desktop.deployTargetsApplying")
-                            : t("desktop.deployTargetsApproveApply", {
-                                version: `v${promo()?.releaseVersion ?? ""}`,
-                              })}
-                        </span>
+                        <Icon name="settings" />
+                        <span>{t("desktop.systemConnectOtel")}</span>
                       </Button>
                     </Show>
                   </div>
-                </div>
-              );
-            })()}
-          </Show>
-
-          {/* Floating Bottom-Left Zoom Dock */}
-          <div
-            data-canvas-dock="true"
-            class="absolute bottom-4 left-4 z-10 inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-[rgb(var(--surface-rgb))]/92 px-2 py-1 shadow-control backdrop-blur-md"
-          >
-            <button
-              type="button"
-              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-              aria-label="Zoom out"
-              onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.12).toFixed(2))))}
-            >
-              −
-            </button>
-            <span class="min-w-[40px] text-center font-mono text-[11px] tabular-nums text-ink-muted">
-              {Math.round(zoom() * 100)}%
-            </span>
-            <button
-              type="button"
-              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
-              aria-label="Zoom in"
-              onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-              onClick={resetViewport}
-            >
-              {t("desktop.systemZoomReset")}
-            </button>
-            <Show when={hasCustomLayout()}>
-              <span class="h-3 w-px bg-line-subtle" />
-              <button
-                type="button"
-                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-                onClick={resetAutoLayout}
+                }
               >
-                {t("desktop.systemAutoLayout")}
-              </button>
-            </Show>
-          </div>
-        </div>
-
-        {/* Right Hairline Inspector Drawer */}
-        <Show when={selectedNode()}>
-          {(node) => (
-            <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card lg:border-t-0 lg:border-l">
-              <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
-                <div class="flex min-w-0 items-center gap-2.5">
-                  <Show
-                    when={node().kind === "agent"}
-                    fallback={
-                      <span class="inline-grid size-7 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-4">
-                        <Icon name={kindIcon(node().kind)} />
-                      </span>
-                    }
-                  >
-                    <AgentOrb seed={node().label.toLowerCase()} size={26} />
-                  </Show>
-                  <div class="grid min-w-0">
-                    <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
-                      {node().label}
-                    </h2>
-                    <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
-                      <span class={`size-1.5 rounded-full ${healthDotClass(node().health)}`} />
-                      <span>{healthLabel(node().health)}</span>
-                      <span>·</span>
-                      <span>{kindLabel(node().kind)}</span>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
-                  aria-label="Close inspector"
-                  onClick={() => setSelectedNodeId(null)}
+                <div
+                  class="relative origin-top-left transition-transform duration-75 ease-out"
+                  style={{
+                    width: `${graph().width}px`,
+                    height: `${graph().height}px`,
+                    transform: `translate(${pan().x}px, ${pan().y}px) scale(${zoom()})`,
+                  }}
                 >
-                  ×
-                </button>
-              </div>
+                  {/* Directional Pipes */}
+                  <svg
+                    class="pointer-events-none absolute inset-0 overflow-visible"
+                    width={graph().width}
+                    height={graph().height}
+                    style={{
+                      width: `${graph().width}px`,
+                      height: `${graph().height}px`,
+                    }}
+                    aria-hidden="true"
+                  >
+                    <For each={graph().edges}>
+                      {(item) => {
+                        const highlighted = () => {
+                          const sel = selectedNodeId();
+                          return Boolean(sel && (item.edge.from === sel || item.edge.to === sel));
+                        };
+                        const strokeColor = () =>
+                          highlighted()
+                            ? "var(--color-river-deep)"
+                            : "color-mix(in srgb, var(--color-ink) 26%, transparent)";
+                        const x1 = item.from.x + SYSTEM_NODE_WIDTH;
+                        const y1 = item.from.y + SYSTEM_NODE_HEIGHT / 2;
+                        const x2 = item.to.x;
+                        const y2 = item.to.y + SYSTEM_NODE_HEIGHT / 2;
+                        return (
+                          <g>
+                            <path
+                              d={item.path}
+                              fill="none"
+                              data-highlighted={highlighted() ? "true" : "false"}
+                              stroke={strokeColor()}
+                              stroke-width={highlighted() ? "2" : "1.5"}
+                            />
+                            <circle
+                              cx={x1}
+                              cy={y1}
+                              r="3.5"
+                              fill="rgb(var(--surface-rgb))"
+                              stroke={strokeColor()}
+                              stroke-width="1.5"
+                            />
+                            <circle
+                              cx={x2}
+                              cy={y2}
+                              r="3.5"
+                              fill="rgb(var(--surface-rgb))"
+                              stroke={strokeColor()}
+                              stroke-width="1.5"
+                            />
+                          </g>
+                        );
+                      }}
+                    </For>
+                  </svg>
 
-              <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
-                <Show
-                  when={selectedBlueprint()}
-                  fallback={
-                    <div class="grid gap-4">
-                      {/* Metadata Grid */}
-                      <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
-                        <div>
-                          <dt class="text-[11px] text-ink-faint">
-                            {t("desktop.systemFieldVersion")}
-                          </dt>
-                          <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                            {node().version || "—"}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
-                          <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                            {node().environment || "—"}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt class="text-[11px] text-ink-faint">
-                            {t("desktop.systemFieldLatency")}
-                          </dt>
-                          <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                            {node().metrics.avgDurationMs !== null
-                              ? formatMs(node().metrics.avgDurationMs ?? 0)
-                              : "—"}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
-                          <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                            {node().metrics.runs > 0
-                              ? `${node().metrics.runs} (${node().metrics.errors} err)`
-                              : "—"}
-                          </dd>
-                        </div>
-                      </dl>
-
-                      <Show when={node().repoPath}>
-                        {(path) => (
-                          <div class="grid gap-1 border-b border-line-subtle pb-4">
-                            <span class="text-[11px] text-ink-faint">
-                              {t("desktop.systemFieldSource")}
-                            </span>
-                            <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
-                              {path()}
-                            </code>
-                          </div>
-                        )}
-                      </Show>
-
-                      {/* Recent OTLP Incidents */}
-                      <Show when={node().recentIncidents.length > 0}>
-                        <div class="grid gap-2 border-b border-line-subtle pb-4">
-                          <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                            {t("desktop.systemRecentIncidents")}
-                          </span>
-                          <div class="divide-y divide-line-subtle">
-                            <For each={node().recentIncidents}>
-                              {(inc) => (
-                                <div class="grid gap-1 py-2 text-xs">
-                                  <div class="flex items-start justify-between gap-2">
-                                    <span class="font-medium text-ink">{inc.title}</span>
-                                    <span class="font-mono text-[10px] text-ink-faint">
-                                      {formatTime(inc.createdAt)}
-                                    </span>
-                                  </div>
-                                  <Show when={inc.route || inc.version}>
-                                    <span class="font-mono text-[10.5px] text-ink-muted">
-                                      {[inc.version, inc.route].filter(Boolean).join(" · ")}
-                                    </span>
+                  {/* Two-Zone Topology Nodes (Draggable + Live Plan Diff Markers) */}
+                  <For each={graph().positioned}>
+                    {(item) => {
+                      const selected = () => selectedNodeId() === item.node.id;
+                      const dimmed = () =>
+                        Boolean(selectedNodeId() && !connectedNodeIds().has(item.node.id));
+                      const planAction = () => planActionByNodeId().get(item.node.id);
+                      const isDraft = () => item.node.source === "blueprint";
+                      const brand = () => detectInfraBrand(item.node.id, item.node.label);
+                      return (
+                        <button
+                          type="button"
+                          data-system-node={item.node.id}
+                          data-selected={selected() ? "true" : "false"}
+                          data-dimmed={dimmed() ? "true" : "false"}
+                          data-draft={isDraft() ? "true" : "false"}
+                          class={`absolute grid cursor-grab overflow-hidden rounded-[10px] border bg-card p-0 text-left shadow-control transition-[border-color,box-shadow,opacity] hover:border-line-accent active:cursor-grabbing data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20 ${
+                            isDraft() ? "border-dashed border-line-strong/80" : "border-line-subtle"
+                          }`}
+                          style={{
+                            left: `${item.x}px`,
+                            top: `${item.y}px`,
+                            width: `${SYSTEM_NODE_WIDTH}px`,
+                            height: `${SYSTEM_NODE_HEIGHT}px`,
+                          }}
+                          onPointerDown={(event) => {
+                            if (event.button !== 0) return;
+                            event.stopPropagation();
+                            setAddMenuOpen(false);
+                            nodeDrag = {
+                              id: item.node.id,
+                              startClientX: event.clientX,
+                              startClientY: event.clientY,
+                              origX: item.x,
+                              origY: item.y,
+                              moved: false,
+                            };
+                          }}
+                          onClick={() => {
+                            if (suppressNextNodeClick) {
+                              suppressNextNodeClick = false;
+                              return;
+                            }
+                            setSelectedNodeId(selected() ? null : item.node.id);
+                          }}
+                        >
+                          {/* Top Zone: Identity + Plan Diff Badge + Health */}
+                          <div class="flex min-w-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
+                            <div class="flex min-w-0 items-center gap-2">
+                              <Show
+                                when={item.node.kind === "agent"}
+                                fallback={
+                                  <Show
+                                    when={brand()}
+                                    fallback={
+                                      <span class="inline-grid size-6 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-3.5">
+                                        <Icon name={kindIcon(item.node.kind)} />
+                                      </span>
+                                    }
+                                  >
+                                    {(b) => <InfraBrandIcon brand={b()} size={20} />}
                                   </Show>
-                                  <Show when={inc.ticketId && props.onOpenTicket}>
-                                    <button
-                                      type="button"
-                                      class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
-                                      onClick={() =>
-                                        inc.ticketId && props.onOpenTicket?.(inc.ticketId)
+                                }
+                              >
+                                <AgentOrb seed={item.node.label.toLowerCase()} size={22} />
+                              </Show>
+                              <div class="grid min-w-0">
+                                <strong class="truncate text-xs font-semibold text-ink">
+                                  {item.node.label}
+                                </strong>
+                                <span class="truncate text-[10.5px] text-ink-faint">
+                                  {kindLabel(item.node.kind)}
+                                </span>
+                              </div>
+                            </div>
+                            <div class="flex flex-none items-center gap-1.5">
+                              <Show when={planAction()}>
+                                {(act) => (
+                                  <span
+                                    data-plan-marker={act()}
+                                    class={`inline-grid size-4.5 place-items-center rounded-full font-mono text-[10.5px] font-semibold ${
+                                      act() === "create"
+                                        ? "bg-success-surface text-[var(--color-success)]"
+                                        : act() === "delete"
+                                          ? "bg-danger-surface text-danger"
+                                          : "bg-accent text-river-deep"
+                                    }`}
+                                    title={`Planned: ${act()}`}
+                                  >
+                                    {act() === "create"
+                                      ? "+"
+                                      : act() === "delete"
+                                        ? "-"
+                                        : act() === "replace"
+                                          ? "↻"
+                                          : "~"}
+                                  </span>
+                                )}
+                              </Show>
+                              <Show when={!isDraft()}>
+                                <span
+                                  class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
+                                  title={healthLabel(item.node.health)}
+                                />
+                              </Show>
+                            </div>
+                          </div>
+
+                          {/* Bottom Zone: Version / OTLP Telemetry Strip */}
+                          <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-window/65 px-3 py-1.5 font-mono text-[10.5px] text-ink-muted">
+                            <span class="truncate">
+                              {item.node.version ||
+                                item.node.subtitle ||
+                                item.node.environment ||
+                                "—"}
+                            </span>
+                            <span class="flex-none tabular-nums">
+                              {isDraft()
+                                ? "draft"
+                                : item.node.metrics.openIncidents > 0
+                                  ? `${item.node.metrics.openIncidents} err`
+                                  : item.node.metrics.avgDurationMs !== null
+                                    ? formatMs(item.node.metrics.avgDurationMs)
+                                    : ""}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </Show>
+
+            {/* Floating Bottom-Center Promotion Action Pill + Expandable Diff & Logs Popover */}
+            <Show
+              when={
+                activeTarget() &&
+                activePromotion() &&
+                (activePromotion()?.state === "plan_ready" ||
+                  activePromotion()?.state === "succeeded" ||
+                  activePromotion()?.state === "plan_failed" ||
+                  activePromotion()?.state === "failed" ||
+                  activePromotion()?.state === "uncertain")
+              }
+            >
+              {(() => {
+                const target = () => activeTarget();
+                const promo = () => activePromotion();
+                const canApproveThis = () =>
+                  target()?.environment !== "production" || canManageTargets();
+                const isErrorState = () => {
+                  const s = promo()?.state;
+                  return s === "plan_failed" || s === "failed" || s === "uncertain";
+                };
+                const hasDetails = () =>
+                  Boolean((promo()?.plan?.resources.length ?? 0) > 0 || promo()?.logs);
+                return (
+                  <div
+                    data-canvas-dock="true"
+                    class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 flex-col items-center gap-2"
+                  >
+                    <Show when={planDetailsOpen() && hasDetails()}>
+                      <div class="w-[min(520px,calc(100vw-3rem))] max-h-[42vh] overflow-y-auto rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-3.5 text-xs shadow-float backdrop-blur-md">
+                        <div class="mb-2 flex items-center justify-between gap-2 border-b border-line-subtle pb-2">
+                          <div class="flex items-center gap-2">
+                            <span class="font-medium text-ink">
+                              {t("desktop.deployTargetsDetails")}
+                            </span>
+                            <Show when={promo()?.plan?.driftDetected}>
+                              <span class="rounded-pill bg-warning-surface px-2 py-0.5 font-mono text-[10px] font-medium text-warning">
+                                {t("desktop.deployTargetsDriftDetected")}
+                              </span>
+                            </Show>
+                          </div>
+                          <button
+                            type="button"
+                            class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
+                            aria-label="Close plan details"
+                            onClick={() => setPlanDetailsOpen(false)}
+                          >
+                            ×
+                          </button>
+                        </div>
+
+                        <Show when={(promo()?.plan?.resources.length ?? 0) > 0}>
+                          <div class="divide-y divide-line-subtle">
+                            <For each={promo()?.plan?.resources ?? []}>
+                              {(res) => (
+                                <div class="flex items-center justify-between gap-3 py-1.5 font-mono text-[11px]">
+                                  <div class="flex min-w-0 items-center gap-2">
+                                    <span
+                                      class={
+                                        res.action === "create"
+                                          ? "text-[var(--color-success)]"
+                                          : res.action === "delete"
+                                            ? "text-danger"
+                                            : res.action === "same"
+                                              ? "text-ink-faint"
+                                              : "text-river-deep"
                                       }
                                     >
-                                      {t("desktop.systemOpenTicket")} →
-                                    </button>
-                                  </Show>
+                                      {res.action === "create"
+                                        ? "+"
+                                        : res.action === "delete"
+                                          ? "-"
+                                          : res.action === "replace"
+                                            ? "↻"
+                                            : res.action === "same"
+                                              ? "="
+                                              : "~"}
+                                    </span>
+                                    <span class="truncate text-ink">{res.name}</span>
+                                  </div>
+                                  <span class="truncate text-[10px] text-ink-faint">
+                                    {res.type}
+                                  </span>
                                 </div>
                               )}
                             </For>
                           </div>
-                        </div>
-                      </Show>
+                        </Show>
 
-                      {/* Calm Linear Contextual Footer Actions */}
-                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <div class="flex items-center gap-1">
-                          <Show
-                            when={
-                              (node().kind === "agent" || node().kind === "workflow") &&
-                              props.onOpenAgents
-                            }
-                          >
+                        <Show when={promo()?.logs}>
+                          {(logs) => (
+                            <div class="mt-2.5 border-t border-line-subtle pt-2.5">
+                              <span class="mb-1 block text-[10.5px] font-medium text-ink-faint">
+                                {t("desktop.deployTargetsRunnerLogs")}
+                              </span>
+                              <pre class="m-0 max-h-40 overflow-auto rounded-md bg-code p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-soft">
+                                {logs()}
+                              </pre>
+                            </div>
+                          )}
+                        </Show>
+                      </div>
+                    </Show>
+
+                    <div class="flex items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md">
+                      <Show
+                        when={promo()?.state === "plan_ready"}
+                        fallback={
+                          <>
                             <button
                               type="button"
-                              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                              onClick={() => props.onOpenAgents?.()}
+                              class="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-ink-soft hover:text-ink"
+                              disabled={!hasDetails()}
+                              onClick={() => {
+                                setPlanDetailsOpen((open) => !open);
+                              }}
                             >
-                              <Icon name="agents" />
-                              <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                              <span
+                                class={`size-1.5 flex-none rounded-full ${
+                                  isErrorState()
+                                    ? "bg-[var(--color-danger)]"
+                                    : "bg-[var(--color-success)]"
+                                }`}
+                              />
+                              <span class="truncate">{promo()?.summaryMessage}</span>
                             </button>
-                          </Show>
-                          <Show
-                            when={
-                              node().kind === "release" &&
-                              (props.onNavigateTab || props.onOpenSettings)
-                            }
-                          >
+                            <Show when={isErrorState()}>
+                              <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                              <button
+                                type="button"
+                                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+                                disabled={planningTarget()}
+                                onClick={() =>
+                                  void (promo()?.state === "uncertain" ? runReconcile() : runPlan())
+                                }
+                              >
+                                {t("desktop.deployTargetsReplan")}
+                              </button>
+                            </Show>
+                          </>
+                        }
+                      >
+                        <Show when={promo()?.plan}>
+                          {(plan) => (
                             <button
                               type="button"
-                              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                              onClick={() => openTabOrSettings("releases", "releases")}
+                              aria-expanded={planDetailsOpen() ? "true" : "false"}
+                              title={t("desktop.deployTargetsDetails")}
+                              class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] font-medium transition-colors hover:bg-code"
+                              onClick={() => {
+                                setPlanDetailsOpen((open) => !open);
+                              }}
                             >
-                              <Icon name="release" />
-                              <span>{t("desktop.systemOpenReleases")}</span>
+                              <Show when={plan().summary.create > 0}>
+                                <span class="text-[var(--color-success)]">
+                                  +{plan().summary.create}
+                                </span>
+                              </Show>
+                              <Show when={plan().summary.update > 0}>
+                                <span class="text-river-deep">~{plan().summary.update}</span>
+                              </Show>
+                              <Show when={plan().summary.replace > 0}>
+                                <span class="text-warning">↻{plan().summary.replace}</span>
+                              </Show>
+                              <Show when={plan().summary.delete > 0}>
+                                <span class="text-danger">-{plan().summary.delete}</span>
+                              </Show>
+                              <Show
+                                when={
+                                  plan().summary.create === 0 &&
+                                  plan().summary.update === 0 &&
+                                  plan().summary.replace === 0 &&
+                                  plan().summary.delete === 0
+                                }
+                              >
+                                <span class="text-ink-muted">0</span>
+                              </Show>
                             </button>
-                          </Show>
-                        </div>
+                          )}
+                        </Show>
+                        <span class="h-3.5 w-px flex-none bg-line-subtle" />
                         <button
                           type="button"
-                          class="quiet-button h-7.5 px-2.5 text-xs font-medium"
-                          onClick={() =>
-                            props.onBuildWithOrchestrator({
-                              title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
-                              prompt: [
-                                `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
-                                node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
-                                node().version ? `Observed version: \`${node().version}\`` : "",
-                                node().recentIncidents.length > 0
-                                  ? `Recent incidents:\n${node()
-                                      .recentIncidents.map((i) => `- ${i.title}`)
-                                      .join("\n")}`
-                                  : "",
-                                "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
-                              ]
-                                .filter(Boolean)
-                                .join("\n\n"),
-                            })
+                          class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+                          disabled={planningTarget() || applyingPromo()}
+                          onClick={() => void runPlan()}
+                        >
+                          {t("desktop.deployTargetsReplan")}
+                        </button>
+                        <Button
+                          type="button"
+                          class="primary-button h-7 rounded-pill px-3 text-xs"
+                          disabled={applyingPromo() || !canApproveThis()}
+                          title={
+                            !canApproveThis()
+                              ? t("desktop.deployTargetsProdManagerRequired")
+                              : undefined
+                          }
+                          onClick={() => void runApproveAndApply()}
+                        >
+                          <Icon name="check" />
+                          <span>
+                            {applyingPromo()
+                              ? t("desktop.deployTargetsApplying")
+                              : t("desktop.deployTargetsApproveApply", {
+                                  version: `v${promo()?.releaseVersion ?? ""}`,
+                                })}
+                          </span>
+                        </Button>
+                      </Show>
+                    </div>
+                  </div>
+                );
+              })()}
+            </Show>
+
+            {/* Floating Bottom-Left Zoom Dock */}
+            <div
+              data-canvas-dock="true"
+              class="absolute bottom-4 left-4 z-10 inline-flex items-center gap-1 rounded-pill border border-line-subtle bg-[rgb(var(--surface-rgb))]/92 px-2 py-1 shadow-control backdrop-blur-md"
+            >
+              <button
+                type="button"
+                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
+                aria-label="Zoom out"
+                onClick={() => setZoom((z) => Math.max(0.55, Number((z - 0.12).toFixed(2))))}
+              >
+                −
+              </button>
+              <span class="min-w-[40px] text-center font-mono text-[11px] tabular-nums text-ink-muted">
+                {Math.round(zoom() * 100)}%
+              </span>
+              <button
+                type="button"
+                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 font-mono text-xs text-ink-muted hover:bg-code hover:text-ink"
+                aria-label="Zoom in"
+                onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
+                onClick={resetViewport}
+              >
+                {t("desktop.systemZoomReset")}
+              </button>
+              <Show when={hasCustomLayout()}>
+                <span class="h-3 w-px bg-line-subtle" />
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
+                  onClick={resetAutoLayout}
+                >
+                  {t("desktop.systemAutoLayout")}
+                </button>
+              </Show>
+            </div>
+          </div>
+
+          {/* Right Hairline Inspector Drawer */}
+          <Show when={selectedNode()}>
+            {(node) => (
+              <aside class="flex min-h-0 flex-col border-t border-line-subtle bg-card lg:border-t-0 lg:border-l">
+                <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <Show
+                      when={node().kind === "agent"}
+                      fallback={
+                        <Show
+                          when={detectInfraBrand(node().id, node().label)}
+                          fallback={
+                            <span class="inline-grid size-7 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-4">
+                              <Icon name={kindIcon(node().kind)} />
+                            </span>
                           }
                         >
-                          <Icon name="agent" />
-                          <span>{t("desktop.systemInspectWithAi")}</span>
-                        </button>
+                          {(b) => <InfraBrandIcon brand={b()} size={22} />}
+                        </Show>
+                      }
+                    >
+                      <AgentOrb seed={node().label.toLowerCase()} size={26} />
+                    </Show>
+                    <div class="grid min-w-0">
+                      <h2 class="m-0 truncate font-sans text-sm font-semibold text-ink">
+                        {node().label}
+                      </h2>
+                      <div class="flex items-center gap-1.5 text-[11px] text-ink-muted">
+                        <Show
+                          when={node().source === "blueprint"}
+                          fallback={
+                            <>
+                              <span
+                                class={`size-1.5 rounded-full ${healthDotClass(node().health)}`}
+                              />
+                              <span>{healthLabel(node().health)}</span>
+                            </>
+                          }
+                        >
+                          <span>Draft</span>
+                        </Show>
+                        <span>·</span>
+                        <span>{kindLabel(node().kind)}</span>
                       </div>
                     </div>
-                  }
-                >
-                  {(bp) => (
-                    <BlueprintInspectorSection
-                      projectSlug={props.projectSlug || "app"}
-                      projectName={props.projectName}
-                      component={bp()}
-                      allComponents={blueprintComponents()}
-                      allNodes={filteredNodes()}
-                      defaultProvider={activeTarget()?.provider ?? "hetzner"}
-                      syncing={syncingBlueprint()}
-                      syncNotice={syncNotice()}
-                      onUpdate={updateBlueprintComponent}
-                      onRemove={removeBlueprintComponent}
-                      onSyncToRepo={(provider) => void syncBlueprint(provider)}
-                      onRefineWithAI={(prompt) =>
-                        props.onBuildWithOrchestrator({
-                          title: `Refine ${bp().name}`,
-                          prompt,
-                        })
-                      }
-                    />
-                  )}
-                </Show>
-              </div>
-            </aside>
-          )}
-        </Show>
-      </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
+                    aria-label="Close inspector"
+                    onClick={() => setSelectedNodeId(null)}
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
+                  <Show
+                    when={selectedBlueprint()}
+                    fallback={
+                      <div class="grid gap-4">
+                        {/* Metadata Grid */}
+                        <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
+                          <div>
+                            <dt class="text-[11px] text-ink-faint">
+                              {t("desktop.systemFieldVersion")}
+                            </dt>
+                            <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                              {node().version || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt class="text-[11px] text-ink-faint">
+                              {t("desktop.systemFieldEnv")}
+                            </dt>
+                            <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                              {node().environment || "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt class="text-[11px] text-ink-faint">
+                              {t("desktop.systemFieldLatency")}
+                            </dt>
+                            <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                              {node().metrics.avgDurationMs !== null
+                                ? formatMs(node().metrics.avgDurationMs ?? 0)
+                                : "—"}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt class="text-[11px] text-ink-faint">
+                              {t("desktop.systemFieldRuns")}
+                            </dt>
+                            <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                              {node().metrics.runs > 0
+                                ? `${node().metrics.runs} (${node().metrics.errors} err)`
+                                : "—"}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <Show when={node().repoPath}>
+                          {(path) => (
+                            <div class="grid gap-1 border-b border-line-subtle pb-4">
+                              <span class="text-[11px] text-ink-faint">
+                                {t("desktop.systemFieldSource")}
+                              </span>
+                              <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                                {path()}
+                              </code>
+                            </div>
+                          )}
+                        </Show>
+
+                        {/* Recent OTLP Incidents */}
+                        <Show when={node().recentIncidents.length > 0}>
+                          <div class="grid gap-2 border-b border-line-subtle pb-4">
+                            <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                              {t("desktop.systemRecentIncidents")}
+                            </span>
+                            <div class="divide-y divide-line-subtle">
+                              <For each={node().recentIncidents}>
+                                {(inc) => (
+                                  <div class="grid gap-1 py-2 text-xs">
+                                    <div class="flex items-start justify-between gap-2">
+                                      <span class="font-medium text-ink">{inc.title}</span>
+                                      <span class="font-mono text-[10px] text-ink-faint">
+                                        {formatTime(inc.createdAt)}
+                                      </span>
+                                    </div>
+                                    <Show when={inc.route || inc.version}>
+                                      <span class="font-mono text-[10.5px] text-ink-muted">
+                                        {[inc.version, inc.route].filter(Boolean).join(" · ")}
+                                      </span>
+                                    </Show>
+                                    <Show when={inc.ticketId && props.onOpenTicket}>
+                                      <button
+                                        type="button"
+                                        class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                                        onClick={() =>
+                                          inc.ticketId && props.onOpenTicket?.(inc.ticketId)
+                                        }
+                                      >
+                                        {t("desktop.systemOpenTicket")} →
+                                      </button>
+                                    </Show>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          </div>
+                        </Show>
+
+                        {/* Calm Linear Contextual Footer Actions */}
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div class="flex items-center gap-1">
+                            <Show
+                              when={
+                                (node().kind === "agent" || node().kind === "workflow") &&
+                                props.onOpenAgents
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                                onClick={() => props.onOpenAgents?.()}
+                              >
+                                <Icon name="agents" />
+                                <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                              </button>
+                            </Show>
+                            <Show
+                              when={
+                                node().kind === "release" &&
+                                (props.onNavigateTab || props.onOpenSettings)
+                              }
+                            >
+                              <button
+                                type="button"
+                                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                                onClick={() => openTabOrSettings("releases", "releases")}
+                              >
+                                <Icon name="release" />
+                                <span>{t("desktop.systemOpenReleases")}</span>
+                              </button>
+                            </Show>
+                          </div>
+                          <button
+                            type="button"
+                            class="quiet-button h-7.5 px-2.5 text-xs font-medium"
+                            onClick={() =>
+                              props.onBuildWithOrchestrator({
+                                title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
+                                prompt: [
+                                  `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
+                                  node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
+                                  node().version ? `Observed version: \`${node().version}\`` : "",
+                                  node().recentIncidents.length > 0
+                                    ? `Recent incidents:\n${node()
+                                        .recentIncidents.map((i) => `- ${i.title}`)
+                                        .join("\n")}`
+                                    : "",
+                                  "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
+                                ]
+                                  .filter(Boolean)
+                                  .join("\n\n"),
+                              })
+                            }
+                          >
+                            <Icon name="agent" />
+                            <span>{t("desktop.systemInspectWithAi")}</span>
+                          </button>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {(bp) => (
+                      <BlueprintInspectorSection
+                        projectName={props.projectName}
+                        component={bp()}
+                        allNodes={filteredNodes()}
+                        defaultProvider={activeTarget()?.provider ?? "hetzner"}
+                        syncNotice={syncNotice()}
+                        onUpdate={updateBlueprintComponent}
+                        onRemove={removeBlueprintComponent}
+                        onOpenCodeView={() => setCodeViewOpen(true)}
+                        onRefineWithAI={(prompt) =>
+                          props.onBuildWithOrchestrator({
+                            title: `Refine ${bp().name}`,
+                            prompt,
+                          })
+                        }
+                      />
+                    )}
+                  </Show>
+                </div>
+              </aside>
+            )}
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }

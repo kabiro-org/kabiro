@@ -283,12 +283,15 @@ export function buildProviderSetupSnippet(input: {
 
   if (input.provider === "kubernetes") {
     return {
-      title: "Scoped Kubernetes ServiceAccount Kubeconfig",
+      title: "Scoped Kubernetes ServiceAccount",
       language: "bash",
       snippet: [
+        "# 1. Create an isolated target namespace & deployer account",
         "kubectl create namespace <app-namespace>",
-        "kubectl -n <app-namespace> create serviceaccount kabiro-deployer",
-        "# Bind a namespace-scoped Role (avoid cluster-admin) and paste its kubeconfig below.",
+        "kubectl -n <app-namespace> create sa kabiro-deployer",
+        "",
+        "# 2. Bind a namespace-scoped Role (avoid cluster-admin)",
+        "# 3. Paste the generated kubeconfig in the Connection tab",
       ].join("\n"),
     };
   }
@@ -297,16 +300,25 @@ export function buildProviderSetupSnippet(input: {
     return {
       title: "Cloudflare Scoped API Token",
       language: "bash",
-      snippet:
-        "# Cloudflare Dashboard -> My Profile -> API Tokens -> Create Custom Token\n# Grant only Workers Scripts / Pages / DNS edit for the target account & zone.",
+      snippet: [
+        "# 1. Open Cloudflare Dashboard -> Profile -> API Tokens",
+        "# 2. Create a Custom Token scoped to this account & zone:",
+        "#    - Account: Workers Scripts (Edit), Pages (Edit)",
+        "#    - Zone:    DNS (Edit)",
+        "# 3. Paste the token in the Connection tab (OpenBao write-only)",
+      ].join("\n"),
     };
   }
 
   return {
     title: "Hetzner Cloud Project Token",
     language: "bash",
-    snippet:
-      "# Hetzner Cloud Console -> Select Project -> Security -> API Tokens -> Generate Read & Write token.",
+    snippet: [
+      "# 1. Open Hetzner Cloud Console -> Select Project",
+      "# 2. Go to Security -> API Tokens -> Generate API Token",
+      "# 3. Choose Read & Write scope for this project only",
+      "# 4. Paste the token in the Connection tab (OpenBao write-only)",
+    ].join("\n"),
   };
 }
 

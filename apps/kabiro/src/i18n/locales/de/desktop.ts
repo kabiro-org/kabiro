@@ -226,7 +226,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   systemAddComponentMenuHint:
     "Baustein direkt aufs Canvas legen — erzeugt echten Pulumi-TypeScript-Code.",
   systemMoreActions: "Weitere Aktionen",
-  systemBlueprintTabConfig: "Konfigurieren",
   systemBlueprintTabCode: "Pulumi TS",
   systemBlueprintName: "Name",
   systemBlueprintPort: "Port",

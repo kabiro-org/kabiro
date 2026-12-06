@@ -219,7 +219,6 @@ export const desktopEn = {
   systemAddComponentMenuHint:
     "Drop a building block onto the canvas — generates Pulumi TypeScript.",
   systemMoreActions: "More actions",
-  systemBlueprintTabConfig: "Configure",
   systemBlueprintTabCode: "Pulumi TS",
   systemBlueprintName: "Name",
   systemBlueprintPort: "Port",

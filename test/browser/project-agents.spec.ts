@@ -364,13 +364,15 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.getByRole("menuitem", { name: /Web Service/i }).click();
   await expect(page.locator('[data-system-node^="bp:web-service-"]')).toBeVisible();
 
-  // Wire Web Service -> PostgreSQL Database and inspect live syntax-highlighted Hetzner Pulumi TS preview!
+  // Wire Web Service -> PostgreSQL Database on the clean canvas, then open the full-bleed Pulumi TS Code Studio!
   await page.getByRole("button", { name: /\+ PostgreSQL Database/ }).click();
   await expect(page.getByRole("button", { name: /✓ PostgreSQL Database/ })).toBeVisible();
-  await page.getByRole("tab", { name: "Pulumi TS" }).click();
-  await expect(page.getByText("infra/index.ts")).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-canvas.png") });
+  await page.getByRole("button", { name: "Pulumi TS" }).first().click();
+  await expect(page.getByText("infra/index.ts").first()).toBeVisible();
   await expect(page.getByText(/hcloud\.Server/).first()).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-builder.png") });
+  await page.getByRole("button", { name: /← Topology/ }).click();
 
   await page.getByRole("button", { name: "Plan deploy" }).click();
   await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toBeVisible();

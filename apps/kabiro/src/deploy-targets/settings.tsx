@@ -261,7 +261,13 @@ export function DeployTargetSettings(props: {
     }),
   );
 
-  const setupLanguage = createMemo(() => (provider() === "aws" ? "json" : "bash"));
+  const setupFileName = createMemo(() =>
+    setupGuide().language === "json"
+      ? provider() === "azure"
+        ? "federated-credential.json"
+        : "trust-policy.json"
+      : "setup.sh",
+  );
 
   const providerLabel = (p: DeployTargetProvider) =>
     PROVIDERS.find((item) => item.value === p)?.label ?? p;
@@ -382,7 +388,7 @@ export function DeployTargetSettings(props: {
 
                           <button
                             type="button"
-                            class="quiet-button h-7 px-2.5 text-xs"
+                            class="inline-flex h-7 cursor-pointer items-center rounded-[6px] border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted shadow-none transition-colors hover:border-line-strong hover:bg-code hover:text-ink disabled:opacity-50"
                             disabled={testingId() === target.id}
                             onClick={() => void testTarget(target)}
                           >
@@ -437,6 +443,15 @@ export function DeployTargetSettings(props: {
                               <span class="font-mono text-[10.5px] opacity-75">
                                 — {res().details[0]}
                               </span>
+                            </Show>
+                            <Show when={!res().ok && canManage()}>
+                              <button
+                                type="button"
+                                class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep shadow-none hover:underline"
+                                onClick={() => openEdit(target)}
+                              >
+                                {t("common.edit")} →
+                              </button>
                             </Show>
                           </div>
                         )}
@@ -536,7 +551,7 @@ export function DeployTargetSettings(props: {
               </button>
             </div>
 
-            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div class="min-h-[340px] flex-1 overflow-y-auto px-5 py-4">
               <Show when={error()}>
                 {(msg) => (
                   <div class="mb-3 rounded-[8px] border border-line-danger bg-danger-surface px-3 py-2 text-xs text-danger">
@@ -546,7 +561,7 @@ export function DeployTargetSettings(props: {
               </Show>
 
               <form id="deploy-target-form" class="grid gap-4" onSubmit={(e) => void submitForm(e)}>
-                {/* Tab 1: Connection — Visual Provider Grid with Brand Icons + Core Credentials */}
+                {/* Tab 1: Connection — Visual Provider Grid with Official Brand SVGs */}
                 <div class={modalTab() === "connection" ? "grid gap-4" : "hidden"}>
                   <div class="grid gap-1.5">
                     <span class="text-xs font-medium text-ink-muted">
@@ -560,15 +575,13 @@ export function DeployTargetSettings(props: {
                             <button
                               type="button"
                               data-selected={selected() ? "true" : "false"}
-                              class="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-line-subtle bg-window px-3 py-2.5 text-left shadow-none transition-colors hover:border-line-strong data-[selected=true]:border-ink/45 data-[selected=true]:bg-code/55"
+                              class="flex cursor-pointer items-center gap-2.5 rounded-[8px] border border-line-subtle bg-window px-3 py-2.5 text-left shadow-none transition-colors hover:border-line-strong data-[selected=true]:border-ink/50 data-[selected=true]:bg-code/60"
                               onClick={() => {
                                 setProvider(p.value);
                                 setAuthMode(providerSupportsOidc(p.value) ? "oidc" : "token");
                               }}
                             >
-                              <span class="inline-grid size-7 flex-none place-items-center rounded-[6px] border border-line-subtle bg-card">
-                                <ProviderIcon provider={p.value} size={17} />
-                              </span>
+                              <ProviderIcon provider={p.value} size={20} />
                               <span class="grid min-w-0 gap-0.5">
                                 <strong class="truncate text-xs font-semibold text-ink">
                                   {p.label}
@@ -669,17 +682,6 @@ export function DeployTargetSettings(props: {
                       </label>
                     </Show>
                   </div>
-
-                  <div class="flex items-center justify-between border-t border-line-subtle pt-3 text-xs">
-                    <span class="text-ink-faint">{setupGuide().title}</span>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
-                      onClick={() => setModalTab("setup")}
-                    >
-                      {t("desktop.deployTargetsTabSetup")} →
-                    </button>
-                  </div>
                 </div>
 
                 {/* Tab 2: Setup Guide — Syntax-Highlighted Snippet & OIDC Metadata */}
@@ -691,7 +693,7 @@ export function DeployTargetSettings(props: {
                     </div>
 
                     <Show when={providerSupportsOidc(provider()) && authMode() === "oidc"}>
-                      <dl class="m-0 grid gap-1.5 rounded-lg border border-line-subtle bg-window px-3.5 py-2.5 font-mono text-[11px]">
+                      <dl class="m-0 grid gap-1.5 rounded-[8px] border border-line-subtle bg-window px-3.5 py-2.5 font-mono text-[11px]">
                         <div class="flex flex-wrap items-baseline justify-between gap-2">
                           <dt class="text-ink-faint">{t("desktop.deployTargetsOidcIssuer")}</dt>
                           <dd class="m-0 text-ink select-all">
@@ -710,11 +712,11 @@ export function DeployTargetSettings(props: {
                       </Show>
                     </Show>
 
-                    <div class="max-h-64 flex flex-col">
+                    <div class="flex max-h-64 flex-col">
                       <CodeSnippetBlock
                         code={setupGuide().snippet}
-                        filePath={provider() === "aws" ? "trust-policy.json" : "setup.sh"}
-                        language={setupLanguage()}
+                        filePath={setupFileName()}
+                        language={setupGuide().language}
                       />
                     </div>
                   </div>

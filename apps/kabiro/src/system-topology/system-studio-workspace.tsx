@@ -83,11 +83,11 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     return null;
   }
 
-  /** Linear-style horizontal view tabs rendered inline inside the single 44px top bar. */
+  /** Vercel / Linear-style flush 44px underline tabs rendered inline inside the single top bar. */
   const renderTabBar = () => (
     <nav
       aria-label={t("desktop.systemNavAria")}
-      class="flex flex-none items-center gap-0.5 overflow-x-auto"
+      class="flex h-11 flex-none items-stretch gap-5 overflow-x-auto"
     >
       <For each={TABS}>
         {(tab) => {
@@ -98,7 +98,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
               type="button"
               aria-current={active() ? "page" : undefined}
               data-active={active() ? "true" : "false"}
-              class="inline-flex h-7.5 flex-none cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&_svg]:size-3.5"
+              class="relative -mb-px inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-none border-0 bg-transparent px-0 text-xs font-medium text-ink-muted shadow-none transition-colors hover:text-ink aria-[current=page]:text-ink [&_svg]:size-3.5"
               onClick={() => setActiveTab(tab.id)}
             >
               <Icon name={tab.icon} />
@@ -107,12 +107,15 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                 {(b) => (
                   <span
                     class={`font-mono text-[10.5px] tabular-nums ${
-                      b().danger ? "font-semibold text-danger" : "opacity-75"
+                      b().danger ? "font-semibold text-danger" : "text-ink-faint"
                     }`}
                   >
                     {b().count}
                   </span>
                 )}
+              </Show>
+              <Show when={active()}>
+                <span class="pointer-events-none absolute right-0 bottom-0 left-0 h-[1.5px] bg-ink" />
               </Show>
             </button>
           );
