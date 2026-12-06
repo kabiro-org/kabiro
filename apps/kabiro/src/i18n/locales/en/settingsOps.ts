@@ -395,7 +395,7 @@ export const settingsOpsEn = {
   monitoringEndpointsCardTitle: "Webhooks & OpenTelemetry",
   monitoringEndpointsCardDesc:
     "Each endpoint accepts both JSON webhooks and standard OTLP/HTTP traces at /v1/traces.",
-  monitoringOtelPayloadsActive: "OTel texts active",
+  monitoringOtelPayloadsActive: "OTel traces active",
   monitoringProdTracesRecorded:
     "{{ count }} production agent traces recorded (view in Agents → Tests & Traces).",
   monitoringOtelSnippetLabel: "OpenTelemetry environment variable",

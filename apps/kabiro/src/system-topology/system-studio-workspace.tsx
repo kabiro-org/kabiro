@@ -128,6 +128,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
           <SystemCanvasWorkspace
             projectID={props.projectID}
             projectName={props.projectName}
+            projectSlug={props.projectSlug}
             headerNav={renderTabBar()}
             active={props.active !== false && activeTab() === "topology"}
             selectedTargetId={selectedTargetId()}

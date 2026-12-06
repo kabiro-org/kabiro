@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  generateBlueprintPulumiFiles,
   layoutSystemTopologyGraph,
   parsePulumiInfraResources,
   SYSTEM_COMPONENT_CATALOG,
@@ -233,4 +234,65 @@ describe("system topology synthesis & layout", () => {
     expect(dbPos?.x).toBe(420);
     expect(dbPos?.y).toBe(180);
   });
+
+  test.each([
+    { provider: "hetzner" as const, expectedPkg: "@pulumi/hcloud", expectedCtor: "hcloud.Server" },
+    { provider: "aws" as const, expectedPkg: "@pulumi/aws", expectedCtor: "aws.rds.Instance" },
+    {
+      provider: "kubernetes" as const,
+      expectedPkg: "@pulumi/kubernetes",
+      expectedCtor: "k8s.apps.v1.Deployment",
+    },
+    {
+      provider: "cloudflare" as const,
+      expectedPkg: "@pulumi/cloudflare",
+      expectedCtor: "cloudflare.WorkersScript",
+    },
+    {
+      provider: "gcp" as const,
+      expectedPkg: "@pulumi/gcp",
+      expectedCtor: "gcp.sql.DatabaseInstance",
+    },
+    {
+      provider: "azure" as const,
+      expectedPkg: "@pulumi/azure-native",
+      expectedCtor: "azure.app.ContainerApp",
+    },
+  ])(
+    "generateBlueprintPulumiFiles emits real Pulumi TypeScript for $provider with wired dependencies",
+    ({ provider, expectedPkg, expectedCtor }) => {
+      const files = generateBlueprintPulumiFiles({
+        projectSlug: "shop",
+        provider,
+        components: [
+          {
+            id: "bp:db",
+            catalogId: "postgres",
+            kind: "datastore",
+            name: "Orders DB",
+            size: "medium",
+            connectsTo: [],
+          },
+          {
+            id: "bp:api",
+            catalogId: "web-service",
+            kind: "service",
+            name: "Orders API",
+            port: 3000,
+            replicas: 2,
+            connectsTo: ["bp:db"],
+          },
+        ],
+      });
+      expect(files.map((f) => f.path)).toEqual([
+        "infra/Pulumi.yaml",
+        "infra/package.json",
+        "infra/index.ts",
+      ]);
+      expect(files[1]?.content).toContain(expectedPkg);
+      expect(files[2]?.content).toContain(expectedCtor);
+      expect(files[2]?.content).toContain("dependsOn: [ordersDB]");
+      expect(files[2]?.content).toContain("KABIRO_OTEL_ENDPOINT");
+    },
+  );
 });

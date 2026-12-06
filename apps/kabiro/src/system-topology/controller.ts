@@ -10,8 +10,11 @@ import {
   projectRelease,
 } from "#db/schema";
 import { isMastraCandidatePath } from "#domain/project/agents";
+import type { DeployTargetProvider } from "#domain/project/deploy-targets";
 import {
+  generateBlueprintPulumiFiles,
   isPulumiInfraPath,
+  type SystemBlueprintComponent,
   type SystemNodePosition,
   type SystemTopologyReleaseSummary,
   type SystemTopologySnapshot,
@@ -23,6 +26,7 @@ import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
 
 const LAYOUT_KIND = "system.layout";
+const BLUEPRINT_KIND = "system.blueprint";
 
 function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
@@ -54,8 +58,8 @@ export function createSystemTopologyController(dependencies: {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
       await requireSystemAuthority(userID, projectID);
 
-      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow]] = await Promise.all(
-        [
+      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow], [blueprintRow]] =
+        await Promise.all([
           database.db
             .select({ id: project.id, name: project.name, repositoryUrl: project.repositoryUrl })
             .from(project)
@@ -136,8 +140,18 @@ export function createSystemTopologyController(dependencies: {
               ),
             )
             .limit(1),
-        ],
-      );
+          database.db
+            .select({ payload: operation.payload })
+            .from(operation)
+            .where(
+              and(
+                eq(operation.kind, BLUEPRINT_KIND),
+                eq(operation.scopeType, "project"),
+                eq(operation.scopeId, projectID),
+              ),
+            )
+            .limit(1),
+        ]);
 
       // Optional MCP view
       const mcps: Array<{ id: string; name: string; description: string; connected: boolean }> = [];
@@ -209,6 +223,12 @@ export function createSystemTopologyController(dependencies: {
       };
       const nodePositions =
         rawLayout.positions && typeof rawLayout.positions === "object" ? rawLayout.positions : {};
+      const rawBlueprint = (blueprintRow?.payload ?? {}) as {
+        components?: SystemBlueprintComponent[];
+      };
+      const blueprintComponents = Array.isArray(rawBlueprint.components)
+        ? rawBlueprint.components
+        : [];
 
       return synthesizeSystemTopology({
         projectId: projectID,
@@ -217,6 +237,7 @@ export function createSystemTopologyController(dependencies: {
         repoPaths,
         repoFiles,
         nodePositions,
+        blueprintComponents,
         releases: releaseSummaries,
         studioAgents: agents.map((a) => ({
           id: a.id,
@@ -292,6 +313,124 @@ export function createSystemTopologyController(dependencies: {
       }
 
       return { saved: true, positions: sanitized };
+    },
+
+    async saveBlueprint(
+      userID: string,
+      projectID: string,
+      components: readonly SystemBlueprintComponent[],
+    ): Promise<{ saved: true; components: SystemBlueprintComponent[] }> {
+      await requireSystemAuthority(userID, projectID);
+      const sanitized: SystemBlueprintComponent[] = components.slice(0, 60).map((c) => ({
+        id: c.id.slice(0, 120),
+        catalogId: c.catalogId.slice(0, 60),
+        kind: c.kind,
+        name: c.name.trim().slice(0, 80) || "service",
+        ...(c.port !== undefined && Number.isFinite(c.port)
+          ? { port: Math.max(1, Math.min(65535, Math.round(c.port))) }
+          : {}),
+        ...(c.replicas !== undefined && Number.isFinite(c.replicas)
+          ? { replicas: Math.max(1, Math.min(50, Math.round(c.replicas))) }
+          : {}),
+        ...(c.size ? { size: c.size } : {}),
+        connectsTo: [...new Set(c.connectsTo.filter((id) => id !== c.id))].slice(0, 30),
+      }));
+
+      const now = new Date();
+      const [existing] = await database.db
+        .select({ id: operation.id })
+        .from(operation)
+        .where(
+          and(
+            eq(operation.kind, BLUEPRINT_KIND),
+            eq(operation.scopeType, "project"),
+            eq(operation.scopeId, projectID),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        await database.db
+          .update(operation)
+          .set({ payload: { components: sanitized }, updatedAt: now })
+          .where(eq(operation.id, existing.id));
+      } else {
+        await database.db.insert(operation).values({
+          id: crypto.randomUUID(),
+          kind: BLUEPRINT_KIND,
+          scopeType: "project",
+          scopeId: projectID,
+          idempotencyKey: `${BLUEPRINT_KIND}:${projectID}`,
+          state: "active",
+          payload: { components: sanitized },
+          result: {},
+          createdBy: userID,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      return { saved: true, components: sanitized };
+    },
+
+    async syncBlueprintToRepo(
+      userID: string,
+      projectID: string,
+      provider: DeployTargetProvider,
+      workingDir = "infra",
+    ): Promise<{ commitSha: string; files: string[] }> {
+      await requireSystemAuthority(userID, projectID);
+      if (!forge || !forgeOwner) {
+        throw new CommandError("unavailable", "Project Git repository is not configured.");
+      }
+
+      const [[proj], [blueprintRow]] = await Promise.all([
+        database.db
+          .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+        database.db
+          .select({ payload: operation.payload })
+          .from(operation)
+          .where(
+            and(
+              eq(operation.kind, BLUEPRINT_KIND),
+              eq(operation.scopeType, "project"),
+              eq(operation.scopeId, projectID),
+            ),
+          )
+          .limit(1),
+      ]);
+
+      const rawBlueprint = (blueprintRow?.payload ?? {}) as {
+        components?: SystemBlueprintComponent[];
+      };
+      const components = Array.isArray(rawBlueprint.components) ? rawBlueprint.components : [];
+      if (components.length === 0) {
+        throw new CommandError("conflict", "Add at least one component on the canvas first.");
+      }
+
+      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
+      if (!repoName) {
+        throw new CommandError("conflict", "Project repository has not been initialized yet.");
+      }
+
+      const files = generateBlueprintPulumiFiles({
+        projectSlug: proj?.slug ?? "app",
+        provider,
+        workingDir,
+        components,
+      });
+
+      const repository = { owner: forgeOwner, name: repoName };
+      const branch = await forge.getDefaultBranch(repository);
+      const res = await forge.upsertFiles({
+        repository,
+        branch: branch.name,
+        message: `Sync visual System blueprint (${components.length} components, ${provider}) to ${workingDir}/`,
+        files,
+      });
+      return { commitSha: res.commitSha, files: files.map((f) => f.path) };
     },
   };
 }

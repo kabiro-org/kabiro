@@ -196,7 +196,7 @@ export function SystemReleasesPanel(props: {
           </Show>
 
           {/* Immutable Release Publisher & Access */}
-          <div class="px-6 py-5">
+          <div class="px-6 py-4">
             <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
           </div>
         </div>

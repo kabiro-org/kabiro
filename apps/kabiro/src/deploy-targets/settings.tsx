@@ -23,15 +23,20 @@ import {
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import { ChoiceSelect } from "../ui/select";
 
-const PROVIDERS: ReadonlyArray<{ value: DeployTargetProvider; label: string }> = [
-  { value: "kubernetes", label: "Kubernetes" },
-  { value: "aws", label: "AWS" },
-  { value: "azure", label: "Azure" },
-  { value: "gcp", label: "Google Cloud (GCP)" },
-  { value: "cloudflare", label: "Cloudflare" },
-  { value: "hetzner", label: "Hetzner Cloud" },
+const PROVIDERS: ReadonlyArray<{
+  value: DeployTargetProvider;
+  label: string;
+  tagline: string;
+}> = [
+  { value: "hetzner", label: "Hetzner Cloud", tagline: "EU · API Token" },
+  { value: "aws", label: "AWS", tagline: "OIDC · Zero-secret" },
+  { value: "kubernetes", label: "Kubernetes", tagline: "Scoped Kubeconfig" },
+  { value: "cloudflare", label: "Cloudflare", tagline: "Workers · Token" },
+  { value: "gcp", label: "Google Cloud", tagline: "OIDC / Service Acct" },
+  { value: "azure", label: "Azure", tagline: "OIDC · Entra ID" },
 ];
 
 const ENVIRONMENTS: ReadonlyArray<{ value: DeployTargetEnvironment; label: string }> = [
@@ -66,9 +71,9 @@ export function DeployTargetSettings(props: {
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | undefined>(undefined);
 
-  // Smooth default form fields
+  // Form fields
   const [name, setName] = createSignal("");
-  const [provider, setProvider] = createSignal<DeployTargetProvider>("kubernetes");
+  const [provider, setProvider] = createSignal<DeployTargetProvider>("hetzner");
   const [environment, setEnvironment] = createSignal<DeployTargetEnvironment>("staging");
   const [authMode, setAuthMode] = createSignal<DeployTargetAuthMode>("token");
   const [oidcRoleArn, setOidcRoleArn] = createSignal("");
@@ -118,7 +123,7 @@ export function DeployTargetSettings(props: {
   function openNew() {
     setEditingId(undefined);
     setName("");
-    setProvider("kubernetes");
+    setProvider("hetzner");
     setEnvironment("staging");
     setAuthMode("token");
     setOidcRoleArn("");
@@ -186,6 +191,7 @@ export function DeployTargetSettings(props: {
           ],
         }),
       );
+      setSaving(false);
       setFormOpen(false);
       await refresh();
       props.onTargetsChanged?.();
@@ -202,6 +208,7 @@ export function DeployTargetSettings(props: {
     try {
       await serverCall(deleteProjectDeployTarget({ data: [props.projectID, target.id] }));
       await refresh();
+      props.onTargetsChanged?.();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     }
@@ -260,8 +267,12 @@ export function DeployTargetSettings(props: {
     }
   }
 
+  const providerLabel = (p: DeployTargetProvider) =>
+    PROVIDERS.find((item) => item.value === p)?.label ?? p;
+
   return (
     <div class="flex h-full min-h-0 flex-col bg-window text-ink">
+      {/* Single 44px Linear Top Bar */}
       <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
         <div class="flex min-w-0 items-center gap-2.5">
           <Show
@@ -275,7 +286,7 @@ export function DeployTargetSettings(props: {
             {props.headerNav}
           </Show>
         </div>
-        <Show when={canManage() && !formOpen()}>
+        <Show when={canManage()}>
           <Button type="button" class="primary-button h-7.5 px-3 text-xs" onClick={openNew}>
             <Icon name="plus" />
             <span>{t("desktop.deployTargetsConnect")}</span>
@@ -284,72 +295,253 @@ export function DeployTargetSettings(props: {
       </header>
 
       <div class="min-h-0 flex-1 overflow-y-auto">
-        <div class="grid w-full gap-0">
-          <div class="border-b border-line-subtle px-6 py-3">
-            <p class="m-0 text-xs text-ink-muted">{t("desktop.deployTargetsSubtitle")}</p>
+        <Show when={notice()}>
+          {(msg) => (
+            <div class="border-b border-line-subtle bg-card/60 px-6 py-2 text-xs text-ink-soft">
+              {msg()}
+            </div>
+          )}
+        </Show>
+
+        <Show when={error() && !formOpen()}>
+          <div class="border-b border-line-danger bg-danger-surface px-6 py-2 text-xs text-danger">
+            {error()}
           </div>
+        </Show>
 
-          <Show when={notice()}>
-            {(msg) => (
-              <div class="border-b border-line-subtle bg-card/60 px-6 py-2.5 text-xs text-ink-soft">
-                {msg()}
+        <Show
+          when={!loading()}
+          fallback={<p class="m-0 px-6 py-8 text-xs text-ink-muted">{t("common.loading")}</p>}
+        >
+          <Show
+            when={targets().length > 0}
+            fallback={
+              <div class="mx-auto flex max-w-md flex-col items-center justify-center gap-3 px-6 py-24 text-center">
+                <span class="inline-grid size-10 place-items-center rounded-xl border border-line-subtle bg-card text-ink-muted [&_svg]:size-5">
+                  <Icon name="cloud" />
+                </span>
+                <p class="m-0 text-xs leading-relaxed text-ink-muted">
+                  {t("desktop.deployTargetsEmpty")}
+                </p>
+                <Show when={canManage()}>
+                  <Button type="button" class="quiet-button h-8 px-3 text-xs" onClick={openNew}>
+                    <Icon name="plus" />
+                    <span>{t("desktop.deployTargetsConnect")}</span>
+                  </Button>
+                </Show>
               </div>
-            )}
-          </Show>
+            }
+          >
+            {/* Linear Column Header Strip */}
+            <div class="flex items-center justify-between border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-6 py-1.5 font-mono text-[10.5px] font-medium tracking-[0.04em] text-ink-faint uppercase">
+              <span>{t("desktop.systemNavTargets")}</span>
+              <span>{t("desktop.deployTargetsFieldAuth")}</span>
+            </div>
 
-          <Show when={error()}>
-            {(msg) => (
-              <div class="border-b border-line-danger bg-danger-surface px-6 py-2.5 text-xs text-danger">
-                {msg()}
-              </div>
-            )}
-          </Show>
+            {/* Clean Full-Bleed Linear Rows */}
+            <div class="divide-y divide-line-subtle border-b border-line-subtle">
+              <For each={targets()}>
+                {(target) => {
+                  const testResult = () => testResults()[target.id];
+                  return (
+                    <article class="grid gap-2 px-6 py-3 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
+                      <div class="flex flex-wrap items-center justify-between gap-4">
+                        <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+                          <span
+                            class={`size-2 flex-none rounded-full ${
+                              testResult()
+                                ? testResult()?.ok
+                                  ? "bg-[var(--color-success)]"
+                                  : "bg-[var(--color-danger)]"
+                                : target.lastDeployedAt
+                                  ? "bg-[var(--color-success)]"
+                                  : "bg-ink-faint"
+                            }`}
+                          />
+                          <strong class="text-[13px] font-medium text-ink">{target.name}</strong>
+                          <span class="font-mono text-[11px] text-ink-muted">
+                            {providerLabel(target.provider)}
+                          </span>
+                          <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
+                            {target.environment}
+                          </span>
+                          <Show when={target.lastReleaseVersion}>
+                            {(ver) => (
+                              <span class="font-mono text-[11px] text-ink-faint">v{ver()}</span>
+                            )}
+                          </Show>
+                        </div>
 
-          <Show when={formOpen()}>
-            <div class="border-b border-line-subtle px-6 py-5">
-              <form class="grid max-w-3xl gap-4" onSubmit={(e) => void submitForm(e)}>
-                <div class="flex items-center justify-between gap-2">
-                  <h2 class="m-0 font-sans text-sm font-semibold text-ink">
-                    {editingId()
-                      ? t("desktop.deployTargetsEditTitle")
-                      : t("desktop.deployTargetsNewTitle")}
-                  </h2>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent text-xs text-ink-muted hover:text-ink"
-                    onClick={() => setFormOpen(false)}
-                  >
-                    ×
-                  </button>
+                        <div class="flex flex-none items-center gap-2">
+                          <span class="hidden font-mono text-[11px] text-ink-faint md:inline">
+                            {target.authMode === "oidc" ? "OIDC" : "OpenBao"} ·{" "}
+                            {target.stateBackendMode === "external"
+                              ? target.stateBackendUrl
+                              : t("desktop.deployTargetsStateGarage")}
+                            <Show when={target.lastDeployedAt}>
+                              {(at) => ` · ${formatTime(at())}`}
+                            </Show>
+                          </span>
+
+                          <button
+                            type="button"
+                            class="quiet-button h-7 px-2.5 text-xs"
+                            disabled={testingId() === target.id}
+                            onClick={() => void testTarget(target)}
+                          >
+                            {testingId() === target.id
+                              ? t("desktop.deployTargetsTesting")
+                              : t("desktop.deployTargetsTestConnection")}
+                          </button>
+
+                          <Show when={canManage()}>
+                            <Menu>
+                              <MenuTrigger
+                                class="inline-grid size-7 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                                aria-label={t("desktop.systemMoreActions")}
+                              >
+                                <Icon name="more" />
+                              </MenuTrigger>
+                              <MenuContent align="end" class="w-44">
+                                <MenuItem
+                                  value="scaffold"
+                                  disabled={scaffoldingId() === target.id}
+                                  onSelect={() => void scaffoldTarget(target)}
+                                >
+                                  {scaffoldingId() === target.id
+                                    ? t("desktop.deployTargetsScaffolding")
+                                    : t("desktop.deployTargetsScaffold")}
+                                </MenuItem>
+                                <MenuItem value="edit" onSelect={() => openEdit(target)}>
+                                  {t("common.edit")}
+                                </MenuItem>
+                                <MenuItem
+                                  value="remove"
+                                  class="text-danger"
+                                  onSelect={() => void removeTarget(target)}
+                                >
+                                  {t("common.remove")}
+                                </MenuItem>
+                              </MenuContent>
+                            </Menu>
+                          </Show>
+                        </div>
+                      </div>
+
+                      <Show when={testResult()}>
+                        {(res) => (
+                          <div
+                            class={`flex flex-wrap items-center gap-2 pl-4.5 text-xs ${
+                              res().ok ? "text-ink-muted" : "text-danger"
+                            }`}
+                          >
+                            <span>{res().summary}</span>
+                            <Show when={res().details.length > 0}>
+                              <span class="font-mono text-[10.5px] opacity-75">
+                                — {res().details[0]}
+                              </span>
+                            </Show>
+                          </div>
+                        )}
+                      </Show>
+                    </article>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </Show>
+      </div>
+
+      {/* Linear-Grade Connect / Edit Target Modal with Visual Provider Picker */}
+      <Show when={formOpen()}>
+        <div class="fixed inset-0 z-[var(--layer-modal)] grid place-items-center p-4">
+          <button
+            type="button"
+            aria-label={t("common.cancel")}
+            tabindex={-1}
+            class="fixed inset-0 border-0 bg-[var(--material-backdrop)] [backdrop-filter:var(--backdrop-backdrop)]"
+            onClick={() => {
+              if (!saving()) setFormOpen(false);
+            }}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              editingId() ? t("desktop.deployTargetsEditTitle") : t("desktop.deployTargetsNewTitle")
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !saving()) setFormOpen(false);
+            }}
+            class="glass-dialog relative z-10 flex max-h-[min(86dvh,48rem)] w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 shadow-float"
+          >
+            <header class="flex flex-none items-center justify-between gap-4 border-b border-line-subtle px-5 py-3.5">
+              <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
+                {editingId()
+                  ? t("desktop.deployTargetsEditTitle")
+                  : t("desktop.deployTargetsNewTitle")}
+              </h2>
+              <button
+                type="button"
+                class="inline-grid size-7 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                aria-label={t("common.cancel")}
+                disabled={saving()}
+                onClick={() => setFormOpen(false)}
+              >
+                <Icon name="close" />
+              </button>
+            </header>
+
+            <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <Show when={error()}>
+                {(msg) => (
+                  <div class="mb-3 rounded-md border border-line-danger bg-danger-surface px-3 py-2 text-xs text-danger">
+                    {msg()}
+                  </div>
+                )}
+              </Show>
+
+              <form id="deploy-target-form" class="grid gap-4" onSubmit={(e) => void submitForm(e)}>
+                {/* 2x3 Visual Provider Picker */}
+                <div class="grid gap-1.5">
+                  <span class="text-xs font-medium text-ink-muted">
+                    {t("desktop.deployTargetsFieldProvider")}
+                  </span>
+                  <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <For each={PROVIDERS}>
+                      {(p) => {
+                        const selected = () => provider() === p.value;
+                        return (
+                          <button
+                            type="button"
+                            data-selected={selected() ? "true" : "false"}
+                            class="grid cursor-pointer gap-0.5 rounded-lg border border-line-subtle bg-window px-3 py-2 text-left transition-colors hover:border-line-accent data-[selected=true]:border-river-deep data-[selected=true]:bg-accent"
+                            onClick={() => {
+                              setProvider(p.value);
+                              setAuthMode(providerSupportsOidc(p.value) ? "oidc" : "token");
+                            }}
+                          >
+                            <strong class="text-xs font-semibold text-ink">{p.label}</strong>
+                            <span class="font-mono text-[10px] text-ink-faint">{p.tagline}</span>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
                 </div>
 
-                <div class="grid gap-3 sm:grid-cols-3">
+                <div class="grid gap-3 sm:grid-cols-2">
                   <label class="grid gap-1">
                     <span class="text-xs font-medium text-ink-muted">
                       {t("desktop.deployTargetsFieldName")}
                     </span>
                     <Input
+                      required
                       class="h-8.5 text-xs"
                       placeholder="Production EU"
                       value={name()}
                       onValueChange={setName}
-                    />
-                  </label>
-
-                  <label class="grid gap-1">
-                    <span class="text-xs font-medium text-ink-muted">
-                      {t("desktop.deployTargetsFieldProvider")}
-                    </span>
-                    <ChoiceSelect
-                      aria-label={t("desktop.deployTargetsFieldProvider")}
-                      class="min-h-8.5 py-1 text-xs"
-                      value={provider()}
-                      options={PROVIDERS.map((p) => ({ value: p.value, label: p.label }))}
-                      onChange={(next) => {
-                        const p = next as DeployTargetProvider;
-                        setProvider(p);
-                        setAuthMode(providerSupportsOidc(p) ? "oidc" : "token");
-                      }}
                     />
                   </label>
 
@@ -367,7 +559,7 @@ export function DeployTargetSettings(props: {
                   </label>
                 </div>
 
-                <div class="grid gap-3 sm:grid-cols-[180px_minmax(0,1fr)]">
+                <div class="grid gap-3 sm:grid-cols-[160px_minmax(0,1fr)]">
                   <label class="grid gap-1">
                     <span class="text-xs font-medium text-ink-muted">
                       {t("desktop.deployTargetsFieldAuth")}
@@ -377,8 +569,8 @@ export function DeployTargetSettings(props: {
                       class="min-h-8.5 py-1 text-xs"
                       value={authMode()}
                       options={[
-                        { value: "oidc", label: "OIDC (short-lived)" },
-                        { value: "token", label: "Scoped Token / Kubeconfig" },
+                        { value: "oidc", label: "OIDC" },
+                        { value: "token", label: "Token / Kubeconfig" },
                       ]}
                       onChange={(next) => setAuthMode(next as DeployTargetAuthMode)}
                     />
@@ -425,14 +617,14 @@ export function DeployTargetSettings(props: {
                   </Show>
                 </div>
 
-                {/* Provider-guided Connection Setup (OIDC Trust Policy / Scoped Token guide) */}
-                <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2.5 text-xs">
+                {/* Collapsible Provider Setup Snippet */}
+                <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2 text-xs">
                   <summary class="cursor-pointer font-medium text-ink-soft select-none">
                     {t("desktop.deployTargetsSetupGuide")} — {setupGuide().title}
                   </summary>
-                  <div class="mt-2.5 grid gap-2.5">
+                  <div class="mt-2.5 grid gap-2">
                     <Show when={providerSupportsOidc(provider()) && authMode() === "oidc"}>
-                      <div class="grid gap-1 font-mono text-[11px] text-ink-muted">
+                      <div class="grid gap-1 font-mono text-[10.5px] text-ink-muted">
                         <div>
                           <span class="text-ink-faint">
                             {t("desktop.deployTargetsOidcIssuer")}:{" "}
@@ -454,7 +646,7 @@ export function DeployTargetSettings(props: {
                         </p>
                       </Show>
                     </Show>
-                    <div class="flex items-center justify-end">
+                    <div class="flex justify-end">
                       <button
                         type="button"
                         class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-river-deep hover:bg-code"
@@ -465,274 +657,149 @@ export function DeployTargetSettings(props: {
                           : t("desktop.deployTargetsCopySnippet")}
                       </button>
                     </div>
-                    <pre class="m-0 max-h-48 overflow-auto rounded-md bg-code p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink-soft">
+                    <pre class="m-0 max-h-40 overflow-auto rounded-md bg-code p-2.5 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-soft">
                       {setupGuide().snippet}
                     </pre>
                   </div>
                 </details>
 
-                {/* Write-Only Runtime Secrets (sealed in OpenBao, invisible to Coding Workspaces) */}
-                <div class="grid gap-2">
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-xs font-medium text-ink-muted">
-                      {t("desktop.deployTargetsRuntimeSecrets")}
-                    </span>
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-river-deep hover:underline"
-                      onClick={() => setSecretRows((rows) => [...rows, { name: "", value: "" }])}
-                    >
-                      + {t("desktop.deployTargetsAddSecret")}
-                    </button>
-                  </div>
-                  <For each={secretRows()}>
-                    {(row, idx) => (
-                      <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2">
-                        <Input
-                          class="h-8 font-mono text-xs"
-                          placeholder="SLACK_BOT_TOKEN"
-                          value={row.name}
-                          onValueChange={(value) =>
-                            setSecretRows((list) =>
-                              list.map((item, i) =>
-                                i === idx() ? { ...item, name: value } : item,
-                              ),
-                            )
-                          }
-                        />
-                        <Input
-                          type="password"
-                          class="h-8 font-mono text-xs"
-                          placeholder="••••••••"
-                          value={row.value}
-                          onValueChange={(value) =>
-                            setSecretRows((list) =>
-                              list.map((item, i) => (i === idx() ? { ...item, value } : item)),
-                            )
-                          }
-                        />
-                        <button
-                          type="button"
-                          class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-muted hover:text-ink"
-                          aria-label="Remove secret"
-                          onClick={() =>
-                            setSecretRows((list) => list.filter((_, i) => i !== idx()))
-                          }
-                        >
-                          ×
-                        </button>
-                      </div>
-                    )}
-                  </For>
-                </div>
-
-                {/* Collapsed Advanced Options (90% of users never need to open this) */}
-                <details class="rounded-md border border-line-subtle bg-card/50 px-3.5 py-2.5 text-xs">
-                  <summary class="cursor-pointer font-medium text-ink-muted select-none hover:text-ink">
+                {/* Collapsed Enterprise Advanced */}
+                <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2 text-xs">
+                  <summary class="cursor-pointer font-medium text-ink-soft select-none">
                     {t("desktop.deployTargetsAdvancedSummary")}
                   </summary>
                   <div class="mt-3 grid gap-3">
+                    <div class="grid gap-2">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="text-[11px] font-medium text-ink-muted">
+                          {t("desktop.deployTargetsRuntimeSecrets")}
+                        </span>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent text-[11px] font-medium text-river-deep hover:underline"
+                          onClick={() =>
+                            setSecretRows((prev) => [...prev, { name: "", value: "" }])
+                          }
+                        >
+                          + {t("desktop.deployTargetsAddSecret")}
+                        </button>
+                      </div>
+                      <For each={secretRows()}>
+                        {(row, idx) => (
+                          <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] gap-2">
+                            <Input
+                              class="h-8 font-mono text-xs"
+                              placeholder="DATABASE_URL"
+                              value={row.name}
+                              onValueChange={(val) =>
+                                setSecretRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx() ? { ...item, name: val } : item,
+                                  ),
+                                )
+                              }
+                            />
+                            <Input
+                              type="password"
+                              class="h-8 font-mono text-xs"
+                              placeholder="secret value"
+                              value={row.value}
+                              onValueChange={(val) =>
+                                setSecretRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx() ? { ...item, value: val } : item,
+                                  ),
+                                )
+                              }
+                            />
+                            <button
+                              type="button"
+                              class="cursor-pointer border-0 bg-transparent px-1.5 text-ink-faint hover:text-danger"
+                              aria-label="Remove secret"
+                              onClick={() =>
+                                setSecretRows((prev) => prev.filter((_, i) => i !== idx()))
+                              }
+                            >
+                              ×
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+
                     <div class="grid gap-3 sm:grid-cols-2">
                       <label class="grid gap-1">
-                        <span class="text-xs text-ink-muted">
+                        <span class="text-[11px] text-ink-muted">
                           {t("desktop.deployTargetsFieldWorkingDir")}
                         </span>
                         <Input
                           class="h-8 font-mono text-xs"
-                          placeholder="infra"
                           value={workingDir()}
                           onValueChange={setWorkingDir}
                         />
                       </label>
                       <label class="grid gap-1">
-                        <span class="text-xs text-ink-muted">
+                        <span class="text-[11px] text-ink-muted">
                           {t("desktop.deployTargetsFieldStack")}
                         </span>
                         <Input
                           class="h-8 font-mono text-xs"
-                          placeholder="prod-eu"
+                          placeholder="prod-eu-production"
                           value={stackName()}
                           onValueChange={setStackName}
                         />
                       </label>
                     </div>
+
                     <label class="grid gap-1">
-                      <span class="text-xs text-ink-muted">
+                      <span class="text-[11px] text-ink-muted">
                         {t("desktop.deployTargetsFieldStateBackend")}
                       </span>
                       <Input
                         class="h-8 font-mono text-xs"
-                        placeholder="s3://my-company-infra-state (optional — defaults to Kabiro Garage)"
+                        placeholder="Empty = Kabiro Garage encrypted state"
                         value={stateBackendUrl()}
                         onValueChange={setStateBackendUrl}
                       />
                     </label>
+
                     <label class="grid gap-1">
-                      <span class="text-xs text-ink-muted">
+                      <span class="text-[11px] text-ink-muted">
                         {t("desktop.deployTargetsFieldExternalRefs")}
                       </span>
                       <Input
                         class="h-8 font-mono text-xs"
-                        placeholder="prod/db-url, prod/slack-bot-token"
+                        placeholder="aws-secretsmanager://prod/app, vault://kv/prod"
                         value={externalSecretRefs()}
                         onValueChange={setExternalSecretRefs}
                       />
                     </label>
                   </div>
                 </details>
-
-                <div class="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    class="quiet-button h-8 px-3 text-xs"
-                    onClick={() => setFormOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </Button>
-                  <Button
-                    type="submit"
-                    class="primary-button h-8 px-3.5 text-xs"
-                    disabled={saving() || !name().trim()}
-                  >
-                    {saving() ? t("common.saving") : t("desktop.deployTargetsSave")}
-                  </Button>
-                </div>
               </form>
             </div>
-          </Show>
 
-          <Show
-            when={!loading()}
-            fallback={<p class="m-0 px-6 py-5 text-xs text-ink-muted">{t("common.loading")}</p>}
-          >
-            <Show
-              when={targets().length > 0}
-              fallback={
-                <div class="grid justify-items-start gap-2 px-6 py-8">
-                  <p class="m-0 text-sm text-ink-muted">{t("desktop.deployTargetsEmpty")}</p>
-                </div>
-              }
-            >
-              <div class="divide-y divide-line-subtle border-b border-line-subtle">
-                <For each={targets()}>
-                  {(target) => {
-                    const testResult = () => testResults()[target.id];
-                    return (
-                      <article class="grid gap-2 px-6 py-3.5 transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]">
-                        <div class="flex flex-wrap items-center justify-between gap-4">
-                          <div class="grid min-w-0 gap-1">
-                            <div class="flex flex-wrap items-center gap-2">
-                              <strong class="text-sm font-semibold text-ink">{target.name}</strong>
-                              <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] text-ink-soft">
-                                {target.provider}
-                              </span>
-                              <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10.5px] font-medium text-river-deep">
-                                {target.environment}
-                              </span>
-                              <Show when={target.lastReleaseVersion}>
-                                {(ver) => (
-                                  <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>
-                                )}
-                              </Show>
-                            </div>
-                            <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
-                              <span>{target.authMode === "oidc" ? "OIDC" : "OpenBao token"}</span>
-                              <span>·</span>
-                              <span>
-                                {target.stateBackendMode === "external"
-                                  ? target.stateBackendUrl
-                                  : t("desktop.deployTargetsStateGarage")}
-                              </span>
-                              <Show when={target.secretKeys.length > 0}>
-                                <span>·</span>
-                                <span>{target.secretKeys.length} secret(s)</span>
-                              </Show>
-                              <Show when={target.lastDeployedAt}>
-                                {(at) => (
-                                  <>
-                                    <span>·</span>
-                                    <span>{formatTime(at())}</span>
-                                  </>
-                                )}
-                              </Show>
-                            </div>
-                          </div>
-                          <div class="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
-                              disabled={testingId() === target.id}
-                              onClick={() => void testTarget(target)}
-                            >
-                              {testingId() === target.id
-                                ? t("desktop.deployTargetsTesting")
-                                : t("desktop.deployTargetsTestConnection")}
-                            </button>
-                            <Show when={canManage()}>
-                              <button
-                                type="button"
-                                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
-                                disabled={scaffoldingId() === target.id}
-                                onClick={() => void scaffoldTarget(target)}
-                              >
-                                {scaffoldingId() === target.id
-                                  ? t("desktop.deployTargetsScaffolding")
-                                  : t("desktop.deployTargetsScaffold")}
-                              </button>
-                              <button
-                                type="button"
-                                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink"
-                                onClick={() => openEdit(target)}
-                              >
-                                {t("common.edit")}
-                              </button>
-                              <button
-                                type="button"
-                                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-faint hover:text-danger"
-                                onClick={() => void removeTarget(target)}
-                              >
-                                {t("common.remove")}
-                              </button>
-                            </Show>
-                          </div>
-                        </div>
-
-                        <Show when={testResult()}>
-                          {(res) => (
-                            <div
-                              class={`grid gap-1 rounded-md px-3 py-2 text-xs ${
-                                res().ok
-                                  ? "border border-line-subtle bg-window/60 text-ink-soft"
-                                  : "border border-line-danger bg-danger-surface text-danger"
-                              }`}
-                            >
-                              <div class="flex items-center gap-2 font-medium">
-                                <span
-                                  class={`size-1.5 flex-none rounded-full ${
-                                    res().ok
-                                      ? "bg-[var(--color-success)]"
-                                      : "bg-[var(--color-danger)]"
-                                  }`}
-                                />
-                                <span>{res().summary}</span>
-                              </div>
-                              <Show when={res().details.length > 0}>
-                                <div class="grid gap-0.5 pl-3.5 font-mono text-[10.5px] opacity-80">
-                                  <For each={res().details}>{(line) => <span>{line}</span>}</For>
-                                </div>
-                              </Show>
-                            </div>
-                          )}
-                        </Show>
-                      </article>
-                    );
-                  }}
-                </For>
-              </div>
-            </Show>
-          </Show>
+            <footer class="flex flex-none items-center justify-end gap-2 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] px-5 py-3">
+              <Button
+                type="button"
+                class="quiet-button h-8 px-3 text-xs"
+                disabled={saving()}
+                onClick={() => setFormOpen(false)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                form="deploy-target-form"
+                class="primary-button h-8 px-3.5 text-xs"
+                disabled={saving() || !name().trim()}
+              >
+                {saving() ? t("common.saving") : t("desktop.deployTargetsSave")}
+              </Button>
+            </footer>
+          </div>
         </div>
-      </div>
+      </Show>
     </div>
   );
 }

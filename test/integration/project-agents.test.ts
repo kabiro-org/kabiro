@@ -395,6 +395,31 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(savedLayout.saved).toBe(true);
     const afterLayoutSnap = await topology.snapshot(developerOnly, projectID);
     expect(afterLayoutSnap.nodePositions["agent:support-assistant"]).toEqual({ x: 310, y: 140 });
+
+    await topology.saveBlueprint(developerOnly, projectID, [
+      {
+        id: "bp:postgres-1",
+        catalogId: "postgres",
+        kind: "datastore",
+        name: "Primary Postgres",
+        size: "medium",
+        port: 5432,
+        connectsTo: [],
+      },
+      {
+        id: "bp:web-1",
+        catalogId: "web-service",
+        kind: "service",
+        name: "Storefront API",
+        port: 3000,
+        replicas: 2,
+        connectsTo: ["bp:postgres-1"],
+      },
+    ]);
+    const bpSnap = await topology.snapshot(developerOnly, projectID);
+    expect(bpSnap.blueprintComponents).toHaveLength(2);
+    expect(bpSnap.nodes.some((n) => n.id === "bp:postgres-1")).toBe(true);
+    expect(bpSnap.edges.some((e) => e.from === "bp:web-1" && e.to === "bp:postgres-1")).toBe(true);
   } finally {
     await database.client.end();
   }

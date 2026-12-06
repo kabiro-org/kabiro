@@ -335,8 +335,10 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // 6. Connect a Managed Deploy Target inside System -> Targets (1-click auto-opens form!), Test Connection, Plan & Approve on Topology, check Releases audit trail
+  // 6. Connect a Hetzner Deploy Target inside System -> Targets modal, Test Connection, drop real nodes on Topology, wire them & preview Pulumi TS!
   await page.getByRole("button", { name: "Connect target" }).click();
+  await expect(page.getByRole("button", { name: /Hetzner Cloud/ })).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal.png") });
   await page.getByPlaceholder("Production EU").fill("Production EU");
   await page.getByRole("button", { name: "Save target" }).click();
   await expect(page.getByText("Production EU")).toBeVisible();
@@ -349,10 +351,21 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await sysNav.getByRole("button", { name: "Topology", exact: true }).click();
   await expect(page.getByRole("button", { name: /Production EU/ })).toBeVisible();
 
-  // Verify Component Starter Popover opens cleanly on + Add component
+  // Drop real PostgreSQL Database + Web Service onto canvas & wire Web Service -> PostgreSQL visually!
   await page.getByRole("button", { name: "Add component" }).click();
-  await expect(page.getByRole("menuitem", { name: /PostgreSQL Database/i })).toBeVisible();
+  await page.getByRole("menuitem", { name: /PostgreSQL Database/i }).click();
+  await expect(page.locator('[data-system-node^="bp:postgres-"]')).toBeVisible();
+
   await page.getByRole("button", { name: "Add component" }).click();
+  await page.getByRole("menuitem", { name: /Web Service/i }).click();
+  await expect(page.locator('[data-system-node^="bp:web-service-"]')).toBeVisible();
+
+  // Wire Web Service -> PostgreSQL Database and inspect live Hetzner Pulumi TS preview!
+  await page.getByRole("button", { name: /\+ PostgreSQL Database/ }).click();
+  await expect(page.getByRole("button", { name: /✓ PostgreSQL Database/ })).toBeVisible();
+  await page.getByRole("button", { name: "Pulumi TS" }).click();
+  await expect(page.getByText(/hcloud\.Server/)).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-builder.png") });
 
   await page.getByRole("button", { name: "Plan deploy" }).click();
   await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toBeVisible();

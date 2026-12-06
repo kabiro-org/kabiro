@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type {
   DeployPlanAction,
   DeployPromotionView,
+  DeployTargetProvider,
   DeployTargetView,
 } from "#domain/project/deploy-targets";
 import {
@@ -10,6 +11,8 @@ import {
   SYSTEM_COMPONENT_CATALOG,
   SYSTEM_NODE_HEIGHT,
   SYSTEM_NODE_WIDTH,
+  type SystemBlueprintComponent,
+  type SystemComponentCatalogItem,
   type SystemNodeHealth,
   type SystemNodeKind,
   type SystemNodePosition,
@@ -29,16 +32,20 @@ import {
 import { serverCall } from "../server-functions/result";
 import {
   getProjectSystemTopology,
+  saveProjectSystemBlueprint,
   saveProjectSystemLayout,
+  syncProjectSystemBlueprint,
 } from "../server-functions/system-topology";
 import { Button } from "../ui/button";
-import { SettingsScopeTabs } from "../ui/settings-controls";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
+import { BlueprintInspectorSection } from "./blueprint-inspector";
 
 export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
 
 export type SystemCanvasWorkspaceProps = {
   projectID: string;
   projectName: string;
+  projectSlug?: string | undefined;
   headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
   selectedTargetId?: string | null | undefined;
@@ -115,6 +122,11 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const [planDetailsOpen, setPlanDetailsOpen] = createSignal(false);
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [nodePositions, setNodePositions] = createSignal<Record<string, SystemNodePosition>>({});
+  const [blueprintComponents, setBlueprintComponents] = createSignal<SystemBlueprintComponent[]>(
+    [],
+  );
+  const [syncingBlueprint, setSyncingBlueprint] = createSignal(false);
+  const [syncNotice, setSyncNotice] = createSignal("");
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
@@ -155,6 +167,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
       ]);
       setSnapshot(next);
       setNodePositions(next.nodePositions ?? {});
+      setBlueprintComponents(next.blueprintComponents ?? []);
       if (deployData) {
         setTargets(deployData.targets);
         setPromotions(deployData.promotions);
@@ -295,6 +308,84 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
 
   const hasCustomLayout = createMemo(() => Object.keys(nodePositions()).length > 0);
 
+  const selectedBlueprint = createMemo<SystemBlueprintComponent | undefined>(() => {
+    const id = selectedNodeId();
+    if (!id) return undefined;
+    return blueprintComponents().find((c) => c.id === id);
+  });
+
+  async function persistBlueprint(nextList: SystemBlueprintComponent[]) {
+    setBlueprintComponents(nextList);
+    try {
+      await serverCall(saveProjectSystemBlueprint({ data: [props.projectID, nextList] }));
+      await loadSnapshot();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  async function dropCatalogComponent(entry: SystemComponentCatalogItem) {
+    setAddMenuOpen(false);
+    setSyncNotice("");
+    const existing = blueprintComponents();
+    const baseName = entry.label.split("/")[0]?.trim() || entry.label;
+    const sameCount = existing.filter((c) => c.catalogId === entry.id).length;
+    const name = sameCount > 0 ? `${baseName} ${sameCount + 1}` : baseName;
+    const id = `bp:${entry.id}-${crypto.randomUUID().slice(0, 6)}`;
+    const newComp: SystemBlueprintComponent = {
+      id,
+      catalogId: entry.id,
+      kind: entry.kind,
+      name,
+      ...(entry.kind === "datastore"
+        ? {
+            size: "small" as const,
+            ...(entry.id === "postgres"
+              ? { port: 5432 }
+              : entry.id === "redis-queue"
+                ? { port: 6379 }
+                : {}),
+          }
+        : { port: 3000, replicas: 1 }),
+      connectsTo: [],
+    };
+    await persistBlueprint([...existing, newComp]);
+    setSelectedNodeId(id);
+  }
+
+  function updateBlueprintComponent(next: SystemBlueprintComponent) {
+    const nextList = blueprintComponents().map((item) => (item.id === next.id ? next : item));
+    void persistBlueprint(nextList);
+  }
+
+  function removeBlueprintComponent(id: string) {
+    const nextList = blueprintComponents()
+      .filter((item) => item.id !== id)
+      .map((item) => ({ ...item, connectsTo: item.connectsTo.filter((tId) => tId !== id) }));
+    if (selectedNodeId() === id) setSelectedNodeId(null);
+    void persistBlueprint(nextList);
+  }
+
+  async function syncBlueprint(provider: DeployTargetProvider) {
+    if (syncingBlueprint()) return;
+    setSyncingBlueprint(true);
+    setSyncNotice("");
+    setError("");
+    try {
+      await serverCall(
+        syncProjectSystemBlueprint({
+          data: [props.projectID, provider, activeTarget()?.workingDir || "infra"],
+        }),
+      );
+      setSyncNotice(t("desktop.systemBlueprintSynced"));
+      await loadSnapshot();
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setSyncingBlueprint(false);
+    }
+  }
+
   const selectedNode = createMemo<SystemTopologyNode | undefined>(() => {
     const id = selectedNodeId();
     if (!id) return undefined;
@@ -379,7 +470,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
       {/* Single calm 44px Linear Top Toolbar */}
       <header class="flex h-11 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
-        <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 items-center gap-2">
           <Show
             when={props.headerNav}
             fallback={
@@ -392,50 +483,8 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             {props.headerNav}
           </Show>
 
-          <Show
-            when={targets().length > 0}
-            fallback={
-              <Show when={(snapshot()?.environments.length ?? 0) > 0}>
-                <span class="h-3.5 w-px flex-none bg-line-subtle" />
-                <SettingsScopeTabs
-                  label={t("desktop.systemEnvFilter")}
-                  value={envFilter()}
-                  options={[
-                    { id: "all", label: t("desktop.systemEnvAll") },
-                    ...(snapshot()?.environments ?? []).map((env) => ({ id: env, label: env })),
-                  ]}
-                  onChange={(next) => setEnvFilter(next)}
-                />
-              </Show>
-            }
-          >
-            <span class="h-3.5 w-px flex-none bg-line-subtle" />
-            <div class="flex min-w-0 items-center gap-1">
-              <For each={targets()}>
-                {(item) => {
-                  const active = () => item.id === activeTarget()?.id;
-                  return (
-                    <button
-                      type="button"
-                      data-active={active() ? "true" : "false"}
-                      title={`${item.provider} · ${item.environment}`}
-                      class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-transparent bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink data-[active=true]:border-line-subtle data-[active=true]:bg-card data-[active=true]:text-ink data-[active=true]:shadow-control"
-                      onClick={() => setSelectedTargetId(item.id)}
-                    >
-                      <span class="truncate">{item.name}</span>
-                    </button>
-                  );
-                }}
-              </For>
-            </div>
-          </Show>
-
-          <Show when={activeTarget()?.lastReleaseVersion}>
-            {(ver) => <span class="font-mono text-[11px] text-ink-faint">v{ver()}</span>}
-          </Show>
-
           <Show when={(snapshot()?.summary.openIncidents ?? 0) > 0}>
-            <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-danger">
+            <span class="hidden items-center gap-1.5 pl-1 font-mono text-[11px] font-medium text-danger sm:inline-flex">
               <span class="size-1.5 rounded-full bg-[var(--color-danger)]" />
               <span>
                 {snapshot()?.summary.openIncidents} {t("desktop.systemStatIncidents")}
@@ -445,29 +494,61 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         </div>
 
         <div class="flex flex-none items-center gap-1.5">
-          <button
-            type="button"
-            class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink disabled:opacity-45 [&_svg]:size-3.5"
-            aria-label={t("desktop.systemRefresh")}
-            title={t("desktop.systemRefresh")}
-            disabled={loading()}
-            onClick={() => void loadSnapshot()}
+          {/* Whisper-quiet Linear Target or Environment Dropdown (replaces clunky segmented capsule) */}
+          <Show
+            when={targets().length > 0}
+            fallback={
+              <Show when={(snapshot()?.environments.length ?? 0) > 0}>
+                <Menu>
+                  <MenuTrigger
+                    class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3"
+                    title={t("desktop.systemEnvFilter")}
+                  >
+                    <span>{envFilter() === "all" ? t("desktop.systemEnvAll") : envFilter()}</span>
+                    <Icon name="chevron" />
+                  </MenuTrigger>
+                  <MenuContent align="end" class="w-44">
+                    <MenuItem value="all" onSelect={() => setEnvFilter("all")}>
+                      {envFilter() === "all"
+                        ? `✓ ${t("desktop.systemEnvAll")}`
+                        : t("desktop.systemEnvAll")}
+                    </MenuItem>
+                    <For each={snapshot()?.environments ?? []}>
+                      {(env) => (
+                        <MenuItem value={env} onSelect={() => setEnvFilter(env)}>
+                          {envFilter() === env ? `✓ ${env}` : env}
+                        </MenuItem>
+                      )}
+                    </For>
+                  </MenuContent>
+                </Menu>
+              </Show>
+            }
           >
-            <Icon name="refresh" />
-          </button>
-
-          <Show when={(props.onNavigateTab || props.onOpenSettings) && targets().length > 0}>
-            <button
-              type="button"
-              class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-              aria-label={t("desktop.deployTargetsManage")}
-              title={t("desktop.deployTargetsManage")}
-              onClick={() => openTabOrSettings("targets", "deployTargets")}
-            >
-              <Icon name="settings" />
-            </button>
+            <Menu>
+              <MenuTrigger
+                class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent [&_svg]:size-3"
+                title={t("desktop.systemNavTargets")}
+              >
+                <span class="max-w-[140px] truncate">{activeTarget()?.name}</span>
+                <Show when={activeTarget()?.lastReleaseVersion}>
+                  {(ver) => <span class="font-mono text-[10.5px] text-ink-faint">v{ver()}</span>}
+                </Show>
+                <Icon name="chevron" />
+              </MenuTrigger>
+              <MenuContent align="end" class="w-56">
+                <For each={targets()}>
+                  {(item) => (
+                    <MenuItem value={item.id} onSelect={() => setSelectedTargetId(item.id)}>
+                      {item.id === activeTarget()?.id ? `✓ ${item.name}` : item.name}
+                    </MenuItem>
+                  )}
+                </For>
+              </MenuContent>
+            </Menu>
           </Show>
 
+          {/* Visual Component Builder Palette */}
           <div class="relative">
             <button
               type="button"
@@ -496,13 +577,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                       type="button"
                       role="menuitem"
                       class="flex cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-code"
-                      onClick={() => {
-                        setAddMenuOpen(false);
-                        props.onBuildWithOrchestrator({
-                          title: `${t("desktop.systemAddComponentTitle")}: ${entry.label}`,
-                          prompt: `Add ${entry.promptHint} for **${props.projectName}** using clean Pulumi TypeScript IaC in \`infra/\`, connected to the existing services cleanly.`,
-                        });
-                      }}
+                      onClick={() => void dropCatalogComponent(entry)}
                     >
                       <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-3.5">
                         <Icon name={kindIcon(entry.kind)} />
@@ -517,6 +592,45 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               </div>
             </Show>
           </div>
+
+          {/* Quiet Linear Overflow Menu (Refresh, Auto-layout, Sync Blueprint, Manage Targets) */}
+          <Menu>
+            <MenuTrigger
+              class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              aria-label={t("desktop.systemMoreActions")}
+            >
+              <Icon name="more" />
+            </MenuTrigger>
+            <MenuContent align="end" class="w-48">
+              <MenuItem value="refresh" disabled={loading()} onSelect={() => void loadSnapshot()}>
+                {t("desktop.systemRefresh")}
+              </MenuItem>
+              <Show when={blueprintComponents().length > 0}>
+                <MenuItem
+                  value="sync-blueprint"
+                  disabled={syncingBlueprint()}
+                  onSelect={() => void syncBlueprint(activeTarget()?.provider ?? "hetzner")}
+                >
+                  {syncingBlueprint()
+                    ? t("desktop.systemBlueprintSyncing")
+                    : t("desktop.systemBlueprintSync")}
+                </MenuItem>
+              </Show>
+              <Show when={hasCustomLayout()}>
+                <MenuItem value="auto-layout" onSelect={() => resetAutoLayout()}>
+                  {t("desktop.systemAutoLayout")}
+                </MenuItem>
+              </Show>
+              <Show when={props.onNavigateTab || props.onOpenSettings}>
+                <MenuItem
+                  value="manage-targets"
+                  onSelect={() => openTabOrSettings("targets", "deployTargets")}
+                >
+                  {t("desktop.deployTargetsManage")}
+                </MenuItem>
+              </Show>
+            </MenuContent>
+          </Menu>
 
           <Show
             when={activeTarget()}
@@ -632,7 +746,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               }
             >
               <div
-                class="origin-top-left transition-transform duration-75 ease-out"
+                class="relative origin-top-left transition-transform duration-75 ease-out"
                 style={{
                   width: `${graph().width}px`,
                   height: `${graph().height}px`,
@@ -641,44 +755,55 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               >
                 {/* Directional Pipes */}
                 <svg
-                  class="pointer-events-none absolute inset-0"
+                  class="pointer-events-none absolute inset-0 overflow-visible"
                   width={graph().width}
                   height={graph().height}
+                  style={{
+                    width: `${graph().width}px`,
+                    height: `${graph().height}px`,
+                  }}
                   aria-hidden="true"
                 >
-                  <defs>
-                    <marker
-                      id="system-edge-arrow"
-                      markerWidth="7"
-                      markerHeight="7"
-                      refX="6"
-                      refY="3.5"
-                      orient="auto"
-                    >
-                      <path
-                        d="M 0 0.7 L 6 3.5 L 0 6.3"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.3"
-                      />
-                    </marker>
-                  </defs>
                   <For each={graph().edges}>
                     {(item) => {
                       const highlighted = () => {
                         const sel = selectedNodeId();
                         return Boolean(sel && (item.edge.from === sel || item.edge.to === sel));
                       };
+                      const strokeColor = () =>
+                        highlighted()
+                          ? "var(--color-river-deep)"
+                          : "color-mix(in srgb, var(--color-ink) 26%, transparent)";
+                      const x1 = item.from.x + SYSTEM_NODE_WIDTH;
+                      const y1 = item.from.y + SYSTEM_NODE_HEIGHT / 2;
+                      const x2 = item.to.x;
+                      const y2 = item.to.y + SYSTEM_NODE_HEIGHT / 2;
                       return (
-                        <path
-                          d={item.path}
-                          fill="none"
-                          data-highlighted={highlighted() ? "true" : "false"}
-                          class="text-line-strong transition-colors data-[highlighted=true]:text-river-deep"
-                          stroke="currentColor"
-                          stroke-width={highlighted() ? "2" : "1.4"}
-                          marker-end="url(#system-edge-arrow)"
-                        />
+                        <g>
+                          <path
+                            d={item.path}
+                            fill="none"
+                            data-highlighted={highlighted() ? "true" : "false"}
+                            stroke={strokeColor()}
+                            stroke-width={highlighted() ? "2" : "1.5"}
+                          />
+                          <circle
+                            cx={x1}
+                            cy={y1}
+                            r="3.5"
+                            fill="rgb(var(--surface-rgb))"
+                            stroke={strokeColor()}
+                            stroke-width="1.5"
+                          />
+                          <circle
+                            cx={x2}
+                            cy={y2}
+                            r="3.5"
+                            fill="rgb(var(--surface-rgb))"
+                            stroke={strokeColor()}
+                            stroke-width="1.5"
+                          />
+                        </g>
                       );
                     }}
                   </For>
@@ -1099,147 +1224,181 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               </div>
 
               <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-                <div class="grid gap-4">
-                  {/* Metadata Grid */}
-                  <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
-                    <div>
-                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldVersion")}</dt>
-                      <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                        {node().version || "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
-                      <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
-                        {node().environment || "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldLatency")}</dt>
-                      <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                        {node().metrics.avgDurationMs !== null
-                          ? formatMs(node().metrics.avgDurationMs ?? 0)
-                          : "—"}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
-                      <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
-                        {node().metrics.runs > 0
-                          ? `${node().metrics.runs} (${node().metrics.errors} err)`
-                          : "—"}
-                      </dd>
-                    </div>
-                  </dl>
+                <Show
+                  when={selectedBlueprint()}
+                  fallback={
+                    <div class="grid gap-4">
+                      {/* Metadata Grid */}
+                      <dl class="m-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-b border-line-subtle pb-4 text-xs">
+                        <div>
+                          <dt class="text-[11px] text-ink-faint">
+                            {t("desktop.systemFieldVersion")}
+                          </dt>
+                          <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                            {node().version || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldEnv")}</dt>
+                          <dd class="m-0 mt-0.5 font-mono font-medium text-ink">
+                            {node().environment || "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt class="text-[11px] text-ink-faint">
+                            {t("desktop.systemFieldLatency")}
+                          </dt>
+                          <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                            {node().metrics.avgDurationMs !== null
+                              ? formatMs(node().metrics.avgDurationMs ?? 0)
+                              : "—"}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt class="text-[11px] text-ink-faint">{t("desktop.systemFieldRuns")}</dt>
+                          <dd class="m-0 mt-0.5 font-mono font-medium tabular-nums text-ink">
+                            {node().metrics.runs > 0
+                              ? `${node().metrics.runs} (${node().metrics.errors} err)`
+                              : "—"}
+                          </dd>
+                        </div>
+                      </dl>
 
-                  <Show when={node().repoPath}>
-                    {(path) => (
-                      <div class="grid gap-1 border-b border-line-subtle pb-4">
-                        <span class="text-[11px] text-ink-faint">
-                          {t("desktop.systemFieldSource")}
-                        </span>
-                        <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
-                          {path()}
-                        </code>
+                      <Show when={node().repoPath}>
+                        {(path) => (
+                          <div class="grid gap-1 border-b border-line-subtle pb-4">
+                            <span class="text-[11px] text-ink-faint">
+                              {t("desktop.systemFieldSource")}
+                            </span>
+                            <code class="truncate rounded-xs bg-code px-2 py-1 font-mono text-[11px] text-ink">
+                              {path()}
+                            </code>
+                          </div>
+                        )}
+                      </Show>
+
+                      {/* Recent OTLP Incidents */}
+                      <Show when={node().recentIncidents.length > 0}>
+                        <div class="grid gap-2 border-b border-line-subtle pb-4">
+                          <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                            {t("desktop.systemRecentIncidents")}
+                          </span>
+                          <div class="divide-y divide-line-subtle">
+                            <For each={node().recentIncidents}>
+                              {(inc) => (
+                                <div class="grid gap-1 py-2 text-xs">
+                                  <div class="flex items-start justify-between gap-2">
+                                    <span class="font-medium text-ink">{inc.title}</span>
+                                    <span class="font-mono text-[10px] text-ink-faint">
+                                      {formatTime(inc.createdAt)}
+                                    </span>
+                                  </div>
+                                  <Show when={inc.route || inc.version}>
+                                    <span class="font-mono text-[10.5px] text-ink-muted">
+                                      {[inc.version, inc.route].filter(Boolean).join(" · ")}
+                                    </span>
+                                  </Show>
+                                  <Show when={inc.ticketId && props.onOpenTicket}>
+                                    <button
+                                      type="button"
+                                      class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
+                                      onClick={() =>
+                                        inc.ticketId && props.onOpenTicket?.(inc.ticketId)
+                                      }
+                                    >
+                                      {t("desktop.systemOpenTicket")} →
+                                    </button>
+                                  </Show>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+                        </div>
+                      </Show>
+
+                      {/* Contextual Actions */}
+                      <div class="grid gap-2">
+                        <Show
+                          when={
+                            (node().kind === "agent" || node().kind === "workflow") &&
+                            props.onOpenAgents
+                          }
+                        >
+                          <Button
+                            type="button"
+                            class="quiet-button h-8 justify-center text-xs"
+                            onClick={() => props.onOpenAgents?.()}
+                          >
+                            <Icon name="agents" />
+                            <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                          </Button>
+                        </Show>
+                        <Show
+                          when={
+                            node().kind === "release" &&
+                            (props.onNavigateTab || props.onOpenSettings)
+                          }
+                        >
+                          <Button
+                            type="button"
+                            class="quiet-button h-8 justify-center text-xs"
+                            onClick={() => openTabOrSettings("releases", "releases")}
+                          >
+                            <Icon name="settings" />
+                            <span>{t("desktop.systemOpenReleases")}</span>
+                          </Button>
+                        </Show>
+                        <Button
+                          type="button"
+                          class="quiet-button h-8 justify-center text-xs"
+                          onClick={() =>
+                            props.onBuildWithOrchestrator({
+                              title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
+                              prompt: [
+                                `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
+                                node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
+                                node().version ? `Observed version: \`${node().version}\`` : "",
+                                node().recentIncidents.length > 0
+                                  ? `Recent incidents:\n${node()
+                                      .recentIncidents.map((i) => `- ${i.title}`)
+                                      .join("\n")}`
+                                  : "",
+                                "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
+                              ]
+                                .filter(Boolean)
+                                .join("\n\n"),
+                            })
+                          }
+                        >
+                          <Icon name="agent" />
+                          <span>{t("desktop.systemInspectWithAi")}</span>
+                        </Button>
                       </div>
-                    )}
-                  </Show>
-
-                  {/* Recent OTLP Incidents */}
-                  <Show when={node().recentIncidents.length > 0}>
-                    <div class="grid gap-2 border-b border-line-subtle pb-4">
-                      <span class="text-[11px] font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                        {t("desktop.systemRecentIncidents")}
-                      </span>
-                      <div class="divide-y divide-line-subtle">
-                        <For each={node().recentIncidents}>
-                          {(inc) => (
-                            <div class="grid gap-1 py-2 text-xs">
-                              <div class="flex items-start justify-between gap-2">
-                                <span class="font-medium text-ink">{inc.title}</span>
-                                <span class="font-mono text-[10px] text-ink-faint">
-                                  {formatTime(inc.createdAt)}
-                                </span>
-                              </div>
-                              <Show when={inc.route || inc.version}>
-                                <span class="font-mono text-[10.5px] text-ink-muted">
-                                  {[inc.version, inc.route].filter(Boolean).join(" · ")}
-                                </span>
-                              </Show>
-                              <Show when={inc.ticketId && props.onOpenTicket}>
-                                <button
-                                  type="button"
-                                  class="w-fit cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-river-deep hover:underline"
-                                  onClick={() => inc.ticketId && props.onOpenTicket?.(inc.ticketId)}
-                                >
-                                  {t("desktop.systemOpenTicket")} →
-                                </button>
-                              </Show>
-                            </div>
-                          )}
-                        </For>
-                      </div>
                     </div>
-                  </Show>
-
-                  {/* Contextual Actions */}
-                  <div class="grid gap-2">
-                    <Show
-                      when={
-                        (node().kind === "agent" || node().kind === "workflow") &&
-                        props.onOpenAgents
-                      }
-                    >
-                      <Button
-                        type="button"
-                        class="quiet-button h-8 justify-center text-xs"
-                        onClick={() => props.onOpenAgents?.()}
-                      >
-                        <Icon name="agents" />
-                        <span>{t("desktop.systemOpenAgentsStudio")}</span>
-                      </Button>
-                    </Show>
-                    <Show
-                      when={
-                        node().kind === "release" && (props.onNavigateTab || props.onOpenSettings)
-                      }
-                    >
-                      <Button
-                        type="button"
-                        class="quiet-button h-8 justify-center text-xs"
-                        onClick={() => openTabOrSettings("releases", "releases")}
-                      >
-                        <Icon name="settings" />
-                        <span>{t("desktop.systemOpenReleases")}</span>
-                      </Button>
-                    </Show>
-                    <Button
-                      type="button"
-                      class="quiet-button h-8 justify-center text-xs"
-                      onClick={() =>
+                  }
+                >
+                  {(bp) => (
+                    <BlueprintInspectorSection
+                      projectSlug={props.projectSlug || "app"}
+                      projectName={props.projectName}
+                      component={bp()}
+                      allComponents={blueprintComponents()}
+                      allNodes={filteredNodes()}
+                      defaultProvider={activeTarget()?.provider ?? "hetzner"}
+                      syncing={syncingBlueprint()}
+                      syncNotice={syncNotice()}
+                      onUpdate={updateBlueprintComponent}
+                      onRemove={removeBlueprintComponent}
+                      onSyncToRepo={(provider) => void syncBlueprint(provider)}
+                      onRefineWithAI={(prompt) =>
                         props.onBuildWithOrchestrator({
-                          title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
-                          prompt: [
-                            `Inspect the ${kindLabel(node().kind)} component **${node().label}** in **${props.projectName}**.`,
-                            node().repoPath ? `Source path: \`${node().repoPath}\`` : "",
-                            node().version ? `Observed version: \`${node().version}\`` : "",
-                            node().recentIncidents.length > 0
-                              ? `Recent incidents:\n${node()
-                                  .recentIncidents.map((i) => `- ${i.title}`)
-                                  .join("\n")}`
-                              : "",
-                            "Review its architecture, dependencies, observability, or propose clean Pulumi TypeScript infrastructure updates.",
-                          ]
-                            .filter(Boolean)
-                            .join("\n\n"),
+                          title: `Refine ${bp().name}`,
+                          prompt,
                         })
                       }
-                    >
-                      <Icon name="agent" />
-                      <span>{t("desktop.systemInspectWithAi")}</span>
-                    </Button>
-                  </div>
-                </div>
+                    />
+                  )}
+                </Show>
               </div>
             </aside>
           )}

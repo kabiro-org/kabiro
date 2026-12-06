@@ -412,7 +412,7 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   monitoringEndpointsCardTitle: "Webhooks & OpenTelemetry",
   monitoringEndpointsCardDesc:
     "Jeder Endpunkt akzeptiert sowohl JSON-Webhooks als auch Standard-OTLP/HTTP-Traces unter /v1/traces.",
-  monitoringOtelPayloadsActive: "OTel-Texte aktiv",
+  monitoringOtelPayloadsActive: "OTel-Traces aktiv",
   monitoringProdTracesRecorded:
     "{{ count }} Produktions-Traces für Agents erfasst (einsehbar unter Agents → Tests & Traces).",
   monitoringOtelSnippetLabel: "OpenTelemetry-Umgebungsvariable",
