@@ -1559,6 +1559,9 @@ BEGIN
     ELSIF record->>'kind' IN ('deploy.target','deploy.promotion','system.otel_topology') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'system';
+    ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
+      project := (record->>'scope_id')::uuid;
+      target_scope := 'lifecycle';
     ELSIF record->>'kind'='mcp.choice' THEN
       IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
       IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;
@@ -2575,6 +2578,7 @@ CREATE TABLE "kabiro"."project_agent" (
 	"sub_agent_ids" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"skills" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"knowledge_docs" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"capabilities" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"revisions" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"published_branch" text,
 	"published_pr_url" text,
@@ -3912,5 +3916,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fc2b420a774a29d82a4123302a3e5a2a83e89b5118c62b90e161dd3d11c5b144');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'96e954a23dc19bdc61a19f139cb23fb3e782c433264d98ac6dc1e8f311999ed5');
 COMMIT;

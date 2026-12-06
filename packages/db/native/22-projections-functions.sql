@@ -197,6 +197,9 @@ BEGIN
     ELSIF record->>'kind' IN ('deploy.target','deploy.promotion','system.otel_topology') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'system';
+    ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
+      project := (record->>'scope_id')::uuid;
+      target_scope := 'lifecycle';
     ELSIF record->>'kind'='mcp.choice' THEN
       IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
       IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;

@@ -12,8 +12,10 @@ import {
   takeOverIdleEditing,
 } from "./server-functions/writer";
 import { writerStatusText } from "./writer-status-label";
+import { observeKabiroRead } from "./zero/reads";
 
 export function ChangeWriterStatus(props: {
+  projectID?: string | undefined;
   changeID: string | undefined;
   active: boolean;
   onStatus?: ((changeID: string, view: WriterView | undefined) => void) | undefined;
@@ -46,13 +48,7 @@ export function ChangeWriterStatus(props: {
       if (id) props.onStatus?.(id, undefined);
       if (!id || !active) return;
       const cancellation = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
       let inFlight = false;
-      const scheduleNext = () => {
-        clearTimeout(timer);
-        if (cancellation.signal.aborted || document.hidden) return;
-        timer = setTimeout(() => void read(), 2_000);
-      };
       const read = async () => {
         if (cancellation.signal.aborted || document.hidden || inFlight) return;
         inFlight = true;
@@ -70,27 +66,47 @@ export function ChangeWriterStatus(props: {
             setUnavailable(false);
           }
         } catch {
-          // Preserve last known view across transient polling errors.
           if (!cancellation.signal.aborted && scope === generation && fence === readFence) {
             setUnavailable(true);
           }
         } finally {
           inFlight = false;
-          scheduleNext();
         }
       };
       const onVisibilityChange = () => {
-        if (document.hidden) clearTimeout(timer);
-        else void read();
+        if (!document.hidden) void read();
       };
       document.addEventListener("visibilitychange", onVisibilityChange);
       void read();
       return () => {
         if (generation === scope) generation++;
         cancellation.abort();
-        clearTimeout(timer);
         document.removeEventListener("visibilitychange", onVisibilityChange);
       };
+    },
+  );
+
+  // Zero reactivity: instant updates whenever change_writer, editing requests, or decisions change!
+  observeKabiroRead(
+    () =>
+      props.active && props.projectID && props.changeID
+        ? { projectId: props.projectID, scope: "review", resourceId: props.changeID }
+        : null,
+    async () => {
+      const id = props.changeID;
+      if (!id) return;
+      const scope = generation;
+      const fence = readFence;
+      try {
+        const current = await serverCall(getChangeWriterStatus({ data: [id] }));
+        if (scope === generation && fence === readFence && props.changeID === id) {
+          setView(current);
+          props.onStatus?.(id, current);
+          setUnavailable(false);
+        }
+      } catch {
+        /* Preserve last known view on transient read failure */
+      }
     },
   );
   async function command(

@@ -320,6 +320,7 @@ export function AssistantPanel(props: {
           aria-hidden={showWriterBar() ? undefined : "true"}
         >
           <ChangeWriterStatus
+            projectID={model.selectedProjectID()}
             changeID={model.threadChange()?.id}
             active={model.agentOpen()}
             onStatus={(changeID, view) => {
@@ -354,6 +355,7 @@ export function AssistantPanel(props: {
       >
         {(workspaceID) => (
           <PersonalCodingPanel
+            projectID={model.selectedProjectID()}
             workspaceID={workspaceID()}
             space={personalCodingSpace()}
             focus={model.activeStudioFocus?.()}

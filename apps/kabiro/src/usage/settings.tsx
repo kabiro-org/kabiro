@@ -26,6 +26,7 @@ import {
   SettingsScopeTabs,
 } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
+import { observeKabiroRead } from "../zero/reads";
 import { ContractPrices } from "./contract-prices";
 
 function formatCpu(cpuMilli: number): string {
@@ -250,12 +251,29 @@ export function UsageSettings(props: {
       }
     };
     void refresh();
-    const refreshTimer = setInterval(() => void refresh(), 15000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       disposed = true;
-      clearInterval(refreshTimer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   });
+  observeKabiroRead(
+    () => {
+      const projectID = activeProjectID();
+      return projectID ? { projectId: projectID, scope: "lifecycle", resourceId: projectID } : null;
+    },
+    async () => {
+      const target = scope();
+      try {
+        setCompute(await serverCall(getCurrentCompute({ data: [target] })));
+      } catch {
+        /* Keep last known compute snapshot on transient read failure */
+      }
+    },
+  );
   createEffect(
     () => [usageRead(), scope()] as const,
     ([result, current]) => {

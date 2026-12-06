@@ -4,6 +4,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getSetupReadiness, retrySetupTask } from "../server-functions/setup";
+import { observeKabiroRead } from "../zero/reads";
 
 function taskLabel(task: SetupTask): string {
   switch (task) {
@@ -43,34 +44,35 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
   const [reading, setReading] = createSignal(false);
   const [retrying, setRetrying] = createSignal<SetupTask>();
   const [refresh, setRefresh] = createSignal(0);
+  async function loadReadiness(projectID = props.projectID) {
+    setReading(true);
+    try {
+      const value = await serverCall(getSetupReadiness({ data: [projectID] }));
+      if (props.projectID !== projectID) return;
+      setRows(value);
+      setError("");
+    } catch {
+      if (props.projectID === projectID) setError(t("settingsCore.setupReadinessUnavailable"));
+    } finally {
+      if (props.projectID === projectID) setReading(false);
+    }
+  }
+
   createEffect(
     () => ({ projectID: props.projectID, refresh: refresh() }),
     ({ projectID }) => {
-      let disposed = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      async function load() {
-        setReading(true);
-        try {
-          const value = await serverCall(getSetupReadiness({ data: [projectID] }));
-          if (disposed) return;
-          setRows(value);
-          setError("");
-          if (
-            !value.length ||
-            value.some((row) => row.state === "pending" || row.state === "running")
-          )
-            timer = setTimeout(() => void load(), 2500);
-        } catch {
-          if (!disposed) setError(t("settingsCore.setupReadinessUnavailable"));
-        } finally {
-          if (!disposed) setReading(false);
-        }
-      }
-      void load();
-      return () => {
-        disposed = true;
-        if (timer) clearTimeout(timer);
-      };
+      void loadReadiness(projectID);
+    },
+  );
+
+  // Zero reactivity: instant updates whenever `projects.setup_readiness` operations advance (replaces 2.5s timer!)
+  observeKabiroRead(
+    () =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
+        : null,
+    async () => {
+      await loadReadiness(props.projectID);
     },
   );
   async function retry(task: SetupTask) {

@@ -41,7 +41,7 @@ export type SystemStudioWorkspaceProps = {
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
-  onOpenAgents?: (() => void) | undefined;
+  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
 };
@@ -107,22 +107,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
         : null,
     async () => {
       await refreshAll(true);
-    },
-  );
-
-  // Keep lightweight 2.5s pod-log stream refresh ONLY while a runner pod is actively planning/applying
-  const hasActivePromotion = createMemo(() =>
-    (deployData()?.promotions ?? []).some((p) => p.state === "planning" || p.state === "applying"),
-  );
-
-  createEffect(
-    () => `${props.active !== false ? "1" : "0"}:${hasActivePromotion() ? "1" : "0"}`,
-    () => {
-      if (props.active === false || !hasActivePromotion()) return;
-      const timer = setInterval(() => {
-        void refreshAll(true);
-      }, 2_500);
-      return () => clearInterval(timer);
     },
   );
 

@@ -12,6 +12,7 @@ import {
   stopSetupInspection,
 } from "../server-functions/setup";
 import { SettingsDialog } from "../ui/settings-dialog";
+import { observeKabiroRead } from "../zero/reads";
 
 const retainedCommand = z
   .object({
@@ -36,7 +37,6 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
   const [pending, setPending] = createSignal<z.infer<typeof retainedCommand>>();
   const [correcting, setCorrecting] = createSignal(false);
   const [filesOpen, setFilesOpen] = createSignal(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let readVersion = 0;
   let questionID: string | undefined;
@@ -78,7 +78,6 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
   }
   async function load(projectID = props.projectID) {
     const version = ++readVersion;
-    if (timer) clearTimeout(timer);
     setReading(true);
     try {
       const next = await serverCall(getSetupInspection({ data: [projectID] }));
@@ -95,7 +94,6 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
       )
         clearPending();
       if (!pending()) setError("");
-      if (next?.state === "inspecting") timer = setTimeout(() => void load(), 1500);
     } catch {
       if (!disposed && version === readVersion) {
         setReadFailed(true);
@@ -119,17 +117,24 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
       void load(projectID);
     },
   );
+  // Zero reactivity: instant updates whenever `project.setup_inspection` advances (replaces 1.5s timer!)
+  observeKabiroRead(
+    () =>
+      props.projectID
+        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
+        : null,
+    async () => {
+      await load(props.projectID);
+    },
+  );
   onCleanup(() => {
     disposed = true;
-    if (timer) clearTimeout(timer);
   });
   async function act(operation: "inspect" | "confirm" | "stop" = "inspect") {
     if (busy() || (pending() && pending()?.operation !== operation)) return;
     const projectID = props.projectID;
     setBusy(true);
     setError("");
-    if (timer) clearTimeout(timer);
-    timer = undefined;
     ++readVersion;
     setReading(false);
     const current = value();

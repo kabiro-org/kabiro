@@ -192,6 +192,95 @@ export function createPersonalCoding(
 ) {
   const modelSettings = createModelSettingsController(database);
   const git = createPersonalGit(database, hub);
+  const watchers = new Map<string, AbortController>();
+
+  function stopWatcher(rowID: string) {
+    const existing = watchers.get(rowID);
+    if (!existing) return;
+    watchers.delete(rowID);
+    existing.abort();
+  }
+
+  /**
+   * Event-driven server-side OpenCode SSE subscriber for an active Personal Coding turn.
+   * Mirrors tool/message progress & idle transitions into `workspace_coding_session`,
+   * triggering Postgres `read_version` so Zero pushes live updates with zero client polling.
+   */
+  function startWatcher(
+    rowID: string,
+    attemptID: string,
+    opencodeSessionID: string,
+    previousCached: readonly PersonalCodingMessage[],
+  ) {
+    stopWatcher(rowID);
+    const controller = new AbortController();
+    watchers.set(rowID, controller);
+    const deadline = setTimeout(() => stopWatcher(rowID), 10 * 60_000);
+
+    void (async () => {
+      let lastSyncAt = 0;
+      let cached = [...previousCached];
+      const flush = async (markIdle: boolean) => {
+        try {
+          const client = clientFor(attemptID);
+          const listed = await client.message.list(
+            { sessionID: opencodeSessionID, limit: 80, order: "desc" },
+            { signal: AbortSignal.timeout(5_000) },
+          );
+          const live = projectMessages(listed.data as never, cached);
+          if (live.length > 0) cached = live;
+          const lastUser = [...cached].reverse().find((m) => m.role === "user");
+          await database.db
+            .update(workspaceCodingSession)
+            .set({
+              ...(markIdle ? { state: "idle", activePromptId: null } : {}),
+              cachedMessages: cached as unknown as Array<Record<string, unknown>>,
+              ...(lastUser?.id ? { lastCheckpointTree: lastUser.id } : {}),
+              updatedAt: query`now()`,
+            })
+            .where(eq(workspaceCodingSession.id, rowID));
+          lastSyncAt = Date.now();
+        } catch {
+          if (markIdle) {
+            await database.db
+              .update(workspaceCodingSession)
+              .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
+              .where(eq(workspaceCodingSession.id, rowID))
+              .catch(() => {});
+          }
+        }
+      };
+
+      try {
+        const client = clientFor(attemptID);
+        for await (const event of client.event.subscribe({ signal: controller.signal })) {
+          if (controller.signal.aborted) break;
+          const type: string = typeof event.type === "string" ? event.type : "";
+          const isTerminal =
+            type === "session.idle" ||
+            type === "session.failed" ||
+            type === "session.error" ||
+            type === "session.aborted";
+          if (isTerminal) {
+            await flush(true);
+            break;
+          }
+          if (Date.now() - lastSyncAt >= 450) {
+            await flush(false);
+          }
+        }
+      } catch {
+        /* Stream closed or aborted — reconcile final state once if not explicitly cancelled */
+        if (!controller.signal.aborted) {
+          const finalState = await syncRunningState(rowID, attemptID, opencodeSessionID);
+          await flush(finalState === "idle");
+        }
+      } finally {
+        clearTimeout(deadline);
+        if (watchers.get(rowID) === controller) watchers.delete(rowID);
+      }
+    })();
+  }
 
   async function resolveWorkspace(workspaceID: string, userID: string, write = false) {
     await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID, write));
@@ -577,6 +666,7 @@ export function createPersonalCoding(
         throw new CommandError("unavailable", message);
       }
 
+      startWatcher(rowID, target.attemptID, sessionID, nextCached);
       return this.view(userID, workspaceID, { space, sessionId: rowID });
     },
 
@@ -593,6 +683,7 @@ export function createPersonalCoding(
         (options.sessionId ? sessions.find((s) => s.id === options.sessionId) : undefined) ??
         sessions[0];
       if (session) {
+        stopWatcher(session.id);
         if (target.attemptID && hub.connected(target.attemptID)) {
           try {
             await clientFor(target.attemptID).session.interrupt(

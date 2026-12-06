@@ -3,6 +3,7 @@ import { createEffect, createSignal, Show, untrack } from "solid-js";
 import type { MCPDefinition, MCPLibraryView } from "#domain/conversation/mcp-library";
 import { t } from "../i18n/client";
 import { SettingsScopeBarSkeleton } from "../ui/settings-controls";
+import { observeKabiroRead } from "../zero/reads";
 import { createMCPLibraryCommands } from "./library-commands";
 import { MCPLibraryDetail } from "./library-detail";
 import { MCPLibraryEditor } from "./library-editor";
@@ -118,23 +119,35 @@ export function MCPLibrary(props: {
       requestAnimationFrame(() => setupHeading?.focus({ preventScroll: true }));
     },
   );
+  // Zero reactivity: instant updates when MCP OAuth completes or connections change (replaces 2s setInterval!)
+  observeKabiroRead(
+    () =>
+      props.active !== false && props.projectId
+        ? { projectId: props.projectId, scope: "sources", resourceId: props.projectId }
+        : null,
+    async () => {
+      if (busy() || loading()) return;
+      await commands.load(props.projectId, true);
+    },
+  );
   createEffect(
-    () => ({
-      active: props.active !== false && setupHere(),
-      authorizing: entry()?.connection?.state === "authorizing",
-      projectId: props.projectId,
-    }),
-    ({ active, authorizing, projectId }) => {
-      if (!active || !authorizing) return;
-      let refreshing = false;
-      const timer = setInterval(() => {
-        if (refreshing || busy() || loading() || document.visibilityState !== "visible") return;
-        refreshing = true;
-        void commands.load(projectId, true).finally(() => {
-          refreshing = false;
-        });
-      }, 2_000);
-      return () => clearInterval(timer);
+    () =>
+      `${props.active !== false && setupHere() ? "1" : "0"}:${entry()?.connection?.state === "authorizing" ? "1" : "0"}:${props.projectId ?? ""}`,
+    () => {
+      if (props.active === false || !setupHere() || entry()?.connection?.state !== "authorizing")
+        return;
+      const projectId = props.projectId;
+      const onReturn = () => {
+        if (document.visibilityState === "visible" && !busy() && !loading()) {
+          void commands.load(projectId, true);
+        }
+      };
+      document.addEventListener("visibilitychange", onReturn);
+      window.addEventListener("focus", onReturn);
+      return () => {
+        document.removeEventListener("visibilitychange", onReturn);
+        window.removeEventListener("focus", onReturn);
+      };
     },
   );
 

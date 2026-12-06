@@ -18,6 +18,7 @@ import {
 } from "../server-functions/workspaces";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
 import type { PersonalCodingSpace, PersonalCodingView } from "../workspace/contracts";
+import { observeKabiroRead } from "../zero/reads";
 import { StudioFocusChip } from "./studio-focus-chip";
 
 const USER_BUBBLE_CLASS =
@@ -30,6 +31,7 @@ export type StudioQueuedPrompt = {
 };
 
 export function PersonalCodingPanel(props: {
+  projectID?: string | undefined;
   workspaceID: string;
   space?: PersonalCodingSpace | undefined;
   focus?: StudioFocus | undefined;
@@ -104,17 +106,29 @@ export function PersonalCodingPanel(props: {
     },
   );
 
-  // Poll cleanly while waking or working; return cleanup directly per Solid 2 createEffect contract
-  createEffect(
+  // Pure Zero event-driven reactivity (zero setInterval polling!):
+  // 1. `lifecycle` fires the exact millisecond the Personal Substrate Actor wakes up (`ready`).
+  observeKabiroRead(
     () =>
-      `${props.workspaceID}:${space()}:${selectedSessionId() ?? ""}:${view()?.state ?? ""}:${view()?.available ? "1" : "0"}`,
-    () => {
-      if (!props.workspaceID) return;
-      const state = view()?.state;
-      const available = view()?.available;
-      const intervalMs = state === "working" ? 1_500 : !available ? 2_000 : 10_000;
-      const timer = setInterval(() => void refresh(), intervalMs);
-      return () => clearInterval(timer);
+      props.projectID && props.workspaceID
+        ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
+        : null,
+    async () => {
+      await refresh();
+    },
+  );
+  // 2. `system` / `agents` fires whenever the server OpenCode SSE watcher mirrors tool/reply/idle updates or git edits.
+  observeKabiroRead(
+    () =>
+      props.projectID && props.workspaceID
+        ? {
+            projectId: props.projectID,
+            scope: space() === "agents" ? "agents" : "system",
+            resourceId: props.projectID,
+          }
+        : null,
+    async () => {
+      await refresh();
     },
   );
 
