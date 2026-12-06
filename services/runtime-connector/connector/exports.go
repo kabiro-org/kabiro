@@ -21,6 +21,8 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/skills"
+	"kabiro.dev/services/runtime-connector/internal/sshgateway"
+	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/internal/writergate"
@@ -77,6 +79,10 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 	return browser.RunNativeBrowserGateway(ctx)
 }
 
+func RunSSHGateway(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
+	return sshgateway.Run(ctx, stdin, stdout)
+}
+
 // Package-internal aliases delegating to extracted internal/* packages.
 
 const (
@@ -121,6 +127,8 @@ type (
 	terminalCommandInput = terminal.CommandInput
 
 	languageManager = language.Manager
+
+	sshManager = sshserver.Manager
 
 	processManager = processes.Manager
 
@@ -205,6 +213,10 @@ func newTerminalManager(ctx context.Context, assignment Assignment, send func(Me
 
 func newLanguageManager(ctx context.Context, assignment Assignment, send func(Message) error) *languageManager {
 	return language.NewManager(ctx, assignment, send)
+}
+
+func newSSHManager(ctx context.Context, assignment Assignment, send func(Message) error) (*sshManager, error) {
+	return sshserver.NewManager(ctx, assignment, send)
 }
 
 func newProcessManager(ctx context.Context, assignment Assignment, output io.Writer) *processManager {

@@ -187,6 +187,8 @@ export async function wireServices({
       models: platform.modelService,
       environments: platform.environmentController,
       access: runtime.accessService,
+      sshKeys: runtime.userSSHKeys,
+      sshGateway: runtime.workspaceSSHGateway,
       bootstrap: bootstrapService,
       desktopState: platform.desktopStateController,
       setup: createSetupService({

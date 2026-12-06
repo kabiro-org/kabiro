@@ -90,13 +90,21 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message Message)
 	// Validate the dedicated App-only credential before dialing or attaching
 	// any non-App capability (notably the separately routed terminal).
 	if message.AppAuthorization != "" && (!ok || channel.Kind != "app" ||
-		message.Channel == "terminal" || message.Channel == "language" ||
+		message.Channel == "terminal" || message.Channel == "language" || message.Channel == "ssh" ||
 		!validAppAuthorization(message.AppAuthorization)) {
 		runtime.sendError(message.StreamID, "invalid App authorization")
 		return
 	}
 	if message.Channel == "terminal" {
 		runtime.terminals.Attach(message)
+		return
+	}
+	if message.Channel == "ssh" {
+		if runtime.ssh == nil {
+			runtime.sendError(message.StreamID, "SSH is only available in development Workspaces")
+			return
+		}
+		runtime.ssh.Attach(message)
 		return
 	}
 	if !ok {
@@ -199,6 +207,15 @@ func (runtime *childRuntime) writeWebSocket(message Message) {
 			return
 		}
 	}
+	if runtime.ssh != nil {
+		if handled, err := runtime.ssh.Write(message); handled {
+			if err != nil {
+				runtime.sendError(message.StreamID, err.Error())
+				runtime.ssh.Detach(message.StreamID)
+			}
+			return
+		}
+	}
 	if terminal, err := runtime.terminals.Write(message); terminal {
 		if err != nil {
 			runtime.sendError(message.StreamID, err.Error())
@@ -233,6 +250,9 @@ func (runtime *childRuntime) closeWebSocketStream(streamID string, stream *wsStr
 
 func (runtime *childRuntime) closeStream(streamID string) {
 	if runtime.languages != nil && runtime.languages.Close(streamID) {
+		return
+	}
+	if runtime.ssh != nil && runtime.ssh.Detach(streamID) {
 		return
 	}
 	if runtime.terminals != nil && runtime.terminals.Detach(streamID) {
@@ -278,5 +298,8 @@ func (runtime *childRuntime) disconnectStreams() {
 	runtime.terminals.DetachAll()
 	if runtime.languages != nil {
 		runtime.languages.CloseAll()
+	}
+	if runtime.ssh != nil {
+		runtime.ssh.CloseAll()
 	}
 }

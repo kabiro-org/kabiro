@@ -46,7 +46,8 @@ export class RuntimeStreamManager {
     const streamID = crypto.randomUUID();
     this.#browsers.set(streamID, { phase: "opening", socket, connector: child, pending: [] });
     this.#browserStreams.set(socket, streamID);
-    if (socket.data.channel === "terminal") this.#channels.touch(socket.data.attemptID);
+    if (socket.data.channel === "terminal" || socket.data.channel === "ssh")
+      this.#channels.touch(socket.data.attemptID);
     child.send(
       JSON.stringify({
         type: "websocket-open",
@@ -66,7 +67,10 @@ export class RuntimeStreamManager {
     if (socket.data.kind !== "browser") return;
     // Only terminal input is human activity. Language traffic, App polling
     // and live-reload keepalives must not keep an unattended Workspace awake.
-    if (socket.data.channel === "terminal" && Buffer.isBuffer(raw))
+    if (
+      (socket.data.channel === "terminal" || socket.data.channel === "ssh") &&
+      Buffer.isBuffer(raw)
+    )
       this.#channels.touch(socket.data.attemptID);
     const streamID = this.#browserStreams.get(socket);
     const child = this.#channels.children.get(socket.data.attemptID);

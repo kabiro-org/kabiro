@@ -52,6 +52,8 @@ export interface CommandPaletteProps {
   onOpenWiki: () => void;
   onOpenLiveApp: () => void;
   onOpenIDE: () => void;
+  onOpenLocalConnect?: (() => void) | undefined;
+  onCopyAgentPrompt?: (() => void) | undefined;
   onOpenSettings: () => void;
   onNewChat: () => void;
   onNewTicket: () => void;
@@ -192,6 +194,32 @@ export function CommandPalette(props: CommandPaletteProps) {
           keywords: t("desktop.paletteKeywordsTrash"),
           run: props.onOpenTrash,
         },
+        ...(props.canDevelop() && props.onOpenLocalConnect
+          ? [
+              {
+                id: "action:local-connect",
+                group: "Actions" as const,
+                label: t("desktop.paletteLocalConnect"),
+                meta: project.name,
+                icon: "agent" as const,
+                keywords: t("desktop.paletteKeywordsLocalConnect"),
+                run: () => props.onOpenLocalConnect?.(),
+              },
+            ]
+          : []),
+        ...(props.canDevelop() && props.onCopyAgentPrompt
+          ? [
+              {
+                id: "action:copy-agent-prompt",
+                group: "Actions" as const,
+                label: t("desktop.paletteCopyAgentPrompt"),
+                meta: project.name,
+                icon: "agent" as const,
+                keywords: t("desktop.paletteKeywordsCopyAgentPrompt"),
+                run: () => props.onCopyAgentPrompt?.(),
+              },
+            ]
+          : []),
         ...(props.onOpenShortcuts
           ? [
               {

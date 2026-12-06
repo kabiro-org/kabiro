@@ -36,6 +36,9 @@ their labels. The backup steps retry their connections for that reason.
 {{- if .Values.voice.enabled }}
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
+{{- if (default (dict) .Values.ssh).enabled }}
+{{- $rules = append $rules (dict "component" "kabiro-ssh" "targetComponent" "kabiro" "port" (default 2222 .Values.ssh.port) "from" (list) "controller" true) }}
+{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -59,11 +62,13 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/instance: {{ $instance | quote }}
-      app.kubernetes.io/component: {{ $rule.component }}
+      app.kubernetes.io/component: {{ default $rule.component $rule.targetComponent }}
   policyTypes: [Ingress]
   ingress:
     - from:
+        {{- if gt (len $rule.from) 0 }}
         {{- toYaml $rule.from | nindent 8 }}
+        {{- end }}
         {{- if and $rule.controller $.Values.ingress.enabled }}
         {{- toYaml (list $controller) | nindent 8 }}
         {{- end }}

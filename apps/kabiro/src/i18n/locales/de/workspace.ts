@@ -81,6 +81,24 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   sharingReasonWorkspaceMustRun:
     "Der Ticket-Workspace muss laufen, bevor Code eingereicht werden kann.",
 
+  // Local Coding Agent (MCP)
+  localAgentShortButton: "MCP",
+  localAgentMenuAction: "Lokalen Agent verbinden",
+  localAgentTip: "Externen Coding-Agent per MCP verbinden",
+  localAgentTitle: "Lokalen Agent verbinden",
+  localAgentPromptLabel: "Prompt für deinen Coding-Agent",
+  localAgentCopyPrompt: "Prompt kopieren",
+  localAgentPromptCopied: "Kopiert",
+  localAgentMcpUrlLabel: "MCP-Server-URL",
+  localAgentCopyUrl: "URL kopieren",
+  localAgentCopied: "Kopiert",
+  localAgentMcpHint:
+    "Füge diese URL in den MCP-Einstellungen deines Coding-Agents hinzu und melde dich per Kabiro-OAuth an. Keine CLI nötig.",
+  localAgentSshLabel: "Remote-SSH",
+  localAgentCopySsh: "SSH kopieren",
+  localAgentSshHint:
+    "Verbinde dich im Terminal oder Remote-SSH-Editor mit einem öffentlichen SSH-Schlüssel aus Profil & Sicherheit.",
+
   // Automatic Delivery Settings
   deliveryTitle: "Automatisch veröffentlichen",
   deliveryDescription:

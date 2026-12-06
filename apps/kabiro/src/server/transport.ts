@@ -27,6 +27,7 @@ type KabiroTransportServices = KabiroProtocolServices &
   > & {
     voiceStreamHandler?: KabiroApplication["voiceStreamHandler"];
     desktopVncHandler?: KabiroApplication["desktopVncHandler"];
+    workspaceSSHGateway?: KabiroApplication["workspaceSSHGateway"];
   };
 
 export function startKabiroTransport(application: KabiroTransportServices) {
@@ -43,6 +44,7 @@ export function startKabiroTransport(application: KabiroTransportServices) {
     runtimeHub,
     runtimeReady,
     voiceStreamHandler,
+    workspaceSSHGateway,
   } = application;
   const protocols = createKabiroProtocols(application);
   const { KABIRO_PORT } = process.env;
@@ -150,6 +152,29 @@ export function startKabiroTransport(application: KabiroTransportServices) {
         // Cold image preparation has its own 180-second bound, followed by the
         // bounded container and cold Chrome setup. Do not time out transport first.
         server.timeout(request, 270);
+      if (url.pathname === "/internal/ssh-gateway/authorize" && request.method === "POST") {
+        if (process.env["KABIRO_HELM_RELEASE"] && (await installationInMaintenance(database))) {
+          return json({ error: "Kabiro is in maintenance" }, 503);
+        }
+        if (!workspaceSSHGateway)
+          return json({ error: "Workspace SSH gateway is unavailable" }, 404);
+        return workspaceSSHGateway.authorize(request);
+      }
+      if (
+        url.pathname === "/internal/ssh-gateway/stream" &&
+        request.headers.get("upgrade")?.toLowerCase() === "websocket"
+      ) {
+        if (!workspaceSSHGateway)
+          return json({ error: "Workspace SSH gateway is unavailable" }, 404);
+        const authorized = workspaceSSHGateway.authorizeStream(request);
+        if (authorized instanceof Response) return authorized;
+        if (!server.upgrade(connectionRequest, { data: authorized })) {
+          if (authorized.kind === "browser" && authorized.accessToken)
+            runtimeAccess.revoke(authorized.accessToken);
+          return json({ error: "Workspace SSH upgrade failed" }, 500);
+        }
+        return undefined;
+      }
       if (
         url.pathname === "/api/voice/stream" &&
         request.headers.get("upgrade")?.toLowerCase() === "websocket"
@@ -417,9 +442,31 @@ export function startKabiroTransport(application: KabiroTransportServices) {
         }
         if (socket.data.kind === "developer-editor")
           developerIDEEdge.close(socket as ServerWebSocket<DeveloperEditorSocketData>);
-        else runtimeWriter.close(socket as ServerWebSocket<RuntimeSocketData>);
+        else {
+          runtimeWriter.close(socket as ServerWebSocket<RuntimeSocketData>);
+          if (
+            socket.data.kind === "browser" &&
+            socket.data.channel === "ssh" &&
+            socket.data.accessToken
+          )
+            runtimeAccess.revoke(socket.data.accessToken);
+        }
       },
     },
   });
+  const sshConfig = workspaceSSHGateway?.publicConfig();
+  const primaryPort = servers[0]?.port;
+  if (workspaceSSHGateway && sshConfig?.enabled && primaryPort) {
+    void workspaceSSHGateway
+      .startProcess({ httpPort: primaryPort, listenPort: sshConfig.port })
+      .then((info) => {
+        console.info(
+          `Kabiro SSH gateway listening on ${info.listenAddr} (${info.hostKeyFingerprint})`,
+        );
+      })
+      .catch((cause) => {
+        console.error("Kabiro SSH gateway failed to start:", cause);
+      });
+  }
   return servers;
 }

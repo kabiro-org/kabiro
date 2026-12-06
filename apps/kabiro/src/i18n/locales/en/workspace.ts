@@ -77,6 +77,24 @@ export const workspaceEn = {
   sharingReasonWorkspaceMustRun:
     "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action.",
 
+  // Local Coding Agent (MCP)
+  localAgentShortButton: "MCP",
+  localAgentMenuAction: "Connect local agent",
+  localAgentTip: "Connect an external coding agent via MCP",
+  localAgentTitle: "Connect local agent",
+  localAgentPromptLabel: "Prompt for your coding agent",
+  localAgentCopyPrompt: "Copy prompt",
+  localAgentPromptCopied: "Copied",
+  localAgentMcpUrlLabel: "MCP server URL",
+  localAgentCopyUrl: "Copy URL",
+  localAgentCopied: "Copied",
+  localAgentMcpHint:
+    "Add this URL in your coding agent's MCP settings and sign in with Kabiro OAuth. No CLI required.",
+  localAgentSshLabel: "Remote SSH",
+  localAgentCopySsh: "Copy SSH",
+  localAgentSshHint:
+    "Connect from your terminal or any remote-SSH editor using an SSH public key saved in Profile & Security settings.",
+
   // Automatic Delivery Settings
   deliveryTitle: "Auto-publish",
   deliveryDescription:

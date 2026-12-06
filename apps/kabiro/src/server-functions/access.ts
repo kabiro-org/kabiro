@@ -153,4 +153,52 @@ export const activateIdentityConfiguration = createServerFn({ method: "POST" })
     ),
   );
 
-registerSharedReads(getSecurityPolicy, getAccounts, getProjectMembers, getIdentityConfiguration);
+const addSSHKeyInput = z.object({
+  title: z.string().trim().max(80).optional(),
+  publicKey: z.string().trim().min(16).max(16384),
+});
+
+export const listSSHKeys = createServerFn({ method: "POST" })
+  .validator((args: never[]) => args)
+  .handler(async () =>
+    kabiroRead(async (context) => {
+      if (!context.sshKeys) return [];
+      return context.sshKeys.list(context.actorID);
+    }),
+  );
+
+export const addSSHKey = createServerFn({ method: "POST" })
+  .validator((args: [input: z.input<typeof addSSHKeyInput>]) => args)
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite(async (context) => {
+      if (!context.sshKeys) throw new Error("SSH keys are unavailable");
+      return context.sshKeys.add(context.actorID, addSSHKeyInput.parse(input));
+    }),
+  );
+
+export const removeSSHKey = createServerFn({ method: "POST" })
+  .validator((args: [keyID: string]) => args)
+  .handler(async ({ data: [keyID] }) =>
+    kabiroWrite(async (context) => {
+      if (!context.sshKeys) throw new Error("SSH keys are unavailable");
+      return context.sshKeys.remove(context.actorID, z.uuid().parse(keyID));
+    }),
+  );
+
+export const getSSHGatewayInfo = createServerFn({ method: "POST" })
+  .validator((args: never[]) => args)
+  .handler(async () =>
+    kabiroRead(async (context) => {
+      if (!context.sshGateway) return { enabled: false, host: "", port: 2222 };
+      return context.sshGateway.publicConfig();
+    }),
+  );
+
+registerSharedReads(
+  getSecurityPolicy,
+  getAccounts,
+  getProjectMembers,
+  getIdentityConfiguration,
+  listSSHKeys,
+  getSSHGatewayInfo,
+);

@@ -3,7 +3,7 @@ import type { ServerWebSocket } from "bun";
 import { createRuntimeWriterBoundary } from "./browser-writer";
 import { RuntimeHub, type RuntimeSocketData } from "./hub";
 
-test.each(["terminal", "language"])(
+test.each(["terminal", "language", "ssh"])(
   "%s admission and every queued input recheck writer authority without reordering or post-close dispatch",
   async (channel) => {
     const hub = new RuntimeHub(async () => {});

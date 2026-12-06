@@ -134,6 +134,7 @@ export type TicketWorkspaceProps = {
   onStopImplementation(): void;
   onCancelImplementation?(): void;
   onOpenIDE(): void;
+  onOpenLocalConnect?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   livePreview?: (() => JSX.Element) | undefined;
   active?: boolean | undefined;

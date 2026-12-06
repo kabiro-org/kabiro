@@ -14,6 +14,7 @@ import { FreshAuthentication } from "./fresh-authentication";
 import { IdentitySettings } from "./identity-settings";
 import { PasswordChange } from "./password-change";
 import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
+import { SSHKeysSettings } from "./ssh-keys-settings";
 
 export function SecuritySettings(props: {
   company: boolean;
@@ -121,6 +122,9 @@ export function SecuritySettings(props: {
       </Show>
       <Show when={!props.company && canChangePassword()}>
         <PasswordChange fresh={fresh()} />
+      </Show>
+      <Show when={!props.company}>
+        <SSHKeysSettings />
       </Show>
       <Show when={!props.company}>
         <SettingsCard

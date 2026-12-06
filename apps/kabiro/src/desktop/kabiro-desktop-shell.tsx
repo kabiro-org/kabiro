@@ -1,6 +1,7 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createSignal, Show, untrack } from "solid-js";
+import { localAgentPrompt } from "#domain/workspace/ssh";
 import { AttachmentProvider } from "../attachments/ui";
 import { t } from "../i18n/client";
 import { MentionSupport } from "../inbox/mentions";
@@ -10,6 +11,13 @@ import type { KabiroNavigation } from "../navigation/router";
 import type { createProjectPlanning } from "../projects/planning";
 import type { createProjectSetupInteraction } from "../setup/panel";
 import { SmartTooltipHost } from "../ui/tooltip";
+import {
+  closeLocalConnect,
+  deriveWorkspaceID,
+  localConnectState,
+  openLocalConnect,
+} from "../workspace/client";
+import { LocalIDEDialog } from "../workspace/local-ide-dialog";
 import type { createWorkspaceState } from "../workspace/state";
 import { CommandPalette } from "./command-palette";
 import { ProjectSetupDialog } from "./desktop-modals";
@@ -76,6 +84,66 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [gChordActive, setGChordActive] = createSignal(false);
+
+  async function resolveCurrentLocalContext() {
+    const projectID = shell.selectedProjectID();
+    const doc = models.documentWindowModel;
+    const detail = doc.detail();
+    const activeTicket = doc.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
+    const activeChange = activeTicket ? doc.selectedChange() : undefined;
+    const canDevelop = topDockModel.canDevelopProject();
+    const hasLiveChange = Boolean(
+      activeChange &&
+        canDevelop &&
+        !["cancelled", "cancelling", "delivering", "delivered"].includes(activeChange.state),
+    );
+    const attemptWorkspaceID = activeChange
+      ? doc.attempts().find((attempt) => attempt.changeId === activeChange.id)?.workspaceId
+      : undefined;
+    const workspaceID =
+      hasLiveChange && activeChange
+        ? (attemptWorkspaceID ?? (await deriveWorkspaceID("ticket", activeChange.id)))
+        : canDevelop && projectID
+          ? await deriveWorkspaceID("personal", `${projectID}:${doc.bootstrap.session.user.id}`)
+          : undefined;
+    return {
+      projectID,
+      ticketID: activeTicket?.id,
+      ticketTitle: activeTicket?.title,
+      changeID: hasLiveChange ? activeChange?.id : undefined,
+      workspaceID,
+      canConnectIDE: Boolean(canDevelop && workspaceID),
+      hasLiveChange,
+    };
+  }
+
+  function handleOpenLocalConnect() {
+    void resolveCurrentLocalContext().then((ctx) => {
+      openLocalConnect({
+        projectID: ctx.projectID,
+        ticketID: ctx.ticketID,
+        ticketTitle: ctx.ticketTitle,
+        changeID: ctx.changeID,
+        workspaceID: ctx.workspaceID,
+        label: ctx.ticketTitle ?? topDockModel.selectedProject()?.name,
+      });
+    });
+  }
+
+  function handleCopyAgentPrompt() {
+    void resolveCurrentLocalContext().then(async (ctx) => {
+      const prompt = localAgentPrompt({
+        projectID: ctx.projectID,
+        ticketID: ctx.ticketID,
+        ticketTitle: ctx.ticketTitle,
+        changeID: ctx.changeID,
+        workspaceID: ctx.workspaceID,
+      });
+      if (typeof navigator !== "undefined" && navigator.clipboard) {
+        await navigator.clipboard.writeText(prompt).catch(() => {});
+      }
+    });
+  }
   let chordTimer: ReturnType<typeof setTimeout> | undefined;
   const clearChord = () => {
     setGChordActive(false);
@@ -262,6 +330,8 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           onOpenWiki={() => topDockModel.openWiki(false)}
           onOpenLiveApp={() => topDockModel.openPreview(false)}
           onOpenIDE={() => topDockModel.openIDE(false)}
+          onOpenLocalConnect={handleOpenLocalConnect}
+          onCopyAgentPrompt={handleCopyAgentPrompt}
           onOpenSettings={() => topDockModel.openSettings()}
           onNewChat={() => topDockModel.openOrchestrator(true)}
           onNewTicket={() => projectBoardModel.openTicketDraft()}
@@ -292,6 +362,11 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
         />
 
         <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        <LocalIDEDialog
+          open={localConnectState().open}
+          target={localConnectState().target}
+          onClose={closeLocalConnect}
+        />
         <SmartTooltipHost />
       </main>
     </AttachmentProvider>

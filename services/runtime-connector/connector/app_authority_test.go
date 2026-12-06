@@ -77,3 +77,38 @@ func TestChildAppRejectsMalformedProxyAuthorityBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestChildSSHRejectsAppAuthorizationAndNonDevelopment(t *testing.T) {
+	ctx := context.Background()
+	sshMgr, err := newSSHManager(ctx, Assignment{WorkspaceFolder: t.TempDir()}, func(Message) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sshMgr.CloseAll()
+
+	// 1. AppAuthorization must never open an SSH stream even in development mode.
+	devRuntime := childRuntime{
+		assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}},
+		ssh:        sshMgr,
+	}
+	devRuntime.openWebSocket(ctx, Message{
+		StreamID:         "ssh-app-auth",
+		Channel:          "ssh",
+		AppAuthorization: "Bearer app-only",
+	})
+	if sshMgr.ActiveCount() != 0 {
+		t.Fatal("AppAuthorization opened an SSH stream")
+	}
+
+	// 2. Non-development runtimes (runtime.ssh == nil) never accept SSH streams.
+	prodRuntime := childRuntime{
+		assignment: Assignment{Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}},
+	}
+	prodRuntime.openWebSocket(ctx, Message{
+		StreamID: "ssh-non-dev",
+		Channel:  "ssh",
+	})
+	if len(prodRuntime.streams) != 0 {
+		t.Fatal("non-development runtime opened an SSH stream")
+	}
+}

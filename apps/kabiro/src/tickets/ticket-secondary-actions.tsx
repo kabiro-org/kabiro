@@ -39,6 +39,7 @@ export function TicketSecondaryActions(props: {
   reviewSourceURL?: string | undefined;
   onReloadReview?: (() => void) | undefined;
   onRetryReview?: (() => void) | undefined;
+  onConnectLocalAgent?: (() => void) | undefined;
   compactActions?: readonly TicketHeaderAction[];
 }) {
   const [view, setView] = createSignal<ActionView | undefined>();
@@ -155,6 +156,20 @@ export function TicketSecondaryActions(props: {
               >
                 <Icon name="ticket" />
                 <span>{t("tickets.requestDetails")}</span>
+              </button>
+            </Show>
+            <Show when={props.onConnectLocalAgent && !props.trashed && !props.converted}>
+              <button
+                type="button"
+                role="menuitem"
+                class={`quiet-button ${menuItemClass}`}
+                onClick={() => {
+                  finish();
+                  props.onConnectLocalAgent?.();
+                }}
+              >
+                <Icon name="agent" />
+                <span>{t("workspace.localAgentMenuAction")}</span>
               </button>
             </Show>
             <Show when={props.technicalAvailable && props.onTechnicalNotes}>

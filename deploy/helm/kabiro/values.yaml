@@ -207,3 +207,13 @@ voice:
   resources:
     requests: {cpu: 250m, memory: 768Mi}
     limits: {cpu: "2", memory: 2Gi}
+
+# Optional native TCP SSH gateway for direct OpenSSH / Remote-SSH IDE access
+# into Substrate Workspaces using SSH public keys stored in user settings (no CLI).
+ssh:
+  enabled: false
+  port: 2222
+  # Optional public hostname override shown in SSH connection commands (defaults to publicHost).
+  host: ""
+  # Optional Service type for the dedicated SSH Service (ClusterIP, NodePort, or LoadBalancer).
+  serviceType: ClusterIP

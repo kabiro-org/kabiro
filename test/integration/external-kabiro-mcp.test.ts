@@ -1,22 +1,31 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { hashPassword } from "better-auth/crypto";
 import { emergencyAdministratorID } from "#auth/policy";
+import { hashConnectorToken } from "#domain/runtime/identity";
+import { workspaceSSHUsername } from "#domain/workspace/ssh";
+import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { createUserSSHKeys } from "../../apps/kabiro/src/access/ssh-keys";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/mcp/external";
+import { createRuntimeWriterBoundary } from "../../apps/kabiro/src/runtime/browser-writer";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
+import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
 import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
+import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/workspace/ssh-gateway";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";
@@ -105,6 +114,7 @@ async function mcpFirstStartFixture(
       lose: "",
       afterStart: undefined as (() => Promise<void>) | undefined,
       previewGrants: [] as Array<{ attemptID: string; appChannel: string }>,
+      released: [] as Array<{ changeID: string; userID: string; requestID: string; epoch: number }>,
     };
     async function retainedIntent(requireNativeIntent = true) {
       const commands = await f.database
@@ -224,6 +234,18 @@ async function mcpFirstStartFixture(
         },
       },
       runtimeHub: f.hub,
+      writers: {
+        async view() {
+          return { state: "human", canWrite: true, yours: true, epoch: 3 };
+        },
+        async takeOver() {
+          return { state: "human", canWrite: true, yours: true, epoch: 4 };
+        },
+        async release(changeID: string, userID: string, requestID: string, epoch: number) {
+          probe.released.push({ changeID, userID, requestID, epoch });
+          return { state: "agent", canWrite: false, yours: false, epoch: epoch + 1 };
+        },
+      },
     } as unknown as Parameters<typeof createExternalKabiroMCP>[0];
     let handler = createExternalKabiroMCP(services);
     server = Bun.serve({
@@ -836,17 +858,26 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     expect(tools.tools.map((tool) => tool.name)).toContain("downloadFileChunk");
     expect(tools.tools.map((tool) => tool.name)).toContain("listTicketWorkspaces");
     expect(tools.tools.map((tool) => tool.name)).toContain("takeOverTicketEditing");
+    expect(tools.tools.map((tool) => tool.name)).toContain("releaseTicketEditing");
+    expect(tools.tools.map((tool) => tool.name)).toContain("listTickets");
+    expect(tools.tools.map((tool) => tool.name)).toContain("getTicket");
+    expect(tools.tools.map((tool) => tool.name)).toContain("listWikiPages");
+    expect(tools.tools.map((tool) => tool.name)).toContain("readWikiPage");
+    expect(tools.tools.map((tool) => tool.name)).toContain("searchWiki");
+    expect(tools.tools.map((tool) => tool.name)).toContain("getChangeDelivery");
+    expect(tools.tools.map((tool) => tool.name)).toContain("getWorkspaceSsh");
     expect(
       value(
         await ownerClient.callTool({ name: "getWorkspaceEditing", arguments: { workspaceID } }),
       ),
     ).toMatchObject({ kind: "personal", canWrite: true });
-    expect((await readClient.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "runCommand",
-    );
-    expect((await readClient.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "beginFileTransfer",
-    );
+    const readToolNames = (await readClient.listTools()).tools.map((tool) => tool.name);
+    expect(readToolNames).toContain("listTickets");
+    expect(readToolNames).toContain("searchWiki");
+    expect(readToolNames).toContain("getChangeDelivery");
+    expect(readToolNames).not.toContain("runCommand");
+    expect(readToolNames).not.toContain("beginFileTransfer");
+    expect(readToolNames).not.toContain("releaseTicketEditing");
     const containerDenied = await readClient.callTool({
       name: "readFile",
       arguments: { workspaceID, location: "container", path: "/etc/hostname" },
@@ -928,3 +959,773 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     await fixture.dispose();
   }
 }, 60000);
+
+test("Factory MCP tools expose Tickets, Wiki, Delivery, SSH metadata, and writer release under strict authority", async () => {
+  const f = await mcpFirstStartFixture("ticket");
+  try {
+    const commitSHA = "b".repeat(40);
+    const designContent = "# Architecture\nUse pure Go SSH inside runtime-connector.";
+    const designDigest = createHash("sha256").update(designContent).digest("hex");
+    const [reqRow] = await f.database.client<{ id: string }[]>`
+      SELECT id FROM kabiro.requirement_revision WHERE ticket_id=${f.ticketID} ORDER BY ordinal DESC LIMIT 1`;
+    if (!reqRow) throw new Error("Missing seeded requirement revision");
+    const designID = crypto.randomUUID();
+    await f.database.client`
+      INSERT INTO kabiro.technical_design_revision(
+        id, ticket_id, requirement_revision_id, ordinal, source_commit,
+        canonical_content, content_digest, citations, diagram_renders,
+        renderer_version, created_by, author_kind
+      ) VALUES (
+        ${designID}, ${f.ticketID}, ${reqRow.id}, 1, ${"a".repeat(40)},
+        ${designContent}, ${designDigest}, '[]'::jsonb, '[]'::jsonb,
+        'v1', ${f.userID}, 'human'
+      )`;
+
+    const pageID = crypto.randomUUID();
+    const wikiBody = "Kabiro uses native Substrate Actors and exact-commit verification.";
+    await f.database.client`
+      INSERT INTO kabiro.knowledge_page(
+        id, project_id, slug, title, state, version, current_body, generated_body,
+        source_commit_sha, citations, created_by
+      ) VALUES (
+        ${pageID}, ${f.projectID}, 'architecture-overview', 'Architecture Overview', 'active', 1,
+        ${wikiBody}, ${wikiBody}, ${"a".repeat(40)}, '[]'::jsonb, ${f.userID}
+      )`;
+
+    await f.database.client`
+      INSERT INTO kabiro.development_workspace(
+        id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
+      )
+      SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
+      FROM kabiro.change WHERE id=${f.changeID}`;
+
+    await f.database.client`
+      INSERT INTO kabiro.runtime_attempt(
+        id, project_id, change_id, workspace_id, generation, revision, state,
+        parent_connector_token_hash, create_intended_at, created_by
+      ) VALUES (
+        ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${"a".repeat(40)},
+        'stopped', ${"c".repeat(64)}, now(), ${f.userID}
+      )`;
+    await f.database.client`
+      UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+
+    const commitOpID = crypto.randomUUID();
+    await f.database.client`
+      INSERT INTO kabiro.change_commit_operation(
+        id, change_id, runtime_attempt_id, sequence, branch_name, expected_parent_sha,
+        commit_sha, observed_remote_sha, commit_message, idempotency_key, state, created_by, completed_at, source
+      ) VALUES (
+        ${commitOpID}, ${f.changeID}, ${f.attemptID}, 1,
+        (SELECT branch_name FROM kabiro.change WHERE id=${f.changeID}),
+        ${"a".repeat(40)}, ${commitSHA}, ${commitSHA}, 'Implement native SSH tunnel',
+        ${`commit:${commitOpID}`}, 'succeeded', ${f.userID}, now(), 'workspace'
+      )`;
+
+    const verificationID = crypto.randomUUID();
+    await f.database.client`
+      INSERT INTO kabiro.verification(
+        id, change_id, commit_sha, pull_request_number, action_run_id, action_run_url,
+        state, summary, created_by, completed_at
+      ) VALUES (
+        ${verificationID}, ${f.changeID}, ${commitSHA}, 17, 101,
+        'https://forge.test/org/repo/actions/runs/101', 'succeeded',
+        'All 14 checks passed', ${f.userID}, now()
+      )`;
+
+    const reviewID = crypto.randomUUID();
+    await f.database.client`
+      INSERT INTO kabiro.candidate_review(
+        id, verification_id, ordinal, change_id, commit_sha, base_sha, created_by,
+        state, ui_required, result, evidence, completed_at
+      ) VALUES (
+        ${reviewID}, ${verificationID}, 1, ${f.changeID}, ${commitSHA}, ${"a".repeat(40)}, ${f.userID},
+        'passed', false,
+        ${JSON.stringify({ summary: "Verified cleanly", ui: "not-applicable", criteria: [], findings: [] })}::jsonb,
+        '[]'::jsonb, now()
+      )`;
+
+    await f.database.client`
+      INSERT INTO kabiro.operation(
+        id, kind, scope_type, scope_id, idempotency_key, state, payload, result, created_by
+      ) VALUES (
+        ${crypto.randomUUID()}, 'delivery.pull_request', 'change', ${f.changeID},
+        ${`pr:${f.changeID}`}, 'committed', '{}'::jsonb,
+        ${JSON.stringify({ number: 17, url: "https://forge.test/org/repo/pulls/17" })}::jsonb,
+        ${f.userID}
+      )`;
+
+    const feedbackID = crypto.randomUUID();
+    await f.database.client`
+      INSERT INTO kabiro.review_feedback(
+        id, change_id, author_id, kind, state, commit_sha, annotation
+      ) VALUES (
+        ${feedbackID}, ${f.changeID}, ${f.userID}, 'thread', 'open', ${commitSHA},
+        ${JSON.stringify({ text: "Verify loopback restriction" })}::jsonb
+      )`;
+
+    // 1. Contributor with read-only OAuth scope can read Tickets, Wiki, and Delivery without waking compute.
+    const contributor = crypto.randomUUID();
+    const outsider = crypto.randomUUID();
+    for (const [id, name] of [
+      [contributor, "Contributor"],
+      [outsider, "Outsider"],
+    ] as const) {
+      await f.database.client`INSERT INTO auth."user"(id, name, email)
+        VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
+    }
+    await f.database
+      .client`INSERT INTO kabiro.project_membership(project_id, user_id, role, updated_by)
+      VALUES(${f.projectID}, ${contributor}, 'product-contributor', ${f.userID})`;
+
+    const contributorClient = await f.connect(contributor, false);
+    const outsiderClient = await f.connect(outsider, true);
+
+    const listedTickets = mcpValue(
+      await contributorClient.callTool({
+        name: "listTickets",
+        arguments: { projectID: f.projectID },
+      }),
+    );
+    expect(listedTickets.tickets).toHaveLength(1);
+    expect(listedTickets.tickets[0]).toMatchObject({
+      ticketID: f.ticketID,
+      activeChangeID: f.changeID,
+      workspaceID: f.workspaceID,
+    });
+
+    const ticketDetail = mcpValue(
+      await contributorClient.callTool({ name: "getTicket", arguments: { ticketID: f.ticketID } }),
+    );
+    expect(ticketDetail.ticket.ticketID).toBe(f.ticketID);
+    expect(ticketDetail.approvedRequirement?.revisionID).toBe(reqRow.id);
+    expect(ticketDetail.latestTechnicalDesign?.canonicalContent).toBe(designContent);
+    expect(ticketDetail.activeChange).toMatchObject({
+      changeID: f.changeID,
+      workspaceID: f.workspaceID,
+    });
+
+    const wikiList = mcpValue(
+      await contributorClient.callTool({
+        name: "listWikiPages",
+        arguments: { projectID: f.projectID },
+      }),
+    );
+    expect(wikiList.pages).toHaveLength(1);
+    expect(wikiList.pages[0].pageID).toBe(pageID);
+
+    const wikiPage = mcpValue(
+      await contributorClient.callTool({
+        name: "readWikiPage",
+        arguments: { pageID, offset: 0, limit: 20 },
+      }),
+    );
+    expect(wikiPage.content).toBe(wikiBody.slice(0, 20));
+    expect(wikiPage.nextOffset).toBe(20);
+
+    const wikiSearch = mcpValue(
+      await contributorClient.callTool({
+        name: "searchWiki",
+        arguments: { projectID: f.projectID, query: "Substrate" },
+      }),
+    );
+    expect(wikiSearch.results).toHaveLength(1);
+    expect(wikiSearch.results[0].pageID).toBe(pageID);
+    expect(wikiSearch.results[0].snippet).toContain("Substrate");
+
+    const delivery = mcpValue(
+      await contributorClient.callTool({
+        name: "getChangeDelivery",
+        arguments: { changeID: f.changeID },
+      }),
+    );
+    expect(delivery.latestCommit).toMatchObject({ commitSha: commitSHA, state: "succeeded" });
+    expect(delivery.pullRequest).toMatchObject({
+      number: 17,
+      url: "https://forge.test/org/repo/pulls/17",
+    });
+    expect(delivery.verification).toMatchObject({
+      verificationID,
+      state: "succeeded",
+      summary: "All 14 checks passed",
+    });
+    expect(delivery.review).toMatchObject({ reviewID, state: "passed" });
+    expect(delivery.openReviewThreads).toHaveLength(1);
+    expect(delivery.openReviewThreads[0].id).toBe(feedbackID);
+
+    // 2. Outsider cannot read project Tickets or Wiki.
+    const outsiderDenied = await outsiderClient.callTool({
+      name: "listTickets",
+      arguments: { projectID: f.projectID },
+    });
+    expect(outsiderDenied.isError).toBe(true);
+    expect(mcpValue(outsiderDenied).error.code).toBe("not-found");
+
+    // 3. Developer gets native zero-CLI SSH metadata and can explicitly release Ticket editing epoch.
+    const sshInfo = mcpValue(
+      await f.client.callTool({
+        name: "getWorkspaceSsh",
+        arguments: { workspaceID: f.workspaceID },
+      }),
+    );
+    expect(sshInfo).toMatchObject({
+      workspaceID: f.workspaceID,
+      kind: "ticket",
+      canConnect: true,
+      sshUser: workspaceSSHUsername(f.workspaceID),
+      workspaceFolder: "/var/lib/kabiro/source/project",
+    });
+    expect(sshInfo.sshCommand).toContain(`ws-${f.workspaceID}@`);
+    expect(sshInfo.sshConfigSnippet).not.toContain("ProxyCommand");
+    expect(sshInfo.ideUrls.cursor).toContain(`ws-${f.workspaceID}@`);
+
+    const releaseID = crypto.randomUUID();
+    const released = mcpValue(
+      await f.client.callTool({
+        name: "releaseTicketEditing",
+        arguments: { workspaceID: f.workspaceID, requestID: releaseID, epoch: 3 },
+      }),
+    );
+    expect(released).toMatchObject({ state: "agent", epoch: 4 });
+    expect(f.probe.released).toEqual([
+      { changeID: f.changeID, userID: f.userID, requestID: releaseID, epoch: 3 },
+    ]);
+
+    // None of the read or metadata operations woke compute.
+    expect(f.probe.calls).toHaveLength(0);
+
+    // 4. Native SSH key management & SSH gateway authorization enforce gateway secret, key ownership, and Workspace compute state.
+    const keyDir = await mkdtemp(join(tmpdir(), "kabiro-ssh-key-auth-"));
+    try {
+      const keyFile = join(keyDir, "id_ed25519");
+      await Bun.$`ssh-keygen -q -t ed25519 -N "" -C "dev@kabiro.test" -f ${keyFile}`.quiet();
+      const pubKey = await readFile(`${keyFile}.pub`, "utf8");
+
+      const sshKeys = createUserSSHKeys(f.database);
+      const savedKey = await sshKeys.add(f.userID, { title: "Work Laptop", publicKey: pubKey });
+      expect(savedKey.title).toBe("Work Laptop");
+      expect(savedKey.fingerprint).toMatch(/^SHA256:/);
+      expect(await sshKeys.list(f.userID)).toHaveLength(1);
+      await expect(sshKeys.add(f.userID, { publicKey: pubKey })).rejects.toThrow(/already added/i);
+
+      const issuedTokens: string[] = [];
+      const sshGateway = createWorkspaceSSHGateway({
+        database: f.database,
+        sshKeys,
+        runtimeHub: {
+          ready: () => true,
+          sourceConnected: () => true,
+        },
+        runtimeController: {
+          start: async () => {
+            throw new Error("Unexpected start");
+          },
+          startPersisted: async () => {
+            throw new Error("Unexpected startPersisted");
+          },
+          resumeForSource: async () => {
+            throw new Error("Unexpected resumeForSource");
+          },
+          get: async () => null,
+        },
+        runtimeAccess: {
+          async issue() {
+            const token = crypto.randomUUID();
+            issuedTokens.push(token);
+            return token;
+          },
+          revoke() {},
+        },
+        kabiroOrigin: "https://kabiro.test",
+      });
+
+      const badSecret = await sshGateway.authorize(
+        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+          method: "POST",
+          body: JSON.stringify({
+            username: workspaceSSHUsername(f.workspaceID),
+            fingerprint: savedKey.fingerprint,
+          }),
+        }),
+      );
+      expect(badSecret.status).toBe(403);
+
+      const unknownKey = await sshGateway.authorize(
+        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+          method: "POST",
+          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+          body: JSON.stringify({
+            username: workspaceSSHUsername(f.workspaceID),
+            fingerprint: "SHA256:unknownfingerprint",
+          }),
+        }),
+      );
+      expect(unknownKey.status).toBe(401);
+
+      // Stopped runtime requires explicit Start (409) and never auto-starts from SSH.
+      await f.database.client`
+        INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
+        VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
+        ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
+      const stopped = await sshGateway.authorize(
+        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+          method: "POST",
+          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+          body: JSON.stringify({
+            username: workspaceSSHUsername(f.workspaceID),
+            fingerprint: savedKey.fingerprint,
+          }),
+        }),
+      );
+      expect(stopped.status).toBe(409);
+
+      // Ready runtime succeeds and issues a single-use stream token.
+      await f.database
+        .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
+      const okAuth = await sshGateway.authorize(
+        new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+          method: "POST",
+          headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+          body: JSON.stringify({
+            username: workspaceSSHUsername(f.workspaceID),
+            fingerprint: savedKey.fingerprint,
+          }),
+        }),
+      );
+      expect(okAuth.status).toBe(200);
+      const { streamToken } = (await okAuth.json()) as { streamToken: string };
+      expect(streamToken.length).toBeGreaterThan(20);
+
+      const upgraded = sshGateway.authorizeStream(
+        new Request("http://127.0.0.1/internal/ssh-gateway/stream", {
+          headers: {
+            "x-kabiro-ssh-gateway-secret": sshGateway.secret,
+            "x-kabiro-ssh-stream-token": streamToken,
+          },
+        }),
+      );
+      expect(upgraded instanceof Response).toBe(false);
+      expect(upgraded).toMatchObject({
+        kind: "browser",
+        attemptID: f.attemptID,
+        channel: "ssh",
+        path: "/ssh",
+        accessToken: issuedTokens[0],
+      });
+
+      // Stream token is single-use.
+      const replay = sshGateway.authorizeStream(
+        new Request("http://127.0.0.1/internal/ssh-gateway/stream", {
+          headers: {
+            "x-kabiro-ssh-gateway-secret": sshGateway.secret,
+            "x-kabiro-ssh-stream-token": streamToken,
+          },
+        }),
+      );
+      expect(replay instanceof Response && replay.status).toBe(401);
+
+      await sshKeys.remove(f.userID, savedKey.id);
+      expect(await sshKeys.list(f.userID)).toHaveLength(0);
+    } finally {
+      await rm(keyDir, { recursive: true, force: true });
+    }
+  } finally {
+    await f.dispose();
+  }
+}, 60_000);
+
+async function freeTCPPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = createNetServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      if (!addr || typeof addr === "string") {
+        srv.close();
+        reject(new Error("Could not allocate free port"));
+        return;
+      }
+      const port = addr.port;
+      srv.close(() => resolve(port));
+    });
+    srv.on("error", reject);
+  });
+}
+
+test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback app forwarding, Yjs conflict safety, and instant revocation", async () => {
+  const f = await substrateFixture("a".repeat(40), "ticket");
+  const dir = await mkdtemp(join(tmpdir(), "kabiro-ssh-live-e2e-"));
+  const workspaceDir = join(dir, "workspace");
+  const binPath = join(dir, "kabiro-runtime-connector");
+  const assignPath = join(dir, "assignment.json");
+  const devKeyPath = join(dir, "dev_ed25519");
+  const rogueKeyPath = join(dir, "rogue_ed25519");
+  const childToken = "e2e-live-child-token";
+  let connector: ReturnType<typeof Bun.spawn> | undefined;
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  let previewApp: ReturnType<typeof Bun.serve> | undefined;
+  let gatewayProc:
+    | { listenAddr: string; hostKeyFingerprint: string; stop: () => Promise<void> }
+    | undefined;
+
+  try {
+    await Bun.$`mkdir -p ${workspaceDir}`.quiet();
+    await writeFile(join(workspaceDir, "app.ts"), "export const version = 1;\n");
+    await writeFile(join(workspaceDir, "notes.md"), "initial note\n");
+
+    // 1. Build the real Go runtime-connector binary & generate real OpenSSH keypairs.
+    await Promise.all([
+      Bun.$`go build -o ${binPath} ./cmd/kabiro-runtime-connector`
+        .cwd("services/runtime-connector")
+        .quiet(),
+      Bun.$`ssh-keygen -q -t ed25519 -N "" -C "dev@kabiro.test" -f ${devKeyPath}`.quiet(),
+      Bun.$`ssh-keygen -q -t ed25519 -N "" -C "rogue@kabiro.test" -f ${rogueKeyPath}`.quiet(),
+    ]);
+    const sshKeys = createUserSSHKeys(f.database);
+    const savedKey = await sshKeys.add(f.userID, {
+      title: "Developer Laptop",
+      publicKey: await readFile(`${devKeyPath}.pub`, "utf8"),
+    });
+
+    // 2. Prepare ready runtime attempt & human writer authority in Postgres.
+    await f.database.client`
+      INSERT INTO kabiro.runtime_attempt(
+        id, project_id, change_id, workspace_id, generation, revision, state,
+        parent_connector_token_hash, create_intended_at, created_by
+      ) VALUES (
+        ${f.attemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 1, ${"a".repeat(40)},
+        'ready', ${"c".repeat(64)}, now(), ${f.userID}
+      )
+      ON CONFLICT (id) DO UPDATE SET state='ready', workspace_id=${f.workspaceID}`;
+    await f.database
+      .client`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
+    await f.database.client`
+      INSERT INTO kabiro.change_writer(change_id, state, user_id, epoch, updated_at)
+      VALUES(${f.changeID}, 'human', ${f.userID}, 1, now())
+      ON CONFLICT (change_id) DO UPDATE SET state='human', user_id=${f.userID}`;
+
+    // 3. Start a real loopback HTTP dev server simulating Live Preview reading from workspaceDir.
+    previewApp = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        return new Response(await readFile(join(workspaceDir, "app.ts"), "utf8"));
+      },
+    });
+
+    // 4. Wire real RuntimeHub + createWorkspaceSSHGateway + createRuntimeWriterBoundary.
+    const hub = new RuntimeHub(async () => {});
+    hub.allow(f.attemptID, 1, hashConnectorToken("unused-parent"), hashConnectorToken(childToken));
+    const activeGrants = new Map<string, string>();
+    const runtimeAccess = {
+      async issue(grant: { userID: string }) {
+        const token = crypto.randomUUID();
+        activeGrants.set(token, grant.userID);
+        return token;
+      },
+      revoke(token: string) {
+        activeGrants.delete(token);
+        hub.revokeAccess(token);
+      },
+      has(token: string) {
+        return activeGrants.has(token);
+      },
+    };
+    const writerBoundary = createRuntimeWriterBoundary(hub, async (data, send) => {
+      if (data.kind !== "browser" || !data.accessToken || !runtimeAccess.has(data.accessToken)) {
+        throw new Error("SSH grant revoked");
+      }
+      send();
+    });
+
+    let childConnected = false;
+    let sshGateway!: ReturnType<typeof createWorkspaceSSHGateway>;
+    server = Bun.serve<RuntimeSocketData>({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request, srv) {
+        const url = new URL(request.url);
+        if (url.pathname === "/internal/runtime-connect") {
+          const data = hub.authorize(request, hashConnectorToken);
+          if (!data) return new Response("Unauthorized", { status: 401 });
+          srv.upgrade(request, {
+            data,
+            headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
+          });
+          return undefined;
+        }
+        if (url.pathname === "/internal/ssh-gateway/authorize" && request.method === "POST") {
+          return sshGateway.authorize(request);
+        }
+        if (url.pathname === "/internal/ssh-gateway/stream") {
+          const authorized = sshGateway.authorizeStream(request);
+          if (authorized instanceof Response) return authorized;
+          srv.upgrade(request, { data: authorized });
+          return undefined;
+        }
+        return new Response("Not found", { status: 404 });
+      },
+      websocket: {
+        open(ws) {
+          writerBoundary.open(ws);
+        },
+        message(ws, msg) {
+          if (typeof msg === "string" && msg.includes('"hello"')) childConnected = true;
+          writerBoundary.message(ws, msg);
+        },
+        close(ws) {
+          writerBoundary.close(ws);
+          if (ws.data.kind === "browser" && ws.data.channel === "ssh" && ws.data.accessToken) {
+            runtimeAccess.revoke(ws.data.accessToken);
+          }
+        },
+      },
+    });
+    const origin = `http://127.0.0.1:${server.port}`;
+    sshGateway = createWorkspaceSSHGateway({
+      database: f.database,
+      sshKeys,
+      runtimeHub: {
+        ready: () => childConnected,
+        sourceConnected: () => childConnected,
+      },
+      runtimeController: {
+        start: async () => {
+          throw new Error("Unexpected start");
+        },
+        startPersisted: async () => {
+          throw new Error("Unexpected startPersisted");
+        },
+        resumeForSource: async () => {
+          throw new Error("Unexpected resume");
+        },
+        get: async () => null,
+      },
+      runtimeAccess,
+      kabiroOrigin: origin,
+      hostKeySecret: "test-stable-host-key-secret",
+    });
+
+    // 5. Launch real Go runtime-connector child AND real Go ssh-gateway!
+    await writeFile(
+      assignPath,
+      JSON.stringify({
+        version: 1,
+        runtimeAttemptId: f.attemptID,
+        generation: 1,
+        workspaceFolder: workspaceDir,
+        remoteWorkspaceFolder: workspaceDir,
+        repositoryUrl: "https://forge.test/org/repo.git",
+        repositoryIdentity: "org-repo",
+        revision: "a".repeat(40),
+        actorTemplatePath: ".kabiro/actor-template.json",
+        controlUrl: `ws://127.0.0.1:${server.port}/internal/runtime-connect`,
+        channels: [{ name: "ide", kind: "ide" }],
+        processes: [],
+      }),
+    );
+    connector = Bun.spawn([binPath, "child", "--assignment", assignPath], {
+      env: { ...process.env, KABIRO_CONNECTOR_TOKEN: childToken },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const serverPort = server.port;
+    if (!serverPort) throw new Error("Server port missing");
+    gatewayProc = await sshGateway.startProcess({
+      httpPort: serverPort,
+      listenHost: "127.0.0.1",
+      listenPort: 0,
+      binaryPath: binPath,
+    });
+    const sshPort = Number(gatewayProc.listenAddr.split(":").pop());
+    const sshUser = workspaceSSHUsername(f.workspaceID);
+    const deadline = Date.now() + 10_000;
+    while (!childConnected && Date.now() < deadline) await Bun.sleep(40);
+    expect(childConnected).toBe(true);
+
+    const baseSSHArgs = (keyPath: string) => [
+      "-i",
+      keyPath,
+      "-p",
+      String(sshPort),
+      "-o",
+      "IdentitiesOnly=yes",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "LogLevel=ERROR",
+      `${sshUser}@127.0.0.1`,
+    ];
+
+    // Unregistered key is rejected cleanly by the native SSH gateway.
+    const rejected = await Bun.$`ssh ${baseSSHArgs(rogueKeyPath)} "echo nope"`.nothrow();
+    expect(rejected.exitCode).not.toBe(0);
+
+    // 6. Wire real WorkspaceCollaboration directly over workspaceDir (canonical Actor filesystem).
+    const collaboration = createWorkspaceCollaboration(f.database, {
+      async forward(_workspaceID, _userID, operation, request) {
+        const body = (await request.json()) as {
+          path: string;
+          content?: string;
+          expectedVersion?: string;
+        };
+        const filePath = join(workspaceDir, body.path);
+        if (operation === "read") {
+          try {
+            const [bytes, info] = await Promise.all([readFile(filePath), stat(filePath)]);
+            const version = createHash("sha256").update(bytes).digest("hex");
+            return new Response(
+              JSON.stringify({
+                kind: "file",
+                size: bytes.length,
+                mtime: Math.trunc(info.mtimeMs),
+                ctime: Math.trunc(info.ctimeMs),
+                content: bytes.toString("base64"),
+                version,
+              }),
+              { headers: { "content-type": "application/json" } },
+            );
+          } catch {
+            return new Response(null, { status: 404 });
+          }
+        }
+        if (operation === "write") {
+          const bytes = Buffer.from(body.content ?? "", "base64");
+          await writeFile(filePath, bytes);
+          const info = await stat(filePath);
+          const version = createHash("sha256").update(bytes).digest("hex");
+          return new Response(
+            JSON.stringify({
+              kind: "file",
+              size: bytes.length,
+              mtime: Math.trunc(info.mtimeMs),
+              ctime: Math.trunc(info.ctimeMs),
+              version,
+            }),
+            { headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(null, { status: 400 });
+      },
+    });
+
+    await collaboration.enable(f.userID, f.workspaceID, crypto.randomUUID());
+    const cleanBefore = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(cleanBefore.content).toBe("initial note\n");
+    expect(cleanBefore.conflict).toBe(false);
+
+    // 7. Edit files over 100% VANILLA OpenSSH (ZERO CLI, ZERO ProxyCommand)!
+    const editRes =
+      await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'export const version = 2;\n' > app.ts && printf 'clean ssh update\n' > notes.md"`.nothrow();
+    expect(editRes.exitCode).toBe(0);
+
+    // 8. Clean Yjs buffer sees the SSH disk edit live immediately with no conflict!
+    const afterCleanEdit = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(afterCleanEdit.content).toBe("clean ssh update\n");
+    expect(afterCleanEdit.conflict).toBe(false);
+
+    // 9. Unsaved browser/Yjs edit + concurrent vanilla SSH edit -> conflict detected & browser draft preserved!
+    await collaboration.edit(
+      { userID: f.userID, sessionID: crypto.randomUUID(), kind: "person" },
+      f.workspaceID,
+      {
+        path: "notes.md",
+        revision: afterCleanEdit.revision,
+        edits: [
+          {
+            offset: 0,
+            deleteCount: afterCleanEdit.content.length,
+            text: "unsaved browser draft\n",
+          },
+        ],
+      },
+    );
+    const sshOverwrite =
+      await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'ssh concurrent edit\n' > notes.md"`.nothrow();
+    expect(sshOverwrite.exitCode).toBe(0);
+
+    const conflicted = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(conflicted.conflict).toBe(true);
+    expect(conflicted.content).toBe("unsaved browser draft\n");
+    expect(conflicted.savedContent).toBe("ssh concurrent edit\n");
+    await expect(
+      collaboration.save(f.userID, f.workspaceID, {
+        path: "notes.md",
+        revision: conflicted.revision,
+      }),
+    ).rejects.toThrow(/conflict|outside shared editing/i);
+
+    await collaboration.resolve(f.userID, f.workspaceID, {
+      requestID: crypto.randomUUID(),
+      path: "notes.md",
+      revision: conflicted.revision,
+      diskVersion: conflicted.diskVersion,
+      choice: "use-saved",
+    });
+    const afterResolve = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(afterResolve.conflict).toBe(false);
+    expect(afterResolve.content).toBe("ssh concurrent edit\n");
+
+    // 10. Vanilla OpenSSH loopback port forwarding (-L) reaches the Workspace's live dev server!
+    const localForwardPort = await freeTCPPort();
+    const tunnelProc = Bun.spawn(
+      [
+        "ssh",
+        "-N",
+        "-L",
+        `127.0.0.1:${localForwardPort}:127.0.0.1:${previewApp.port}`,
+        ...baseSSHArgs(devKeyPath),
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    try {
+      let forwardedBody = "";
+      const forwardDeadline = Date.now() + 8_000;
+      while (Date.now() < forwardDeadline) {
+        try {
+          const res = await fetch(`http://127.0.0.1:${localForwardPort}/`);
+          if (res.ok) {
+            forwardedBody = await res.text();
+            break;
+          }
+        } catch {
+          await Bun.sleep(50);
+        }
+      }
+      expect(forwardedBody).toBe("export const version = 2;\n");
+
+      // 11. Revoking the runtimeAccess grant immediately terminates the active vanilla SSH tunnel!
+      expect(activeGrants.size).toBeGreaterThan(0);
+      for (const token of [...activeGrants.keys()]) {
+        runtimeAccess.revoke(token);
+      }
+      const exitCode = await Promise.race([
+        tunnelProc.exited,
+        Bun.sleep(5_000).then(() => "timeout" as const),
+      ]);
+      expect(exitCode).not.toBe("timeout");
+      expect(exitCode).not.toBe(0);
+    } finally {
+      tunnelProc.kill();
+      await tunnelProc.exited.catch(() => {});
+    }
+
+    // 12. Removing the user's SSH key immediately blocks subsequent SSH logins!
+    await sshKeys.remove(f.userID, savedKey.id);
+    const afterKeyRemoved = await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "echo blocked"`.nothrow();
+    expect(afterKeyRemoved.exitCode).not.toBe(0);
+
+    await collaboration.close();
+  } finally {
+    await gatewayProc?.stop();
+    connector?.kill();
+    await connector?.exited.catch(() => {});
+    await previewApp?.stop(true);
+    await server?.stop(true);
+    await f.dispose();
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 90_000);

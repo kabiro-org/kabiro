@@ -113,6 +113,17 @@ func main() {
 		}
 		return
 	}
+	if os.Args[1] == "ssh-gateway" {
+		if len(os.Args) != 2 {
+			fail("ssh-gateway accepts only its fixed stdin configuration")
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		if err := connector.RunSSHGateway(ctx, os.Stdin, os.Stdout); err != nil {
+			fail(err.Error())
+		}
+		return
+	}
 	if os.Args[1] != "child" {
 		fail("mode must be a native entrypoint or child")
 	}

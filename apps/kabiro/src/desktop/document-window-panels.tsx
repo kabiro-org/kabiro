@@ -13,6 +13,7 @@ import { EpicProposalWorkspace } from "../tickets/epic-proposal-workspace";
 import { TicketDraftWorkspace } from "../tickets/ticket-draft-workspace";
 import { TicketWorkspace } from "../tickets/ticket-workspace";
 import { TrashWorkspace } from "../trash-workspace";
+import { deriveWorkspaceID, openLocalConnect } from "../workspace/client";
 import { loadRuntimeWorkspace } from "../workspace-chunks";
 import type { DocumentWindowModel } from "./kabiro-view-models";
 
@@ -234,6 +235,45 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                   );
               }}
               onOpenIDE={() => void model.openTicketIDE()}
+              onOpenLocalConnect={
+                model.canDevelopProject()
+                  ? () => {
+                      const activeTicket = current().ticket;
+                      const activeChange = model.selectedChange();
+                      const projectID = model.selectedProjectID();
+                      const hasLiveChange = Boolean(
+                        activeChange &&
+                          !["cancelled", "cancelling", "delivering", "delivered"].includes(
+                            activeChange.state,
+                          ),
+                      );
+                      const resolveAndOpen = async () => {
+                        const attemptWorkspaceID = activeChange
+                          ? model.attempts().find((attempt) => attempt.changeId === activeChange.id)
+                              ?.workspaceId
+                          : undefined;
+                        const workspaceID =
+                          hasLiveChange && activeChange
+                            ? (attemptWorkspaceID ??
+                              (await deriveWorkspaceID("ticket", activeChange.id)))
+                            : projectID
+                              ? await deriveWorkspaceID(
+                                  "personal",
+                                  `${projectID}:${model.bootstrap.session.user.id}`,
+                                )
+                              : undefined;
+                        openLocalConnect({
+                          projectID,
+                          ticketID: activeTicket.id,
+                          ticketTitle: activeTicket.title,
+                          changeID: hasLiveChange ? activeChange?.id : undefined,
+                          workspaceID,
+                        });
+                      };
+                      void resolveAndOpen();
+                    }
+                  : undefined
+              }
               onOpenPreview={
                 model.selectedChange() &&
                 (model.ticketPreviewTarget(model.selectedChange()?.id) ||

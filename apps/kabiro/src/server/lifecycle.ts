@@ -34,7 +34,7 @@ type LifecycleServices = Pick<
   | "workspaceCollaboration"
   | "workspaceSubmission"
 > &
-  Partial<Pick<KabiroApplication, "workspaceSources" | "developerEditors">>;
+  Partial<Pick<KabiroApplication, "workspaceSources" | "workspaceSSHGateway" | "developerEditors">>;
 
 export function startKabiroLifecycle(
   application: LifecycleServices,
@@ -175,6 +175,7 @@ export function startKabiroLifecycle(
         jobs.close(),
         application.workspaceCommands.close(),
         application.workspaceFiles.close(),
+        application.workspaceSSHGateway?.close(),
         application.workspaceCollaboration.close(),
         application.workspaceSubmission.close(),
         monitoringWorker.close(),

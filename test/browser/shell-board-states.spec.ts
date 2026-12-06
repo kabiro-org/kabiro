@@ -272,3 +272,40 @@ test("an unknown Project link keeps its unavailable notice and retry without cho
     });
   }
 });
+
+test("Connect local agent stays out of the primary Ticket bar and opens cleanly from the menu and Cmd+K", async ({
+  page,
+}, testInfo) => {
+  const id = await addProject("Local agent project", "shell-local-agent");
+  const ticketID = crypto.randomUUID();
+  await database.client`INSERT INTO kabiro.ticket(id,project_id,title,state,created_by)
+    VALUES(${ticketID},${id},'Ship zero-CLI local MCP agent flow','ready',${userID})`;
+
+  await page.goto(`/projects/${id}/tickets/${ticketID}`);
+  // Primary Ticket bar stays uncluttered; no browser IDE mounts.
+  await expect(page.getByRole("button", { name: "Work locally" })).toHaveCount(0);
+  await expect(page.locator("iframe")).toHaveCount(0);
+
+  // Open from Ticket ··· secondary menu.
+  await page.locator(".ticket-secondary-actions .workspace-menu-trigger").click();
+  await page.getByRole("menuitem", { name: "Connect local agent", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Connect local agent" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(ticketID)).toBeVisible();
+  await expect(dialog.getByText(/\/api\/mcp$/)).toBeVisible();
+  await expect(dialog.getByText("kabiro login")).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath("local-agent-dialog-light.png") });
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // Switch to dark mode and open via Cmd+K.
+  await page.keyboard.press("Control+k");
+  await page.getByRole("option", { name: /Dark/ }).click();
+  await page.keyboard.press("Control+k");
+  await page.getByRole("combobox").fill("mcp");
+  await expect(page.getByRole("option", { name: /Connect local coding agent/ })).toBeVisible();
+  await page.getByRole("option", { name: /Connect local coding agent/ }).click();
+  await expect(dialog).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("local-agent-dialog-dark.png") });
+});

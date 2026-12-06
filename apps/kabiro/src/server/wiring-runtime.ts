@@ -8,6 +8,7 @@ import { createProjectAppPreviews } from "../access/previews";
 import { createAccessRevocation } from "../access/revocation";
 import { createRuntimeAccess } from "../access/runtime";
 import { createAccessService } from "../access/service";
+import { createUserSSHKeys } from "../access/ssh-keys";
 import { createBuildBrowserController } from "../agent/browser-controller";
 import { createBuildBrowserEndpoint } from "../agent/browser-endpoint";
 import { createCandidateReviewController } from "../agent/candidate-review";
@@ -47,6 +48,7 @@ import { createPersonalCoding } from "../workspace/personal-coding";
 import { createWorkspaceSharing } from "../workspace/sharing";
 import { createWorkspaceSourceController } from "../workspace/source-controller";
 import { createWorkspaceSourceProtocol } from "../workspace/source-protocol";
+import { createWorkspaceSSHGateway } from "../workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../workspace/submission";
 import { createSubstrateSources } from "../workspace/substrate-source";
 import { createWorkspaceTransferRoutes } from "../workspace/transfer-routes";
@@ -251,6 +253,16 @@ export async function wireRuntime({
     files: workspaceFiles,
     origin: kabiroOrigin,
   });
+  const userSSHKeys = createUserSSHKeys(database);
+  const workspaceSSHGateway = createWorkspaceSSHGateway({
+    database,
+    sshKeys: userSSHKeys,
+    runtimeHub,
+    runtimeController,
+    runtimeAccess,
+    kabiroOrigin,
+    hostKeySecret: runtimeSecret,
+  });
 
   const releaseController = createReleaseController({
     database,
@@ -392,6 +404,8 @@ export async function wireRuntime({
     personalCoding,
     workspaceSubmission,
     workspaceTransferRoutes,
+    userSSHKeys,
+    workspaceSSHGateway,
     releaseController,
     sourceProtocol,
     projectAppPreviews,

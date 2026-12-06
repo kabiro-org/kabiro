@@ -39,13 +39,19 @@ export function createRuntimeWriterBoundary(
   }
   return {
     open(socket: ServerWebSocket<RuntimeSocketData>) {
-      if (socket.data.kind !== "browser" || !["terminal", "language"].includes(socket.data.channel))
+      if (
+        socket.data.kind !== "browser" ||
+        !["terminal", "language", "ssh"].includes(socket.data.channel)
+      )
         return hub.open(socket);
       queues.set(socket, { tail: Promise.resolve(), bytes: 0, closed: false });
       enqueue(socket, 0, () => hub.open(socket));
     },
     message(socket: ServerWebSocket<RuntimeSocketData>, message: string | Buffer) {
-      if (socket.data.kind !== "browser" || !["terminal", "language"].includes(socket.data.channel))
+      if (
+        socket.data.kind !== "browser" ||
+        !["terminal", "language", "ssh"].includes(socket.data.channel)
+      )
         return hub.message(socket, message);
       enqueue(socket, Buffer.byteLength(message), () => hub.message(socket, message));
     },

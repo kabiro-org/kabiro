@@ -25,6 +25,7 @@ type childRuntime struct {
 	processes      *processManager
 	terminals      *terminalManager
 	languages      *languageManager
+	ssh            *sshManager
 	commands       *commandManager
 	files          *containerFileManager
 }
@@ -104,6 +105,11 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 			return fail(errors.New("container file access could not initialize"))
 		}
 		defer runtime.files.Close()
+		runtime.ssh, err = newSSHManager(ctx, assignment, runtime.send)
+		if err != nil {
+			return fail(errors.New("workspace SSH access could not initialize"))
+		}
+		defer runtime.ssh.CloseAll()
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()

@@ -1,15 +1,17 @@
 import { and, eq, sql as expression, gt, ne, or } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { authSession, runtimeAttempt } from "#db/schema";
+import { authSession, operation, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
 import { createAccessController } from "./controller";
+import { USER_SSH_KEY_KIND } from "./ssh-keys";
 
 type Grant = {
   attemptID: string;
   channel: "app" | "ide";
   appChannel?: string;
   userID: string;
-  sessionID: string;
+  sessionID?: string;
+  sshKeyID?: string;
   expires: number;
   mode: "embedded" | "top-level";
 };
@@ -76,22 +78,40 @@ export function createRuntimeAccess(
   }
   async function valid(grant: Grant) {
     if (grant.expires <= now()) return false;
-    const sessions = await drizzleTransaction(database.client)
-      .select({ id: authSession.id })
-      .from(authSession)
-      .where(
-        and(
-          eq(authSession.id, grant.sessionID),
-          eq(authSession.userId, grant.userID),
-          gt(authSession.expiresAt, expression`now()`),
-          ne(authSession.loginMethod, "identity-test"),
-          or(
-            ne(authSession.loginMethod, "sso"),
-            gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+    if (grant.sshKeyID) {
+      const keys = await drizzleTransaction(database.client)
+        .select({ id: operation.id })
+        .from(operation)
+        .where(
+          and(
+            eq(operation.id, grant.sshKeyID),
+            eq(operation.kind, USER_SSH_KEY_KIND),
+            eq(operation.scopeType, "user"),
+            eq(operation.scopeId, grant.userID),
+            eq(operation.state, "active"),
           ),
-        ),
-      );
-    if (!sessions.length) return false;
+        )
+        .limit(1);
+      if (!keys.length) return false;
+    } else {
+      if (!grant.sessionID) return false;
+      const sessions = await drizzleTransaction(database.client)
+        .select({ id: authSession.id })
+        .from(authSession)
+        .where(
+          and(
+            eq(authSession.id, grant.sessionID),
+            eq(authSession.userId, grant.userID),
+            gt(authSession.expiresAt, expression`now()`),
+            ne(authSession.loginMethod, "identity-test"),
+            or(
+              ne(authSession.loginMethod, "sso"),
+              gt(authSession.authenticatedAt, expression`now()-interval '24 hours'`),
+            ),
+          ),
+        );
+      if (!sessions.length) return false;
+    }
     try {
       await access.requireRuntime(grant.userID, grant.attemptID, grant.channel);
       return true;

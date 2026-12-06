@@ -398,6 +398,9 @@ export function TicketDocumentHeader(props: {
                 )}
                 historyOpen={props.historyOpen}
                 onHistory={props.onToggleHistory}
+                onConnectLocalAgent={
+                  props.workspace.canDevelop ? props.workspace.onOpenLocalConnect : undefined
+                }
               />
             </Show>
           </div>

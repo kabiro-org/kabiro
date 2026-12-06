@@ -25,7 +25,8 @@ export type ExternalMCPServices = {
   workspaceFiles: ReturnType<typeof createWorkspaceContainerFiles>;
   workspaceCollaboration: ReturnType<typeof createWorkspaceCollaboration>;
   workspaceSubmission: ReturnType<typeof createWorkspaceSubmission>;
-  writers: Pick<ReturnType<typeof createChangeWriterController>, "view" | "takeOver">;
+  writers: Pick<ReturnType<typeof createChangeWriterController>, "view" | "takeOver"> &
+    Partial<Pick<ReturnType<typeof createChangeWriterController>, "release">>;
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeAccess: ReturnType<typeof createRuntimeAccess>;
   runtimeHub: RuntimeHub;

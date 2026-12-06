@@ -20,6 +20,7 @@ import { SettingsDialog } from "../ui/settings-dialog";
 
 type SaveFeedbackState = ComponentProps<typeof SaveFeedback>["state"];
 
+import { openLocalConnect } from "./client";
 import { WorkspaceSharingDialog, WorkspaceSharingToolbar } from "./workspace-sharing-dialog";
 import {
   type AvailableWorkspace,
@@ -58,6 +59,15 @@ export function WorkspaceSharingBar(props: {
   const [dialogState, setDialogState] = createSignal<SharingDialogState>(
     INITIAL_SHARING_DIALOG_STATE,
   );
+  const openLocal = () => {
+    if (!props.workspaceID) return;
+    const selected = available().find((row) => row.workspaceID === props.workspaceID);
+    openLocalConnect({
+      workspaceID: props.workspaceID,
+      projectID: props.projectID,
+      label: selected?.name,
+    });
+  };
   const [saveStatus, setSaveStatus] = createSignal<SaveFeedbackState>("idle");
   const [listingError, setListingError] = createSignal("");
   const [pendingSubmitConfirm, setPendingSubmitConfirm] = createSignal<{
@@ -370,9 +380,22 @@ export function WorkspaceSharingBar(props: {
             onManage={() => void manage()}
             onEnableCollaboration={() => void enableCollaboration()}
             onSubmitCheckout={() => void submitCheckout()}
+            onOpenLocalIDE={openLocal}
           />
         }
       >
+        <Show when={props.workspaceID}>
+          <button
+            type="button"
+            class="workspace-action min-h-[26px] px-2 py-0 rounded-xs text-xs"
+            disabled={busy()}
+            data-tip={t("workspace.localAgentTip")}
+            data-tip-speed="quick"
+            onClick={openLocal}
+          >
+            {t("workspace.localAgentShortButton")}
+          </button>
+        </Show>
         <Show
           when={
             props.workspaceID &&

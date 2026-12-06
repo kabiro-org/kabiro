@@ -133,6 +133,22 @@ export const settingsCoreEn = {
   securityConfirmSignOutEverywhere: "Confirm sign out everywhere",
   securitySessionsBody: "Manage active browser sessions on this device or across all devices.",
   securityReloadButton: "Reload security settings",
+  sshKeysTitle: "SSH keys",
+  sshKeysDescription:
+    "Add your public SSH key to open Workspaces directly from your local terminal or remote-SSH editor without installing a CLI.",
+  sshKeysEmpty: "No SSH keys added yet.",
+  sshKeysAddToggle: "Add SSH key",
+  sshKeysTitleLabel: "Label (optional)",
+  sshKeysTitlePlaceholder: "e.g. Work laptop",
+  sshKeysPublicKeyLabel: "Public key",
+  sshKeysPublicKeyPlaceholder: "ssh-ed25519 AAAA... you@example.com",
+  sshKeysAddAction: "Save key",
+  sshKeysAdding: "Saving…",
+  sshKeysRemoveAction: "Remove",
+  sshKeysCancel: "Cancel",
+  sshKeysLoadFailed: "Could not load SSH keys.",
+  sshKeysSaveFailed: "Could not save SSH key.",
+  sshKeysRemoveFailed: "Could not remove SSH key.",
 
   // Access — accounts & project members
   accessUpdateFailed: "Could not update access",

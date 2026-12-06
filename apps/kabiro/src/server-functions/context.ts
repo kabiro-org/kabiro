@@ -1,5 +1,6 @@
 import { getRequestEvent } from "@solidjs/web";
 import type { createAccessService } from "../access/service";
+import type { createUserSSHKeys } from "../access/ssh-keys";
 import type { createWriterService } from "../access/writer-service";
 import type { createAgentService } from "../agent/service";
 import type { createAttachmentStore } from "../attachments/store";
@@ -28,6 +29,7 @@ import type { createSkillService } from "../skills/service";
 import type { createSystemTopologyController } from "../system-topology/controller";
 import type { createUsageService } from "../usage/service";
 import type { createWorkspaceService } from "../workspace/service";
+import type { createWorkspaceSSHGateway } from "../workspace/ssh-gateway";
 import type { ServerResult } from "./result";
 
 export type KabiroServices = {
@@ -62,6 +64,8 @@ export type KabiroServices = {
   projectAgents: ReturnType<typeof createProjectAgentsController>;
   systemTopology: ReturnType<typeof createSystemTopologyController>;
   deployTargets: ReturnType<typeof createDeployTargetsController>;
+  sshKeys?: ReturnType<typeof createUserSSHKeys>;
+  sshGateway?: ReturnType<typeof createWorkspaceSSHGateway>;
 };
 
 export type KabiroFunctionContext = KabiroServices & {

@@ -32,6 +32,7 @@ export function WorkspaceSharingToolbar(props: {
   onManage: () => void;
   onEnableCollaboration: () => void;
   onSubmitCheckout: () => void;
+  onOpenLocalIDE: () => void;
 }) {
   return (
     <>
@@ -67,6 +68,16 @@ export function WorkspaceSharingToolbar(props: {
           </span>
         }
       >
+        <Show when={props.workspaceID}>
+          <button
+            type="button"
+            class="workspace-action min-h-7 px-2 py-0.5 rounded-xs text-xs pointer-coarse:min-h-[var(--touch-target)]"
+            disabled={props.busy}
+            onClick={props.onOpenLocalIDE}
+          >
+            {t("workspace.localAgentShortButton")}
+          </button>
+        </Show>
         <Show
           when={
             props.workspaceID &&

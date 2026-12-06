@@ -145,6 +145,22 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   securitySessionsBody:
     "Verwalte aktive Browser-Sitzungen auf diesem Gerät oder geräteübergreifend.",
   securityReloadButton: "Sicherheitseinstellungen neu laden",
+  sshKeysTitle: "SSH-Schlüssel",
+  sshKeysDescription:
+    "Hinterlege deinen öffentlichen SSH-Schlüssel, um Workspaces direkt im lokalen Terminal oder Remote-SSH-Editor ohne CLI zu öffnen.",
+  sshKeysEmpty: "Noch keine SSH-Schlüssel hinterlegt.",
+  sshKeysAddToggle: "SSH-Schlüssel hinzufügen",
+  sshKeysTitleLabel: "Bezeichnung (optional)",
+  sshKeysTitlePlaceholder: "z. B. Arbeits-Laptop",
+  sshKeysPublicKeyLabel: "Öffentlicher Schlüssel",
+  sshKeysPublicKeyPlaceholder: "ssh-ed25519 AAAA... du@example.com",
+  sshKeysAddAction: "Schlüssel speichern",
+  sshKeysAdding: "Speichern…",
+  sshKeysRemoveAction: "Entfernen",
+  sshKeysCancel: "Abbrechen",
+  sshKeysLoadFailed: "SSH-Schlüssel konnten nicht geladen werden.",
+  sshKeysSaveFailed: "SSH-Schlüssel konnte nicht gespeichert werden.",
+  sshKeysRemoveFailed: "SSH-Schlüssel konnte nicht entfernt werden.",
 
   // Access — accounts & project members
   accessUpdateFailed: "Zugriff konnte nicht aktualisiert werden",
