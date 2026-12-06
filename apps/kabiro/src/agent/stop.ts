@@ -1,4 +1,4 @@
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { publishStopBarrierIn } from "./stop-barrier";

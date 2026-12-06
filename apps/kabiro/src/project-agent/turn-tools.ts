@@ -5,13 +5,13 @@ import { type attachmentToolCallInput, attachmentURL } from "#domain/conversatio
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { attachmentContextIn } from "../attachments/api";
-import { createAttachmentTools } from "../attachments/tools-api";
+import { createAttachmentTools } from "../attachments/api";
 import { CommandError } from "../command-error";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput } from "../knowledge/contracts";
 import type { LearningSourceArtifact } from "../learning/api";
 import { connectKabiroMCP, mcpSourceTools } from "../mcp/api";
-import { mcpDigest } from "../mcp/library-api";
+import { mcpDigest } from "../mcp/api";
 import { readResearch, searchResearch } from "./research";
 import { projectStudioTools } from "./studio-tools";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-types";

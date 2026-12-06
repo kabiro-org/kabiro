@@ -5,7 +5,7 @@ import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace/s
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import { json } from "../http";
-import type { RuntimeSocketData } from "../runtime/transport-api";
+import type { RuntimeSocketData } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
 const GATEWAY_SECRET_HEADER = "x-kabiro-ssh-gateway-secret";

@@ -3,6 +3,7 @@ import type { WikiPageSnapshot } from "#domain/knowledge/generation";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
 import { publishWikiPackage } from "../../apps/kabiro/src/knowledge/publication";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
 test.each([
@@ -221,7 +222,7 @@ test("Wiki publication waits on the Project lock and rejects a concurrent manual
       SELECT state,(payload->>'pageCount')::int AS count FROM kabiro.operation WHERE id=${generationID} AND kind='knowledge.generation'`;
     expect(generation).toEqual({ state: "running", count: null });
     let inferences = 0;
-    knowledge = createKnowledgeController(database, undefined, async () => {
+    knowledge = createKnowledgeController(database, envForgejoClient(), async () => {
       inferences++;
       return { pages: [] };
     });

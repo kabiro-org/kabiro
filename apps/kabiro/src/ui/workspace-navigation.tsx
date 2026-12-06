@@ -1,7 +1,76 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, onCleanup } from "solid-js";
 import { resolvedLocale, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { bindSurfaceLayer } from "./popover";
+
+function isVisibleElement(element: HTMLElement | undefined | null): element is HTMLElement {
+  return Boolean(element && element.getClientRects().length > 0);
+}
+
+function positionNavigationPanel(
+  panel: HTMLElement,
+  root: HTMLElement,
+  opener: HTMLButtonElement | undefined,
+) {
+  if (!opener) return;
+  const bounds = root.getBoundingClientRect();
+  const anchor = opener.getBoundingClientRect();
+  const top = anchor.bottom - bounds.top + 4;
+  panel.style.setProperty("--navigation-menu-top", `${top}px`);
+  panel.style.setProperty(
+    "--navigation-menu-left",
+    `${Math.max(8, Math.min(anchor.left - bounds.left, bounds.width - panel.offsetWidth - 8))}px`,
+  );
+  panel.style.setProperty(
+    "--navigation-menu-height",
+    `${Math.max(44, Math.min(bounds.bottom, innerHeight) - bounds.top - top - 8)}px`,
+  );
+}
+
+function followRestoredFocus(root: HTMLElement | undefined, restore: () => void): () => void {
+  let frame = 0;
+  let active = true;
+  let observer: MutationObserver | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const stop = () => {
+    if (!active) return;
+    active = false;
+    cancelAnimationFrame(frame);
+    observer?.disconnect();
+    if (timer !== undefined) clearTimeout(timer);
+    document.removeEventListener("pointerdown", stop, true);
+    document.removeEventListener("keydown", stop, true);
+  };
+
+  const scheduleRestore = () => {
+    if (!active || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (active && document.activeElement === document.body) restore();
+    });
+  };
+
+  frame = requestAnimationFrame(() => {
+    frame = 0;
+    if (!active) return;
+    restore();
+    // A page that loads late renders its own header, which replaces the focused opener.
+    // Watch DOM mutations instead of polling to follow focus to the new opener until interaction.
+    observer = new MutationObserver(scheduleRestore);
+    observer.observe(root ?? document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["hidden", "class", "style"],
+    });
+    timer = setTimeout(stop, 4000);
+    document.addEventListener("pointerdown", stop, true);
+    document.addEventListener("keydown", stop, true);
+  });
+
+  return stop;
+}
 
 /** The same sidebar stays mounted when it becomes a compact navigation popover. */
 export function createWorkspaceNavigation(options: {
@@ -14,37 +83,26 @@ export function createWorkspaceNavigation(options: {
   const [compact, setCompact] = createSignal(false);
   const [open, setOpen] = createSignal(false);
   let opener: HTMLButtonElement | undefined;
+  let stopFocusFollow: (() => void) | undefined;
+
+  onCleanup(() => stopFocusFollow?.());
+
   const close = (restoreFocus = false) => {
     setOpen(false);
+    stopFocusFollow?.();
+    stopFocusFollow = undefined;
     if (!restoreFocus) return;
-    const visible = (element: HTMLElement | undefined | null) =>
-      element && element.getClientRects().length > 0;
     const restore = () => {
-      const target = visible(opener)
+      const target = isVisibleElement(opener)
         ? opener
         : Array.from(
             options.root()?.querySelectorAll<HTMLButtonElement>(`[aria-controls="${id}"]`) ?? [],
-          ).find(visible);
+          ).find(isVisibleElement);
       target?.focus({ preventScroll: true });
     };
-    requestAnimationFrame(() => {
-      restore();
-      // A page that loads late renders its own header, which replaces the focused opener.
-      // Follow focus to the new opener until the person moves on.
-      const stop = () => {
-        clearInterval(poll);
-        clearTimeout(timer);
-        document.removeEventListener("pointerdown", stop, true);
-        document.removeEventListener("keydown", stop, true);
-      };
-      const poll = setInterval(() => {
-        if (document.activeElement === document.body) restore();
-      }, 100);
-      const timer = setTimeout(stop, 4000);
-      document.addEventListener("pointerdown", stop, true);
-      document.addEventListener("keydown", stop, true);
-    });
+    stopFocusFollow = followRestoredFocus(options.root(), restore);
   };
+
   createEffect(
     () => undefined,
     () => {
@@ -72,6 +130,7 @@ export function createWorkspaceNavigation(options: {
       };
     },
   );
+
   createEffect(
     () => ({
       shown: compact() && open(),
@@ -86,21 +145,7 @@ export function createWorkspaceNavigation(options: {
       const panel = options.panel();
       const root = options.root();
       if (!panel || !root || !opener) return;
-      const position = () => {
-        if (!opener) return;
-        const bounds = root.getBoundingClientRect();
-        const anchor = opener.getBoundingClientRect();
-        const top = anchor.bottom - bounds.top + 4;
-        panel.style.setProperty("--navigation-menu-top", `${top}px`);
-        panel.style.setProperty(
-          "--navigation-menu-left",
-          `${Math.max(8, Math.min(anchor.left - bounds.left, bounds.width - panel.offsetWidth - 8))}px`,
-        );
-        panel.style.setProperty(
-          "--navigation-menu-height",
-          `${Math.max(44, Math.min(bounds.bottom, innerHeight) - bounds.top - top - 8)}px`,
-        );
-      };
+      const position = () => positionNavigationPanel(panel, root, opener);
       position();
       const revealFocus = () => {
         if (panel.contains(document.activeElement))
@@ -126,6 +171,7 @@ export function createWorkspaceNavigation(options: {
       };
     },
   );
+
   return {
     id,
     open,

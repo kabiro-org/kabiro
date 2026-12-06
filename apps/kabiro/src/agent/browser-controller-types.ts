@@ -4,7 +4,7 @@ import type { BuildBrowserCall } from "#domain/conversation/browser-tools";
 import type { DesktopCall } from "#domain/conversation/desktop-tools";
 import type { createReviewMedia } from "../review/api";
 import type { createSubstrateBrowsers } from "../runtime/api";
-import { RuntimeParentOperationError } from "../runtime/transport-api";
+import { RuntimeParentOperationError } from "../runtime/api";
 import type { createAgentTurnStore } from "./turn-store";
 
 export type BrowserControllerDatabase = ReturnType<typeof createDatabase>;

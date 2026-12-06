@@ -20,7 +20,7 @@ import {
 } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
-import { createAgentTurnStore } from "../agent/turns-api";
+import { createAgentTurnStore } from "../agent/api";
 import { CommandError } from "../command-error";
 import { retainedSourcePreparationIn } from "../workspace/source-role-fence";
 

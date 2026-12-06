@@ -19,7 +19,7 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
   runtimeSourceCapability,
-} from "../runtime/transport-api";
+} from "../runtime/api";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 const gitFileEntry = z.strictObject({ path: z.string(), status: z.string().length(2) });

@@ -29,7 +29,7 @@ import {
   type PendingWriterHandoff,
   requirePendingWriterHandoffIn,
   requireStoppedAgentInputsIn,
-} from "../agent/runtime-api";
+} from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { RuntimeHub } from "./hub";

@@ -6,7 +6,7 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { createKnowledgeController } from "../knowledge/api";
 import { mcpSourceAlias } from "../mcp/api";
-import { type createMCPConnections, createMCPLibrary } from "../mcp/library-api";
+import { type createMCPConnections, createMCPLibrary } from "../mcp/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { monitoringDigest } from "../monitoring/api";
 import { monitoringDiagnosis } from "../monitoring/diagnosis-contract";

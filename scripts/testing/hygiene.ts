@@ -8,24 +8,9 @@ const root = resolve(import.meta.dir, "../..");
 
 // Ratchet-locked legacy allowlists: no new entries may be added, and removing a legacy
 // file requires deleting its entry here so the debt only shrinks over time.
-const legacySubBarrelAPIs = new Set([
-  "apps/kabiro/src/agent/runtime-api.ts",
-  "apps/kabiro/src/agent/turns-api.ts",
-  "apps/kabiro/src/attachments/tools-api.ts",
-  "apps/kabiro/src/mastra/runtime-api.ts",
-  "apps/kabiro/src/mcp/library-api.ts",
-  "apps/kabiro/src/project-agent/research-api.ts",
-  "apps/kabiro/src/runtime/source-api.ts",
-  "apps/kabiro/src/runtime/transport-api.ts",
-  "apps/kabiro/src/workspace/source-api.ts",
-]);
+const legacySubBarrelAPIs = new Set<string>();
 
-const legacyControllerForgeInstantiations = new Set([
-  "apps/kabiro/src/change/controller.ts",
-  "apps/kabiro/src/delivery/controller.ts",
-  "apps/kabiro/src/knowledge/controller.ts",
-  "apps/kabiro/src/runtime/controller.ts",
-]);
+const legacyControllerForgeInstantiations = new Set<string>();
 
 const legacyIntegrationPlaywrightFiles = new Set([
   "test/integration/developer-ide-edge.test.ts",
@@ -40,7 +25,6 @@ const legacyRawTextInputFiles = new Set([
   "apps/kabiro/src/access/password-change.tsx",
   "apps/kabiro/src/access/profile-settings.tsx",
   "apps/kabiro/src/access/settings.tsx",
-  "apps/kabiro/src/conversation-components.tsx",
   "apps/kabiro/src/editor/document-link-editor.tsx",
   "apps/kabiro/src/environments/controls.tsx",
   "apps/kabiro/src/environments/variable-row.tsx",
@@ -53,12 +37,10 @@ const legacyRawTextInputFiles = new Set([
   "apps/kabiro/src/models/role-settings-card.tsx",
   "apps/kabiro/src/monitoring/settings-hook-editor.tsx",
   "apps/kabiro/src/monitoring/settings-secret-view.tsx",
-  "apps/kabiro/src/project-agents/agent-studio-detail.tsx",
   "apps/kabiro/src/releases/settings-access.tsx",
   "apps/kabiro/src/releases/settings-dialogs.tsx",
   "apps/kabiro/src/releases/settings-publish.tsx",
   "apps/kabiro/src/repository-mirrors/mirror-form.tsx",
-  "apps/kabiro/src/runtime-workspace.tsx",
   "apps/kabiro/src/setup/panel.tsx",
   "apps/kabiro/src/sign-in.tsx",
   "apps/kabiro/src/skills/import-panel.tsx",
@@ -69,7 +51,6 @@ const legacyRawTextInputFiles = new Set([
   "apps/kabiro/src/tickets/ticket-planning-editor.tsx",
   "apps/kabiro/src/tickets/ticket-secondary-actions.tsx",
   "apps/kabiro/src/usage/contract-prices.tsx",
-  "apps/kabiro/src/usage/settings.tsx",
 ]);
 
 const MAX_SIGNAL_PROP_BAG = 15;

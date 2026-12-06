@@ -18,7 +18,7 @@ import {
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
-} from "../runtime/source-api";
+} from "../runtime/api";
 import type { EnvironmentSecrets } from "./openbao";
 import { emptyEnvironment } from "./openbao";
 

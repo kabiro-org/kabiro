@@ -1,7 +1,7 @@
 import { Agent } from "@mastra/core/agent";
 import { createScorer } from "@mastra/core/evals";
 import type { LearningResult } from "#domain/conversation/learning";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import { createMastraUsage } from "../usage/api";

@@ -8,7 +8,7 @@ import {
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
 import type { SystemContract } from "#domain/system-contract/system-contract";
-import { createCodingRuntimeShutdown } from "../agent/runtime-api";
+import { createCodingRuntimeShutdown } from "../agent/api";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateIsolatedConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";

@@ -1,6 +1,6 @@
 import { Agent } from "@mastra/core/agent";
 import { replayAnswers, replayTasks } from "#domain/conversation/learning-comparison";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";
 import { createMastraUsage } from "../usage/api";

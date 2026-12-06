@@ -30,6 +30,7 @@ import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrat
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";
 import { nativeProjectTemplate } from "../fixtures/native-project";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 function mcpValue(result: Awaited<ReturnType<Client["callTool"]>>) {
@@ -192,6 +193,7 @@ async function mcpFirstStartFixture(
       configuration,
       call,
       provisionerCall: call,
+      forge: envForgejoClient(),
       capacity: {
         async ensure() {
           throw new Error("Unexpected background capacity admission");

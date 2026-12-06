@@ -2,7 +2,7 @@ import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { type SetupInspectionOutput, setupInspectionOutput } from "#domain/project/setup";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";

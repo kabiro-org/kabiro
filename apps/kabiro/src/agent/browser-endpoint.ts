@@ -13,7 +13,7 @@ import {
 } from "#domain/conversation/desktop-tools";
 import { verificationToolCallInput } from "#domain/conversation/verification";
 import { feedbackToolCallInput } from "#domain/conversation/visual-review";
-import type { createAttachmentTools } from "../attachments/tools-api";
+import type { createAttachmentTools } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { json } from "../http";
 import type { createVisualReviewController } from "../review/api";

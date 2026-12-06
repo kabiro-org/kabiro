@@ -11,7 +11,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, operation } from "#db/schema";
 import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
-import { createMCPLibrary } from "../mcp/library-api";
+import { createMCPLibrary } from "../mcp/library-service";
 import { inputTicketAssignmentsIn, monitoringChangeAuthorityIn } from "../monitoring/authority";
 import type { AgentTurnRecord } from "./turn-record";
 import {

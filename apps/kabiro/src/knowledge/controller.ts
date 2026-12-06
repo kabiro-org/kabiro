@@ -7,7 +7,6 @@ import {
   project as projectTable,
   usageOperation,
 } from "#db/schema";
-import { createForgejoClient } from "#forge/forge";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
@@ -26,23 +25,14 @@ import {
 
 export function createKnowledgeController(
   database: KnowledgeDatabase,
-  repositoryReader?: RepositoryReader,
+  repositoryReader: RepositoryReader,
   generationAgent: (input: WikiGenerationInput) => ReturnType<typeof generateWiki> = generateWiki,
 ) {
-  const {
-    KABIRO_FORGEJO_API_URL,
-    KABIRO_FORGEJO_PUBLIC_URL,
-    KABIRO_FORGEJO_TOKEN,
-    KABIRO_FORGEJO_OWNER,
-  } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_TOKEN || !KABIRO_FORGEJO_OWNER) {
+  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
+  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER) {
     throw new Error("Forgejo configuration is required");
   }
-  const forge = createForgejoClient({
-    apiURL: KABIRO_FORGEJO_API_URL,
-    token: KABIRO_FORGEJO_TOKEN,
-  });
-  const repository = createKnowledgeRepository(database, repositoryReader ?? forge, {
+  const repository = createKnowledgeRepository(database, repositoryReader, {
     apiURL: KABIRO_FORGEJO_API_URL,
     publicURL: KABIRO_FORGEJO_PUBLIC_URL,
     owner: KABIRO_FORGEJO_OWNER,

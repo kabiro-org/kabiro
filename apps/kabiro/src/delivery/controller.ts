@@ -8,7 +8,7 @@ import {
   verification as verificationTable,
 } from "#db/schema";
 import type { deliveryDelegationInput } from "#domain/change/delivery";
-import { createForgejoClient } from "#forge/forge";
+import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { publishWorkspaceCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
@@ -45,23 +45,11 @@ export function createDeliveryController(
   runtime: RuntimeController,
   agent: AgentController,
   retireBranch: (changeID: string) => Promise<void>,
-  forgeOverride?: { client: ReturnType<typeof createForgejoClient>; owner: string },
+  forgeBinding: { client: ReturnType<typeof createForgejoClient>; owner: string },
   integration?: DeliveryIntegration,
 ) {
   const db = drizzleTransaction(database.client);
-  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_TOKEN, KABIRO_FORGEJO_OWNER } = process.env;
-  function configuredForge() {
-    if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_TOKEN || !KABIRO_FORGEJO_OWNER)
-      throw new Error("Forgejo configuration is required");
-    return {
-      client: createForgejoClient({
-        apiURL: KABIRO_FORGEJO_API_URL,
-        token: KABIRO_FORGEJO_TOKEN,
-      }),
-      owner: KABIRO_FORGEJO_OWNER,
-    };
-  }
-  const { client: forge, owner: allowedOwner } = forgeOverride ?? configuredForge();
+  const { client: forge, owner: allowedOwner } = forgeBinding;
   const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
   const running = new Set<string>();
   const dirty = new Set<string>();

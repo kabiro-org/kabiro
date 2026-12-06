@@ -10,7 +10,7 @@ import {
   intendActorRPCIn,
   observeActorRPCIn,
 } from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/source-api";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";

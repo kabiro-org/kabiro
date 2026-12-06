@@ -5,7 +5,7 @@ import {
   type WikiGenerationProgress,
   wikiGenerationOutput,
 } from "#domain/knowledge/generation";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { modelProviderOptions } from "../models/native";
 import { installationPlanningConnection } from "../models/resolver";
 import type { WikiGenerationInput } from "./generation-contracts";

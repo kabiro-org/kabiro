@@ -1,7 +1,7 @@
 import type { NonTicketConversationSpace } from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import type { createAccessController } from "../access/api";
-import { type createUsageObservations, readTurnObservation } from "../agent/turns-api";
+import { type createUsageObservations, readTurnObservation } from "../agent/api";
 import {
   type ConversationRow,
   contextCommandIn,

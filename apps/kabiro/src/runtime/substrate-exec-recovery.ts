@@ -16,7 +16,7 @@ import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
 import { developmentWorkspace, runtimeAttempt, substrateSource } from "#db/schema";
 import { nativeActor } from "#runtime-kubernetes/substrate-control";
-import { requireStoppedAgentInputsIn } from "../agent/runtime-api";
+import { requireStoppedAgentInputsIn } from "../agent/api";
 import { trackNativeOperation } from "./native-lock";
 import {
   allow,

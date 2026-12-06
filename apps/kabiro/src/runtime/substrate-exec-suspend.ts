@@ -7,7 +7,7 @@ import {
   nativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/runtime-api";
+import { type PendingWriterHandoff, requireStoppedAgentInputsIn } from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { removeRuntimeRepository } from "./git-http";

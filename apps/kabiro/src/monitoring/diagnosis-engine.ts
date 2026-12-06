@@ -3,7 +3,7 @@ import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement/autofix";
 import { codeReadInput, codeReadResult } from "../knowledge/contracts";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { mcpSourceAlias } from "../mcp/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";

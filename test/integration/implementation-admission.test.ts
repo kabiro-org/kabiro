@@ -4,6 +4,7 @@ import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
@@ -101,6 +102,7 @@ test("Implement atomically freezes requirements and Build before branch create; 
         if (protectionAttempts === 1) throw new Error("Owned lost protection confirmation");
         protectionConfirmed = true;
       },
+      envForgejoClient(),
     );
     const commandID = crypto.randomUUID();
     const commission = {

@@ -10,7 +10,7 @@ import {
 import { projectAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
   type AgentAdmission,

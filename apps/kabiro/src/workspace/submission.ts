@@ -33,7 +33,7 @@ import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/a
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { substrateRepositoryCloneURL } from "../runtime/endpoints";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import { personalGitStatus } from "./personal-git";
 

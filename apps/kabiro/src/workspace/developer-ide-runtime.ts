@@ -10,7 +10,7 @@ import { executeEditingCommand } from "../access/writer-command";
 import { CommandError } from "../command-error";
 import { json } from "../http";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub, RuntimeSocketData } from "../runtime/transport-api";
+import type { RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import type { DeveloperIDEGrant } from "./developer-ide-access";
 import { createWorkspaceLifecycle } from "./lifecycle";
 import { createPersonalGit } from "./personal-git";

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change as changeTable } from "#db/schema";
-import { createForgejoClient } from "#forge/forge";
+import type { createForgejoClient } from "#forge/forge";
 import { reportFailure } from "../failure-log";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { createBranchReconciler } from "./branch-reconcile";
@@ -18,25 +18,14 @@ type RuntimeController = {
 export function createChangeController(
   database: Database,
   runtime: RuntimeController,
-  onReady?: (changeID: string) => Promise<void>,
-  protectNewBranch?: (changeID: string) => Promise<void>,
-  forgeOverride?: ReturnType<typeof createForgejoClient>,
+  onReady: ((changeID: string) => Promise<void>) | undefined,
+  protectNewBranch: ((changeID: string) => Promise<void>) | undefined,
+  forge: ReturnType<typeof createForgejoClient>,
 ) {
-  const {
-    KABIRO_FORGEJO_API_URL,
-    KABIRO_FORGEJO_PUBLIC_URL,
-    KABIRO_FORGEJO_TOKEN,
-    KABIRO_FORGEJO_OWNER,
-  } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_TOKEN || !KABIRO_FORGEJO_OWNER) {
+  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
+  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER) {
     throw new Error("Forgejo configuration is required");
   }
-  const forge =
-    forgeOverride ??
-    createForgejoClient({
-      apiURL: KABIRO_FORGEJO_API_URL,
-      token: KABIRO_FORGEJO_TOKEN,
-    });
   const forgeOrigins = new Set([
     new URL(KABIRO_FORGEJO_API_URL).origin,
     ...(KABIRO_FORGEJO_PUBLIC_URL ? [new URL(KABIRO_FORGEJO_PUBLIC_URL).origin] : []),

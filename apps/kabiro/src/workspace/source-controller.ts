@@ -13,9 +13,9 @@ import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import type { WorkspaceSourceState } from "#domain/workspace/source";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { createAgentTurnStore } from "../agent/turns-api";
+import { createAgentTurnStore } from "../agent/api";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { boundedSourceBody } from "./source-body";
 import { admitInitialSource } from "./source-initialization";
 import {

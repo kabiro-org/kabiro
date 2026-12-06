@@ -14,7 +14,7 @@ import {
 } from "#domain/project/agents";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 export type RepoInspectionResult = ReturnType<typeof parseMastraRepoFiles> & {

@@ -5,7 +5,7 @@ import type { createRuntimeAccess } from "../access/runtime";
 import { CommandError } from "../command-error";
 import type { createProjectService } from "../projects/service";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type {
   createWorkspaceCollaboration,
   createWorkspaceCommands,
@@ -13,7 +13,7 @@ import type {
   createWorkspaceSharing,
   createWorkspaceSubmission,
 } from "../workspace/api";
-import type { createWorkspaceSourceController } from "../workspace/source-api";
+import type { createWorkspaceSourceController } from "../workspace/api";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;

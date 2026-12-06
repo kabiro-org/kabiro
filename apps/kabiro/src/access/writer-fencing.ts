@@ -1,8 +1,8 @@
 import { and, eq, inArray, notExists, notInArray, or, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, changeAgentSession, changeCommitOperation, changeWriter } from "#db/schema";
-import type { PendingWriterHandoff } from "../agent/runtime-api";
-import type { createAgentTurnStore } from "../agent/turns-api";
+import type { PendingWriterHandoff } from "../agent/api";
+import type { createAgentTurnStore } from "../agent/api";
 import { CommandError } from "../command-error";
 import { retainedSourcePreparationIn } from "../workspace/source-role-fence";
 import { lockChangeWriterIn } from "./change-writer";

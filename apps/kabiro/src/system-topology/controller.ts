@@ -21,7 +21,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
 const LAYOUT_KIND = "system.layout";

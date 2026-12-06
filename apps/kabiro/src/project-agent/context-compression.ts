@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Agent } from "@mastra/core/agent";
 import type { ConversationEntry } from "../conversations/api";
-import type { KabiroMastraRuntime } from "../mastra/runtime-api";
+import type { KabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";

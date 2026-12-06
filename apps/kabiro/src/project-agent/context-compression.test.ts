@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ConversationEntry } from "../conversations/store";
-import { createMastraRuntime } from "../mastra/runtime-api";
+import { createMastraRuntime } from "../mastra/api";
 import { compressOmittedBackground } from "./context-compression";
 
 function bgEntry(ordinal: number, body: string): ConversationEntry {

@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, open, readFile, rename, rmdir, stat } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { PrivateObjects } from "../storage/objects";
 import { confirmInitialSourcePublication, materializeInitialSource } from "./source-initialization";
 import {

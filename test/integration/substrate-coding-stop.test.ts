@@ -16,6 +16,7 @@ import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/sub
 import { buildModelID } from "../fixtures/change-agent-turns";
 import { nativeInstallationFixture } from "../fixtures/native-installation";
 import { pinnedOpenCode } from "../fixtures/pinned-opencode";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 test("native teardown refuses unresolved Coding, including a pending Stop with no identifiable input", async () => {
@@ -43,6 +44,7 @@ test("native teardown refuses unresolved Coding, including a pending Stop with n
     const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
       configuration: { ...config, database: f.config.database, connection: f.config.connection },
       call,
+      forge: envForgejoClient(),
     });
     await expect(runtime.stop(f.attemptID)).rejects.toThrow("queued work");
     const [session] = await f.database

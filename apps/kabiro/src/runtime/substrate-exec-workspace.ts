@@ -4,7 +4,7 @@ import { change, operation, runtimeAttempt, substrateProvision, substrateSource 
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
-import type { PendingWriterHandoff } from "../agent/runtime-api";
+import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";
 import {

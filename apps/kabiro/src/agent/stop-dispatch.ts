@@ -8,7 +8,7 @@ import {
   change as changeTable,
   runtimeAttempt,
 } from "#db/schema";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import {
   cancelQueuedOpenCodeInput,

@@ -14,7 +14,7 @@ import {
 } from "#db/schema";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { createMCPLibrary } from "../mcp/library-api";
+import { createMCPLibrary } from "../mcp/library-service";
 import { monitoringDigest } from "./payload";
 
 type Database = ReturnType<typeof createDatabase>;

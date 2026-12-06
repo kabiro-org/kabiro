@@ -1,6 +1,6 @@
 import type { DatabaseTransaction } from "#db/client";
 import type { createChangeWriterController } from "../access/writer-controller";
-import type { PendingWriterHandoff } from "../agent/runtime-api";
+import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 
 export type WriterAccess = Pick<

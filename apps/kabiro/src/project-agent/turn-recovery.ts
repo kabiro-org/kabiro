@@ -2,7 +2,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { and, asc, inArray, isNull } from "drizzle-orm";
 import { agentTurn } from "#db/schema";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import type { createAgentTurnStore } from "../agent/turns-api";
+import type { createAgentTurnStore } from "../agent/api";
 import { reportFailure } from "../failure-log";
 import { createUsageJournal } from "../usage/api";
 import type { ProjectAgentDatabase } from "./turn-types";

@@ -19,6 +19,7 @@ import {
 } from "../../apps/kabiro/src/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/substrate-source";
+import { envForgejoClient } from "./env-forge-client";
 import { ownedPostgresServer, ownedTestDatabase } from "./postgres-server";
 
 export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
@@ -278,6 +279,7 @@ export async function substrateFixture(
         configuration: installation,
         ...(sources ? { sources } : {}),
         call: withEgress,
+        forge: envForgejoClient(),
       });
       return controller;
     },

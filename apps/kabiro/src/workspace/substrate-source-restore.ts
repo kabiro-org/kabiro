@@ -9,7 +9,7 @@ import {
   nativeInputStopIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
-} from "../runtime/source-api";
+} from "../runtime/api";
 import type { PrivateObjects } from "../storage/objects";
 import { boundedSourceBody } from "./source-body";
 import { checkedBundle, objectKey, verifiedManifest } from "./substrate-source-checkpoints";

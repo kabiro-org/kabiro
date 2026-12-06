@@ -22,7 +22,7 @@ import {
   admitInitialSourceSeedIn,
   type SourceStartupConfiguration,
   type SubstrateSourceHandoff,
-} from "../workspace/source-api";
+} from "../workspace/api";
 import { agentConfiguration } from "./agent-configuration";
 import { runtimeAppOrigins } from "./app-origins";
 import { resolveRepositoryRevision } from "./git-http";

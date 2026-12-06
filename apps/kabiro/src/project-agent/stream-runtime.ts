@@ -8,7 +8,7 @@ import {
   createMastraRuntime,
   type KabiroMastraRuntime,
   getKabiroMastraRuntime,
-} from "../mastra/runtime-api";
+} from "../mastra/api";
 import { ProjectAgentOutputError } from "./structured-output";
 
 export const streamedProjectAnswer = z.object({

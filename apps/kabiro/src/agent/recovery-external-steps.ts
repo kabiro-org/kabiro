@@ -2,7 +2,7 @@ import { and, eq, exists, sql as expression, gt, ne, not } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { agentTurn, changeAgentSession } from "#db/schema";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
   type AgentTurnStore,

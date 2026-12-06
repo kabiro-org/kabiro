@@ -6,7 +6,7 @@ import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 
 /** Demand resumes the original native Workspace, never inference or failed compute. */
 export function createWorkspaceComputeAccess(

@@ -8,6 +8,7 @@ import { createChangeController } from "../../apps/kabiro/src/change/controller"
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
 import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { fixture } from "../fixtures/change-agent-turns";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { fixtureValue } from "../fixtures/value";
 
@@ -129,6 +130,7 @@ test.each([false, true])(
           ready.push(id);
         },
         async () => {},
+        envForgejoClient(),
       );
       const commandID = crypto.randomUUID();
       const commission = {

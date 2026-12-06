@@ -17,7 +17,7 @@ import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/work
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import { initializeSourceCheckout, resolveRepositoryRevision } from "../runtime/source-api";
+import { initializeSourceCheckout, resolveRepositoryRevision } from "../runtime/api";
 
 export const initialSourceSeed = z.strictObject({
   version: z.literal(1),

@@ -9,10 +9,10 @@ import type {
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import { createAccessController } from "../access/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { createAgentTurnStore, createUsageObservations } from "../agent/turns-api";
+import { createAgentTurnStore, createUsageObservations } from "../agent/api";
 import { CommandError } from "../command-error";
 import { type ConversationRow, findConversation, readConversation } from "../conversations/api";
-import type { createMCPConnections } from "../mcp/library-api";
+import type { createMCPConnections } from "../mcp/api";
 import {
   createModelConnections,
   createModelSettingsController,

@@ -5,3 +5,4 @@ export {
   freezeFeedbackAttachmentsIn,
   readableAttachmentIn,
 } from "./store";
+export { createAttachmentTools } from "./tools";

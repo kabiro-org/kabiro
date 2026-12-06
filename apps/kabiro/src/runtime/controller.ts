@@ -1,18 +1,18 @@
 import { eq } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { createForgejoClient } from "#forge/forge";
+import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createAccessController } from "../access/api";
 import {
   createCodingRuntimeShutdown,
   type PendingWriterHandoff,
   type RetainedStopTarget,
-} from "../agent/runtime-api";
+} from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { requireSetupReady } from "../setup/execution-gate";
-import type { SubstrateSourceHandoff } from "../workspace/source-api";
+import type { SubstrateSourceHandoff } from "../workspace/api";
 import {
   authorizePersonalWorkspaceStart,
   createProjectRecoveryTrigger,
@@ -60,7 +60,7 @@ export type RuntimeControllerOptions = {
   capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "ensure" | "requireReady">;
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
-  forge?: ReturnType<typeof createForgejoClient>;
+  forge: ReturnType<typeof createForgejoClient>;
   access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime">;
 };
 
@@ -70,30 +70,20 @@ export function createRuntimeController(
   database: Database,
   hub: RuntimeHub,
   connectorSecret: string,
-  options: RuntimeControllerOptions = {},
+  options: RuntimeControllerOptions,
 ) {
   const selected = options.configuration ?? configuredSubstrateInstallation();
   if (!selected) throw new Error("Kabiro requires its Substrate installation configuration");
   const installation = substrateInstallationConfiguration(selected);
-  const {
-    KABIRO_FORGEJO_API_URL,
-    KABIRO_FORGEJO_PUBLIC_URL,
-    KABIRO_FORGEJO_TOKEN,
-    KABIRO_FORGEJO_OWNER,
-  } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_TOKEN || !KABIRO_FORGEJO_OWNER)
+  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
+  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER)
     throw new Error("Forgejo configuration is required");
   const forgeBinding = {
     apiURL: KABIRO_FORGEJO_API_URL,
     publicURL: KABIRO_FORGEJO_PUBLIC_URL,
     owner: KABIRO_FORGEJO_OWNER,
   };
-  const forge =
-    options.forge ??
-    createForgejoClient({
-      apiURL: KABIRO_FORGEJO_API_URL,
-      token: KABIRO_FORGEJO_TOKEN,
-    });
+  const forge = options.forge;
   const access = options.access ?? createAccessController(database);
   const repository = createProjectRepositoryReader(forge, KABIRO_FORGEJO_OWNER);
   const shutdownCoding = createCodingRuntimeShutdown(database, hub);

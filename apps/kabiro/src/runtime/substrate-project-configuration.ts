@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import type { SourceStartupConfiguration } from "../workspace/source-api";
+import type { SourceStartupConfiguration } from "../workspace/api";
 
 export type FrozenProjectTemplate = NonNullable<SourceStartupConfiguration["actorTemplate"]>;
 export type ProjectConfigurationReader = (

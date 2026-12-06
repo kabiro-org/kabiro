@@ -16,7 +16,7 @@ import {
   changeAgentTurnIntent,
   change as changeTable,
 } from "#db/schema";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
   type AgentAdmission,

@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { agentTurn, change as changeTable, operation } from "#db/schema";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createChangeAgentTransport } from "./change-transport";
 import {
   type AgentActivity,

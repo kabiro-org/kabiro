@@ -9,7 +9,7 @@ import {
   createModelSettingsController,
   createOpenBaoModelSecrets,
 } from "../models/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
 import { createAgentCandidates } from "./candidate-agent";
 import { createChangeAdmission } from "./change-admission";

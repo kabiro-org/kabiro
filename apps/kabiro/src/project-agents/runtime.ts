@@ -8,7 +8,7 @@ import type {
   ProjectAgentRunStep,
   ProjectAgentSkill,
 } from "#domain/project/agents";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { modelProviderOptions, nativeModel } from "../models/native";

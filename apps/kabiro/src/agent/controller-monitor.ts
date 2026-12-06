@@ -4,7 +4,7 @@ import { agentTurn, candidateReview, changeAgentSession, operation } from "#db/s
 import { candidateReviewResultInput } from "#domain/conversation/candidate-review";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { codingAllowanceDenial } from "../usage/api";
 import { createChangeAgentTransport } from "./change-transport";
 import {

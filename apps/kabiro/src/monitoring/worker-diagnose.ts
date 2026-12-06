@@ -15,7 +15,7 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { broadcastWorkerGateIn } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
-import type { createMCPConnections } from "../mcp/library-api";
+import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";

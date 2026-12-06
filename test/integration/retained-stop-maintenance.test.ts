@@ -17,7 +17,7 @@ import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/source-api";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/api";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";
 

@@ -7,7 +7,7 @@ import {
   type WikiPageSnapshot,
   wikiGenerationOutput,
 } from "#domain/knowledge/generation";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import type { WikiGenerationInput } from "./generation-contracts";
 import {
   WikiSourceEvidenceError,

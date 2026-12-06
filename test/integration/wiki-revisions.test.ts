@@ -8,6 +8,7 @@ import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/contr
 import { createKnowledgeService } from "../../apps/kabiro/src/knowledge/service";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
   compiledKabiroEndpoint,
@@ -32,7 +33,7 @@ test("Wiki saves deduplicate retry, reject stale writes and restore immutably wi
   process.env["KABIRO_FORGEJO_API_URL"] = "http://127.0.0.1:9/api/v1/";
   process.env["KABIRO_FORGEJO_TOKEN"] = "unused-test-token";
   process.env["KABIRO_FORGEJO_OWNER"] = "owned";
-  const knowledge = createKnowledgeController(database);
+  const knowledge = createKnowledgeController(database, envForgejoClient());
   const origin = "https://owned-wiki-revisions.test";
   const endpoint = await compiledKabiroEndpoint({
     origin,

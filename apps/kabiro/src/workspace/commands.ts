@@ -13,7 +13,7 @@ import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../access/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
 const nativeView = z.object({

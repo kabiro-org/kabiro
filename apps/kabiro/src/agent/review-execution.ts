@@ -6,7 +6,7 @@ import type { createDatabase } from "#db/client";
 import { changeCommitOperation, runtimeAttempt } from "#db/schema";
 import { environmentManifest, environmentMetadata } from "#domain/project/environment";
 import type { EnvironmentSecrets } from "../environments/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createOpenCodeClient, listOpenCodeSessionTree } from "./opencode-adapter";
 
 type Database = ReturnType<typeof createDatabase>;

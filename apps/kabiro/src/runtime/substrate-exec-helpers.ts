@@ -12,9 +12,9 @@ import {
   type SubstrateCall,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
-import type { CodingRuntimeShutdown } from "../agent/runtime-api";
+import type { CodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
-import type { SubstrateSourceHandoff } from "../workspace/source-api";
+import type { SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import { substrateResources } from "./substrate-resources";
 import { type ActorRPC, actorRPCOrigin } from "./substrate-rpc-facts";

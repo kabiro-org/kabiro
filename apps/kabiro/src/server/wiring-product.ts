@@ -152,7 +152,7 @@ export async function wireProduct({
     agentController,
     deliveryController,
   );
-  const knowledgeController = createKnowledgeController(database);
+  const knowledgeController = createKnowledgeController(database, forgeClient);
   await Promise.all([
     ticketTrash.recover(),
     deliveryController.recover(),

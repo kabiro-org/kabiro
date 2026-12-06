@@ -25,7 +25,7 @@ import {
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import {
   type AgentActivity,

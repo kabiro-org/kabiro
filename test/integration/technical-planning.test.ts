@@ -15,6 +15,7 @@ import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../apps/kabiro/src/technical-design/store";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
@@ -396,7 +397,13 @@ test("Implement freezes the exact technical revision, rejects stale source and p
       KABIRO_FORGEJO_TOKEN: "owned-token",
       KABIRO_FORGEJO_OWNER: "owned",
     });
-    const changes = createChangeController(db, { stop: async () => null });
+    const changes = createChangeController(
+      db,
+      { stop: async () => null },
+      undefined,
+      undefined,
+      envForgejoClient(),
+    );
     const admission = createChangeAdmission(db, "owned-coding-model"),
       commandID = crypto.randomUUID();
     const input = {

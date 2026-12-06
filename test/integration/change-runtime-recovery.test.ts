@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { fixture } from "../fixtures/change-agent-turns";
 
 test.each([
@@ -38,7 +39,13 @@ test.each([
         },
         stop: async () => null,
       };
-      const changes = createChangeController(owned.database, runtime);
+      const changes = createChangeController(
+        owned.database,
+        runtime,
+        undefined,
+        undefined,
+        envForgejoClient(),
+      );
       await changes.recover();
       await changes.recover();
       expect(starts).toBe(0);

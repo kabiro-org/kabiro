@@ -2,7 +2,7 @@ import type { z } from "zod";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import type { createAgentTurnStore } from "../agent/turns-api";
+import type { createAgentTurnStore } from "../agent/api";
 import { CommandError } from "../command-error";
 import { type LearningSourceArtifact, retainLearningArtifactsIn } from "../learning/api";
 import {

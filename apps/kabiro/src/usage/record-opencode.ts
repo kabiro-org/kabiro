@@ -9,10 +9,11 @@ import {
   usageOperation,
 } from "#db/schema";
 import { unknownCounters } from "#domain/conversation/usage";
-import { type createOpenCodeClient, listOpenCodeSessionTree } from "../agent/api";
+import type { createOpenCodeClient } from "../agent/api";
 import { createContractRates } from "./contract-rates";
 import { createUsageJournal, usageReplayCursorKey } from "./journal";
 import { drainOpenCodeUsage } from "./opencode";
+import { listOpenCodeSessionTree } from "./opencode-session-tree";
 
 type Database = ReturnType<typeof createDatabase>;
 type Client = ReturnType<typeof createOpenCodeClient>;

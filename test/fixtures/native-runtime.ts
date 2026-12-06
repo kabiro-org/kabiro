@@ -10,8 +10,9 @@ import {
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/source-api";
+import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/api";
 import { nativeProjectTemplate } from "./native-project";
+import { envForgejoClient } from "./env-forge-client";
 import { substrateFixture } from "./substrate";
 
 // Actual Kabiro owners/PostgreSQL with controlled official RPC responses.
@@ -212,6 +213,7 @@ export async function nativeRuntimeFixture(
         call,
         provisionerCall: call,
         sources,
+        forge: envForgejoClient(),
       }),
     loseNext(method: string) {
       lose = method;

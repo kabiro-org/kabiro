@@ -3,7 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { change, changeAgentSession, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 
 // Recovery may confirm Stop while its original dispatcher is still awaiting a
 // connection/body. Serialize the actual send with that exact pending Stop.

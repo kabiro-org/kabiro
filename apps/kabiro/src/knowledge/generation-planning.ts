@@ -3,7 +3,7 @@ import { createTool } from "@mastra/core/tools";
 import { createStep } from "@mastra/core/workflows";
 import { z } from "zod";
 import type { WikiPageSnapshot } from "#domain/knowledge/generation";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../models/native";

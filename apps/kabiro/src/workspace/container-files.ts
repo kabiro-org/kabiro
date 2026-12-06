@@ -14,7 +14,7 @@ import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 import { CHUNK_BYTES, FILE_OP_KIND, nativeFileSchema } from "./container-file-transfer-state";
 import { createContainerFileTransfers } from "./container-file-transfers";

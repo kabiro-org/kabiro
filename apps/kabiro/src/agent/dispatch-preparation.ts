@@ -1,6 +1,6 @@
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { personalGitStatus } from "../workspace/api";
 import type { AgentActivity, AgentTurnStore, RuntimeController } from "./controller-types";
 import { installedOpenCodeSkillIDs } from "./opencode-adapter";

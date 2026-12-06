@@ -278,49 +278,9 @@ const missingSession = z.object({
   sessionID: z.string(),
 });
 
-// Child Sessions and native shell commands may outlive the primary agent loop.
-// The same ancestry check owns lifecycle confirmation and usage attribution.
-export async function listOpenCodeSessionTree(
-  client: ReturnType<typeof createOpenCodeClient>,
-  root: string,
-  rootDirectory?: string,
-) {
-  const result = [root];
-  const seen = new Set(result);
-  let directory = rootDirectory;
-  for (let index = 0; index < result.length; index++) {
-    let cursor: string | undefined;
-    const cursors = new Set<string>();
-    do {
-      const page = await client.session.list(
-        { parentID: result[index], limit: 100, ...(cursor ? { cursor } : {}) },
-        { signal: AbortSignal.timeout(5_000) },
-      );
-      for (const child of page.data) {
-        if (!directory) {
-          const session = await client.session.get(
-            { sessionID: root },
-            { signal: AbortSignal.timeout(5_000) },
-          );
-          if (session.id !== root)
-            throw new Error("OpenCode root Session has inconsistent ancestry");
-          directory = nativeDirectory.parse(session.location.directory);
-        }
-        if (child.parentID !== result[index] || child.location.directory !== directory)
-          throw new Error("OpenCode child Session has inconsistent ancestry");
-        if (!seen.has(child.id)) {
-          seen.add(child.id);
-          result.push(child.id);
-        }
-      }
-      cursor = page.cursor.next ?? undefined;
-      if (cursor && cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
-      if (cursor) cursors.add(cursor);
-      if (seen.size > 1_000) throw new Error("OpenCode Session tree exceeds its observation bound");
-    } while (cursor);
-  }
-  return result;
-}
+import { listOpenCodeSessionTree } from "../usage/api";
+
+export { listOpenCodeSessionTree };
 
 export async function observeOpenCodeWork(
   client: ReturnType<typeof createOpenCodeClient>,

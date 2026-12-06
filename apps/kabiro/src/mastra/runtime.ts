@@ -6,7 +6,7 @@ import { noopLogger } from "@mastra/core/logger";
 import type { MastraCompositeStore } from "@mastra/core/storage";
 import type { AnyWorkflow } from "@mastra/core/workflows";
 import type { PostgresStore } from "@mastra/pg";
-import { registerMastraRuntimeLifecycle } from "./api";
+import { registerMastraRuntimeLifecycle } from "./lifecycle";
 import { createMastraPostgresStore, MASTRA_PG_SCHEMA } from "./storage";
 
 type MastraScorersInput = NonNullable<

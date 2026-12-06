@@ -1,7 +1,7 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent, change, changeWriter, developmentWorkspace, operation } from "#db/schema";
-import type { PendingWriterHandoff } from "../agent/runtime-api";
+import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import type { SourceRoleFence } from "../workspace/source-role-fence";
 import type { WriterActivity } from "./writer-activity";

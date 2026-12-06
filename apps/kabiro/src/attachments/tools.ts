@@ -7,7 +7,7 @@ import {
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
-import { createAgentTurnStore } from "../agent/turns-api";
+import { createAgentTurnAuthority } from "../agent/authority";
 import { CommandError } from "../command-error";
 import { attachmentContextIn, createAttachmentStore, readableAttachmentIn } from "./store";
 
@@ -15,7 +15,7 @@ export function createAttachmentTools(
   database: ReturnType<typeof createDatabase>,
   store = createAttachmentStore(database),
 ) {
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnAuthority(database);
   async function authorize(turnID: string, token: string, id?: string) {
     const turn = await turns.get(turnID);
     if (!turn || !(await turns.validateExecution(turnID, token)))

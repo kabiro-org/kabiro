@@ -29,7 +29,7 @@ import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
 import { CommandError, plainErrorMessage } from "../command-error";
 import { substrateRepositoryCloneURL } from "../runtime/endpoints";
-import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/transport-api";
+import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
 
 type Operation = {
   id: string;

@@ -4,11 +4,11 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { auditEvent } from "#db/schema";
 import { attachmentURL } from "#domain/conversation/attachments";
 import type { createBuildBrowserController } from "../agent/api";
-import { createAgentTurnStore } from "../agent/turns-api";
-import { createAttachmentTools } from "../attachments/tools-api";
+import { createAgentTurnAuthority } from "../agent/authority";
+import { createAttachmentTools } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { json } from "../http";
-import { projectResearchTools } from "../project-agent/research-api";
+import { projectResearchTools } from "../project-agent/research-service";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller";
 import type { MCPSourceTool } from "./source-tool-contract";
@@ -81,7 +81,7 @@ export function createMCPSourceEndpoint(
   connections: ReturnType<typeof createMCPConnections>,
   browser: Pick<ReturnType<typeof createBuildBrowserController>, "authorizeRuntime">,
 ) {
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnAuthority(database);
   return async (request: Request, attemptId: string, turnId: string) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin MCP access is not permitted" }, 403);

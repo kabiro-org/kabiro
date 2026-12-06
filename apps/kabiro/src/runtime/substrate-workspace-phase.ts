@@ -10,7 +10,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/aut
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { CommandError } from "../command-error";
 import { policyIn } from "../usage/api";
-import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/source-api";
+import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import {
   absentBoundNativeResource,
   type BoundNativeProvisioningFacts,

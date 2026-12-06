@@ -1,5 +1,5 @@
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { SourceHostManager } from "./substrate-source-host";
 import {
   classifySourceLease,

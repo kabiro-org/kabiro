@@ -60,7 +60,7 @@ export async function evaluateWorkerProgress(input: {
   const [{ Agent }, { nativeModel }, { getKabiroMastraRuntime }] = await Promise.all([
     import("@mastra/core/agent"),
     import("../models/native"),
-    import("../mastra/runtime-api"),
+    import("../mastra/api"),
   ]);
   const runtime = getKabiroMastraRuntime();
   const agent = new Agent({

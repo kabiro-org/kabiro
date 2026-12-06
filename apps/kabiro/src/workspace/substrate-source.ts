@@ -1,5 +1,5 @@
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { type SourceStartupConfiguration, sourceStartupConfiguration } from "./source-startup";
 import { fenceSourceWriter, forwardSourceRequest } from "./substrate-source-access";

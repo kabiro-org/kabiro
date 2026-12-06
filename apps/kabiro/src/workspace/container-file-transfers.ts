@@ -6,7 +6,7 @@ import { type WorkspaceTransferInput, workspaceTransferInput } from "#domain/wor
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import {
   assertDownloadChunkAllowed,
   assertTransferUsable,

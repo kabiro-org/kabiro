@@ -17,6 +17,7 @@ import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/runtime/substrate";
@@ -35,7 +36,7 @@ import {
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
 import { objectDigest } from "../../apps/kabiro/src/storage/objects";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/source-api";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
@@ -295,6 +296,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       configuration: config,
       call,
       provisionerCall: provisioner,
+      forge: envForgejoClient(),
     });
   try {
     const c = controller();
@@ -806,6 +808,7 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
   let sourceResumes = 0;
   const runtime = createRuntimeController(f.database, f.hub, "owned-native-secret", {
     configuration: config,
+    forge: envForgejoClient(),
     sources: {
       ...sources,
       async resume(workspaceID, attemptID, sql, inputStop) {
@@ -1346,6 +1349,7 @@ test.each([
       sources,
       call,
       provisionerCall: call,
+      forge: envForgejoClient(),
     });
     try {
       if (scenario === "unavailable repository")
@@ -1479,6 +1483,7 @@ test("Forge contract absence requires an available exact tree and never masks in
     },
     call,
     provisionerCall: call,
+    forge: envForgejoClient(),
   });
   try {
     await f.database

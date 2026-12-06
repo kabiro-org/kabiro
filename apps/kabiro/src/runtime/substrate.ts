@@ -1,11 +1,7 @@
 import type { DatabaseTransaction } from "#db/client";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import type {
-  CodingRuntimeShutdown,
-  PendingWriterHandoff,
-  RetainedStopTarget,
-} from "../agent/runtime-api";
-import type { SubstrateSourceHandoff } from "../workspace/source-api";
+import type { CodingRuntimeShutdown, PendingWriterHandoff, RetainedStopTarget } from "../agent/api";
+import type { SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import {
   createSubstrateExecContext,

@@ -11,7 +11,7 @@ import {
 import type { createChangeWriterController } from "../access/api";
 import { CommandError } from "../command-error";
 import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { observedNativeSkillIds } from "../skills/api";
 import type { createRecordedOpenCodeUsage } from "../usage/record-opencode";

@@ -30,6 +30,7 @@ import {
 } from "../../apps/kabiro/src/runtime/substrate-isolated-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { nativeProjectTemplate } from "../fixtures/native-project";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 async function isolatedFixture() {
@@ -290,6 +291,7 @@ async function isolatedFixture() {
       configuration: config,
       call: editor,
       provisionerCall: provisioner,
+      forge: envForgejoClient(),
     });
   return {
     f,

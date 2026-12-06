@@ -8,7 +8,7 @@ import {
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
-import { createCodingRuntimeShutdown } from "../agent/runtime-api";
+import { createCodingRuntimeShutdown } from "../agent/api";
 import { substrateRepositoryCloneURL } from "./endpoints";
 import type { RuntimeHub } from "./hub";
 import {

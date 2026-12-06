@@ -8,6 +8,7 @@ import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 
@@ -119,7 +120,7 @@ function changeController(
               throw new Error("Undelivered dependency proof cannot create a branch");
             },
           } as unknown as ReturnType<typeof createForgejoClient>)
-        : undefined,
+        : envForgejoClient(),
     );
   } finally {
     for (const [key, value] of Object.entries(previous)) {

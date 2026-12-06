@@ -8,7 +8,7 @@ import {
   scopeRuntimeEmbedding,
   scopeTheiaConnectionCookie,
   theiaConnectionToken,
-} from "../runtime/transport-api";
+} from "../runtime/api";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import { createDeveloperIDEAccess, developerIDEPath } from "./developer-ide-access";
 import type { createDeveloperIDEController } from "./developer-ide-controller";

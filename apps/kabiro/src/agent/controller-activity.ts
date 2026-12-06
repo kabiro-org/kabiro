@@ -1,5 +1,5 @@
 import { reportFailure } from "../failure-log";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import {
   type AgentActivity,
   type AgentBrowser,

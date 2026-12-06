@@ -17,6 +17,7 @@ import {
 } from "../../apps/kabiro/src/runtime/substrate-verification-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { nativeProjectDefinition, nativeProjectTemplate } from "../fixtures/native-project";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 test("native Verification continues initial capacity rejection on its exact-job Actor, never canonical Source or legacy capacity", async () => {
@@ -264,6 +265,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
       configuration: selected,
       call: editor,
       provisionerCall: provisioner,
+      forge: envForgejoClient(),
     });
   let runtime = controller(configuration);
   try {

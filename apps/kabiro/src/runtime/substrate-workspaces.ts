@@ -6,9 +6,9 @@ import {
   createPersistentSubstrateControl,
   type SubstrateCall,
 } from "#runtime-kubernetes/substrate-control";
-import { createCodingRuntimeShutdown } from "../agent/runtime-api";
+import { createCodingRuntimeShutdown } from "../agent/api";
 import { CommandError } from "../command-error";
-import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/source-api";
+import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import { createSubstrateExecution, type SubstrateConfiguration } from "./substrate";
 import { readProvisionResources } from "./substrate-bound-provisioning";

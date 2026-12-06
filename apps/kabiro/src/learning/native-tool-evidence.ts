@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { buildBrowserToolCatalogue } from "#domain/conversation/browser-tools";
 import { candidateReviewToolCatalogue } from "#domain/conversation/candidate-review";
 import type { LearningCase } from "#domain/conversation/learning";
-import { readNativeSessionArchive } from "../agent/turns-api";
+import { readNativeSessionArchive } from "../agent/api";
 import { objectDigest, type PrivateObjects } from "../storage/objects";
 
 export const nativeToolEvidenceMaximumBytes = 4_000;

@@ -1,7 +1,7 @@
 import type { createDatabase } from "#db/client";
 import { CommandError } from "../command-error";
 import { substrateRepositoryCloneURL } from "../runtime/endpoints";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import { createAgentTurnStore } from "./turn-store";
 
 // Serialize only the frame send with Stop, approval/mode and runtime changes.

@@ -7,7 +7,7 @@ import { CommandError } from "../command-error";
 import type { createDeliveryController } from "../delivery/api";
 import { reportFailure } from "../failure-log";
 import type { createKnowledgeController } from "../knowledge/api";
-import type { createMCPConnections } from "../mcp/library-api";
+import type { createMCPConnections } from "../mcp/api";
 import {
   createModelConnections,
   createModelSettingsController,

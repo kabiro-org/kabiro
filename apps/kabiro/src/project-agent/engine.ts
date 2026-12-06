@@ -17,7 +17,7 @@ import type { TurnUsage } from "#domain/conversation/turn-usage";
 import type { TechnicalPlanningBase } from "#domain/requirement/technical-design";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput, codeReadResult } from "../knowledge/contracts";
-import { getKabiroMastraRuntime } from "../mastra/runtime-api";
+import { getKabiroMastraRuntime } from "../mastra/api";
 import type { MCPSourceTool } from "../mcp/source-tool-contract";
 import { nativeAgentPolicy } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";

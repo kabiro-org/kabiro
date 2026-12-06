@@ -1,7 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
-import type { RuntimeHub } from "../runtime/transport-api";
+import type { RuntimeHub } from "../runtime/api";
 import type { createWorkspaceCommands } from "../workspace/api";
 
 export type WorkspaceStepExecutionResult =
