@@ -134,9 +134,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   paletteKeywordsAgents: "agents agenten workflows tools traces beobachtung evals",
   paletteKeywordsSystem: "system topologie infrastruktur deploy otel health services architektur",
   systemTitle: "System-Topologie",
-  systemModeObserved: "Beobachtet",
-  systemStatComponents: "Komponenten",
-  systemStatTraces: "Prod-Traces",
   systemStatIncidents: "offene Vorfälle",
   systemEnvFilter: "Umgebungsfilter",
   systemEnvAll: "Alle Umgebungen",
@@ -171,7 +168,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   systemOpenReleases: "Releases verwalten",
   systemInspectAiTitle: "Komponente prüfen",
   systemInspectWithAi: "Mit KI prüfen oder ändern",
-  deployTargetsTitle: "Deploy-Ziele",
   deployTargetsSubtitle:
     "Verbinde deine Cloud oder dein Kubernetes-Cluster einmalig (OIDC oder OpenBao-Token). Der State liegt standardmäßig verschlüsselt in Kabiro Garage — eigene Backends unter Erweitert.",
   deployTargetsConnect: "Ziel verbinden",

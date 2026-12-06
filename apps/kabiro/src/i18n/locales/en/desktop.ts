@@ -128,9 +128,6 @@ export const desktopEn = {
   paletteKeywordsAgents: "agents workflows tools traces observability evals",
   paletteKeywordsSystem: "system topology infrastructure deploy otel health services architecture",
   systemTitle: "System topology",
-  systemModeObserved: "Observed",
-  systemStatComponents: "components",
-  systemStatTraces: "prod traces",
   systemStatIncidents: "open incidents",
   systemEnvFilter: "Environment filter",
   systemEnvAll: "All environments",
@@ -165,7 +162,6 @@ export const desktopEn = {
   systemOpenReleases: "Manage releases",
   systemInspectAiTitle: "Inspect component",
   systemInspectWithAi: "Inspect or change with AI",
-  deployTargetsTitle: "Deploy targets",
   deployTargetsSubtitle:
     "Connect your cloud or Kubernetes cluster once (OIDC or OpenBao token). State is stored encrypted in Kabiro Garage automatically, with custom backends under Advanced.",
   deployTargetsConnect: "Connect target",

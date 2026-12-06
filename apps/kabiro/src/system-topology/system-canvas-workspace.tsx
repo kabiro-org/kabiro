@@ -279,89 +279,92 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-window text-ink">
-      {/* Top Bar */}
-      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle px-6 py-3">
-        <div class="flex min-w-0 flex-wrap items-center gap-3">
-          <div class="grid gap-0.5">
-            <div class="flex items-center gap-2">
-              <h1 class="m-0 font-sans text-base font-semibold tracking-[var(--tracking-tight)] text-ink">
-                {t("desktop.systemTitle")}
-              </h1>
-              <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] font-medium text-ink-muted">
-                {t("desktop.systemModeObserved")}
-              </span>
-            </div>
-            <Show when={snapshot()}>
-              {(snap) => (
-                <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
-                  <span>
-                    {snap().summary.totalNodes} {t("desktop.systemStatComponents")}
-                  </span>
-                  <span>·</span>
-                  <span>
-                    {snap().summary.productionTraces} {t("desktop.systemStatTraces")}
-                  </span>
-                  <Show when={snap().summary.openIncidents > 0}>
-                    <span>·</span>
-                    <span class="font-medium text-danger">
-                      {snap().summary.openIncidents} {t("desktop.systemStatIncidents")}
-                    </span>
-                  </Show>
-                </div>
-              )}
-            </Show>
-          </div>
+      {/* Single calm Linear-style Top Toolbar */}
+      <header class="flex h-12 flex-none items-center justify-between gap-3 border-b border-line-subtle px-5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <h1 class="m-0 flex-none font-sans text-[13px] font-semibold tracking-[var(--tracking-tight)] text-ink">
+            {t("desktop.systemTitle")}
+          </h1>
 
-          <Show when={(snapshot()?.environments.length ?? 0) > 0}>
-            <SettingsScopeTabs
-              label={t("desktop.systemEnvFilter")}
-              value={envFilter()}
-              options={[
-                { id: "all", label: t("desktop.systemEnvAll") },
-                ...(snapshot()?.environments ?? []).map((env) => ({ id: env, label: env })),
-              ]}
-              onChange={(next) => setEnvFilter(next)}
-            />
+          <Show
+            when={targets().length > 0}
+            fallback={
+              <Show when={(snapshot()?.environments.length ?? 0) > 0}>
+                <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                <SettingsScopeTabs
+                  label={t("desktop.systemEnvFilter")}
+                  value={envFilter()}
+                  options={[
+                    { id: "all", label: t("desktop.systemEnvAll") },
+                    ...(snapshot()?.environments ?? []).map((env) => ({ id: env, label: env })),
+                  ]}
+                  onChange={(next) => setEnvFilter(next)}
+                />
+              </Show>
+            }
+          >
+            <span class="h-3.5 w-px flex-none bg-line-subtle" />
+            <div class="flex min-w-0 items-center gap-1">
+              <For each={targets()}>
+                {(item) => {
+                  const active = () => item.id === activeTarget()?.id;
+                  return (
+                    <button
+                      type="button"
+                      data-active={active() ? "true" : "false"}
+                      title={`${item.provider} · ${item.environment}`}
+                      class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-pill border border-transparent bg-transparent px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink data-[active=true]:border-line-subtle data-[active=true]:bg-card data-[active=true]:text-ink data-[active=true]:shadow-control"
+                      onClick={() => setSelectedTargetId(item.id)}
+                    >
+                      <span class="truncate">{item.name}</span>
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+
+          <Show when={activeTarget()?.lastReleaseVersion}>
+            {(ver) => <span class="font-mono text-[11px] text-ink-faint">v{ver()}</span>}
+          </Show>
+
+          <Show when={(snapshot()?.summary.openIncidents ?? 0) > 0}>
+            <span class="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-danger">
+              <span class="size-1.5 rounded-full bg-[var(--color-danger)]" />
+              <span>
+                {snapshot()?.summary.openIncidents} {t("desktop.systemStatIncidents")}
+              </span>
+            </span>
           </Show>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <Button
+        <div class="flex flex-none items-center gap-1.5">
+          <button
             type="button"
-            class="quiet-button h-8 px-2.5 text-xs"
+            class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink disabled:opacity-45 [&_svg]:size-3.5"
+            aria-label={t("desktop.systemRefresh")}
+            title={t("desktop.systemRefresh")}
             disabled={loading()}
             onClick={() => void loadSnapshot()}
           >
             <Icon name="refresh" />
-            <span>{t("desktop.systemRefresh")}</span>
-          </Button>
-          <Show when={props.onOpenSettings && targets().length === 0}>
-            <Button
+          </button>
+
+          <Show when={props.onOpenSettings && targets().length > 0}>
+            <button
               type="button"
-              class="quiet-button h-8 px-3 text-xs"
+              class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              aria-label={t("desktop.deployTargetsManage")}
+              title={t("desktop.deployTargetsManage")}
               onClick={() => props.onOpenSettings?.("deployTargets")}
             >
-              <Icon name="link" />
-              <span>{t("desktop.deployTargetsConnect")}</span>
-            </Button>
-          </Show>
-          <Show when={props.onOpenSettings && !snapshot()?.hasMonitoringHook}>
-            <Button
-              type="button"
-              class="quiet-button h-8 px-3 text-xs"
-              onClick={() => props.onOpenSettings?.("monitoring")}
-            >
               <Icon name="settings" />
-              <span>{t("desktop.systemConnectOtel")}</span>
-            </Button>
+            </button>
           </Show>
-          <Button
+
+          <button
             type="button"
-            class={
-              targets().length > 0
-                ? "quiet-button h-8 px-3 text-xs"
-                : "primary-button h-8 px-3 text-xs"
-            }
+            class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
             onClick={() =>
               props.onBuildWithOrchestrator({
                 title: t("desktop.systemAddComponentTitle"),
@@ -371,129 +374,44 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
           >
             <Icon name="plus" />
             <span>{t("desktop.systemAddComponent")}</span>
-          </Button>
+          </button>
+
+          <Show
+            when={activeTarget()}
+            fallback={
+              <Show when={props.onOpenSettings}>
+                <Button
+                  type="button"
+                  class="primary-button h-7.5 px-3 text-xs"
+                  onClick={() => props.onOpenSettings?.("deployTargets")}
+                >
+                  <span>{t("desktop.deployTargetsConnect")}</span>
+                </Button>
+              </Show>
+            }
+          >
+            <Show when={activePromotion()?.state !== "plan_ready"}>
+              <Button
+                type="button"
+                class="primary-button h-7.5 px-3 text-xs"
+                disabled={planningTarget()}
+                onClick={() =>
+                  void (activePromotion()?.state === "uncertain" ? runReconcile() : runPlan())
+                }
+              >
+                <Icon name={activePromotion()?.state === "uncertain" ? "refresh" : "play"} />
+                <span>
+                  {activePromotion()?.state === "uncertain"
+                    ? t("desktop.deployTargetsReconcile")
+                    : planningTarget()
+                      ? t("desktop.deployTargetsPlanning")
+                      : t("desktop.deployTargetsPlan")}
+                </span>
+              </Button>
+            </Show>
+          </Show>
         </div>
       </header>
-
-      {/* Managed Deploy Target Promotion Strip (flat hairline bar, single CTA) */}
-      <Show when={activeTarget()}>
-        {(target) => {
-          const promo = () => activePromotion();
-          const canApproveThis = () => target().environment !== "production" || canManageTargets();
-          return (
-            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle bg-card/45 px-6 py-2.5 text-xs">
-              <div class="flex flex-wrap items-center gap-2">
-                <For each={targets()}>
-                  {(item) => (
-                    <button
-                      type="button"
-                      data-active={item.id === target().id ? "true" : "false"}
-                      class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep"
-                      onClick={() => setSelectedTargetId(item.id)}
-                    >
-                      <span>{item.name}</span>
-                      <span class="font-mono text-[10px] opacity-75">
-                        {item.provider} · {item.environment}
-                      </span>
-                    </button>
-                  )}
-                </For>
-
-                <Show when={target().lastReleaseVersion}>
-                  {(ver) => <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>}
-                </Show>
-
-                <Show when={promo()?.state === "plan_ready" && promo()?.plan}>
-                  {(plan) => (
-                    <span class="inline-flex items-center gap-1.5 font-mono text-[11px]">
-                      <span class="text-[var(--color-success)]">+{plan().summary.create}</span>
-                      <span class="text-river-deep">~{plan().summary.update}</span>
-                      <span class="text-danger">-{plan().summary.delete}</span>
-                    </span>
-                  )}
-                </Show>
-
-                <Show when={promo()?.summaryMessage}>
-                  {(msg) => <span class="truncate text-ink-muted">{msg()}</span>}
-                </Show>
-              </div>
-
-              <div class="flex flex-wrap items-center gap-2">
-                <Show when={props.onOpenSettings}>
-                  <button
-                    type="button"
-                    class="cursor-pointer border-0 bg-transparent px-1.5 py-1 text-xs text-ink-muted hover:text-ink"
-                    onClick={() => props.onOpenSettings?.("deployTargets")}
-                  >
-                    {t("desktop.deployTargetsManage")}
-                  </button>
-                </Show>
-
-                <Show
-                  when={promo()?.state === "plan_ready"}
-                  fallback={
-                    <Show
-                      when={promo()?.state === "uncertain"}
-                      fallback={
-                        <Button
-                          type="button"
-                          class="primary-button h-7.5 px-3 text-xs"
-                          disabled={planningTarget()}
-                          onClick={() => void runPlan()}
-                        >
-                          <Icon name="play" />
-                          <span>
-                            {planningTarget()
-                              ? t("desktop.deployTargetsPlanning")
-                              : t("desktop.deployTargetsPlan")}
-                          </span>
-                        </Button>
-                      }
-                    >
-                      <Button
-                        type="button"
-                        class="primary-button h-7.5 px-3 text-xs"
-                        disabled={planningTarget()}
-                        onClick={() => void runReconcile()}
-                      >
-                        <Icon name="refresh" />
-                        <span>{t("desktop.deployTargetsReconcile")}</span>
-                      </Button>
-                    </Show>
-                  }
-                >
-                  <Button
-                    type="button"
-                    class="quiet-button h-7.5 px-2.5 text-xs"
-                    disabled={planningTarget() || applyingPromo()}
-                    onClick={() => void runPlan()}
-                  >
-                    {t("desktop.deployTargetsReplan")}
-                  </Button>
-                  <Button
-                    type="button"
-                    class="primary-button h-7.5 px-3 text-xs"
-                    disabled={applyingPromo() || !canApproveThis()}
-                    title={
-                      !canApproveThis() ? t("desktop.deployTargetsProdManagerRequired") : undefined
-                    }
-                    onClick={() => void runApproveAndApply()}
-                  >
-                    <Icon name="check" />
-                    <span>
-                      {applyingPromo()
-                        ? t("desktop.deployTargetsApplying")
-                        : t("desktop.deployTargetsApproveApply", {
-                            version: `v${promo()?.releaseVersion ?? ""}`,
-                          })}
-                    </span>
-                  </Button>
-                </Show>
-              </div>
-            </div>
-          );
-        }}
-      </Show>
 
       <Show when={error()}>
         {(msg) => (
@@ -676,16 +594,17 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                         {/* Bottom Zone: Version / OTLP Telemetry Strip */}
                         <div class="flex items-center justify-between gap-2 border-t border-line-subtle bg-window/65 px-3 py-1.5 font-mono text-[10.5px] text-ink-muted">
                           <span class="truncate">
-                            {item.node.version
-                              ? item.node.version
-                              : item.node.subtitle || kindLabel(item.node.kind)}
+                            {item.node.version ||
+                              item.node.subtitle ||
+                              item.node.environment ||
+                              "—"}
                           </span>
                           <span class="flex-none tabular-nums">
                             {item.node.metrics.openIncidents > 0
                               ? `${item.node.metrics.openIncidents} err`
                               : item.node.metrics.avgDurationMs !== null
                                 ? formatMs(item.node.metrics.avgDurationMs)
-                                : item.node.environment || item.node.source}
+                                : ""}
                           </span>
                         </div>
                       </button>
@@ -694,6 +613,95 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 </For>
               </div>
             </Show>
+          </Show>
+
+          {/* Floating Bottom-Center Promotion Action Pill (Linear-style — only visible when a plan is ready or just deployed) */}
+          <Show
+            when={
+              activeTarget() &&
+              activePromotion() &&
+              (activePromotion()?.state === "plan_ready" ||
+                activePromotion()?.state === "succeeded")
+            }
+          >
+            {(() => {
+              const target = () => activeTarget();
+              const promo = () => activePromotion();
+              const canApproveThis = () =>
+                target()?.environment !== "production" || canManageTargets();
+              return (
+                <div
+                  data-canvas-dock="true"
+                  class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md"
+                >
+                  <Show
+                    when={promo()?.state === "plan_ready"}
+                    fallback={
+                      <span class="flex items-center gap-2 truncate text-ink-soft">
+                        <span class="size-1.5 flex-none rounded-full bg-[var(--color-success)]" />
+                        <span class="truncate">{promo()?.summaryMessage}</span>
+                      </span>
+                    }
+                  >
+                    <Show when={promo()?.plan}>
+                      {(plan) => (
+                        <span class="inline-flex flex-none items-center gap-1.5 font-mono text-[11px] font-medium">
+                          <Show when={plan().summary.create > 0}>
+                            <span class="text-[var(--color-success)]">
+                              +{plan().summary.create}
+                            </span>
+                          </Show>
+                          <Show when={plan().summary.update > 0}>
+                            <span class="text-river-deep">~{plan().summary.update}</span>
+                          </Show>
+                          <Show when={plan().summary.delete > 0}>
+                            <span class="text-danger">-{plan().summary.delete}</span>
+                          </Show>
+                          <Show
+                            when={
+                              plan().summary.create === 0 &&
+                              plan().summary.update === 0 &&
+                              plan().summary.delete === 0
+                            }
+                          >
+                            <span class="text-ink-muted">0</span>
+                          </Show>
+                        </span>
+                      )}
+                    </Show>
+                    <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                    <button
+                      type="button"
+                      class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+                      disabled={planningTarget() || applyingPromo()}
+                      onClick={() => void runPlan()}
+                    >
+                      {t("desktop.deployTargetsReplan")}
+                    </button>
+                    <Button
+                      type="button"
+                      class="primary-button h-7 rounded-pill px-3 text-xs"
+                      disabled={applyingPromo() || !canApproveThis()}
+                      title={
+                        !canApproveThis()
+                          ? t("desktop.deployTargetsProdManagerRequired")
+                          : undefined
+                      }
+                      onClick={() => void runApproveAndApply()}
+                    >
+                      <Icon name="check" />
+                      <span>
+                        {applyingPromo()
+                          ? t("desktop.deployTargetsApplying")
+                          : t("desktop.deployTargetsApproveApply", {
+                              version: `v${promo()?.releaseVersion ?? ""}`,
+                            })}
+                      </span>
+                    </Button>
+                  </Show>
+                </div>
+              );
+            })()}
           </Show>
 
           {/* Floating Bottom-Left Zoom Dock */}
