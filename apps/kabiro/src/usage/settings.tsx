@@ -18,7 +18,6 @@ import {
 } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getCurrentCompute, getUsage, saveUsage } from "../server-functions/usage";
-import { ChoiceSelect } from "../ui/select";
 import {
   SettingsAuthorityBadge,
   SettingsCard,
@@ -29,37 +28,63 @@ import {
 import { SettingsDialog } from "../ui/settings-dialog";
 import { ContractPrices } from "./contract-prices";
 
-const fields: ReadonlyArray<{
-  readonly key: "codingUSD" | "sandboxes" | "cpuMilli" | "memoryMiB";
+const SPENDING_PRESETS = [null, 50, 200, 500] as const;
+const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
+
+const COMPUTE_TIERS: ReadonlyArray<{
+  readonly value: ComputeTier;
   readonly labelKey: TranslationKey;
-  readonly unitKey: TranslationKey;
-  readonly step: string;
+  readonly specKey: TranslationKey;
+  readonly descKey: TranslationKey;
+  readonly recommended?: boolean;
 }> = [
   {
-    key: "codingUSD",
-    labelKey: "settingsCore.usageFieldCodingUsd",
-    unitKey: "settingsCore.usageUnitUsd",
-    step: "0.01",
+    value: "small",
+    labelKey: "settingsCore.usageComputeTierSmall",
+    specKey: "settingsCore.usageComputeTierSmallSpec",
+    descKey: "settingsCore.usageComputeTierSmallDesc",
+    recommended: true,
   },
   {
-    key: "sandboxes",
-    labelKey: "settingsCore.usageFieldSandboxes",
-    unitKey: "settingsCore.usageUnitSimultaneous",
-    step: "1",
+    value: "medium",
+    labelKey: "settingsCore.usageComputeTierMedium",
+    specKey: "settingsCore.usageComputeTierMediumSpec",
+    descKey: "settingsCore.usageComputeTierMediumDesc",
   },
   {
-    key: "cpuMilli",
-    labelKey: "settingsCore.usageFieldCpu",
-    unitKey: "settingsCore.usageUnitMillicores",
-    step: "1",
-  },
-  {
-    key: "memoryMiB",
-    labelKey: "settingsCore.usageFieldMemory",
-    unitKey: "settingsCore.usageUnitMib",
-    step: "1",
+    value: "large",
+    labelKey: "settingsCore.usageComputeTierLarge",
+    specKey: "settingsCore.usageComputeTierLargeSpec",
+    descKey: "settingsCore.usageComputeTierLargeDesc",
   },
 ];
+
+const PACKING_MODES: ReadonlyArray<{
+  readonly value: 100 | 150 | 200;
+  readonly labelKey: TranslationKey;
+  readonly specKey: TranslationKey;
+  readonly descKey: TranslationKey;
+}> = [
+  {
+    value: 100,
+    labelKey: "settingsCore.usageOvercommitStrict",
+    specKey: "settingsCore.usageOvercommitStrictSpec",
+    descKey: "settingsCore.usageOvercommitStrictDesc",
+  },
+  {
+    value: 150,
+    labelKey: "settingsCore.usageOvercommitBalanced",
+    specKey: "settingsCore.usageOvercommitBalancedSpec",
+    descKey: "settingsCore.usageOvercommitBalancedDesc",
+  },
+  {
+    value: 200,
+    labelKey: "settingsCore.usageOvercommitHigh",
+    specKey: "settingsCore.usageOvercommitHighSpec",
+    descKey: "settingsCore.usageOvercommitHighDesc",
+  },
+];
+
 const usd = (nano: string) =>
   formatCurrency(Number(nano) / 1_000_000_000, "USD", { maximumFractionDigits: 4 });
 const tokens = (count: string) => formatNumber(Number(count));
@@ -93,6 +118,18 @@ function localizeComputeKind(kind: string): string {
   return t(key ?? "settingsCore.usageComputeKindSandbox");
 }
 
+function samePolicy(left: ExecutionPolicy, right: ExecutionPolicy) {
+  return (
+    left.codingUSD === right.codingUSD &&
+    left.finishPercent === right.finishPercent &&
+    left.sandboxes === right.sandboxes &&
+    left.cpuMilli === right.cpuMilli &&
+    left.memoryMiB === right.memoryMiB &&
+    left.computeTier === right.computeTier &&
+    left.overcommitPercent === right.overcommitPercent
+  );
+}
+
 export function UsageSettings(props: {
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
@@ -115,12 +152,15 @@ export function UsageSettings(props: {
   const [view, setView] = createSignal<UsageSettingsView>();
   const [compute, setCompute] = createSignal<ReturnType<typeof currentComputeView.parse>>();
   const [policy, setPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
+  const [savedPolicy, setSavedPolicy] = createSignal<ExecutionPolicy>(executionPolicy.parse({}));
   const [timezone, setTimezone] = createSignal("UTC");
+  const [customCapOpen, setCustomCapOpen] = createSignal(false);
+  const [customSandboxesOpen, setCustomSandboxesOpen] = createSignal(false);
+  const [advancedOpen, setAdvancedOpen] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [notice, setNotice] = createSignal("");
   const [attempt, setAttempt] = createSignal(0);
-  const [limitsOpen, setLimitsOpen] = createSignal(false);
   const [pricesOpen, setPricesOpen] = createSignal(false);
   let epoch = 0;
   const [hasRetry, setHasRetry] = createSignal(false);
@@ -133,7 +173,7 @@ export function UsageSettings(props: {
     attempt();
     return serverCall(getUsage({ data: [target] })).then(
       (value) => ({ target, ok: true as const, value }),
-      (cause: unknown) => ({
+      (cause) => ({
         target,
         ok: false as const,
         message:
@@ -143,20 +183,34 @@ export function UsageSettings(props: {
       }),
     );
   });
-  function publish(value: UsageSettingsView) {
-    setView(value);
-    setPolicy(
-      activeProjectID()
-        ? (value.project ??
-            executionPolicy.parse({
-              finishPercent: value.kabiro.finishPercent,
-              computeTier: value.kabiro.computeTier,
-              overcommitPercent: value.kabiro.overcommitPercent,
-            }))
-        : value.kabiro,
-    );
-    setTimezone(value.timezone);
+
+  function initialPolicyFor(value: UsageSettingsView): ExecutionPolicy {
+    return activeProjectID()
+      ? (value.project ??
+          executionPolicy.parse({
+            finishPercent: value.kabiro.finishPercent,
+            computeTier: value.kabiro.computeTier,
+            overcommitPercent: value.kabiro.overcommitPercent,
+          }))
+      : value.kabiro;
   }
+
+  function publish(value: UsageSettingsView) {
+    const baseline = initialPolicyFor(value);
+    setView(value);
+    setSavedPolicy(baseline);
+    setPolicy(baseline);
+    setTimezone(value.timezone);
+    setCustomCapOpen(
+      baseline.codingUSD !== null &&
+        !SPENDING_PRESETS.includes(baseline.codingUSD as (typeof SPENDING_PRESETS)[number]),
+    );
+    setCustomSandboxesOpen(
+      baseline.sandboxes !== null &&
+        !SANDBOX_PRESETS.includes(baseline.sandboxes as (typeof SANDBOX_PRESETS)[number]),
+    );
+  }
+
   createEffect(scope, (target) => {
     const current = ++epoch;
     let disposed = false;
@@ -164,7 +218,7 @@ export function UsageSettings(props: {
     setCompute(undefined);
     setError("");
     setNotice("");
-    setLimitsOpen(false);
+    setAdvancedOpen(false);
     setPricesOpen(false);
     retry = undefined;
     setHasRetry(false);
@@ -197,8 +251,25 @@ export function UsageSettings(props: {
       else setError(result.message);
     },
   );
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
+
+  const isDirty = createMemo(() => {
+    const current = view();
+    if (!current?.canEdit) return false;
+    if (!samePolicy(policy(), savedPolicy())) return true;
+    if (!activeProjectID() && timezone() !== current.timezone) return true;
+    return false;
+  });
+
+  function discardChanges() {
+    const current = view();
+    if (!current || hasRetry()) return;
+    publish(current);
+    setError("");
+    setNotice("");
+  }
+
+  async function save(event?: Event) {
+    event?.preventDefault();
     const current = view();
     if (!current?.canEdit || busy()) return;
     const generation = epoch;
@@ -221,7 +292,6 @@ export function UsageSettings(props: {
       retry = undefined;
       setHasRetry(false);
       publish(value);
-      setLimitsOpen(false);
       setNotice(t("settingsCore.usageSaved"));
     } catch (cause) {
       if (generation === epoch) {
@@ -243,39 +313,8 @@ export function UsageSettings(props: {
       if (generation === epoch) setBusy(false);
     }
   }
-  const coding = () => view()?.scopes.find((s) => s.scope === (activeProjectID() ?? null));
 
-  const limitsSummary = (value: UsageSettingsView) => {
-    const parts: string[] = [];
-    if (value.effective.codingUSD !== null)
-      parts.push(
-        t("settingsCore.usageSummaryCodingAllowance", {
-          amount: usd(String(Math.round(value.effective.codingUSD * 1e9))),
-        }),
-      );
-    if (value.effective.sandboxes !== null)
-      parts.push(t("settingsCore.usageSummarySandboxes", { count: value.effective.sandboxes }));
-    if (value.effective.cpuMilli !== null)
-      parts.push(t("settingsCore.usageSummaryCpu", { count: value.effective.cpuMilli }));
-    if (value.effective.memoryMiB !== null)
-      parts.push(t("settingsCore.usageSummaryMemory", { count: value.effective.memoryMiB }));
-    parts.push(
-      t("settingsCore.usageSummaryComputeTier", {
-        tier: value.effective.computeTier,
-      }),
-    );
-    if (value.effective.overcommitPercent > 100) {
-      parts.push(
-        t("settingsCore.usageSummaryOvercommit", {
-          percent: value.effective.overcommitPercent,
-        }),
-      );
-    }
-    parts.push(
-      t("settingsCore.usageSummaryFinishReserve", { percent: value.effective.finishPercent }),
-    );
-    return parts.join(" · ");
-  };
+  const coding = () => view()?.scopes.find((s) => s.scope === (activeProjectID() ?? null));
 
   const scopeOptions = createMemo((): SettingsScopeOption<"project" | "system">[] => {
     const items: SettingsScopeOption<"project" | "system">[] = [];
@@ -323,9 +362,25 @@ export function UsageSettings(props: {
     };
   };
 
+  const disabled = () => !view()?.canEdit || busy() || hasRetry();
+
+  const pillClass = (active: boolean) =>
+    `inline-flex h-8 min-h-0 items-center px-3 rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+      active
+        ? "border-line-accent bg-accent text-river-deep"
+        : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
+    }`;
+
+  const presetCardClass = (active: boolean) =>
+    `flex flex-col items-start gap-1 p-3.5 rounded-md border text-left transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+      active
+        ? "border-line-accent bg-[color-mix(in_srgb,var(--material-accent)_55%,var(--material-card))] shadow-card"
+        : "border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] hover:border-line-strong hover:bg-[color-mix(in_srgb,var(--material-panel)_60%,transparent)]"
+    }`;
+
   return (
     <section
-      class="usage-settings grid gap-4 min-w-0 max-[760px]:px-4 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted [&_button]:justify-self-start"
+      class="usage-settings grid gap-4 min-w-0 max-[760px]:px-4 [&>section]:min-w-0 [&_small]:text-xs [&_small]:text-ink-muted"
       aria-label={t("settingsCore.navUsageLimits")}
     >
       <div class="settings-scope-bar">
@@ -361,8 +416,10 @@ export function UsageSettings(props: {
           </button>
         </div>
       </Show>
-      <Show when={error() && view() && !limitsOpen()}>
-        <p role="alert">{error()}</p>
+      <Show when={error() && view()}>
+        <p role="alert" class="m-0 text-sm text-danger">
+          {error()}
+        </p>
       </Show>
       <Show when={notice()}>
         <p
@@ -390,25 +447,37 @@ export function UsageSettings(props: {
               })}
               footerHint={t("settingsCore.usageMonthlyFooterHint")}
               footer={
-                <>
-                  <Show when={value().canEdit}>
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      onClick={() => {
-                        setError("");
-                        setLimitsOpen(true);
-                      }}
-                    >
-                      {t("settingsCore.usageEditLimits")}
-                    </button>
-                  </Show>
+                <div class="flex flex-wrap items-center gap-2">
                   <Show when={!activeProjectID() && value().canEdit}>
                     <button type="button" class="quiet-button" onClick={() => setPricesOpen(true)}>
                       {t("settingsCore.usageContractPrices")}
                     </button>
                   </Show>
-                </>
+                  <Show when={value().canEdit && (isDirty() || hasRetry())}>
+                    <Show when={!hasRetry()}>
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={busy()}
+                        onClick={discardChanges}
+                      >
+                        {t("settingsCore.usageDiscardChanges")}
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="primary-button"
+                      disabled={busy()}
+                      onClick={() => void save()}
+                    >
+                      {busy()
+                        ? t("common.saving")
+                        : hasRetry()
+                          ? t("settingsCore.usageRetryExactSave")
+                          : t("settingsCore.usageSaveChanges")}
+                    </button>
+                  </Show>
+                </div>
               }
             >
               <div class="usage-totals grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
@@ -461,11 +530,12 @@ export function UsageSettings(props: {
                     : t("settingsCore.usageBlockedAllowance")}
                 </p>
               </Show>
-              <div class="settings-rows usage-limits-summary shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_40%,transparent)]!">
-                <div class="settings-row">
+
+              <div class="settings-rows shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]!">
+                <div class="settings-row flex-wrap gap-3">
                   <div class="settings-row-copy">
-                    <strong>{t("settingsCore.usageActiveLimits")}</strong>
-                    <small>{limitsSummary(value())}</small>
+                    <strong>{t("settingsCore.usageSpendingCapLabel")}</strong>
+                    <small>{t("settingsCore.usageSpendingCapDesc")}</small>
                     <Show when={value().effective.codingUSD !== null}>
                       <small>
                         {t("settingsCore.usageResets", {
@@ -476,6 +546,415 @@ export function UsageSettings(props: {
                       </small>
                     </Show>
                   </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <For each={SPENDING_PRESETS}>
+                      {(preset) => (
+                        <button
+                          type="button"
+                          class={pillClass(!customCapOpen() && policy().codingUSD === preset)}
+                          disabled={disabled()}
+                          aria-pressed={!customCapOpen() && policy().codingUSD === preset}
+                          onClick={() => {
+                            setCustomCapOpen(false);
+                            setPolicy((prev) => ({ ...prev, codingUSD: preset }));
+                          }}
+                        >
+                          {preset === null ? t("settingsCore.usageCapUnlimited") : `$${preset}`}
+                        </button>
+                      )}
+                    </For>
+                    <button
+                      type="button"
+                      class={pillClass(customCapOpen())}
+                      disabled={disabled()}
+                      aria-pressed={customCapOpen()}
+                      onClick={() => setCustomCapOpen(true)}
+                    >
+                      {t("settingsCore.usageCapCustom")}
+                    </button>
+                    <Show when={customCapOpen()}>
+                      <div class="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          class="w-24!"
+                          aria-label={t("settingsCore.usageFieldCodingUsd")}
+                          value={policy().codingUSD ?? ""}
+                          placeholder="100"
+                          disabled={disabled()}
+                          onInput={(event) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              codingUSD:
+                                event.currentTarget.value === ""
+                                  ? null
+                                  : Number(event.currentTarget.value),
+                            }))
+                          }
+                        />
+                        <small class="text-xs text-ink-muted">USD</small>
+                      </div>
+                    </Show>
+                  </div>
+                </div>
+              </div>
+            </SettingsCard>
+
+            <SettingsCard
+              title={t("settingsCore.usageComputeTitle")}
+              description={formatPlural(
+                value().allocation.sandboxes,
+                {
+                  one: "settingsCore.usageComputeDescriptionOne",
+                  other: "settingsCore.usageComputeDescriptionOther",
+                },
+                {
+                  cpuMilli: value().allocation.cpuMilli,
+                  memoryMiB: value().allocation.memoryMiB,
+                },
+              )}
+              footer={
+                <div class="flex flex-wrap items-center justify-between gap-2 w-full">
+                  <Show when={value().canEdit}>
+                    <button
+                      type="button"
+                      class="quiet-button text-xs!"
+                      onClick={() => setAdvancedOpen((open) => !open)}
+                    >
+                      {advancedOpen()
+                        ? t("settingsCore.usageAdvancedQuotasHide")
+                        : t("settingsCore.usageAdvancedQuotasShow")}
+                    </button>
+                  </Show>
+                  <Show when={value().canEdit && (isDirty() || hasRetry())}>
+                    <div class="flex items-center gap-2 ms-auto">
+                      <Show when={!hasRetry()}>
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={busy()}
+                          onClick={discardChanges}
+                        >
+                          {t("settingsCore.usageDiscardChanges")}
+                        </button>
+                      </Show>
+                      <button
+                        type="button"
+                        class="primary-button"
+                        disabled={busy()}
+                        onClick={() => void save()}
+                      >
+                        {busy()
+                          ? t("common.saving")
+                          : hasRetry()
+                            ? t("settingsCore.usageRetryExactSave")
+                            : t("settingsCore.usageSaveChanges")}
+                      </button>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              <div class="grid gap-5">
+                <div class="grid gap-2">
+                  <div class="flex items-baseline justify-between gap-2">
+                    <span class="text-sm font-medium text-ink">
+                      {t("settingsCore.usageComputeTier")}
+                    </span>
+                  </div>
+                  <fieldset
+                    aria-label={t("settingsCore.usageComputeTier")}
+                    class="m-0 p-0 border-0 grid grid-cols-3 gap-2.5 max-[760px]:grid-cols-1"
+                  >
+                    <For each={COMPUTE_TIERS}>
+                      {(tier) => {
+                        const selected = () => policy().computeTier === tier.value;
+                        return (
+                          <button
+                            type="button"
+                            aria-pressed={selected()}
+                            disabled={disabled()}
+                            class={presetCardClass(selected())}
+                            onClick={() =>
+                              setPolicy((prev) => ({ ...prev, computeTier: tier.value }))
+                            }
+                          >
+                            <div class="flex items-center justify-between gap-2 w-full">
+                              <strong class="text-sm font-semibold text-ink">
+                                {t(tier.labelKey)}
+                              </strong>
+                              <Show when={tier.recommended}>
+                                <span class="px-1.5 py-0.5 rounded-pill text-[10px] font-medium bg-accent text-river-deep">
+                                  {t("settingsCore.usageRecommendedTag")}
+                                </span>
+                              </Show>
+                            </div>
+                            <span class="font-mono text-xs text-ink-muted tabular-nums">
+                              {t(tier.specKey)}
+                            </span>
+                            <small class="text-xs text-ink-muted leading-snug">
+                              {t(tier.descKey)}
+                            </small>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </fieldset>
+                  <small class="text-xs text-ink-muted">
+                    {t("settingsCore.usageComputeTierHint")}
+                  </small>
+                </div>
+
+                <div class="grid gap-2">
+                  <span class="text-sm font-medium text-ink">
+                    {t("settingsCore.usageOvercommitPercent")}
+                  </span>
+                  <fieldset
+                    aria-label={t("settingsCore.usageOvercommitPercent")}
+                    class="m-0 p-0 border-0 grid grid-cols-3 gap-2.5 max-[760px]:grid-cols-1"
+                  >
+                    <For each={PACKING_MODES}>
+                      {(mode) => {
+                        const selected = () => policy().overcommitPercent === mode.value;
+                        return (
+                          <button
+                            type="button"
+                            aria-pressed={selected()}
+                            disabled={disabled()}
+                            class={presetCardClass(selected())}
+                            onClick={() =>
+                              setPolicy((prev) => ({ ...prev, overcommitPercent: mode.value }))
+                            }
+                          >
+                            <div class="flex items-center justify-between gap-2 w-full">
+                              <strong class="text-sm font-semibold text-ink">
+                                {t(mode.labelKey)}
+                              </strong>
+                              <span class="font-mono text-[11px] text-ink-muted tabular-nums">
+                                {t(mode.specKey)}
+                              </span>
+                            </div>
+                            <small class="text-xs text-ink-muted leading-snug">
+                              {t(mode.descKey)}
+                            </small>
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </fieldset>
+                  <small class="text-xs text-ink-muted">
+                    {t("settingsCore.usageOvercommitHint")}
+                  </small>
+                </div>
+
+                <div class="settings-rows shadow-none! bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]!">
+                  <div class="settings-row flex-wrap gap-3">
+                    <div class="settings-row-copy">
+                      <strong>{t("settingsCore.usageParallelSandboxesLabel")}</strong>
+                      <small>{t("settingsCore.usageParallelSandboxesDesc")}</small>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <For each={SANDBOX_PRESETS}>
+                        {(preset) => (
+                          <button
+                            type="button"
+                            class={pillClass(
+                              !customSandboxesOpen() && policy().sandboxes === preset,
+                            )}
+                            disabled={disabled()}
+                            aria-pressed={!customSandboxesOpen() && policy().sandboxes === preset}
+                            onClick={() => {
+                              setCustomSandboxesOpen(false);
+                              setPolicy((prev) => ({ ...prev, sandboxes: preset }));
+                            }}
+                          >
+                            {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
+                          </button>
+                        )}
+                      </For>
+                      <button
+                        type="button"
+                        class={pillClass(customSandboxesOpen())}
+                        disabled={disabled()}
+                        aria-pressed={customSandboxesOpen()}
+                        onClick={() => setCustomSandboxesOpen(true)}
+                      >
+                        {t("settingsCore.usageCapCustom")}
+                      </button>
+                      <Show when={customSandboxesOpen()}>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          class="w-20!"
+                          aria-label={t("settingsCore.usageFieldSandboxes")}
+                          value={policy().sandboxes ?? ""}
+                          placeholder="5"
+                          disabled={disabled()}
+                          onInput={(event) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              sandboxes:
+                                event.currentTarget.value === ""
+                                  ? null
+                                  : Number(event.currentTarget.value),
+                            }))
+                          }
+                        />
+                      </Show>
+                    </div>
+                  </div>
+                </div>
+
+                <Show when={advancedOpen() && value().canEdit}>
+                  <div class="grid grid-cols-2 gap-3 p-3.5 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_40%,transparent)] max-[760px]:grid-cols-1">
+                    <label class="grid gap-1.5 text-xs font-medium text-ink">
+                      {t("settingsCore.usageFieldCpu")}
+                      <div class="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          step="250"
+                          disabled={disabled()}
+                          value={policy().cpuMilli ?? ""}
+                          placeholder={t("common.disabled")}
+                          onInput={(event) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              cpuMilli:
+                                event.currentTarget.value === ""
+                                  ? null
+                                  : Number(event.currentTarget.value),
+                            }))
+                          }
+                        />
+                        <small class="shrink-0">mCPU</small>
+                      </div>
+                    </label>
+                    <label class="grid gap-1.5 text-xs font-medium text-ink">
+                      {t("settingsCore.usageFieldMemory")}
+                      <div class="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          step="256"
+                          disabled={disabled()}
+                          value={policy().memoryMiB ?? ""}
+                          placeholder={t("common.disabled")}
+                          onInput={(event) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              memoryMiB:
+                                event.currentTarget.value === ""
+                                  ? null
+                                  : Number(event.currentTarget.value),
+                            }))
+                          }
+                        />
+                        <small class="shrink-0">MiB</small>
+                      </div>
+                    </label>
+                    <label class="grid gap-1.5 text-xs font-medium text-ink">
+                      {t("settingsCore.usageFinishReserve")}
+                      <div class="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="1"
+                          disabled={disabled()}
+                          value={policy().finishPercent}
+                          onInput={(event) =>
+                            setPolicy((prev) => ({
+                              ...prev,
+                              finishPercent: Number(event.currentTarget.value),
+                            }))
+                          }
+                        />
+                        <small class="shrink-0">%</small>
+                      </div>
+                    </label>
+                    <Show when={!activeProjectID()}>
+                      <label class="grid gap-1.5 text-xs font-medium text-ink">
+                        {t("settingsCore.usageInstallationTimezone")}
+                        <input
+                          disabled={disabled()}
+                          value={timezone()}
+                          onInput={(event) => setTimezone(event.currentTarget.value)}
+                        />
+                      </label>
+                    </Show>
+                  </div>
+                </Show>
+
+                <div class="grid gap-2">
+                  <Show
+                    when={compute()}
+                    fallback={
+                      <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
+                        {t("settingsCore.usageComputeUnavailable")}
+                      </p>
+                    }
+                  >
+                    {(current) => (
+                      <>
+                        <Show
+                          when={current().observations.length}
+                          fallback={
+                            <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
+                              {t("settingsCore.usageNoSandboxesRunning")}
+                            </p>
+                          }
+                        >
+                          <ul class="usage-observations list-none mt-1 mb-0 mx-0 p-0 grid border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
+                            <For each={current().observations}>
+                              {(observation) => (
+                                <li class="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-sm">
+                                  <span class="usage-label capitalize">
+                                    {localizeComputeKind(observation.kind)}
+                                  </span>
+                                  <span>
+                                    {observation.status === "available" ||
+                                    observation.status === "stale"
+                                      ? t("settingsCore.usageObservationMetrics", {
+                                          cpu: Math.round(observation.cpuMilli ?? 0),
+                                          memory: Math.round(observation.memoryMiB ?? 0),
+                                        })
+                                      : t("settingsCore.usageObservationUnavailable")}
+                                  </span>
+                                  <small class="basis-full text-xs text-ink-muted">
+                                    {t("settingsCore.usageObservationFooter", {
+                                      status: observation.timestamp
+                                        ? observation.status === "stale"
+                                          ? t("settingsCore.usageObservationStale", {
+                                              time: formatTime(observation.timestamp),
+                                            })
+                                          : formatTime(observation.timestamp)
+                                        : observation.status === "forbidden"
+                                          ? t("settingsCore.usageObservationForbidden")
+                                          : t("settingsCore.usageObservationNone"),
+                                      since: formatDateTime(observation.startedAt, {
+                                        month: "short",
+                                        day: "numeric",
+                                        hour: "numeric",
+                                        minute: "2-digit",
+                                      }),
+                                    })}
+                                  </small>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Show when={current().hasMore}>
+                          <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
+                            {t("settingsCore.usageShowingFirstSixteen")}
+                          </p>
+                        </Show>
+                      </>
+                    )}
+                  </Show>
                 </div>
               </div>
             </SettingsCard>
@@ -538,260 +1017,6 @@ export function UsageSettings(props: {
                 </section>
               </SettingsCard>
             </Show>
-
-            <SettingsCard
-              title={t("settingsCore.usageComputeTitle")}
-              description={formatPlural(
-                value().allocation.sandboxes,
-                {
-                  one: "settingsCore.usageComputeDescriptionOne",
-                  other: "settingsCore.usageComputeDescriptionOther",
-                },
-                {
-                  cpuMilli: value().allocation.cpuMilli,
-                  memoryMiB: value().allocation.memoryMiB,
-                },
-              )}
-            >
-              <div class="grid gap-2">
-                <Show
-                  when={compute()}
-                  fallback={
-                    <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                      {t("settingsCore.usageComputeUnavailable")}
-                    </p>
-                  }
-                >
-                  {(current) => (
-                    <>
-                      <Show
-                        when={current().observations.length}
-                        fallback={
-                          <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                            {t("settingsCore.usageNoSandboxesRunning")}
-                          </p>
-                        }
-                      >
-                        <ul class="usage-observations list-none mt-1 mb-0 mx-0 p-0 grid border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
-                          <For each={current().observations}>
-                            {(observation) => (
-                              <li class="flex flex-wrap gap-x-4 gap-y-1 px-4 py-3 text-sm">
-                                <span class="usage-label capitalize">
-                                  {localizeComputeKind(observation.kind)}
-                                </span>
-                                <span>
-                                  {observation.status === "available" ||
-                                  observation.status === "stale"
-                                    ? t("settingsCore.usageObservationMetrics", {
-                                        cpu: Math.round(observation.cpuMilli ?? 0),
-                                        memory: Math.round(observation.memoryMiB ?? 0),
-                                      })
-                                    : t("settingsCore.usageObservationUnavailable")}
-                                </span>
-                                <small class="basis-full text-xs text-ink-muted">
-                                  {t("settingsCore.usageObservationFooter", {
-                                    status: observation.timestamp
-                                      ? observation.status === "stale"
-                                        ? t("settingsCore.usageObservationStale", {
-                                            time: formatTime(observation.timestamp),
-                                          })
-                                        : formatTime(observation.timestamp)
-                                      : observation.status === "forbidden"
-                                        ? t("settingsCore.usageObservationForbidden")
-                                        : t("settingsCore.usageObservationNone"),
-                                    since: formatDateTime(observation.startedAt, {
-                                      month: "short",
-                                      day: "numeric",
-                                      hour: "numeric",
-                                      minute: "2-digit",
-                                    }),
-                                  })}
-                                </small>
-                              </li>
-                            )}
-                          </For>
-                        </ul>
-                      </Show>
-                      <Show when={current().hasMore}>
-                        <p class="usage-note text-ink-muted text-xs leading-[var(--leading-body)] m-0">
-                          {t("settingsCore.usageShowingFirstSixteen")}
-                        </p>
-                      </Show>
-                    </>
-                  )}
-                </Show>
-              </div>
-            </SettingsCard>
-
-            <SettingsDialog
-              open={limitsOpen()}
-              title={t("settingsCore.usageOptionalLimitsTitle")}
-              subtitle={
-                activeProjectID()
-                  ? t("settingsCore.usageOptionalLimitsSubtitleProject")
-                  : t("settingsCore.usageOptionalLimitsSubtitleKabiro")
-              }
-              closeDisabled={busy()}
-              onClose={() => {
-                if (hasRetry()) return;
-                setLimitsOpen(false);
-              }}
-            >
-              <form
-                class="grid grid-cols-[minmax(0,1fr)] min-w-0 gap-3"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void save(event);
-                }}
-              >
-                <fieldset
-                  class="m-0 p-0 border-0 min-w-0"
-                  disabled={!value().canEdit || busy() || hasRetry()}
-                >
-                  <legend class="sr-only">{t("settingsCore.usageOptionalLimitsTitle")}</legend>
-                  <div class="usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
-                    <For each={fields}>
-                      {(field) => (
-                        <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                          {t(field.labelKey)}
-                          <div class="flex items-center gap-2">
-                            <input
-                              type="number"
-                              min="0"
-                              step={field.step}
-                              value={policy()[field.key] ?? ""}
-                              placeholder={
-                                activeProjectID()
-                                  ? t("settingsCore.usageInheritPlaceholder")
-                                  : t("common.disabled")
-                              }
-                              onInput={(event) =>
-                                setPolicy((previous) => ({
-                                  ...previous,
-                                  [field.key]:
-                                    event.currentTarget.value === ""
-                                      ? null
-                                      : Number(event.currentTarget.value),
-                                }))
-                              }
-                            />
-                            <small class="shrink-0 whitespace-nowrap tracking-normal normal-case text-xs text-ink-muted">
-                              {t(field.unitKey)}
-                            </small>
-                          </div>
-                          <Show when={activeProjectID() && value().effective[field.key] !== null}>
-                            <small class="text-xs text-ink-muted">
-                              {t("settingsCore.usageEffectiveValue", {
-                                value: value().effective[field.key],
-                                unit: t(field.unitKey),
-                              })}
-                            </small>
-                          </Show>
-                        </label>
-                      )}
-                    </For>
-                    <div class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                      <label for="usage-compute-tier">{t("settingsCore.usageComputeTier")}</label>
-                      <ChoiceSelect
-                        id="usage-compute-tier"
-                        aria-label={t("settingsCore.usageComputeTier")}
-                        value={policy().computeTier}
-                        options={[
-                          { value: "small", label: t("settingsCore.usageComputeTierSmall") },
-                          { value: "medium", label: t("settingsCore.usageComputeTierMedium") },
-                          { value: "large", label: t("settingsCore.usageComputeTierLarge") },
-                        ]}
-                        onChange={(next) =>
-                          setPolicy((previous) => ({
-                            ...previous,
-                            computeTier: next as ComputeTier,
-                          }))
-                        }
-                      />
-                      <small class="text-xs text-ink-muted">
-                        {t("settingsCore.usageComputeTierHint")}
-                      </small>
-                    </div>
-                    <div class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                      <label for="usage-overcommit-percent">
-                        {t("settingsCore.usageOvercommitPercent")}
-                      </label>
-                      <ChoiceSelect
-                        id="usage-overcommit-percent"
-                        aria-label={t("settingsCore.usageOvercommitPercent")}
-                        value={String(policy().overcommitPercent)}
-                        options={[
-                          { value: "100", label: t("settingsCore.usageOvercommitStrict") },
-                          { value: "150", label: t("settingsCore.usageOvercommitBalanced") },
-                          { value: "200", label: t("settingsCore.usageOvercommitHigh") },
-                        ]}
-                        onChange={(next) =>
-                          setPolicy((previous) => ({
-                            ...previous,
-                            overcommitPercent: Number(next),
-                          }))
-                        }
-                      />
-                      <small class="text-xs text-ink-muted">
-                        {t("settingsCore.usageOvercommitHint")}
-                      </small>
-                    </div>
-                    <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                      {t("settingsCore.usageFinishReserve")}
-                      <div class="flex items-center gap-2">
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="1"
-                          value={policy().finishPercent}
-                          onInput={(event) =>
-                            setPolicy((previous) => ({
-                              ...previous,
-                              finishPercent: Number(event.currentTarget.value),
-                            }))
-                          }
-                        />
-                        <small class="shrink-0 whitespace-nowrap tracking-normal normal-case text-xs text-ink-muted">
-                          %
-                        </small>
-                      </div>
-                    </label>
-                    <Show when={!activeProjectID()}>
-                      <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                        {t("settingsCore.usageInstallationTimezone")}
-                        <input
-                          value={timezone()}
-                          onInput={(event) => setTimezone(event.currentTarget.value)}
-                        />
-                      </label>
-                    </Show>
-                  </div>
-                </fieldset>
-                <Show when={error()}>
-                  <p role="alert" class="model-settings-error">
-                    {error()}
-                  </p>
-                </Show>
-                <div class="control-actions">
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={busy() || hasRetry()}
-                    onClick={() => setLimitsOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button type="submit" class="primary-button" disabled={busy()}>
-                    {busy()
-                      ? t("common.saving")
-                      : hasRetry()
-                        ? t("settingsCore.usageRetryExactSave")
-                        : t("settingsCore.usageSaveLimits")}
-                  </button>
-                </div>
-              </form>
-            </SettingsDialog>
 
             <SettingsDialog
               open={pricesOpen() && !activeProjectID()}

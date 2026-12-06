@@ -225,16 +225,14 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     "text-transform",
     "capitalize",
   );
-  await usage.getByRole("button", { name: "Edit limits", exact: true }).click();
+  await usage.getByRole("button", { name: "Custom", exact: true }).first().click();
   await expect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("", { timeout: 5000 });
   await usage.getByLabel("Monthly Coding allowance").fill("1");
-  await usage.getByLabel("Workspace & desktop size").click();
-  await page.getByRole("option", { name: /Medium/ }).click();
-  await usage.getByLabel("Desktop burst overcommit").click();
-  await page.getByRole("option", { name: /150%/ }).click();
-  await usage.getByRole("button", { name: "Save limits", exact: true }).click();
+  await usage.getByRole("button", { name: /Standard/ }).click();
+  await usage.getByRole("button", { name: /Balanced/ }).click();
+  await usage.getByRole("button", { name: "Save changes", exact: true }).first().click();
   await expect(usage.getByRole("alert")).toBeVisible();
-  await usage.getByRole("button", { name: "Retry exact save" }).click();
+  await usage.getByRole("button", { name: "Retry exact save" }).first().click();
   await expect(usage.getByText("Saved. Existing work is retained.")).toBeVisible();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
@@ -243,8 +241,14 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     computeTier: "medium",
     overcommitPercent: 150,
   });
-  await expect(usage.getByText("Size: medium", { exact: false })).toBeVisible();
-  await expect(usage.getByText("Burst: 150%", { exact: false })).toBeVisible();
+  await expect(usage.getByRole("button", { name: /Standard/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(usage.getByRole("button", { name: /Balanced/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
   await expect(usage.getByRole("cell").filter({ hasText: "exact-coding" })).toBeVisible();
   const usageTable = usage.getByRole("region", { name: "Model usage table" });
   await usageTable.focus();
