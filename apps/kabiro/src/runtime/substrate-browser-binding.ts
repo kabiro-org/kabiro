@@ -49,33 +49,54 @@ import type { SubstrateInstallationConfiguration } from "./substrate-workspaces"
 const OOM_MESSAGE_PATTERN =
   /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|actor_state_crashed|crashed/i;
 
-const attemptBrowserEscalations = new Map<string, ComputeSize>();
-
 export function isOomOrMemoryCrash(cause: unknown, actorState?: string): boolean {
   if (actorState === "ACTOR_STATE_CRASHED") return true;
   const text = cause instanceof Error ? cause.message : String(cause ?? "");
   return OOM_MESSAGE_PATTERN.test(text);
 }
 
-export function recordAttemptBrowserOom(
+/**
+ * Records an OOM/crash marker directly on the durable runtime.browser operation
+ * row so subsequent ephemeral QA Browser retries step up one tier even across
+ * Kabiro pod restarts, with zero in-memory state.
+ */
+export async function markAttemptBrowserOom(
+  database: BrowserDatabase,
+  scope: Pick<BrowserExecutionScope, "id">,
+): Promise<void> {
+  await database.db
+    .update(operationTable)
+    .set({
+      payload: query`${operationTable.payload} || '{"oomCrashed":true}'::jsonb`,
+      updatedAt: query`clock_timestamp()`,
+    })
+    .where(
+      and(
+        eq(operationTable.id, scope.id),
+        eq(operationTable.kind, BROWSER_KIND),
+        eq(operationTable.scopeType, BROWSER_SCOPE_TYPE),
+      ),
+    )
+    .catch(() => {});
+}
+
+async function readAttemptBrowserStepUpIn(
+  sql: Parameters<typeof drizzleTransaction>[0],
   attemptID: string,
-  failed: ComputeSize,
-): ComputeSize | null {
-  const next = nextOomStepUp(failed);
-  if (!next) return null;
-  const current = attemptBrowserEscalations.get(attemptID);
-  if (!current || next.memoryMiB > current.memoryMiB) {
-    attemptBrowserEscalations.set(attemptID, next);
-  }
-  return attemptBrowserEscalations.get(attemptID) ?? null;
-}
-
-export function getAttemptBrowserStepUp(attemptID: string): ComputeSize | undefined {
-  return attemptBrowserEscalations.get(attemptID);
-}
-
-export function clearAttemptBrowserStepUp(attemptID: string): void {
-  attemptBrowserEscalations.delete(attemptID);
+): Promise<ComputeSize | null> {
+  const [failed] = await sql<Array<{ cpuMilli: number; memoryMiB: number }>>`
+    SELECT (op.payload->>'cpuMilli')::int AS "cpuMilli",
+           (op.payload->>'memoryMiB')::int AS "memoryMiB"
+    FROM kabiro.operation op
+      JOIN kabiro.build_browser_session s ON s.id = op.id
+    WHERE op.kind = ${BROWSER_KIND}
+      AND op.scope_type = ${BROWSER_SCOPE_TYPE}
+      AND s.runtime_attempt_id = ${attemptID}
+      AND (op.payload->>'oomCrashed')::boolean = true
+    ORDER BY (op.payload->>'memoryMiB')::int DESC
+    LIMIT 1`;
+  if (!failed || !failed.memoryMiB || !failed.cpuMilli) return null;
+  return nextOomStepUp(failed);
 }
 
 export async function readSavedBrowserBinding(
@@ -315,7 +336,7 @@ export async function bindBrowserSession(
       policy.effective.computeTier === "small"
         ? (deps.installation.browserResources ?? resources)
         : tierResources;
-    const escalated = getAttemptBrowserStepUp(scope.attemptID);
+    const escalated = await readAttemptBrowserStepUpIn(sql, scope.attemptID);
     const allocatedResources =
       escalated && escalated.memoryMiB > baseResources.memoryMiB
         ? {

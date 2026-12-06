@@ -195,6 +195,10 @@ export async function wireRuntime({
   const runtimeController = createRuntimeController(database, runtimeHub, runtimeSecret, {
     configuration: nativeSetup,
     stopCoding: (changeID, handoff) => hooks.stopCoding(changeID, handoff),
+    onAttemptDeactivated: async (attemptID) => {
+      desktopVncHandler.cleanupAttempt(attemptID);
+      await substrateBrowsers.closePreviewDesktop(attemptID).catch(() => {});
+    },
     sources: nativeSources,
     forge: forgeClient,
     access: accessController,
@@ -278,7 +282,15 @@ export async function wireRuntime({
         : undefined;
     },
   );
-  const idleCompute = createIdleCompute(database, runtimeHub, runtimeController);
+  const idleCompute = createIdleCompute(
+    database,
+    runtimeHub,
+    runtimeController,
+    undefined,
+    undefined,
+    undefined,
+    () => substrateBrowsers.reconcilePreviewDesktops(),
+  );
 
   const developerEditors = createDeveloperIDEController(database);
   const developerIDEEdge = createDeveloperIDEEdge(

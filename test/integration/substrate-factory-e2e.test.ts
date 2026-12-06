@@ -12,7 +12,7 @@ import {
   createDesktopVncHandler,
   type DesktopVncSocketData,
 } from "../../apps/kabiro/src/runtime/desktop-vnc";
-import { clearAttemptBrowserStepUp } from "../../apps/kabiro/src/runtime/substrate-browser-binding";
+import { createIdleCompute } from "../../apps/kabiro/src/runtime/idle";
 import { classifyWorkspaceProvisionPhase } from "../../apps/kabiro/src/runtime/substrate-workspace-phase";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
@@ -128,6 +128,9 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
     }
     if (method === "CreateActor") {
       const incoming = input["actor"] as Record<string, unknown>;
+      if ("spec" in incoming || !incoming["actorTemplate"]) {
+        throw new Error('proto: unknown field "spec" or missing "actorTemplate" on CreateActor');
+      }
       const meta = incoming["metadata"] as { name: string; atespace: string };
       if (!meta.name.startsWith("browser-")) {
         const parent = (await f.createdActor()) as unknown as MockResource;
@@ -341,7 +344,6 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
       tweaks,
       vncFrames,
       async dispose() {
-        clearAttemptBrowserStepUp(f.attemptID);
         await f.dispose();
       },
     };
@@ -533,6 +535,24 @@ test("Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escala
     await h.native.closePreviewDesktop(h.attemptID);
     expect(await computeAllocationIn(h.database.client, h.projectID)).toEqual(baseline);
 
+    // 1b. Restart-proof DB-backed OOM memory: a brand-new controller instance (zero in-memory
+    //     Maps) remembers the prior 1024 MiB OOM from Postgres and boots directly at 1536 MiB!
+    h.tweaks.before = undefined;
+    const postRestartBrowsers = h.makeBrowsers();
+    const restartedPreviewId = await postRestartBrowsers.ensurePreviewDesktop(
+      h.attemptID,
+      h.userID,
+    );
+    expect(restartedPreviewId).toBeTruthy();
+    expect(
+      h.templates.get(`browser-${restartedPreviewId!.replaceAll("-", "")}`)?.resources?.limits,
+    ).toEqual({
+      cpuMillicores: "1500",
+      memoryBytes: String(1536 * 1024 ** 2),
+    });
+    await postRestartBrowsers.closePreviewDesktop(h.attemptID);
+    expect(await computeAllocationIn(h.database.client, h.projectID)).toEqual(baseline);
+
     // 2. QA Browser Actor crashes (ACTOR_STATE_CRASHED) at 1536 MiB -> next ephemeral QA session
     //    automatically steps up to 2048 MiB!
     h.tweaks.before = undefined;
@@ -663,8 +683,23 @@ test("Factory Review Loop E2E: live read-only QA VNC, interactive Preview VNC, .
     expect(cast.events).toHaveLength(2);
     expect(cast.header.title).toBe("Factory API QA");
 
-    // 4. Simulate pod restart while Preview Desktop is live -> reconcilePreviewDesktops cleans orphan
-    await h.makeBrowsers().reconcilePreviewDesktops();
+    // 4. Parent workspace pause/stop cascade-closes live Preview VNC viewer WebSockets
+    vnc.cleanupAttempt(h.attemptID);
+    expect(previewViewer.socket.readyState).toBe(3);
+    expect(vnc.activePreviewViewers(h.attemptID)).toBe(0);
+
+    // 5. Periodic idle sweep reconciles orphaned Preview Desktops without requiring pod restart
+    const idleSweep = createIdleCompute(
+      h.database,
+      h.hub,
+      { pause: async () => {} },
+      60_000,
+      60_000,
+      60_000,
+      () => h.makeBrowsers().reconcilePreviewDesktops(),
+    );
+    await idleSweep.sweep();
+    await idleSweep.close();
     expect(h.actors.size).toBe(1); // Only the parent workspace actor remains
     expect(await computeAllocationIn(h.database.client, h.projectID)).toEqual(baseline);
   } finally {

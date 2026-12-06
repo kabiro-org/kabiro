@@ -228,12 +228,21 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await usage.getByRole("button", { name: "Edit limits", exact: true }).click();
   await expect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("", { timeout: 5000 });
   await usage.getByLabel("Monthly Coding allowance").fill("1");
+  await usage.getByLabel("Workspace & desktop size").selectOption("medium");
+  await usage.getByLabel("Desktop burst overcommit").selectOption("150");
   await usage.getByRole("button", { name: "Save limits", exact: true }).click();
   await expect(usage.getByRole("alert")).toBeVisible();
   await usage.getByRole("button", { name: "Retry exact save" }).click();
   await expect(usage.getByText("Saved. Existing work is retained.")).toBeVisible();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
+  expect((writes[1] as { policy: typeof policy }).policy).toMatchObject({
+    codingUSD: 1,
+    computeTier: "medium",
+    overcommitPercent: 150,
+  });
+  await expect(usage.getByText("Size: medium", { exact: false })).toBeVisible();
+  await expect(usage.getByText("Burst: 150%", { exact: false })).toBeVisible();
   await expect(usage.getByRole("cell").filter({ hasText: "exact-coding" })).toBeVisible();
   const usageTable = usage.getByRole("region", { name: "Model usage table" });
   await usageTable.focus();

@@ -66,7 +66,8 @@
   input:where(
     :not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"])
   ),
-  textarea {
+  textarea,
+  select {
     width: 100%;
     min-width: 0;
     max-width: 100%;
@@ -100,14 +101,14 @@
     padding: 0;
     accent-color: var(--color-river-deep);
   }
-  :where(button, input, textarea, .workspace-action):focus-visible {
+  :where(button, input, textarea, select, .workspace-action):focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
   }
-  :where(input, textarea)[aria-invalid="true"] {
+  :where(input, textarea, select)[aria-invalid="true"] {
     border-color: var(--color-danger);
   }
-  :where(button, input, textarea):disabled {
+  :where(button, input, textarea, select):disabled {
     cursor: not-allowed;
     opacity: 0.45;
   }

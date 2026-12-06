@@ -49,8 +49,33 @@ export function createDesktopVncHandler(
 ) {
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_PREVIEW_DESKTOP_IDLE_MS;
   const attached = new WeakMap<ServerWebSocket<DesktopVncSocketData>, AttachedVnc>();
+  const attemptSockets = new Map<string, Set<ServerWebSocket<DesktopVncSocketData>>>();
   const previewViewerCounts = new Map<string, number>();
   const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function trackAttemptSocket(
+    attemptID: string | undefined,
+    socket: ServerWebSocket<DesktopVncSocketData>,
+  ) {
+    if (!attemptID) return;
+    let set = attemptSockets.get(attemptID);
+    if (!set) {
+      set = new Set();
+      attemptSockets.set(attemptID, set);
+    }
+    set.add(socket);
+  }
+
+  function untrackAttemptSocket(
+    attemptID: string | undefined,
+    socket: ServerWebSocket<DesktopVncSocketData>,
+  ) {
+    if (!attemptID) return;
+    const set = attemptSockets.get(attemptID);
+    if (!set) return;
+    set.delete(socket);
+    if (set.size === 0) attemptSockets.delete(attemptID);
+  }
 
   function cancelIdleTimer(attemptID: string) {
     const existing = idleTimers.get(attemptID);
@@ -132,6 +157,7 @@ export function createDesktopVncHandler(
           attemptID,
           readOnly: enforcedReadOnly,
         });
+        trackAttemptSocket(attemptID, socket);
       };
 
       void attachToSession().catch((cause) => {
@@ -158,6 +184,7 @@ export function createDesktopVncHandler(
         attached.delete(socket);
         current.stream.close();
       }
+      untrackAttemptSocket(socket.data.attemptID, socket);
       if (socket.data.mode === "preview" && socket.data.attemptID) {
         const next = Math.max(0, (previewViewerCounts.get(socket.data.attemptID) ?? 1) - 1);
         if (next === 0) {
@@ -172,6 +199,20 @@ export function createDesktopVncHandler(
     cleanupAttempt(attemptID: string) {
       cancelIdleTimer(attemptID);
       previewViewerCounts.delete(attemptID);
+      const sockets = attemptSockets.get(attemptID);
+      if (sockets) {
+        attemptSockets.delete(attemptID);
+        for (const socket of sockets) {
+          const current = attached.get(socket);
+          if (current) {
+            attached.delete(socket);
+            current.stream.close();
+          }
+          if (socket.readyState === 1) {
+            socket.close(1000, "Workspace paused or stopped");
+          }
+        }
+      }
     },
 
     activePreviewViewers(attemptID: string) {

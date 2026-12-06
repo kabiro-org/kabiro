@@ -5,8 +5,8 @@ import { absentBoundNativeResource } from "./substrate-bound-provisioning";
 import {
   bindBrowserSession,
   isOomOrMemoryCrash,
+  markAttemptBrowserOom,
   readSavedBrowserBinding,
-  recordAttemptBrowserOom,
   requireSavedBrowserBinding,
   updateBrowserBinding,
 } from "./substrate-browser-binding";
@@ -144,10 +144,7 @@ export async function prepareBrowserConnection(
       await admitBrowserCall(authorize, () => deps.call("ResumeActor", { actor: ref }));
     } catch (cause) {
       if (isOomOrMemoryCrash(cause)) {
-        recordAttemptBrowserOom(scope.attemptID, {
-          cpuMilli: row.cpuMilli,
-          memoryMiB: row.memoryMiB,
-        });
+        await markAttemptBrowserOom(deps.database, scope);
       }
       throw cause;
     }
@@ -156,10 +153,7 @@ export async function prepareBrowserConnection(
   actor = verifyOriginalActor(await deps.call("GetActor", { actor: ref }), row);
   if (actor.status.state !== "ACTOR_STATE_RUNNING") {
     if (isOomOrMemoryCrash(null, actor.status.state)) {
-      recordAttemptBrowserOom(scope.attemptID, {
-        cpuMilli: row.cpuMilli,
-        memoryMiB: row.memoryMiB,
-      });
+      await markAttemptBrowserOom(deps.database, scope);
     }
     throw new Error("Native Browser Resume is unconfirmed; its RPC was not repeated");
   }

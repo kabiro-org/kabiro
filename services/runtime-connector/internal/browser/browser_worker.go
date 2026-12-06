@@ -141,7 +141,7 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 	}
 	appURL := "http://" + primaryApp + ".kabiro.invalid/"
 	chromeArgs := []string{
-		"--no-sandbox", "--no-zygote", "--disable-dev-shm-usage",
+		"--no-sandbox", "--test-type", "--no-zygote", "--disable-dev-shm-usage",
 		"--window-size=1280,720", "--window-position=0,0",
 		"--disable-gpu", "--in-process-gpu", "--renderer-process-limit=2",
 		"--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=<-loopback>", "--disable-quic",
@@ -318,7 +318,7 @@ func browserWorkerArgumentsWithDesktop(channels []protocol.Channel, desktop bool
 		"--executable-path=/opt/kabiro/chromium",
 		"--proxy-server=http://127.0.0.1:3128", "--viewport=1280x720",
 		"--chrome-arg=--proxy-bypass-list=<-loopback>", "--chrome-arg=--disable-quic",
-		"--chrome-arg=--no-sandbox", "--chrome-arg=--disable-dev-shm-usage",
+		"--chrome-arg=--no-sandbox", "--chrome-arg=--test-type", "--chrome-arg=--disable-dev-shm-usage",
 		"--chrome-arg=--disable-background-networking", "--chrome-arg=--disable-sync",
 		"--chrome-arg=--disable-extensions", "--chrome-arg=--disable-default-apps",
 		"--chrome-arg=--disable-component-update", "--chrome-arg=--disable-breakpad",

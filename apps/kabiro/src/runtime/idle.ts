@@ -68,6 +68,7 @@ export function createIdleCompute(
   idleMS = executionIdleMS(process.env),
   quietMS = Math.min(executionQuietMS(process.env), idleMS),
   reviewMS = executionReviewMS(process.env),
+  onSweep?: () => Promise<void>,
 ) {
   const verificationRuntime = alias(runtimeAttempt, "verification_runtime");
   let running: Promise<void> | null = null;
@@ -298,6 +299,17 @@ export function createIdleCompute(
         }
       } finally {
         if (claimed && !recorded) hub.releaseIdle(attempt.id);
+      }
+    }
+    if (onSweep && !closed) {
+      try {
+        await onSweep();
+      } catch (cause) {
+        reportFailure("Periodic compute cleanup sweep failed")(cause);
+        if (!hasError) {
+          hasError = true;
+          firstError = cause;
+        }
       }
     }
     if (hasError) throw firstError;

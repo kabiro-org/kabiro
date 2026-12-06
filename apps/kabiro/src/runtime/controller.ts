@@ -59,6 +59,7 @@ export type RuntimeControllerOptions = {
   sources?: SubstrateSourceHandoff;
   capacity?: Pick<ReturnType<typeof createSubstrateCapacity>, "ensure" | "requireReady">;
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
+  onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge?: ReturnType<typeof createForgejoClient>;
   access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime">;
 };
@@ -251,6 +252,7 @@ export function createRuntimeController(
       return this.get(attemptID);
     },
     async pause(attemptID: string) {
+      await options.onAttemptDeactivated?.(attemptID);
       await pauseRuntimeAttempt(
         database,
         async () => (await execution(attemptID)).suspend(),
@@ -260,6 +262,7 @@ export function createRuntimeController(
     },
     /** Internal final compute cleanup and writer fencing; ordinary user halt uses pause(). */
     async stop(attemptID: string, handoff?: PendingWriterHandoff) {
+      await options.onAttemptDeactivated?.(attemptID);
       await stopRuntimeAttempt(
         database,
         hub,

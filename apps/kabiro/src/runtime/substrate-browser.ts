@@ -113,7 +113,21 @@ export function createSubstrateBrowsers(
     }
   >();
   const previewInFlight = new Map<string, Promise<string | undefined>>();
-  const previewEscalatedResources = new Map<string, ComputeSize>();
+
+  async function readAttemptPreviewStepUp(attemptID: string): Promise<ComputeSize | null> {
+    const [failed] = await database.client<Array<{ cpuMilli: number; memoryMiB: number }>>`
+      SELECT (payload->>'cpuMilli')::int AS "cpuMilli",
+             (payload->>'memoryMiB')::int AS "memoryMiB"
+      FROM kabiro.operation
+      WHERE kind = ${PREVIEW_DESKTOP_KIND}
+        AND scope_type = ${PREVIEW_DESKTOP_SCOPE}
+        AND scope_id = ${attemptID}
+        AND (payload->>'oomCrashed')::boolean = true
+      ORDER BY (payload->>'memoryMiB')::int DESC
+      LIMIT 1`;
+    if (!failed || !failed.memoryMiB || !failed.cpuMilli) return null;
+    return nextOomStepUp(failed);
+  }
   const call = options.call ?? createPersistentSubstrateControl(installation.connection);
   const connect = options.connect ?? connectSubstrateBrowser;
   const token = (id: string) =>
@@ -215,22 +229,14 @@ export function createSubstrateBrowsers(
         const [parent] = await database.db
           .select({
             id: runtimeAttempt.id,
+            workspaceId: runtimeAttempt.workspaceId,
             generation: runtimeAttempt.generation,
             atespace: runtimeAttempt.atespace,
             projectID: runtimeAttempt.projectId,
             uid: runtimeAttempt.actorUid,
             intent: runtimeAttempt.bindingIntent,
-            workspaceIntent: substrateProvision.intent,
           })
           .from(runtimeAttempt)
-          .innerJoin(
-            substrateProvision,
-            and(
-              eq(substrateProvision.ownerId, runtimeAttempt.workspaceId),
-              eq(substrateProvision.kind, "workspace"),
-              eq(substrateProvision.generation, runtimeAttempt.generation),
-            ),
-          )
           .where(
             and(
               eq(runtimeAttempt.id, attemptID),
@@ -243,16 +249,80 @@ export function createSubstrateBrowsers(
           );
         if (!parent?.uid || !parent.atespace) return undefined;
         const frozen = parentInput.parse(parent.intent);
-        const contract = systemContract.parse(
-          z.object({ systemContract }).parse(parent.workspaceIntent).systemContract,
-        );
-        const apps = contract.apps.map((app) => ({
-          name: app.id === contract.primaryApp ? "app" : `app-${app.id}`,
-          kind: "app" as const,
-          target: `http://127.0.0.1:${app.port}`,
-          healthPath: app.healthPath,
-        }));
-        if (!apps.every((app) => hub.hasAppChannel(attemptID, app.name))) return undefined;
+
+        let apps: Array<{
+          name: string;
+          kind: "app";
+          target: string;
+          healthPath?: string | undefined;
+        }> = [];
+        if (parent.workspaceId) {
+          const [provision] = await database.db
+            .select({ intent: substrateProvision.intent })
+            .from(substrateProvision)
+            .where(
+              and(
+                eq(substrateProvision.ownerId, parent.workspaceId),
+                eq(substrateProvision.kind, "workspace"),
+                eq(substrateProvision.generation, parent.generation),
+              ),
+            );
+          if (!provision) return undefined;
+          const contract = systemContract.parse(
+            z.object({ systemContract }).parse(provision.intent).systemContract,
+          );
+          apps = contract.apps.map((app) => ({
+            name: app.id === contract.primaryApp ? "app" : `app-${app.id}`,
+            kind: "app" as const,
+            target: `http://127.0.0.1:${app.port}`,
+            healthPath: app.healthPath,
+          }));
+        } else {
+          const isolatedMeta = z
+            .object({
+              isolatedKind: z.string().min(1),
+              isolatedID: z.uuid(),
+            })
+            .safeParse(parent.intent);
+          if (!isolatedMeta.success) return undefined;
+          const [provision] = await database.db
+            .select({ intent: substrateProvision.intent })
+            .from(substrateProvision)
+            .where(
+              and(
+                eq(substrateProvision.ownerId, isolatedMeta.data.isolatedID),
+                eq(substrateProvision.kind, isolatedMeta.data.isolatedKind),
+                eq(substrateProvision.generation, parent.generation),
+              ),
+            );
+          if (!provision) return undefined;
+          const declared = z
+            .object({
+              declaration: z.object({
+                channels: z.array(
+                  z.object({
+                    name: z.string().min(1),
+                    kind: z.string(),
+                    target: z.string().url(),
+                    healthPath: z.string().optional(),
+                  }),
+                ),
+              }),
+            })
+            .safeParse(provision.intent);
+          if (!declared.success) return undefined;
+          apps = declared.data.declaration.channels
+            .filter((channel) => channel.kind === "app")
+            .map((channel) => ({
+              name: channel.name,
+              kind: "app" as const,
+              target: channel.target,
+              healthPath: channel.healthPath,
+            }));
+        }
+        if (apps.length === 0 || !apps.every((app) => hub.hasAppChannel(attemptID, app.name))) {
+          return undefined;
+        }
 
         const projectPolicy = await policyIn(database.client, parent.projectID);
         const tierPreview = computeTierResources(projectPolicy.effective.computeTier, "preview");
@@ -269,7 +339,7 @@ export function createSubstrateBrowsers(
                 ),
               }
             : tierPreview;
-        const priorEscalation = previewEscalatedResources.get(attemptID);
+        const priorEscalation = await readAttemptPreviewStepUp(attemptID);
         let allocated: ComputeSize =
           priorEscalation && priorEscalation.memoryMiB > baseAllocated.memoryMiB
             ? {
@@ -361,7 +431,11 @@ export function createSubstrateBrowsers(
             templateUid = createdTemplate.metadata.uid;
             await patchPreviewIntent({ templateUid });
             const created = (await call("CreateActor", {
-              actor: { metadata: ref, spec: { templateName: actorName } },
+              actor: {
+                metadata: ref,
+                actorTemplate: ref,
+                workerSelector: { matchLabels: frozen.actorSelector },
+              },
             })) as { metadata: { uid: string } };
             actorUid = created.metadata.uid;
             await patchPreviewIntent({ actorUid });
@@ -457,6 +531,7 @@ export function createSubstrateBrowsers(
                   templateUid,
                 )
               : true;
+            const oomFailure = isOomOrMemoryCrash(cause);
             await database.db
               .update(operationTable)
               .set({
@@ -465,6 +540,7 @@ export function createSubstrateBrowsers(
                 payload: query`${operationTable.payload} || ${JSON.stringify({
                   ...(actorGone ? { actorDeletedAt: now } : {}),
                   ...(templateGone ? { templateDeletedAt: now } : {}),
+                  ...(oomFailure ? { oomCrashed: true } : {}),
                 })}::jsonb`,
               })
               .where(
@@ -475,12 +551,11 @@ export function createSubstrateBrowsers(
               )
               .catch(() => {});
 
-            if (stepAttempt < maxOomStepUps && isOomOrMemoryCrash(cause)) {
+            if (stepAttempt < maxOomStepUps && oomFailure) {
               const nextSize = nextOomStepUp(allocated);
               if (nextSize) {
                 steppedUpFrom = allocated;
                 allocated = nextSize;
-                previewEscalatedResources.set(attemptID, nextSize);
                 continue;
               }
             }
