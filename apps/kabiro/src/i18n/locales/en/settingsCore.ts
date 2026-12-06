@@ -579,10 +579,8 @@ export const settingsCoreEn = {
   usageCacheDetail: "Cache {{ read }} read · {{ write }} write",
   usageEstimateWithUnknown: "{{ amount }} + unknown",
   usageComputeTitle: "Compute allocation",
-  usageComputeDescriptionOne:
-    "{{ count }} execution Sandbox · {{ cpuMilli }} millicores · {{ memoryMiB }} MiB reserved.",
-  usageComputeDescriptionOther:
-    "{{ count }} execution Sandboxes · {{ cpuMilli }} millicores · {{ memoryMiB }} MiB reserved.",
+  usageComputeDescriptionOne: "{{ count }} active Sandbox · {{ cpu }} · {{ memory }} reserved.",
+  usageComputeDescriptionOther: "{{ count }} active Sandboxes · {{ cpu }} · {{ memory }} reserved.",
   usageComputeUnavailable: "Current CPU and memory are unavailable.",
   usageNoSandboxesRunning: "No execution Sandboxes are running.",
   usageObservationMetrics: "{{ cpu }} mCPU · {{ memory }} MiB",

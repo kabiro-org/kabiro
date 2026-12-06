@@ -14,7 +14,6 @@ import {
   setAccountAccess,
 } from "../server-functions/access";
 import { type ServerValue, serverCall } from "../server-functions/result";
-import { SettingsDialog } from "../ui/settings-dialog";
 import { AccountActions } from "./account-actions";
 import { memberInput } from "./commands";
 import { FreshAuthentication } from "./fresh-authentication";
@@ -199,21 +198,85 @@ export function AccessSettings(props: {
                   <p class="model-settings-note">{t("settingsCore.accessDirectoryManagedNote")}</p>
                 }
               >
-                <div class="settings-section-actions">
-                  <button
-                    type="button"
-                    class="primary-button"
-                    disabled={busy()}
-                    onClick={() => {
-                      setError("");
-                      setAddAccountOpen(true);
-                    }}
-                  >
-                    {t("settingsCore.accessAddAccount")}
-                  </button>
-                </div>
+                <Show when={!addAccountOpen()}>
+                  <div class="settings-section-actions">
+                    <button
+                      type="button"
+                      class="primary-button"
+                      disabled={busy()}
+                      onClick={() => {
+                        setError("");
+                        setAddAccountOpen(true);
+                      }}
+                    >
+                      {t("settingsCore.accessAddAccount")}
+                    </button>
+                  </div>
+                </Show>
               </Show>
             </div>
+            <Show when={addAccountOpen() && !companySignIn()}>
+              <form
+                class="grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 mb-3 min-w-0"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = event.currentTarget;
+                  void act(() => addAccount(form));
+                }}
+              >
+                <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                  <label class="control-field">
+                    {t("settingsCore.accessNameLabel")}
+                    <input
+                      name="name"
+                      required
+                      maxlength={200}
+                      autocomplete="name"
+                      disabled={busy()}
+                    />
+                  </label>
+                  <label class="control-field">
+                    {t("settingsCore.accessEmailLabel")}
+                    <input
+                      name="email"
+                      type="email"
+                      required
+                      maxlength={320}
+                      autocomplete="email"
+                      disabled={busy()}
+                    />
+                  </label>
+                </div>
+                <label class="control-field">
+                  {t("settingsCore.accessInitialPasswordLabel")}
+                  <input
+                    name="password"
+                    type="password"
+                    required
+                    minlength={12}
+                    maxlength={128}
+                    autocomplete="new-password"
+                    disabled={busy()}
+                  />
+                  <small class="text-ink-muted text-xs">
+                    {t("settingsCore.accessInitialPasswordHint")}
+                  </small>
+                </label>
+                <div class="control-actions">
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    disabled={busy()}
+                    onClick={() => setAddAccountOpen(false)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button type="submit" class="primary-button" disabled={busy()}>
+                    {t("settingsCore.accessCreateAccount")}
+                  </button>
+                </div>
+              </form>
+            </Show>
             <ul class="access-list list-none p-0 m-0 border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
               <For each={users()}>
                 {(user) => (
@@ -286,81 +349,10 @@ export function AccessSettings(props: {
                 )}
               </For>
             </ul>
-            <SettingsDialog
-              open={addAccountOpen() && !companySignIn()}
-              title={t("settingsCore.accessAddAccount")}
-              subtitle={t("settingsCore.accessAddAccountSubtitle")}
-              closeDisabled={busy()}
-              onClose={() => setAddAccountOpen(false)}
-            >
-              <form
-                class="grid gap-3! min-w-0"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const form = event.currentTarget;
-                  void act(() => addAccount(form));
-                }}
-              >
-                <label class="control-field">
-                  {t("settingsCore.accessNameLabel")}
-                  <input
-                    name="name"
-                    required
-                    maxlength={200}
-                    autocomplete="name"
-                    disabled={busy()}
-                  />
-                </label>
-                <label class="control-field">
-                  {t("settingsCore.accessEmailLabel")}
-                  <input
-                    name="email"
-                    type="email"
-                    required
-                    maxlength={320}
-                    autocomplete="email"
-                    disabled={busy()}
-                  />
-                </label>
-                <label class="control-field">
-                  {t("settingsCore.accessInitialPasswordLabel")}
-                  <input
-                    name="password"
-                    type="password"
-                    required
-                    minlength={12}
-                    maxlength={128}
-                    autocomplete="new-password"
-                    disabled={busy()}
-                  />
-                  <small class="text-ink-muted text-xs">
-                    {t("settingsCore.accessInitialPasswordHint")}
-                  </small>
-                </label>
-                <Show when={error()}>
-                  <p role="alert" class="access-error mt-3 mb-0 mx-0 text-danger text-sm">
-                    {error()}
-                  </p>
-                </Show>
-                <div class="control-actions">
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={busy()}
-                    onClick={() => setAddAccountOpen(false)}
-                  >
-                    {t("common.cancel")}
-                  </button>
-                  <button type="submit" class="primary-button" disabled={busy()}>
-                    {t("settingsCore.accessCreateAccount")}
-                  </button>
-                </div>
-              </form>
-            </SettingsDialog>
           </section>
         </Show>
         <Show when={props.project}>
-          {(project) => (
+          {(_project) => (
             <section
               class="settings-section"
               aria-label={t("settingsCore.accessProjectMembershipAria")}
@@ -372,20 +364,93 @@ export function AccessSettings(props: {
                   </h3>
                   <p>{t("settingsCore.accessProjectMembersDescription")}</p>
                 </div>
-                <div class="settings-section-actions">
-                  <button
-                    type="button"
-                    class="primary-button"
-                    disabled={busy()}
-                    onClick={() => {
-                      setError("");
-                      setAddMemberOpen(true);
-                    }}
-                  >
-                    {t("settingsCore.accessAddMember")}
-                  </button>
-                </div>
+                <Show when={!addMemberOpen()}>
+                  <div class="settings-section-actions">
+                    <button
+                      type="button"
+                      class="primary-button"
+                      disabled={busy()}
+                      onClick={() => {
+                        setError("");
+                        setAddMemberOpen(true);
+                      }}
+                    >
+                      {t("settingsCore.accessAddMember")}
+                    </button>
+                  </div>
+                </Show>
               </div>
+              <Show when={addMemberOpen()}>
+                <form
+                  class="access-add-member grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 mb-3 min-w-0"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const form = event.currentTarget;
+                    const data = new FormData(form);
+                    void act(async () => {
+                      await setMember(
+                        memberInput.shape.email.parse(data.get("email")),
+                        memberInput.shape.role.parse(data.get("role")),
+                        data.get("manageProject") === "on",
+                      );
+                      if (!disposed) {
+                        form.reset();
+                        setAddMemberOpen(false);
+                      }
+                    });
+                  }}
+                >
+                  <div class="grid grid-cols-[minmax(0,1.2fr)_minmax(10rem,0.8fr)] gap-3 max-[640px]:grid-cols-1">
+                    <label class="control-field">
+                      {t("settingsCore.accessMemberEmailLabel")}
+                      <input
+                        name="email"
+                        type="email"
+                        required
+                        autocomplete="email"
+                        placeholder={t("settingsCore.accessMemberEmailPlaceholder")}
+                        disabled={busy()}
+                      />
+                    </label>
+                    <div class="control-field">
+                      <span class="text-sm font-medium">{t("settingsCore.accessRoleLabel")}</span>
+                      <ChoiceSelect
+                        name="role"
+                        aria-label={t("settingsCore.accessRoleLabel")}
+                        value={inviteRole()}
+                        disabled={busy()}
+                        options={[
+                          { value: "developer", label: t("settingsCore.accessRoleDeveloper") },
+                          {
+                            value: "product-contributor",
+                            label: t("settingsCore.accessRoleContributor"),
+                          },
+                        ]}
+                        onChange={setInviteRole}
+                      />
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <label class="control-check access-permission items-center whitespace-nowrap">
+                      <Checkbox name="manageProject" disabled={busy()} />
+                      {t("settingsCore.accessManageProject")}
+                    </label>
+                    <div class="control-actions">
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={busy()}
+                        onClick={() => setAddMemberOpen(false)}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button type="submit" class="primary-button" disabled={busy()}>
+                        {t("settingsCore.accessAddMember")}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </Show>
               <ul class="access-list list-none p-0 m-0 border border-line-subtle rounded-md bg-card shadow-card [&>li+li]:border-t [&>li+li]:border-line-subtle">
                 <For each={members()}>
                   {(member) => (
@@ -490,84 +555,6 @@ export function AccessSettings(props: {
               <Show when={loaded() && !busy() && members().length === 0}>
                 <p class="model-settings-note">{t("settingsCore.accessNoMembers")}</p>
               </Show>
-              <SettingsDialog
-                open={addMemberOpen()}
-                title={t("settingsCore.accessAddMember")}
-                subtitle={t("settingsCore.accessAddMemberSubtitle", { project: project().name })}
-                closeDisabled={busy()}
-                onClose={() => setAddMemberOpen(false)}
-              >
-                <form
-                  class="access-add-member mt-3 grid gap-3! min-w-0"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const data = new FormData(form);
-                    void act(async () => {
-                      await setMember(
-                        memberInput.shape.email.parse(data.get("email")),
-                        memberInput.shape.role.parse(data.get("role")),
-                        data.get("manageProject") === "on",
-                      );
-                      if (!disposed) {
-                        form.reset();
-                        setAddMemberOpen(false);
-                      }
-                    });
-                  }}
-                >
-                  <label class="control-field">
-                    {t("settingsCore.accessMemberEmailLabel")}
-                    <input
-                      name="email"
-                      type="email"
-                      required
-                      autocomplete="email"
-                      placeholder={t("settingsCore.accessMemberEmailPlaceholder")}
-                      disabled={busy()}
-                    />
-                  </label>
-                  <div class="control-field">
-                    <span class="text-sm font-medium">{t("settingsCore.accessRoleLabel")}</span>
-                    <ChoiceSelect
-                      name="role"
-                      aria-label={t("settingsCore.accessRoleLabel")}
-                      value={inviteRole()}
-                      disabled={busy()}
-                      options={[
-                        { value: "developer", label: t("settingsCore.accessRoleDeveloper") },
-                        {
-                          value: "product-contributor",
-                          label: t("settingsCore.accessRoleContributor"),
-                        },
-                      ]}
-                      onChange={setInviteRole}
-                    />
-                  </div>
-                  <label class="control-check access-permission items-center whitespace-nowrap">
-                    <Checkbox name="manageProject" disabled={busy()} />
-                    {t("settingsCore.accessManageProject")}
-                  </label>
-                  <Show when={error()}>
-                    <p role="alert" class="access-error mt-3 mb-0 mx-0 text-danger text-sm">
-                      {error()}
-                    </p>
-                  </Show>
-                  <div class="control-actions">
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy()}
-                      onClick={() => setAddMemberOpen(false)}
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button type="submit" class="primary-button" disabled={busy()}>
-                      {t("settingsCore.accessAddMember")}
-                    </button>
-                  </div>
-                </form>
-              </SettingsDialog>
             </section>
           )}
         </Show>

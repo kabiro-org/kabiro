@@ -75,7 +75,7 @@ for (const width of [1440, 390]) {
     });
     await expect(region.getByRole("heading", { name: "Change password" })).toBeVisible();
     await region.getByRole("button", { name: "Change password", exact: true }).click();
-    const dialog = region.getByRole("dialog", { name: "Change password" });
+    const dialog = region.getByRole("form", { name: "Change password" });
     for (const field of ["Current password", "New password", "Confirm new password"])
       await expect(dialog.getByLabel(field, { exact: true })).toHaveAttribute("type", "password");
     const submit = dialog.getByRole("button", { name: "Change password", exact: true });
@@ -160,7 +160,7 @@ test.describe("touch password change", () => {
     const opener = region.getByRole("button", { name: "Change password", exact: true });
     expect((await opener.boundingBox())?.height).toBeGreaterThanOrEqual(44);
     await opener.tap();
-    const dialog = region.getByRole("dialog", { name: "Change password" });
+    const dialog = region.getByRole("form", { name: "Change password" });
     await fill(dialog, {
       currentPassword: current,
       newPassword: next,

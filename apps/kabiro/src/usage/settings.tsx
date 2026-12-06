@@ -28,6 +28,19 @@ import {
 import { SettingsDialog } from "../ui/settings-dialog";
 import { ContractPrices } from "./contract-prices";
 
+function formatCpu(cpuMilli: number): string {
+  const cores = cpuMilli / 1000;
+  return `${Number.isInteger(cores) ? cores : Number(cores.toFixed(2))} vCPU`;
+}
+
+function formatMemory(memoryMiB: number): string {
+  if (memoryMiB >= 1024 && memoryMiB % 256 === 0) {
+    const gib = memoryMiB / 1024;
+    return `${Number.isInteger(gib) ? gib : Number(gib.toFixed(2))} GiB`;
+  }
+  return `${memoryMiB} MiB`;
+}
+
 const SPENDING_PRESETS = [null, 50, 200, 500] as const;
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
 
@@ -610,8 +623,8 @@ export function UsageSettings(props: {
                   other: "settingsCore.usageComputeDescriptionOther",
                 },
                 {
-                  cpuMilli: value().allocation.cpuMilli,
-                  memoryMiB: value().allocation.memoryMiB,
+                  cpu: formatCpu(value().allocation.cpuMilli),
+                  memory: formatMemory(value().allocation.memoryMiB),
                 },
               )}
               footer={

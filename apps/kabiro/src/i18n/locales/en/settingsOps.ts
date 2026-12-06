@@ -657,7 +657,7 @@ export const settingsOpsEn = {
   mirrorTargetUrlLabel: "Target Git URL",
   mirrorGitUsernameLabel: "Git username",
   mirrorTokenHelp:
-    "Forgejo stores the token in the source repository's Git configuration, not in OpenBao. Forgejo does not encrypt it. Protect its storage and backups.",
+    "Stored in the internal Git repository configuration rather than the encrypted secret vault. Use a dedicated, least-privilege token limited to this mirror and protect repository backups.",
   mirrorConfirmOverwrite:
     "This target is a dedicated mirror. Kabiro may overwrite and delete its Git refs.",
   mirrorAddBtn: "Add mirror",
@@ -674,7 +674,7 @@ export const settingsOpsEn = {
   mirrorPendingStatus:
     "A mirror operation is unconfirmed. Refresh to observe its result. Kabiro will not repeat it automatically.",
   mirrorPendingHelp:
-    "After checking Forgejo, keep the observed configuration and dismiss this uncertainty. This does not retry the operation.",
+    "After checking the Git server, keep the observed configuration and dismiss this uncertainty. This does not retry the operation.",
   mirrorAcknowledgedNotice: "Uncertainty acknowledged. The operation was not repeated.",
   mirrorKeepObservedBtn: "Keep observed configuration",
   mirrorNoneConfigured: "No external mirror configured for this Project.",

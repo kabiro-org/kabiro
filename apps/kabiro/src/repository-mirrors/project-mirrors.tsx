@@ -10,7 +10,6 @@ import {
   syncRepositoryMirrors,
 } from "../server-functions/repository-mirrors";
 import { serverCall } from "../server-functions/result";
-import { WorkspaceActionBar } from "../ui/workspace-actions";
 import { MirrorAddForm, MirrorTargetCard } from "./mirror-form";
 import {
   clearMirrorToken,
@@ -166,12 +165,15 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
 
   return (
     <>
-      <WorkspaceActionBar label={t("settingsOps.mirrorActionsAria")}>
+      <fieldset
+        class="m-0 border-0 p-0 flex flex-wrap items-center justify-end gap-2"
+        aria-label={t("settingsOps.mirrorActionsAria")}
+      >
         <Show when={view()?.mirrors.length && !draft().open}>
           <button
             ref={addButton}
             type="button"
-            class="workspace-action"
+            class="quiet-button"
             disabled={busy() || Boolean(view()?.pending)}
             onClick={() => {
               setDraft((current) => ({ ...current, open: true }));
@@ -183,36 +185,37 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
         </Show>
         <button
           type="button"
-          class="workspace-action"
+          class="quiet-button text-xs!"
           disabled={busy()}
           onClick={() => void load()}
         >
           {t("settingsOps.mcpRefreshStatus")}
         </button>
-        <button
-          ref={syncButton}
-          type="button"
-          class="workspace-action"
-          data-primary={!draft().open ? "true" : undefined}
-          disabled={busy() || draft().open || !view()?.mirrors.length || Boolean(view()?.pending)}
-          onClick={() =>
-            void runCommand(
-              { kind: "syncing" },
-              () =>
-                serverCall(
-                  syncRepositoryMirrors({
-                    data: [props.projectID, { commandID: crypto.randomUUID() }],
-                  }),
-                ),
-              t("settingsOps.mirrorSyncedNotice"),
-            )
-          }
-        >
-          {action().kind === "syncing"
-            ? t("settingsOps.mirrorSyncing")
-            : t("settingsOps.mirrorSyncNowBtn")}
-        </button>
-      </WorkspaceActionBar>
+        <Show when={view()?.mirrors.length}>
+          <button
+            ref={syncButton}
+            type="button"
+            class={!draft().open ? "primary-button" : "quiet-button"}
+            disabled={busy() || draft().open || Boolean(view()?.pending)}
+            onClick={() =>
+              void runCommand(
+                { kind: "syncing" },
+                () =>
+                  serverCall(
+                    syncRepositoryMirrors({
+                      data: [props.projectID, { commandID: crypto.randomUUID() }],
+                    }),
+                  ),
+                t("settingsOps.mirrorSyncedNotice"),
+              )
+            }
+          >
+            {action().kind === "syncing"
+              ? t("settingsOps.mirrorSyncing")
+              : t("settingsOps.mirrorSyncNowBtn")}
+          </button>
+        </Show>
+      </fieldset>
       <Show when={error()}>
         <p role="alert">{error()}</p>
       </Show>

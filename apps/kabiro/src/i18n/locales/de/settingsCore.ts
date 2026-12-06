@@ -616,10 +616,9 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageCacheDetail: "Cache {{ read }} gelesen · {{ write }} geschrieben",
   usageEstimateWithUnknown: "{{ amount }} + unbekannt",
   usageComputeTitle: "Compute-Zuteilung",
-  usageComputeDescriptionOne:
-    "{{ count }} Ausführungs-Sandbox · {{ cpuMilli }} Millicores · {{ memoryMiB }} MiB reserviert.",
+  usageComputeDescriptionOne: "{{ count }} aktive Sandbox · {{ cpu }} · {{ memory }} reserviert.",
   usageComputeDescriptionOther:
-    "{{ count }} Ausführungs-Sandboxes · {{ cpuMilli }} Millicores · {{ memoryMiB }} MiB reserviert.",
+    "{{ count }} aktive Sandboxes · {{ cpu }} · {{ memory }} reserviert.",
   usageComputeUnavailable: "Aktuelle CPU- und Speichernutzung sind nicht verfügbar.",
   usageNoSandboxesRunning: "Derzeit laufen keine Ausführungs-Sandboxes.",
   usageObservationMetrics: "{{ cpu }} mCPU · {{ memory }} MiB",

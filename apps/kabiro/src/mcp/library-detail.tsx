@@ -571,61 +571,60 @@ export function MCPLibraryDetail(props: {
                 <small>{t("settingsOps.mcpShareDesc")}</small>
               </div>
               <div class="settings-row-control">
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.busy}
-                  onClick={() => setShareOpen(true)}
-                >
-                  {t("settingsOps.mcpShareBtn")}
-                </button>
+                <Show when={!shareOpen()}>
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    disabled={props.busy}
+                    onClick={() => setShareOpen(true)}
+                  >
+                    {t("settingsOps.mcpShareBtn")}
+                  </button>
+                </Show>
               </div>
             </div>
+            <Show when={shareOpen()}>
+              <div class="grid gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-4">
+                <p class="m-0 text-xs text-ink-muted">{t("settingsOps.mcpShareDialogBody")}</p>
+                <div class="control-field">
+                  <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
+                  <ChoiceSelect
+                    aria-label={t("settingsOps.shareWith")}
+                    value={props.projectId ? props.shareTarget : "system"}
+                    options={[
+                      ...(props.projectId
+                        ? [
+                            {
+                              value: "project",
+                              label: props.projectName ?? t("settingsOps.scopeThisProject"),
+                            },
+                          ]
+                        : []),
+                      { value: "system", label: t("settingsOps.scopeKabiro") },
+                    ]}
+                    onChange={(value) => props.onShareTargetChange(value as "project" | "system")}
+                  />
+                </div>
+                <div class="control-actions justify-end">
+                  <button type="button" class="quiet-button" onClick={() => setShareOpen(false)}>
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="button"
+                    class="primary-button"
+                    disabled={props.busy}
+                    onClick={() => {
+                      const revision = latest();
+                      if (revision) props.onProposeShare(revision.id);
+                      setShareOpen(false);
+                    }}
+                  >
+                    {t("settingsOps.mcpProposeSharedDefinitionBtn")}
+                  </button>
+                </div>
+              </div>
+            </Show>
           </div>
-          <SettingsDialog
-            open={shareOpen()}
-            title={t("settingsOps.mcpShareTitle")}
-            subtitle={t("settingsOps.mcpShareDialogSubtitle")}
-            onClose={() => setShareOpen(false)}
-          >
-            <p>{t("settingsOps.mcpShareDialogBody")}</p>
-            <div class="control-field">
-              <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
-              <ChoiceSelect
-                aria-label={t("settingsOps.shareWith")}
-                value={props.projectId ? props.shareTarget : "system"}
-                options={[
-                  ...(props.projectId
-                    ? [
-                        {
-                          value: "project",
-                          label: props.projectName ?? t("settingsOps.scopeThisProject"),
-                        },
-                      ]
-                    : []),
-                  { value: "system", label: t("settingsOps.scopeKabiro") },
-                ]}
-                onChange={(value) => props.onShareTargetChange(value as "project" | "system")}
-              />
-            </div>
-            <div class="control-actions">
-              <button type="button" class="quiet-button" onClick={() => setShareOpen(false)}>
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                class="primary-button"
-                disabled={props.busy}
-                onClick={() => {
-                  const revision = latest();
-                  if (revision) props.onProposeShare(revision.id);
-                  setShareOpen(false);
-                }}
-              >
-                {t("settingsOps.mcpProposeSharedDefinitionBtn")}
-              </button>
-            </div>
-          </SettingsDialog>
         </section>
       </Show>
     </section>

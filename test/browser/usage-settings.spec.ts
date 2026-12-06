@@ -217,9 +217,7 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await expect(usage.locator("details")).toHaveCount(0);
   navigations.length = 0;
   await expect(usage.getByText("Stale ·", { exact: false })).toBeVisible();
-  await expect(
-    usage.getByText("1 execution Sandbox · 500 millicores", { exact: false }),
-  ).toBeVisible();
+  await expect(usage.getByText("1 active Sandbox · 0.5 vCPU", { exact: false })).toBeVisible();
   await expect(usage.locator(".usage-observations .usage-label")).toHaveText("development");
   await expect(usage.locator(".usage-observations .usage-label")).toHaveCSS(
     "text-transform",
