@@ -56,6 +56,57 @@ describe("project agents domain contracts", () => {
     expect(files[3]?.content).toContain("Refunds are allowed within 30 days.");
   });
 
+  test.each([
+    {
+      name: "scaffolds both telemetry.ts and index.ts on first publish",
+      bootstrap: { includeTelemetry: true, includeIndex: true, promptVersion: "v3" },
+      expectedExtraPaths: ["src/mastra/telemetry.ts", "src/mastra/index.ts"],
+    },
+    {
+      name: "scaffolds only telemetry.ts when index.ts already exists",
+      bootstrap: { includeTelemetry: true, includeIndex: false, promptVersion: "v2" },
+      expectedExtraPaths: ["src/mastra/telemetry.ts"],
+    },
+    {
+      name: "skips bootstrap files when repo already defines them",
+      bootstrap: { includeTelemetry: false, includeIndex: false },
+      expectedExtraPaths: [],
+    },
+  ])("generateMastraAgentFiles bootstrap: $name", ({ bootstrap, expectedExtraPaths }) => {
+    const files = generateMastraAgentFiles({
+      slug: "support-agent",
+      name: "Support Agent",
+      description: "",
+      instructions: "Be helpful.",
+      modelId: "gpt-6.1-sol",
+      defaultModelId: null,
+      temperature: null,
+      memoryEnabled: true,
+      skills: [],
+      knowledgeDocs: [],
+      evals: [],
+      bootstrap,
+    });
+    const paths = files.map((f) => f.path);
+    expect(paths).toEqual([
+      "src/mastra/agents/support-agent/config.ts",
+      "src/mastra/agents/support-agent/instructions.md",
+      ...expectedExtraPaths,
+    ]);
+    const telemetry = files.find((f) => f.path === "src/mastra/telemetry.ts");
+    if (bootstrap.includeTelemetry) {
+      expect(telemetry?.content).toContain("KABIRO_OTEL_ENDPOINT");
+      expect(telemetry?.content).toContain("/v1/traces");
+      expect(telemetry?.content).toContain(bootstrap.promptVersion ?? "v1");
+    }
+    const index = files.find((f) => f.path === "src/mastra/index.ts");
+    if (bootstrap.includeIndex) {
+      expect(index?.content).toContain("new Mastra");
+      expect(index?.content).toContain("supportAgentAgent");
+      expect(index?.content).toContain("./telemetry");
+    }
+  });
+
   test("parseMastraRepoFiles extracts file-based agents, tools, and workflow DAGs", () => {
     const parsed = parseMastraRepoFiles([
       {

@@ -533,6 +533,9 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   agentsChatComparePublished: "Veröffentlicht (main)",
   agentsChatCompareDraft: "Aktueller Entwurf",
   agentsToolEditWithAi: "Tool mit KI ändern",
+  agentsExtensionsTitle: "Kanäle & Erweiterungen",
+  agentsExtensionsHint:
+    "Verbinde Slack, Teams, Discord, Sprache, Guardrails, Zeitpläne oder A2A — direkt mit Kabiro-OTLP-Tracing.",
   agentsKnowledgeHint:
     "PDF, DOCX, Markdown, TXT, CSV oder JSON — wird sauber konvertiert und mit ins Repo übernommen.",
   agentsKnowledgeUpload: "Datei hochladen",

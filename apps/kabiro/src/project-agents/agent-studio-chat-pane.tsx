@@ -9,6 +9,7 @@ import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
+import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
 import { AgentOrb } from "./agent-orb";
 import { formatDuration } from "./format";
 
@@ -43,6 +44,7 @@ export function AgentStudioChatPane(props: {
   onOpenSettings?: (() => void) | undefined;
   scrollRef: (el: HTMLDivElement) => void;
 }) {
+  let chatTextarea: HTMLTextAreaElement | undefined;
   return (
     <div class="flex min-h-0 flex-1 flex-col">
       <Show when={!props.hasModel}>
@@ -246,6 +248,7 @@ export function AgentStudioChatPane(props: {
       <form class="border-t border-line-subtle bg-card px-4 py-3" onSubmit={(e) => props.onSend(e)}>
         <div class="flex items-end gap-2">
           <textarea
+            ref={chatTextarea}
             rows={2}
             class="max-h-32 min-h-[42px] flex-1 resize-none rounded-md border border-line-subtle bg-window px-3 py-2 text-sm text-ink focus:border-line-accent focus:outline-none"
             placeholder={t("desktop.agentsChatPlaceholder", { name: props.agentName })}
@@ -255,6 +258,16 @@ export function AgentStudioChatPane(props: {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 props.onSend();
+              }
+            }}
+          />
+          <VoiceInputButton
+            compact
+            disabled={props.sending}
+            onTranscript={(transcript) => {
+              if (chatTextarea) {
+                insertDictatedText(chatTextarea, transcript);
+                props.onChatInputChange(chatTextarea.value);
               }
             }}
           />

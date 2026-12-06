@@ -528,6 +528,9 @@ export const desktopEn = {
   agentsChatComparePublished: "Published (main)",
   agentsChatCompareDraft: "Current draft",
   agentsToolEditWithAi: "Edit tool with AI",
+  agentsExtensionsTitle: "Channels & capabilities",
+  agentsExtensionsHint:
+    "Connect Slack, Teams, Discord, Voice, Guardrails, Schedules, or A2A — pre-wired with Kabiro OTLP tracing.",
   agentsKnowledgeHint:
     "PDF, DOCX, Markdown, TXT, CSV, or JSON — converted to clean text and published with your agent.",
   agentsKnowledgeUpload: "Upload file",

@@ -36,6 +36,7 @@ import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from 
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsScopeTabs } from "../ui/settings-controls";
+import { AgentExtensionsStrip } from "./agent-extensions-strip";
 import { AgentOrb } from "./agent-orb";
 import { AgentStudioChatPane, type AgentStudioChatTurn } from "./agent-studio-chat-pane";
 import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
@@ -787,7 +788,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         docLines,
         evalLines,
         "",
-        "Create standard file-based Mastra files (`config.ts`, `instructions.md`, sibling `skills/`, `knowledge/`, `evals.json`), install `@mastra/core` if missing, wire the agent cleanly into the project's existing server/API/workflow structure, and verify build & tests pass.",
+        "Create standard file-based Mastra files (`config.ts`, `instructions.md`, sibling `skills/`, `knowledge/`, `evals.json`) plus `<mastraRoot>/index.ts` and `<mastraRoot>/telemetry.ts` (if missing) pre-wired to Kabiro's OTLP/HTTP JSON `/v1/traces` intake via `KABIRO_OTEL_ENDPOINT` / `OTEL_EXPORTER_OTLP_ENDPOINT` (tagging `gen_ai.agent.name` and `gen_ai.prompt.version` — never hardcoding secret hook URLs in Git). Install `@mastra/core` if missing, wire the agent cleanly into the project's existing server/API/workflow structure, add an automated test running the `evals.json` checks, and verify build & tests pass.",
       ]
         .filter(Boolean)
         .join("\n"),
@@ -1444,6 +1445,14 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                 </Show>
               </div>
             </section>
+
+            {/* CHANNELS, VOICE & MASTRA EXTENSIONS (1-click Orchestrator recipes with OTel pre-wired) */}
+            <AgentExtensionsStrip
+              agentName={name()}
+              agentSlug={props.agent?.slug ?? slugifyAgentName(name())}
+              mastraRoot={props.repoAgent?.mastraRoot || props.mastraRoots[0] || "src/mastra"}
+              onWireExtension={props.onIntegrateWithAI}
+            />
           </div>
         </div>
 

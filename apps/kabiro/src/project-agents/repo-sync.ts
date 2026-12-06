@@ -264,6 +264,19 @@ export function createProjectAgentRepoSync(dependencies: {
       repoInfo.mastraRoots[0] ||
       "src/mastra";
 
+    const repository = { owner: forgeOwner, name: repoName };
+    const defaultBranch = await forge.getDefaultBranch(repository);
+    const [existingTelemetry, existingIndex] = await Promise.all([
+      forge.getOptionalFile(
+        repository,
+        `${resolvedMastraRoot}/telemetry.ts`,
+        defaultBranch.headSha,
+      ),
+      forge.getOptionalFile(repository, `${resolvedMastraRoot}/index.ts`, defaultBranch.headSha),
+    ]);
+    const nextVersionNumber =
+      (agentRow.revisions ?? []).reduce((max, rev) => Math.max(max, rev.version), 0) + 1;
+
     const { defaultModelId } = await listAvailableModels(projectID, userID);
     const files = generateMastraAgentFiles({
       mastraRoot: resolvedMastraRoot,
@@ -278,10 +291,13 @@ export function createProjectAgentRepoSync(dependencies: {
       skills: agentRow.skills ?? [],
       knowledgeDocs: agentRow.knowledgeDocs ?? [],
       evals: evalRows.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
+      bootstrap: {
+        includeTelemetry: !existingTelemetry,
+        includeIndex: !existingIndex,
+        promptVersion: `v${Math.max(1, (agentRow.revisions ?? []).at(-1)?.version ?? nextVersionNumber)}`,
+      },
     });
 
-    const repository = { owner: forgeOwner, name: repoName };
-    const defaultBranch = await forge.getDefaultBranch(repository);
     const branchName = projectAgentPublishBranch(agentRow.slug);
     const existingBranch = await forge.getBranch(repository, branchName);
     if (!existingBranch) {
@@ -304,6 +320,12 @@ export function createProjectAgentRepoSync(dependencies: {
       body: [
         `Published from Kabiro Agents Studio for **${agentRow.name}** (\`${agentRow.slug}\`).`,
         "",
+        ...(!existingTelemetry
+          ? [
+              "Observability: auto-scaffolded OTLP trace exporter (`telemetry.ts`). Set `KABIRO_OTEL_ENDPOINT` in your environment to stream live production traces straight into Kabiro Tests & Traces.",
+              "",
+            ]
+          : []),
         "Files:",
         ...files.map((f) => `- \`${f.path}\``),
       ].join("\n"),

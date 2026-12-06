@@ -417,15 +417,27 @@ export function generateMastraAgentFiles(input: {
   skills: readonly ProjectAgentSkill[];
   knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
   evals: readonly { name: string; prompt: string; expected: string }[];
+  bootstrap?:
+    | {
+        includeTelemetry?: boolean | undefined;
+        includeIndex?: boolean | undefined;
+        promptVersion?: string | undefined;
+      }
+    | undefined;
 }): Array<{ path: string; content: string }> {
   const slug = slugifyAgentName(input.slug || input.name);
-  const cleanRoot = (input.mastraRoot ?? "src/mastra")
-    .trim()
-    .replace(/^\/+|\/+$/g, "")
-    .replace(/\.\./g, "");
-  const root = `${cleanRoot || "src/mastra"}/agents/${slug}`;
+  const cleanRoot =
+    (input.mastraRoot ?? "src/mastra")
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .replace(/\.\./g, "") || "src/mastra";
+  const root = `${cleanRoot}/agents/${slug}`;
   const modelId = input.modelId || input.defaultModelId || "openai/gpt-6.1-sol";
   const normalizedModel = modelId.includes("/") ? modelId : `openai/${modelId}`;
+  const camelId =
+    slug.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase()).replace(/^[^a-z]/i, "a") ||
+    "agent";
+  const promptVersion = input.bootstrap?.promptVersion ?? "v1";
 
   const configLines = [
     'import { agentConfig } from "@mastra/core/agent";',
@@ -487,6 +499,108 @@ export function generateMastraAgentFiles(input: {
     files.push({
       path: `${root}/evals.json`,
       content: `${casesJson}\n`,
+    });
+  }
+
+  if (input.bootstrap?.includeTelemetry) {
+    files.push({
+      path: `${cleanRoot}/telemetry.ts`,
+      content: [
+        "/**",
+        " * Kabiro OTLP/HTTP JSON trace reporter (auto-scaffolded by Kabiro Agents Studio).",
+        " * Set KABIRO_OTEL_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT) to your project's",
+        " * Signals & Delivery OTel hook URL — never hardcode the hook URL in Git.",
+        " */",
+        "export type AgentTraceReport = {",
+        "  agentName: string;",
+        "  model?: string;",
+        "  promptVersion?: string;",
+        "  environment?: string;",
+        "  inputText: string;",
+        "  outputText?: string;",
+        "  errorMessage?: string;",
+        "  durationMs: number;",
+        "  inputTokens?: number;",
+        "  outputTokens?: number;",
+        "  feedbackScore?: number;",
+        "};",
+        "",
+        "export async function reportAgentTrace(trace: AgentTraceReport): Promise<void> {",
+        '  const raw = (process.env.KABIRO_OTEL_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_ENDPOINT || "").trim().replace(/\\/+$/, "");',
+        "  if (!raw) return;",
+        '  const url = raw.endsWith("/v1/traces") ? raw : raw + "/v1/traces";',
+        "  const endNs = BigInt(Date.now()) * 1_000_000n;",
+        "  const startNs = endNs - BigInt(Math.max(1, Math.round(trace.durationMs))) * 1_000_000n;",
+        "  const attributes: Array<{ key: string; value: Record<string, string | number> }> = [",
+        '    { key: "gen_ai.agent.name", value: { stringValue: trace.agentName } },',
+        `    { key: "gen_ai.prompt.version", value: { stringValue: trace.promptVersion || ${JSON.stringify(promptVersion)} } },`,
+        '    { key: "gen_ai.prompt", value: { stringValue: trace.inputText.slice(0, 4000) } },',
+        "  ];",
+        '  if (trace.model) attributes.push({ key: "gen_ai.request.model", value: { stringValue: trace.model } });',
+        '  if (trace.outputText) attributes.push({ key: "gen_ai.completion", value: { stringValue: trace.outputText.slice(0, 4000) } });',
+        '  if (trace.inputTokens !== undefined) attributes.push({ key: "gen_ai.usage.input_tokens", value: { intValue: String(trace.inputTokens) } });',
+        '  if (trace.outputTokens !== undefined) attributes.push({ key: "gen_ai.usage.output_tokens", value: { intValue: String(trace.outputTokens) } });',
+        '  if (trace.feedbackScore !== undefined) attributes.push({ key: "feedback.score", value: { doubleValue: trace.feedbackScore } });',
+        "  await fetch(url, {",
+        '    method: "POST",',
+        '    headers: { "content-type": "application/json" },',
+        "    body: JSON.stringify({",
+        "      resourceSpans: [",
+        "        {",
+        "          resource: {",
+        "            attributes: [",
+        '              { key: "service.name", value: { stringValue: process.env.OTEL_SERVICE_NAME || trace.agentName } },',
+        '              { key: "deployment.environment.name", value: { stringValue: trace.environment || process.env.NODE_ENV || "production" } },',
+        "            ],",
+        "          },",
+        "          scopeSpans: [",
+        "            {",
+        "              spans: [",
+        "                {",
+        '                  traceId: crypto.randomUUID().replaceAll("-", ""),',
+        '                  spanId: crypto.randomUUID().replaceAll("-", "").slice(0, 16),',
+        '                  name: "agent." + trace.agentName,',
+        "                  startTimeUnixNano: startNs.toString(),",
+        "                  endTimeUnixNano: endNs.toString(),",
+        "                  status: trace.errorMessage ? { code: 2, message: trace.errorMessage } : { code: 1 },",
+        "                  attributes,",
+        "                },",
+        "              ],",
+        "            },",
+        "          ],",
+        "        },",
+        "      ],",
+        "    }),",
+        "    signal: AbortSignal.timeout(3_000),",
+        "  }).catch(() => undefined);",
+        "}",
+        "",
+      ].join("\n"),
+    });
+  }
+
+  if (input.bootstrap?.includeIndex) {
+    files.push({
+      path: `${cleanRoot}/index.ts`,
+      content: [
+        'import { readFileSync } from "node:fs";',
+        'import { Mastra } from "@mastra/core";',
+        'import { Agent } from "@mastra/core/agent";',
+        `import ${camelId}Config from "./agents/${slug}/config";`,
+        'export { reportAgentTrace } from "./telemetry";',
+        "",
+        `const ${camelId}Instructions = readFileSync(new URL("./agents/${slug}/instructions.md", import.meta.url), "utf8").trim();`,
+        "",
+        `export const ${camelId}Agent = new Agent({`,
+        `  ...${camelId}Config,`,
+        `  instructions: ${camelId}Instructions,`,
+        "});",
+        "",
+        "export const mastra = new Mastra({",
+        `  agents: { ${camelId}: ${camelId}Agent },`,
+        "});",
+        "",
+      ].join("\n"),
     });
   }
 
