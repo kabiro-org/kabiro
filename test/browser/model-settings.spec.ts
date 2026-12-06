@@ -279,7 +279,6 @@ test("model permissions save with exact version and retain the draft on conflict
     },
   });
   const settings = await openKabiroModels(page);
-  await settings.getByRole("button", { name: "Edit permissions", exact: true }).click();
   await expect(settings.locator(".model-policy details")).toHaveCount(0);
   const planning = settings.getByRole("group", { name: "Planning permissions", exact: true });
   const override = planning.getByLabel("Allow Project and personal overrides");
@@ -298,21 +297,18 @@ test("model permissions save with exact version and retain the draft on conflict
     },
   ]);
   conflict = true;
-  await settings.getByRole("button", { name: "Edit permissions", exact: true }).click();
   await override.check();
   await settings.getByRole("button", { name: "Save permissions" }).click();
   await expect(settings.getByRole("alert")).toHaveText(
     "Model settings changed elsewhere. Reload before saving.",
   );
   await expect(override).toBeChecked();
-  await settings.getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await page.locator(".dock-avatar-trigger").click();
   await page
     .locator("#profile-popover")
     .getByRole("button", { name: /Settings/ })
     .click();
-  await settings.getByRole("button", { name: "Edit permissions", exact: true }).click();
   await expect(override).toBeChecked();
   await settings.getByRole("button", { name: "Reload settings" }).click();
   await expect(override).not.toBeChecked();

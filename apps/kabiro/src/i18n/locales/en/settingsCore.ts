@@ -638,6 +638,11 @@ export const settingsCoreEn = {
   usageSaveLimits: "Save limits",
   usageContractPricesSubtitle:
     "Override negotiated provider model rates in USD per million tokens.",
+  envQuickAddKeyPlaceholder: "API_KEY (or paste .env)",
+  envQuickAddValuePlaceholder: "Value",
+  envQuickAddButton: "Add",
+  envQuickAddHint: "Paste a .env block into Key to import multiple variables at once.",
+  envQuickPastedNotice: "Imported {{ count }} variable(s) from pasted .env content.",
   envConfirmSwitchTitle: "Discard unsaved changes?",
   envConfirmSwitchAction: "Discard and switch",
   usagePurposeCoding: "Coding",

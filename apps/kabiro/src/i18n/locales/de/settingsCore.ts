@@ -674,6 +674,12 @@ export const settingsCoreDe: MatchingTranslations<typeof settingsCoreEn> = {
   usageSaveLimits: "Limits speichern",
   usageContractPricesSubtitle:
     "Überschreibe vereinbarte Provider-Modelltarife in USD pro Million Tokens.",
+  envQuickAddKeyPlaceholder: "API_KEY (oder .env einfügen)",
+  envQuickAddValuePlaceholder: "Wert",
+  envQuickAddButton: "Hinzufügen",
+  envQuickAddHint:
+    "Füge einen .env-Block in das Name-Feld ein, um mehrere Variablen direkt zu übernehmen.",
+  envQuickPastedNotice: "{{ count }} Variable(n) aus eingefügtem .env-Inhalt übernommen.",
   envConfirmSwitchTitle: "Ungespeicherte Änderungen verwerfen?",
   envConfirmSwitchAction: "Verwerfen und wechseln",
   usagePurposeCoding: "Programmierung",

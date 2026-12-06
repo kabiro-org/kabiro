@@ -7,7 +7,6 @@ import { Checkbox } from "../ui/checkbox";
 import { getModelSettings, saveModelSettings } from "../server-functions/models";
 import { serverCall } from "../server-functions/result";
 import { SettingsCard, SettingsCardSkeleton } from "../ui/settings-controls";
-import { SettingsDialog } from "../ui/settings-dialog";
 import { ModelConnectionSettings } from "./connection-settings";
 
 export function SystemModelSettings(props: {
@@ -22,7 +21,6 @@ export function SystemModelSettings(props: {
   const [error, setError] = createSignal("");
   const [saved, setSaved] = createSignal(false);
   const [rules, setRules] = createSignal<ModelSettingsView["rules"]>();
-  const [permissionsOpen, setPermissionsOpen] = createSignal(false);
   let disposed = false;
   const dirty = () =>
     planning() !== settings()?.planningModelId ||
@@ -75,7 +73,6 @@ export function SystemModelSettings(props: {
       if (!disposed) {
         publish(value);
         setSaved(true);
-        setPermissionsOpen(false);
       }
     } catch (cause) {
       if (!disposed)
@@ -104,17 +101,6 @@ export function SystemModelSettings(props: {
       };
     },
   );
-
-  const policySummary = (current: ModelSettingsView) => {
-    const activeRules = rules() ?? current.rules;
-    const planLabel = activeRules.planning.allowOverride
-      ? t("settingsCore.modelsPolicyPlanningOn")
-      : t("settingsCore.modelsPolicyPlanningLocked");
-    const buildLabel = activeRules.build.allowOverride
-      ? t("settingsCore.modelsPolicyBuildOn")
-      : t("settingsCore.modelsPolicyBuildLocked");
-    return `${planLabel} · ${buildLabel}`;
-  };
 
   return (
     <div class="model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5">
@@ -146,77 +132,12 @@ export function SystemModelSettings(props: {
               }}
             />
             <Show when={current().connection.configured}>
-              <SettingsCard
-                title={t("settingsCore.modelsOverridePolicyTitle")}
-                description={t("settingsCore.modelsOverridePolicyDescription")}
-                class="model-policy-section mt-4"
-                footerHint={
-                  <Show when={saved()}>
-                    <span role="status">{t("settingsCore.modelsDefaultsSaved")}</span>
-                  </Show>
-                }
-                footer={
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={busy() || connectionBusy()}
-                    onClick={() => setPermissionsOpen(true)}
-                  >
-                    {t("settingsCore.modelsEditPermissions")}
-                  </button>
-                }
-              >
-                <div class="settings-rows">
-                  <div class="settings-row">
-                    <div class="settings-row-copy">
-                      <strong>{t("settingsCore.modelsOverridePermissionsTitle")}</strong>
-                      <small>{policySummary(current())}</small>
-                    </div>
-                  </div>
-                </div>
-              </SettingsCard>
-              <SettingsDialog
-                open={props.active !== false && permissionsOpen()}
-                title={t("settingsCore.modelsOverridePermissionsTitle")}
-                subtitle={t("settingsCore.modelsOverridePermissionsSubtitle")}
-                closeDisabled={busy()}
-                onClose={() => setPermissionsOpen(false)}
-              >
-                <form
-                  class="model-policy grid gap-4 text-sm text-ink-muted"
-                  onSubmit={(event) => void save(event)}
-                >
-                  <For each={modelRoles}>
-                    {(role) => (
-                      <SystemRoleRules
-                        role={role}
-                        models={current().models}
-                        rule={rules()?.[role] ?? current().rules[role]}
-                        busy={busy() || connectionBusy()}
-                        onChange={(value) => {
-                          setRules((previous) => ({
-                            ...(previous ?? current().rules),
-                            [role]: { ...(previous ?? current().rules)[role], ...value },
-                          }));
-                          setSaved(false);
-                        }}
-                      />
-                    )}
-                  </For>
-                  <Show when={error()}>
-                    <div class="model-settings-error mt-4 text-sm text-danger">
-                      <p role="alert">{error()}</p>
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        disabled={busy()}
-                        onClick={() => void load()}
-                      >
-                        {t("settingsCore.reloadSettings")}
-                      </button>
-                    </div>
-                  </Show>
-                  <footer class="model-settings-actions flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
+              <form class="mt-4" onSubmit={(event) => void save(event)}>
+                <SettingsCard
+                  title={t("settingsCore.modelsOverridePolicyTitle")}
+                  description={t("settingsCore.modelsOverridePolicyDescription")}
+                  class="model-policy-section"
+                  footerHint={
                     <span role="status" class="text-xs text-ink-muted">
                       {saved()
                         ? t("settingsCore.modelsDefaultsSaved")
@@ -224,15 +145,19 @@ export function SystemModelSettings(props: {
                           ? t("settingsCore.modelsUsingEnvDefaults")
                           : t("settingsCore.modelsAdminDefaults")}
                     </span>
-                    <div class="control-actions ms-auto">
-                      <button
-                        type="button"
-                        class="quiet-button"
-                        disabled={busy()}
-                        onClick={() => setPermissionsOpen(false)}
-                      >
-                        {t("common.cancel")}
-                      </button>
+                  }
+                  footer={
+                    <div class="control-actions">
+                      <Show when={dirty()}>
+                        <button
+                          type="button"
+                          class="quiet-button"
+                          disabled={busy()}
+                          onClick={() => publish(current())}
+                        >
+                          {t("common.cancel")}
+                        </button>
+                      </Show>
                       <button
                         type="submit"
                         class="primary-button"
@@ -247,14 +172,34 @@ export function SystemModelSettings(props: {
                         {busy() ? t("common.saving") : t("settingsCore.modelsSavePermissions")}
                       </button>
                     </div>
-                  </footer>
-                </form>
-              </SettingsDialog>
+                  }
+                >
+                  <div class="model-policy grid gap-4 text-sm text-ink-muted">
+                    <For each={modelRoles}>
+                      {(role) => (
+                        <SystemRoleRules
+                          role={role}
+                          models={current().models}
+                          rule={rules()?.[role] ?? current().rules[role]}
+                          busy={busy() || connectionBusy()}
+                          onChange={(value) => {
+                            setRules((previous) => ({
+                              ...(previous ?? current().rules),
+                              [role]: { ...(previous ?? current().rules)[role], ...value },
+                            }));
+                            setSaved(false);
+                          }}
+                        />
+                      )}
+                    </For>
+                  </div>
+                </SettingsCard>
+              </form>
             </Show>
           </>
         )}
       </Show>
-      <Show when={error() && !permissionsOpen()}>
+      <Show when={error()}>
         <div class="model-settings-error mt-4 text-sm text-danger">
           <p role="alert">{error()}</p>
           <button type="button" class="quiet-button" disabled={busy()} onClick={() => void load()}>

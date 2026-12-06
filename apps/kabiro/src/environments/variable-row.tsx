@@ -3,7 +3,6 @@ import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/projec
 import { t } from "../i18n/client";
 import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../icon";
-import { SettingsDialog } from "../ui/settings-dialog";
 import {
   type ActionMenuState,
   type EnvironmentVariable,
@@ -129,169 +128,225 @@ export function EnvironmentVariableList(props: {
   menuState: ActionMenuState;
   canEditDraft: boolean;
   variableAccessID: string;
+  onQuickAdd(name: string, value: string): void;
+  onPasteEnv(text: string): boolean;
   onOpenMenu(index: number, button: HTMLButtonElement): void;
   onOpenEdit(index: number): void;
   onChangeVariable(index: number, patch: Partial<EnvironmentVariable>): void;
   onDoneEditing(): void;
   onClearFilters(): void;
 }) {
+  const [quickName, setQuickName] = createSignal("");
+  const [quickValue, setQuickValue] = createSignal("");
   const editingIndex = () => (props.editor.kind === "editing" ? props.editor.index : undefined);
-  const editingVariable = () => {
-    const index = editingIndex();
-    return index === undefined ? undefined : props.variables[index];
-  };
-  const editingSaved = () => {
-    const variable = editingVariable();
-    return variable ? props.current.variables.some((item) => item.name === variable.name) : false;
-  };
+  const isSavedVariable = (variable: EnvironmentVariable) =>
+    props.current.variables.some((item) => item.name === variable.name);
+
+  function submitQuickAdd() {
+    const trimmed = quickName().trim();
+    if (!trimmed || !props.canEditDraft) return;
+    props.onQuickAdd(trimmed, quickValue());
+    setQuickName("");
+    setQuickValue("");
+  }
 
   return (
-    <>
-      <fieldset
-        class="environment-variable-list p-0 m-0 min-w-0 border border-line-subtle rounded-md bg-card shadow-card [&>.environment-variable+.environment-variable]:border-t [&>.environment-variable+.environment-variable]:border-line-subtle"
-        aria-label={t("settingsCore.envVariablesListAria")}
-      >
-        <For each={props.visibleVariables} keyed={(entry) => entry.index}>
-          {(entry) => (
-            <EnvironmentVariableRow
-              variable={entry().variable}
-              changed={isVariableChanged(entry().variable, props.current)}
-              editing={editingIndex() === entry().index}
-              menuExpanded={props.menuState.open && props.menuState.index === entry().index}
-              canManage={props.current.canManage}
-              canEditDraft={props.canEditDraft}
-              onOpenMenu={(button) => props.onOpenMenu(entry().index, button)}
-              onOpenEdit={() => props.onOpenEdit(entry().index)}
+    <fieldset
+      class="environment-variable-list p-0 m-0 min-w-0 border border-line-subtle rounded-md bg-card shadow-card [&>.environment-variable+.environment-variable]:border-t [&>.environment-variable+.environment-variable]:border-line-subtle"
+      aria-label={t("settingsCore.envVariablesListAria")}
+    >
+      <Show when={props.current.canManage}>
+        <div class="environment-quick-add grid gap-1.5 px-4 py-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
+          <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2 max-[640px]:grid-cols-[minmax(0,1fr)]">
+            <input
+              type="text"
+              autocomplete="off"
+              spellcheck={false}
+              disabled={!props.canEditDraft}
+              aria-label={t("settingsCore.envNameLabel")}
+              placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
+              value={quickName()}
+              onInput={(event) => setQuickName(event.currentTarget.value)}
+              onPaste={(event) => {
+                const pasted = event.clipboardData?.getData("text") ?? "";
+                if ((pasted.includes("\n") || pasted.includes("=")) && props.onPasteEnv(pasted)) {
+                  event.preventDefault();
+                  setQuickName("");
+                  setQuickValue("");
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  submitQuickAdd();
+                }
+              }}
             />
-          )}
-        </For>
-        <Show when={props.totalCount === 0}>
-          <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
-            <p class="m-0">
-              {t("settingsCore.envEmptyTitle", {
-                environment:
-                  props.environment === "development"
-                    ? t("settingsCore.envDevelopment")
-                    : t("settingsCore.envMainPreview"),
-              })}
-            </p>
-            <p class="model-settings-note m-0">
-              {props.current.canManage
-                ? t("settingsCore.envEmptyManagerHint")
-                : t("settingsCore.envEmptyViewerHint")}
-            </p>
-          </div>
-        </Show>
-        <Show when={props.totalCount > 0 && props.visibleVariables.length === 0}>
-          <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
-            <p class="m-0">{t("settingsCore.envNoFilterMatch")}</p>
+            <input
+              type="password"
+              autocomplete="new-password"
+              spellcheck={false}
+              disabled={!props.canEditDraft}
+              aria-label={t("settingsCore.envValueLabel")}
+              placeholder={t("settingsCore.envQuickAddValuePlaceholder")}
+              value={quickValue()}
+              onInput={(event) => setQuickValue(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  submitQuickAdd();
+                }
+              }}
+            />
             <button
               type="button"
-              class="quiet-button justify-self-start"
-              onClick={props.onClearFilters}
+              class="quiet-button"
+              disabled={!props.canEditDraft || !quickName().trim()}
+              onClick={submitQuickAdd}
             >
-              {t("settingsCore.envClearFilters")}
+              {t("settingsCore.envQuickAddButton")}
             </button>
           </div>
-        </Show>
-      </fieldset>
+          <small class="text-xs text-ink-muted">{t("settingsCore.envQuickAddHint")}</small>
+        </div>
+      </Show>
 
-      <SettingsDialog
-        open={Boolean(editingVariable()) && props.current.canManage}
-        title={
-          editingVariable()?.name
-            ? t("settingsCore.envEditVariableTitle", { name: editingVariable()?.name ?? "" })
-            : t("settingsCore.envAddVariable")
-        }
-        subtitle={t("settingsCore.envEditSubtitle")}
-        onClose={props.onDoneEditing}
-        footer={
-          <button
-            type="button"
-            class="primary-button environment-editor-done col-span-full justify-self-start max-[600px]:min-h-11"
-            onClick={props.onDoneEditing}
-          >
-            {t("settingsCore.envDoneEditing")}
-          </button>
-        }
-      >
-        <Show when={editingVariable()}>
-          {(variable) => {
-            const index = () => editingIndex() ?? 0;
-            return (
-              <fieldset
-                class="environment-variable-dialog grid gap-3 border-0 p-0 m-0 min-w-0"
-                disabled={!props.canEditDraft}
-                aria-label={t("settingsCore.envEditVariable")}
-              >
-                <label class="control-field grid gap-2 text-xs min-w-0">
-                  {t("settingsCore.envNameLabel")}
-                  <input
-                    ref={(element) =>
-                      queueMicrotask(() => {
-                        if (element.isConnected) element.focus();
-                      })
-                    }
-                    class="h-auto max-[600px]:min-h-11"
-                    aria-label={t("settingsCore.envVariableNameAria", { index: index() + 1 })}
-                    autocomplete="off"
-                    spellcheck={false}
-                    placeholder="API_KEY"
-                    value={variable().name}
-                    onInput={(event) =>
-                      props.onChangeVariable(index(), { name: event.currentTarget.value })
-                    }
-                  />
-                </label>
-                <ProtectedValueField
-                  label={
-                    editingSaved()
-                      ? t("settingsCore.envReplaceValue")
-                      : t("settingsCore.envValueLabel")
-                  }
-                  name={variable().name || t("settingsCore.envNewVariableLower")}
-                  placeholder={
-                    editingSaved()
-                      ? t("settingsCore.envReplaceValuePlaceholder")
-                      : t("settingsCore.envEnterValuePlaceholder")
-                  }
-                  value={variable().value ?? ""}
-                  onInput={(value) => props.onChangeVariable(index(), { value })}
-                />
-                <fieldset
-                  class="environment-grants flex flex-wrap gap-3 items-center self-center border-0 p-0 m-0 min-w-0"
-                  aria-describedby={props.variableAccessID}
-                >
-                  <legend class="text-sm font-medium mb-2">
-                    {t("settingsCore.envAvailableTo")}
-                  </legend>
-                  <For each={grants}>
-                    {(grant) => (
-                      <label class="control-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
-                        <Checkbox
-                          checked={variable()[grant]}
-                          onCheckedChange={(checked) =>
-                            props.onChangeVariable(index(), {
-                              [grant]: checked === true,
+      <For each={props.visibleVariables} keyed={(entry) => entry.index}>
+        {(entry) => {
+          const isEditing = () => editingIndex() === entry().index && props.current.canManage;
+          return (
+            <div class="environment-variable">
+              <EnvironmentVariableRow
+                variable={entry().variable}
+                changed={isVariableChanged(entry().variable, props.current)}
+                editing={isEditing()}
+                menuExpanded={props.menuState.open && props.menuState.index === entry().index}
+                canManage={props.current.canManage}
+                canEditDraft={props.canEditDraft}
+                onOpenMenu={(button) => props.onOpenMenu(entry().index, button)}
+                onOpenEdit={() =>
+                  isEditing() ? props.onDoneEditing() : props.onOpenEdit(entry().index)
+                }
+              />
+              <Show when={isEditing()}>
+                <div class="border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] px-4 py-3.5">
+                  <fieldset
+                    class="environment-variable-dialog grid gap-3 border-0 p-0 m-0 min-w-0"
+                    disabled={!props.canEditDraft}
+                    aria-label={t("settingsCore.envEditVariable")}
+                  >
+                    <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                      <label class="control-field grid gap-1.5 text-xs min-w-0">
+                        {t("settingsCore.envNameLabel")}
+                        <input
+                          ref={(element) =>
+                            queueMicrotask(() => {
+                              if (element.isConnected) element.focus();
+                            })
+                          }
+                          class="h-auto max-[600px]:min-h-11"
+                          aria-label={t("settingsCore.envVariableNameAria", {
+                            index: entry().index + 1,
+                          })}
+                          autocomplete="off"
+                          spellcheck={false}
+                          placeholder="API_KEY"
+                          value={entry().variable.name}
+                          onInput={(event) =>
+                            props.onChangeVariable(entry().index, {
+                              name: event.currentTarget.value,
                             })
                           }
                         />
-                        {grantLabel(grant)}
                       </label>
-                    )}
-                  </For>
-                </fieldset>
-                <p
-                  id={props.variableAccessID}
-                  class="environment-access-note model-settings-note col-span-full m-0 max-w-[70ch] wrap-anywhere leading-[var(--leading-body)]"
-                >
-                  {t("settingsCore.envAccessNote")}
-                </p>
-              </fieldset>
-            );
-          }}
-        </Show>
-      </SettingsDialog>
-    </>
+                      <ProtectedValueField
+                        label={
+                          isSavedVariable(entry().variable)
+                            ? t("settingsCore.envReplaceValue")
+                            : t("settingsCore.envValueLabel")
+                        }
+                        name={entry().variable.name || t("settingsCore.envNewVariableLower")}
+                        placeholder={
+                          isSavedVariable(entry().variable)
+                            ? t("settingsCore.envReplaceValuePlaceholder")
+                            : t("settingsCore.envEnterValuePlaceholder")
+                        }
+                        value={entry().variable.value ?? ""}
+                        onInput={(value) => props.onChangeVariable(entry().index, { value })}
+                      />
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <fieldset
+                        class="environment-grants flex flex-wrap gap-3 items-center self-center border-0 p-0 m-0 min-w-0"
+                        aria-describedby={props.variableAccessID}
+                      >
+                        <legend class="sr-only">{t("settingsCore.envAvailableTo")}</legend>
+                        <For each={grants}>
+                          {(grant) => (
+                            <label class="control-check flex items-center gap-2 text-xs min-w-0">
+                              <Checkbox
+                                checked={entry().variable[grant]}
+                                onCheckedChange={(checked) =>
+                                  props.onChangeVariable(entry().index, {
+                                    [grant]: checked === true,
+                                  })
+                                }
+                              />
+                              {grantLabel(grant)}
+                            </label>
+                          )}
+                        </For>
+                      </fieldset>
+                      <button
+                        type="button"
+                        class="quiet-button environment-editor-done"
+                        onClick={props.onDoneEditing}
+                      >
+                        {t("settingsCore.envDoneEditing")}
+                      </button>
+                    </div>
+                    <p
+                      id={props.variableAccessID}
+                      class="environment-access-note model-settings-note m-0 max-w-[70ch] wrap-anywhere leading-[var(--leading-body)]"
+                    >
+                      {t("settingsCore.envAccessNote")}
+                    </p>
+                  </fieldset>
+                </div>
+              </Show>
+            </div>
+          );
+        }}
+      </For>
+      <Show when={props.totalCount === 0}>
+        <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
+          <p class="m-0">
+            {t("settingsCore.envEmptyTitle", {
+              environment:
+                props.environment === "development"
+                  ? t("settingsCore.envDevelopment")
+                  : t("settingsCore.envMainPreview"),
+            })}
+          </p>
+          <p class="model-settings-note m-0">
+            {props.current.canManage
+              ? t("settingsCore.envEmptyManagerHint")
+              : t("settingsCore.envEmptyViewerHint")}
+          </p>
+        </div>
+      </Show>
+      <Show when={props.totalCount > 0 && props.visibleVariables.length === 0}>
+        <div class="environment-empty grid justify-items-start gap-2 px-5 py-6 text-sm max-[600px]:px-4">
+          <p class="m-0">{t("settingsCore.envNoFilterMatch")}</p>
+          <button
+            type="button"
+            class="quiet-button justify-self-start"
+            onClick={props.onClearFilters}
+          >
+            {t("settingsCore.envClearFilters")}
+          </button>
+        </div>
+      </Show>
+    </fieldset>
   );
 }

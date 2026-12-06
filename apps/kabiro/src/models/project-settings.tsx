@@ -17,7 +17,6 @@ import {
 } from "../server-functions/models";
 import { serverCall } from "../server-functions/result";
 import { SettingsCard, SettingsCardSkeleton } from "../ui/settings-controls";
-import { SettingsDialog } from "../ui/settings-dialog";
 
 export function ProjectModelSettings(props: {
   projectID: string;
@@ -266,12 +265,93 @@ export function ProjectModelSettings(props: {
                                 type="button"
                                 class="quiet-button"
                                 disabled={busy()}
-                                onClick={() => setPermissionsRole(role)}
+                                aria-expanded={permissionsRole() === role}
+                                onClick={() =>
+                                  setPermissionsRole((prev) => (prev === role ? undefined : role))
+                                }
                               >
                                 {t("settingsCore.modelsPermissionsButton")}
                               </button>
                             </Show>
                           </div>
+                          <Show when={management() && permissionsRole() === role}>
+                            <div class="basis-full mt-3 pt-3 border-t border-line-subtle grid gap-3 text-sm text-ink-muted">
+                              <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
+                                <Checkbox
+                                  checked={project()?.[role].allowOverride !== false}
+                                  disabled={busy() || locked()}
+                                  onCheckedChange={(checked) => {
+                                    const allowOverride = checked === true ? null : false;
+                                    setProject((previous) =>
+                                      previous
+                                        ? {
+                                            ...previous,
+                                            [role]: { ...previous[role], allowOverride },
+                                          }
+                                        : previous,
+                                    );
+                                    setSaved(false);
+                                  }}
+                                />
+                                {t("settingsCore.modelsAllowPersonalOverrides")}
+                              </label>
+                              <fieldset class="m-0 grid gap-2 rounded-sm border border-line-subtle bg-card px-4 py-3">
+                                <legend class="px-1 text-xs font-semibold text-ink-muted">
+                                  {t("settingsCore.modelsPermittedModels")}
+                                </legend>
+                                <For each={allowed()}>
+                                  {(id) => (
+                                    <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere]">
+                                      <Checkbox
+                                        disabled={busy()}
+                                        checked={project()?.[role].models?.includes(id) ?? true}
+                                        onCheckedChange={(next) => {
+                                          const checked = next === true;
+                                          setProject((previous) => {
+                                            if (!previous) return previous;
+                                            const ids = previous[role].models ?? allowed();
+                                            return {
+                                              ...previous,
+                                              [role]: {
+                                                ...previous[role],
+                                                models: checked
+                                                  ? [...new Set([...ids, id])]
+                                                  : ids.filter((model) => model !== id),
+                                              },
+                                            };
+                                          });
+                                          setSaved(false);
+                                        }}
+                                      />
+                                      {id}
+                                    </label>
+                                  )}
+                                </For>
+                              </fieldset>
+                              <button
+                                type="button"
+                                class="quiet-button justify-self-start"
+                                disabled={busy()}
+                                onClick={() => {
+                                  setProject((previous) =>
+                                    previous
+                                      ? {
+                                          ...previous,
+                                          [role]: {
+                                            modelId: null,
+                                            models: null,
+                                            allowOverride: null,
+                                          },
+                                        }
+                                      : previous,
+                                  );
+                                  setSaved(false);
+                                }}
+                              >
+                                {t("settingsCore.modelsResetRoleRules", { role: label() })}
+                              </button>
+                            </div>
+                          </Show>
                         </section>
                       );
                     }}
@@ -279,105 +359,6 @@ export function ProjectModelSettings(props: {
                 </div>
               </SettingsCard>
             </form>
-
-            <SettingsDialog
-              open={props.active !== false && Boolean(permissionsRole()) && management()}
-              title={(() => {
-                const role = permissionsRole();
-                return role
-                  ? t("settingsCore.modelsRolePermissionsTitle", { role: roleLabel(role) })
-                  : t("settingsCore.modelsPermissionsButton");
-              })()}
-              subtitle={t("settingsCore.modelsProjectPermissionsSubtitle")}
-              onClose={() => setPermissionsRole(undefined)}
-              footer={
-                <button
-                  type="button"
-                  class="primary-button"
-                  onClick={() => setPermissionsRole(undefined)}
-                >
-                  {t("settingsCore.applyToDraft")}
-                </button>
-              }
-            >
-              <Show when={permissionsRole()}>
-                {(role) => {
-                  const allowed = () => allowedFor(current(), role());
-                  const locked = () => lockedFor(current(), role());
-                  return (
-                    <div class="model-policy grid gap-3 text-sm text-ink-muted">
-                      <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-                        <Checkbox
-                          checked={project()?.[role()].allowOverride !== false}
-                          disabled={busy() || locked()}
-                          onCheckedChange={(checked) => {
-                            const allowOverride = checked === true ? null : false;
-                            setProject((previous) =>
-                              previous
-                                ? { ...previous, [role()]: { ...previous[role()], allowOverride } }
-                                : previous,
-                            );
-                            setSaved(false);
-                          }}
-                        />
-                        {t("settingsCore.modelsAllowPersonalOverrides")}
-                      </label>
-                      <fieldset class="m-0 grid gap-2 rounded-sm border border-line-subtle bg-card px-4 py-3">
-                        <legend class="px-1 text-xs font-semibold text-ink-muted">
-                          {t("settingsCore.modelsPermittedModels")}
-                        </legend>
-                        <For each={allowed()}>
-                          {(id) => (
-                            <label class="model-checkbox flex items-center gap-2 font-sans text-sm tracking-normal normal-case [overflow-wrap:anywhere] pointer-coarse:min-h-[var(--touch-target)]">
-                              <Checkbox
-                                disabled={busy()}
-                                checked={project()?.[role()].models?.includes(id) ?? true}
-                                onCheckedChange={(next) => {
-                                  const checked = next === true;
-                                  setProject((previous) => {
-                                    if (!previous) return previous;
-                                    const ids = previous[role()].models ?? allowed();
-                                    return {
-                                      ...previous,
-                                      [role()]: {
-                                        ...previous[role()],
-                                        models: checked
-                                          ? [...new Set([...ids, id])]
-                                          : ids.filter((model) => model !== id),
-                                      },
-                                    };
-                                  });
-                                  setSaved(false);
-                                }}
-                              />
-                              {id}
-                            </label>
-                          )}
-                        </For>
-                      </fieldset>
-                      <button
-                        type="button"
-                        class="quiet-button justify-self-start"
-                        disabled={busy()}
-                        onClick={() => {
-                          setProject((previous) =>
-                            previous
-                              ? {
-                                  ...previous,
-                                  [role()]: { modelId: null, models: null, allowOverride: null },
-                                }
-                              : previous,
-                          );
-                          setSaved(false);
-                        }}
-                      >
-                        {t("settingsCore.modelsResetRoleRules", { role: roleLabel(role()) })}
-                      </button>
-                    </div>
-                  );
-                }}
-              </Show>
-            </SettingsDialog>
           </>
         )}
       </Show>

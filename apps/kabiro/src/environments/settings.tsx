@@ -144,6 +144,39 @@ function EnvironmentDocument(
     ]);
     setDraftNotice("");
   }
+  function quickAddVariable(name: string, value: string) {
+    if (!canEditDraft()) return;
+    menuHandle?.close();
+    setVariables((items) => {
+      const existing = items.findIndex((item) => item.name === name);
+      if (existing >= 0) {
+        return items.map((item, position) => (position === existing ? { ...item, value } : item));
+      }
+      return [...items, { name, value, runtime: true, verification: false }];
+    });
+    setDraftNotice("");
+  }
+  function pasteEnvInline(text: string): boolean {
+    if (!canEditDraft()) return false;
+    const preview = previewEnvironmentImport({
+      kind: "open",
+      text,
+      shown: false,
+      result: { kind: "idle" },
+    });
+    if (
+      preview.kind !== "open" ||
+      preview.result.kind !== "ready" ||
+      !preview.result.entries.length
+    ) {
+      return false;
+    }
+    setVariables((items) => mergeImportedVariables(items, preview.result.entries));
+    setDraftNotice(
+      t("settingsCore.envQuickPastedNotice", { count: preview.result.entries.length }),
+    );
+    return true;
+  }
   function removeVariable(index: number) {
     if (!canEditDraft()) return;
     menuHandle?.close();
@@ -348,6 +381,8 @@ function EnvironmentDocument(
                 menuState={menuState()}
                 canEditDraft={canEditDraft()}
                 variableAccessID={variableAccessID}
+                onQuickAdd={quickAddVariable}
+                onPasteEnv={pasteEnvInline}
                 onOpenMenu={(index, button) => {
                   setMenuState((m) => ({ ...m, index }));
                   menuHandle?.open(button);

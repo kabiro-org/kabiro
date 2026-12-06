@@ -66,11 +66,23 @@ export function ReleasePublishPanel(props: {
             <div class="settings-section-actions">
               <button
                 type="button"
-                class="primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                class={
+                  publishOpen()
+                    ? "quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                    : "primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+                }
                 disabled={props.state.busy()}
-                onClick={() => setPublishOpen(true)}
+                aria-expanded={publishOpen()}
+                onClick={() => {
+                  if (publishOpen()) {
+                    props.state.setDialog({ kind: "none" });
+                    setPublishOpen(false);
+                  } else {
+                    setPublishOpen(true);
+                  }
+                }}
               >
-                {t("settingsOps.releasePublishBtn")}
+                {publishOpen() ? t("common.cancel") : t("settingsOps.releasePublishBtn")}
               </button>
             </div>
           </Show>
@@ -146,153 +158,148 @@ export function ReleasePublishPanel(props: {
             {t("settingsOps.releaseDeveloperRequired")}
           </p>
         </Show>
-      </section>
 
-      <SettingsDialog
-        open={props.active && props.data().canPublish && publishOpen()}
-        title={t("settingsOps.releasePublishDialogTitle")}
-        subtitle={t("settingsOps.releasePublishDialogSubtitle", {
-          version: props.data().lastVersion ?? t("settingsOps.releaseNoReleasesYet"),
-        })}
-        closeDisabled={props.state.busy()}
-        onClose={() => {
-          props.state.setDialog({ kind: "none" });
-          setPublishOpen(false);
-        }}
-      >
-        <Show when={!confirmPublish()}>
-          <form
-            class="grid gap-3! min-w-0"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const commitSHA = props.data().candidateSHA;
-              if (commitSHA) props.state.reviewPublication(commitSHA);
-            }}
-          >
-            <fieldset
-              class="release-fields grid gap-3 min-w-0 p-0 m-0 border-0"
-              disabled={props.state.busy()}
-            >
-              <div class="release-version-choice grid grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
-                <label class="grid gap-3 min-w-0">
-                  {t("settingsOps.releaseVersionLabel")}
-                  <input
-                    ref={versionInput}
-                    class="w-full placeholder:italic"
-                    value={props.state.version()}
-                    onInput={(event) => props.state.setVersion(event.currentTarget.value)}
-                    placeholder={props.data().suggestions.patch}
-                    required
-                    autocomplete="off"
-                    spellcheck={false}
-                    aria-invalid={props.state.versionError() ? "true" : undefined}
-                    aria-describedby={
-                      props.state.versionError() ? "release-version-error" : undefined
-                    }
-                    pattern={"(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})"}
-                  />
-                </label>
+        <Show when={props.active && props.data().canPublish && publishOpen()}>
+          <div class="grid gap-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 min-w-0">
+            <Show when={!confirmPublish()}>
+              <form
+                class="grid gap-3! min-w-0"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const commitSHA = props.data().candidateSHA;
+                  if (commitSHA) props.state.reviewPublication(commitSHA);
+                }}
+              >
                 <fieldset
-                  class="release-bumps flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0 p-0 m-0 border-0"
-                  aria-label={t("settingsOps.releaseSuggestedBumpsAria")}
+                  class="release-fields grid gap-3 min-w-0 p-0 m-0 border-0"
+                  disabled={props.state.busy()}
                 >
-                  <For each={["patch", "minor", "major"] as const}>
-                    {(kind) => (
-                      <button
-                        type="button"
-                        class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11 tabular-nums aria-[pressed=true]:bg-accent-strong aria-[pressed=true]:bg-none aria-[pressed=true]:border-line-accent"
-                        aria-pressed={
-                          props.state.version() === props.data().suggestions[kind]
-                            ? "true"
-                            : "false"
+                  <div class="release-version-choice grid grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
+                    <label class="grid gap-2 min-w-0">
+                      {t("settingsOps.releaseVersionLabel")}
+                      <input
+                        ref={versionInput}
+                        class="w-full placeholder:italic"
+                        value={props.state.version()}
+                        onInput={(event) => props.state.setVersion(event.currentTarget.value)}
+                        placeholder={props.data().suggestions.patch}
+                        required
+                        autocomplete="off"
+                        spellcheck={false}
+                        aria-invalid={props.state.versionError() ? "true" : undefined}
+                        aria-describedby={
+                          props.state.versionError() ? "release-version-error" : undefined
                         }
-                        onClick={() => props.state.setVersion(props.data().suggestions[kind])}
-                      >
-                        {kind === "patch"
-                          ? t("settingsOps.releaseBumpPatch", {
-                              version: props.data().suggestions.patch,
-                            })
-                          : kind === "minor"
-                            ? t("settingsOps.releaseBumpMinor", {
-                                version: props.data().suggestions.minor,
-                              })
-                            : t("settingsOps.releaseBumpMajor", {
-                                version: props.data().suggestions.major,
-                              })}
-                      </button>
-                    )}
-                  </For>
+                        pattern={"(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})\\.(0|[1-9][0-9]{0,7})"}
+                      />
+                    </label>
+                    <fieldset
+                      class="release-bumps flex flex-wrap items-center gap-y-2 gap-x-2 min-w-0 p-0 m-0 border-0"
+                      aria-label={t("settingsOps.releaseSuggestedBumpsAria")}
+                    >
+                      <For each={["patch", "minor", "major"] as const}>
+                        {(kind) => (
+                          <button
+                            type="button"
+                            class="quiet-button justify-self-start min-h-9 cursor-pointer tabular-nums aria-[pressed=true]:bg-accent-strong aria-[pressed=true]:bg-none aria-[pressed=true]:border-line-accent"
+                            aria-pressed={
+                              props.state.version() === props.data().suggestions[kind]
+                                ? "true"
+                                : "false"
+                            }
+                            onClick={() => props.state.setVersion(props.data().suggestions[kind])}
+                          >
+                            {kind === "patch"
+                              ? t("settingsOps.releaseBumpPatch", {
+                                  version: props.data().suggestions.patch,
+                                })
+                              : kind === "minor"
+                                ? t("settingsOps.releaseBumpMinor", {
+                                    version: props.data().suggestions.minor,
+                                  })
+                                : t("settingsOps.releaseBumpMajor", {
+                                    version: props.data().suggestions.major,
+                                  })}
+                          </button>
+                        )}
+                      </For>
+                    </fieldset>
+                  </div>
+                  <Show when={props.state.versionError()}>
+                    <p
+                      id="release-version-error"
+                      class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
+                    >
+                      {props.state.versionError()}
+                    </p>
+                  </Show>
+                  <label class="grid gap-2 min-w-0">
+                    <span>
+                      {t("settingsOps.releaseNotesLabel")}{" "}
+                      <span class="release-note text-ink-muted font-normal ms-1">
+                        {t("common.optional")}
+                      </span>
+                    </span>
+                    <textarea
+                      class="w-full"
+                      value={props.state.notes()}
+                      maxlength={10_000}
+                      rows={3}
+                      onInput={(event) => props.state.setNotes(event.currentTarget.value)}
+                    />
+                  </label>
+                  <Show when={props.state.activePublication()}>
+                    <p class="m-0 max-w-[72ch]">
+                      {t("settingsOps.releaseActivePublicationWarning")}
+                    </p>
+                  </Show>
                 </fieldset>
-              </div>
-              <Show when={props.state.versionError()}>
-                <p
-                  id="release-version-error"
-                  class="release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]"
-                >
-                  {props.state.versionError()}
-                </p>
-              </Show>
-              <label class="grid gap-3 min-w-0">
-                <span>
-                  {t("settingsOps.releaseNotesLabel")}{" "}
-                  <span class="release-note text-ink-muted font-normal ms-1">
-                    {t("common.optional")}
-                  </span>
-                </span>
-                <textarea
-                  class="w-full"
-                  value={props.state.notes()}
-                  maxlength={10_000}
-                  rows={3}
-                  onInput={(event) => props.state.setNotes(event.currentTarget.value)}
-                />
-              </label>
-              <Show when={props.state.activePublication()}>
-                <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseActivePublicationWarning")}</p>
-              </Show>
-            </fieldset>
-            <Show when={props.state.versionHint()}>
-              <p
-                id="release-version-hint"
-                class="release-note m-0 max-w-[72ch] text-ink-muted font-normal"
-              >
-                {t("settingsOps.releaseVersionHint")}
-              </p>
+                <Show when={props.state.versionHint()}>
+                  <p
+                    id="release-version-hint"
+                    class="release-note m-0 max-w-[72ch] text-ink-muted font-normal"
+                  >
+                    {t("settingsOps.releaseVersionHint")}
+                  </p>
+                </Show>
+                <div class="control-actions">
+                  <button
+                    type="button"
+                    class="quiet-button justify-self-start min-h-9 cursor-pointer"
+                    disabled={props.state.busy()}
+                    onClick={() => setPublishOpen(false)}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                  <button
+                    type="submit"
+                    class="primary-button justify-self-start min-h-9 cursor-pointer"
+                    disabled={props.state.busy() || !props.state.canReview()}
+                    aria-describedby={
+                      props.state.versionHint() ? "release-version-hint" : undefined
+                    }
+                  >
+                    {t("settingsOps.releaseReviewPublishBtn")}
+                  </button>
+                </div>
+              </form>
             </Show>
-            <div class="control-actions">
-              <button
-                type="button"
-                class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
-                disabled={props.state.busy()}
-                onClick={() => setPublishOpen(false)}
-              >
-                {t("common.cancel")}
-              </button>
-              <button
-                type="submit"
-                class="primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
-                disabled={props.state.busy() || !props.state.canReview()}
-                aria-describedby={props.state.versionHint() ? "release-version-hint" : undefined}
-              >
-                {t("settingsOps.releaseReviewPublishBtn")}
-              </button>
-            </div>
-          </form>
+            <Show when={confirmPublish()}>
+              {(confirmed) => (
+                <PublishConfirmation
+                  confirmation={confirmed}
+                  busy={props.state.busy}
+                  onConfirm={(pending) => props.state.confirmPublish(pending)}
+                  onEdit={() => {
+                    props.state.setDialog({ kind: "none" });
+                    queueMicrotask(() => versionInput?.focus());
+                  }}
+                />
+              )}
+            </Show>
+          </div>
         </Show>
-        <Show when={confirmPublish()}>
-          {(confirmed) => (
-            <PublishConfirmation
-              confirmation={confirmed}
-              busy={props.state.busy}
-              onConfirm={(pending) => props.state.confirmPublish(pending)}
-              onEdit={() => {
-                props.state.setDialog({ kind: "none" });
-                queueMicrotask(() => versionInput?.focus());
-              }}
-            />
-          )}
-        </Show>
-      </SettingsDialog>
+      </section>
 
       <section
         class="settings-section grid gap-4! min-w-0"

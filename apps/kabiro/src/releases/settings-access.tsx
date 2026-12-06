@@ -3,7 +3,6 @@ import type { ReleaseSettingsView } from "#domain/project/release";
 import { FreshAuthentication } from "../access/fresh-authentication";
 import { type TranslationKey, t } from "../i18n/client";
 import { ChoiceSelect } from "../ui/select";
-import { SettingsDialog } from "../ui/settings-dialog";
 import {
   CredentialCard,
   ReleaseReference,
@@ -61,9 +60,10 @@ export function ReleaseAccessPanel(props: {
             type="button"
             class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
             disabled={props.state.busy() || !props.data().configured}
-            onClick={() => setCreateOpen(true)}
+            aria-expanded={createOpen()}
+            onClick={() => setCreateOpen((open) => !open)}
           >
-            {t("settingsOps.releaseAddReadAccessBtn")}
+            {createOpen() ? t("common.cancel") : t("settingsOps.releaseAddReadAccessBtn")}
           </button>
         </div>
       </div>
@@ -199,15 +199,9 @@ export function ReleaseAccessPanel(props: {
         </Show>
       </section>
 
-      <SettingsDialog
-        open={props.active && createOpen()}
-        title={t("settingsOps.releaseCreateAccessTitle")}
-        subtitle={t("settingsOps.releaseCreateAccessSubtitle")}
-        closeDisabled={props.state.busy()}
-        onClose={() => setCreateOpen(false)}
-      >
+      <Show when={props.active && createOpen()}>
         <form
-          class="grid gap-3! min-w-0"
+          class="grid gap-3! rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 min-w-0"
           onSubmit={(event) => {
             event.preventDefault();
             props.state.submitAccess();
@@ -218,7 +212,7 @@ export function ReleaseAccessPanel(props: {
             disabled={props.state.busy() || !props.data().configured}
           >
             <div class="release-access-fields grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
-              <label class="grid gap-3 min-w-0">
+              <label class="grid gap-2 min-w-0">
                 {t("settingsOps.releaseAccessNameLabel")}
                 <input
                   class="w-full placeholder:italic"
@@ -229,7 +223,7 @@ export function ReleaseAccessPanel(props: {
                   placeholder={t("settingsOps.releaseAccessNamePlaceholder")}
                 />
               </label>
-              <div class="grid gap-3 min-w-0">
+              <div class="grid gap-2 min-w-0">
                 <span class="text-sm font-medium">{t("settingsOps.releaseReadScopeLabel")}</span>
                 <ChoiceSelect
                   class="w-full"
@@ -260,7 +254,7 @@ export function ReleaseAccessPanel(props: {
           <div class="control-actions">
             <button
               type="button"
-              class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+              class="quiet-button justify-self-start min-h-9 cursor-pointer"
               disabled={props.state.busy()}
               onClick={() => setCreateOpen(false)}
             >
@@ -268,7 +262,7 @@ export function ReleaseAccessPanel(props: {
             </button>
             <button
               type="submit"
-              class="primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+              class="primary-button justify-self-start min-h-9 cursor-pointer"
               disabled={
                 props.state.busy() || !props.data().configured || !props.state.name().trim()
               }
@@ -277,7 +271,7 @@ export function ReleaseAccessPanel(props: {
             </button>
           </div>
         </form>
-      </SettingsDialog>
+      </Show>
     </section>
   );
 }
