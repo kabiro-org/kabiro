@@ -1,0 +1,62 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - bodyclose
+    - misspell
+  settings:
+    errcheck:
+      check-type-assertions: false
+      check-blank: false
+      exclude-functions:
+        - (io.Closer).Close
+        - (*os.File).Close
+        - (*os.Root).Close
+        - (net.Conn).Close
+        - (net.Listener).Close
+        - (*net.UnixListener).Close
+        - (io.ReadCloser).Close
+        - (*net/http.Server).Close
+        - (*github.com/gorilla/websocket.Conn).Close
+        - (*kabiro.dev/services/runtime-connector/internal/control.Connection).Close
+        - (*kabiro.dev/services/runtime-connector/internal/browser.nativeBrowserWorker).close
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - os.Remove
+        - os.RemoveAll
+    staticcheck:
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1005
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF1001
+        - -QF1003
+        - -QF1008
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters:
+          - errcheck
+          - bodyclose
+          - unused
+      # Platform-conditional exports consumed by Linux-only build-tagged files.
+      - path: connector/exports\.go
+        linters:
+          - unused
+      - path: internal/skills/native_skills\.go
+        linters:
+          - unused
+
+issues:
+  max-issues-per-linter: 50
+  max-same-issues: 10

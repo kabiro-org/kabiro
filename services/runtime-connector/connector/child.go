@@ -43,8 +43,8 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 		return nil
 	}
 	fail := func(err error) error {
-		control.Write(Message{Type: "status", Phase: "failed", Error: err.Error()})
-		control.Close()
+		_ = control.Write(Message{Type: "status", Phase: "failed", Error: err.Error()})
+		_ = control.Close()
 		return err
 	}
 	output := io.Writer(os.Stdout)
@@ -160,11 +160,12 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 				processes.Connect(nil)
 				runtime.setControl(nil)
 				return fail(err)
-			case <-readErrors:
+			case err := <-readErrors:
+				_ = err
 				processes.Connect(nil)
 				runtime.setControl(nil)
 				runtime.disconnectStreams()
-				control.Close()
+				_ = control.Close()
 			}
 		}
 		select {

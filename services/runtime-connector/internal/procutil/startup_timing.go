@@ -20,7 +20,7 @@ const startupTimingPath = "/tmp/kabiro-startup-timings.jsonl"
 
 func ResetStartupTimings() {
 	if file, err := os.OpenFile(startupTimingPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|syscall.O_NOFOLLOW, 0600); err == nil {
-		file.Close()
+		_ = file.Close()
 	}
 }
 
@@ -32,12 +32,12 @@ func StartupPhase(phase string) func() {
 	finish := MeasureStartupPhase(phase, &output)
 	return func() {
 		finish()
-		os.Stderr.Write(output.Bytes())
+		_, _ = os.Stderr.Write(output.Bytes())
 		// Attached output may buffer late records. Keep the same bounded
 		// clocks in ephemeral container /tmp, never in the durable Workspace.
 		if file, err := os.OpenFile(startupTimingPath, os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0600); err == nil {
-			file.Write(output.Bytes())
-			file.Close()
+			_, _ = file.Write(output.Bytes())
+			_ = file.Close()
 		}
 	}
 }
@@ -50,6 +50,6 @@ func MeasureStartupPhase(phase string, output io.Writer) func() {
 			DurationMS: time.Since(started).Milliseconds(),
 		}
 		encoded, _ := json.Marshal(measurement)
-		fmt.Fprintln(output, "kabiro-startup "+string(encoded))
+		_, _ = fmt.Fprintln(output, "kabiro-startup "+string(encoded))
 	}
 }

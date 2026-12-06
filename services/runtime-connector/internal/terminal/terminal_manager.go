@@ -46,7 +46,7 @@ type terminalSession struct {
 	attachment string
 	output     []byte
 	executable os.FileInfo
-	cpu        uint64
+	cpu        uint64 //nolint:unused // Read on Linux by terminal_activity_linux.go.
 	digest     string
 	startedAt  string
 	outputSize uint64
@@ -115,7 +115,7 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 func (manager *Manager) Attach(message protocol.Message) {
 	id := strings.TrimPrefix(message.Path, "/")
 	if message.StreamID == "" || !terminalIDPattern.MatchString(id) {
-		manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "invalid terminal session"})
+		_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "invalid terminal session"})
 		return
 	}
 	manager.mutex.Lock()
@@ -124,13 +124,13 @@ func (manager *Manager) Attach(message protocol.Message) {
 	if session == nil {
 		if len(manager.sessions) >= maxTerminalSessions {
 			manager.mutex.Unlock()
-			manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "terminal session limit reached"})
+			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "terminal session limit reached"})
 			return
 		}
 		created, err := manager.start(id)
 		if err != nil {
 			manager.mutex.Unlock()
-			manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "start terminal"})
+			_ = manager.send(protocol.Message{Type: "stream-error", StreamID: message.StreamID, Error: "start terminal"})
 			return
 		}
 		session = created

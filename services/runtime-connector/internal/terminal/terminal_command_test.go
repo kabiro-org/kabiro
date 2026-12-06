@@ -92,8 +92,7 @@ func TestTerminalAttachReleasesMutexBeforeClosingReplacedStream(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	inCloseSend := make(chan struct{})
 	releaseCloseSend := make(chan struct{})
-	var manager *Manager
-	manager = NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(message protocol.Message) error {
+	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(message protocol.Message) error {
 		if message.Type == "stream-close" && message.StreamID == "stream-1" {
 			close(inCloseSend)
 			<-releaseCloseSend

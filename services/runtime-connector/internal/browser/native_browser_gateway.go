@@ -52,7 +52,7 @@ func (bootstrap nativeBrowserBootstrap) validate() error {
 
 func RunNativeBrowserGateway(ctx context.Context) error {
 	text := os.Getenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
-	os.Unsetenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
+	_ = os.Unsetenv("KABIRO_NATIVE_BROWSER_BOOTSTRAP")
 	if os.Getpid() != 1 || os.Geteuid() != 0 || os.Getegid() != 0 || len(text) > 32<<10 {
 		return errors.New("native Browser gateway requires its fixed root Actor entry")
 	}
@@ -88,7 +88,8 @@ func RunNativeBrowserGateway(ctx context.Context) error {
 		handler.closing = true
 		handler.mu.Unlock()
 		server.Close()
-		<-finished
+		err := <-finished
+		_ = err
 		handler.handlers.Wait()
 		return nil
 	}

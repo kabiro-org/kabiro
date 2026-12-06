@@ -234,8 +234,8 @@ func (manager *Manager) Write(message protocol.Message) (bool, error) {
 }
 
 func (manager *Manager) read(streamID string, session *languageSession, output io.ReadCloser) {
-	defer output.Close()
-	defer session.command.Wait()
+	defer func() { _ = output.Close() }()
+	defer func() { _ = session.command.Wait() }()
 	defer manager.Close(streamID)
 	reader := bufio.NewReaderSize(output, 8<<10)
 	for {
@@ -283,7 +283,7 @@ func (manager *Manager) read(streamID string, session *languageSession, output i
 			break
 		}
 	}
-	manager.send(protocol.Message{Type: "stream-close", StreamID: streamID})
+	_ = manager.send(protocol.Message{Type: "stream-close", StreamID: streamID})
 }
 
 func (session *languageSession) toEditor(value string) (string, error) {

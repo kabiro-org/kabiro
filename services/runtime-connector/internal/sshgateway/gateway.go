@@ -207,7 +207,7 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthBodyBytes))
 	if err != nil {
 		return nil, err
@@ -220,6 +220,33 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 		return nil, errors.New("invalid authorization response")
 	}
 	return &parsed, nil
+}
+
+func (g *Gateway) dialBackendSSH(ctx context.Context, streamURL, streamToken string) (*ssh.Client, *websocket.Conn, error) {
+	wsDialCtx, cancelDial := context.WithTimeout(ctx, streamDialTimeout)
+	defer cancelDial()
+	headers := http.Header{}
+	headers.Set(GatewaySecretHeader, g.cfg.Secret)
+	headers.Set(StreamTokenHeader, streamToken)
+	ws, resp, err := websocket.DefaultDialer.DialContext(wsDialCtx, streamURL, headers)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	backendTransport := newWSNetConn(ws)
+	backendConfig := &ssh.ClientConfig{
+		User:            "kabiro",
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         sshHandshakeTimeout,
+	}
+	backendConn, backendChannels, backendGlobalReqs, err := ssh.NewClientConn(backendTransport, "workspace", backendConfig)
+	if err != nil {
+		_ = ws.Close()
+		return nil, nil, err
+	}
+	return ssh.NewClient(backendConn, backendChannels, backendGlobalReqs), ws, nil
 }
 
 func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
@@ -251,7 +278,7 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
 		return
 	}
 	_ = raw.SetDeadline(time.Time{})
-	defer clientSSH.Close()
+	defer func() { _ = clientSSH.Close() }()
 
 	if clientSSH.Permissions == nil {
 		return
@@ -262,33 +289,13 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
 		return
 	}
 
-	wsDialCtx, cancelDial := context.WithTimeout(ctx, streamDialTimeout)
-	headers := http.Header{}
-	headers.Set(GatewaySecretHeader, g.cfg.Secret)
-	headers.Set(StreamTokenHeader, streamToken)
-	ws, _, err := websocket.DefaultDialer.DialContext(wsDialCtx, streamURL, headers)
-	cancelDial()
+	backendClient, ws, err := g.dialBackendSSH(ctx, streamURL, streamToken)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	defer func() { _ = ws.Close() }()
+	defer func() { _ = backendClient.Close() }()
 
-	// Connect an internal SSH client over the authenticated RuntimeHub stream
-	// to the Workspace Pod's embedded sshserver.
-	backendTransport := newWSNetConn(ws)
-	backendConfig := &ssh.ClientConfig{
-		User:            "kabiro",
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         sshHandshakeTimeout,
-	}
-	backendConn, backendChannels, backendGlobalReqs, err := ssh.NewClientConn(backendTransport, "workspace", backendConfig)
-	if err != nil {
-		return
-	}
-	backendClient := ssh.NewClient(backendConn, backendChannels, backendGlobalReqs)
-	defer backendClient.Close()
-
-	// Tear down both sides together when either closes or context cancels.
 	done := make(chan struct{})
 	var closeOnce sync.Once
 	teardown := func() {
@@ -324,150 +331,6 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn) {
 	}
 	chanWG.Wait()
 }
-
-func proxyGlobalRequests(requests <-chan *ssh.Request, backend *ssh.Client) {
-	for req := range requests {
-		switch req.Type {
-		case "keepalive@openssh.com", "no-more-sessions@openssh.com":
-			ok, payload, err := backend.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(err == nil && ok, payload)
-			}
-		default:
-			if req.WantReply {
-				_ = req.Reply(false, nil)
-			}
-		}
-	}
-}
-
-func proxyChannel(clientNewChannel ssh.NewChannel, backend *ssh.Client) {
-	backendChan, backendReqs, err := backend.OpenChannel(clientNewChannel.ChannelType(), clientNewChannel.ExtraData())
-	if err != nil {
-		var openErr *ssh.OpenChannelError
-		if errors.As(err, &openErr) {
-			_ = clientNewChannel.Reject(openErr.Reason, openErr.Message)
-		} else {
-			_ = clientNewChannel.Reject(ssh.ConnectionFailed, "workspace channel open failed")
-		}
-		return
-	}
-	clientChan, clientReqs, err := clientNewChannel.Accept()
-	if err != nil {
-		_ = backendChan.Close()
-		return
-	}
-
-	var backendWG sync.WaitGroup
-	var allWG sync.WaitGroup
-	backendWG.Add(3)
-	allWG.Add(5)
-
-	// Forward client -> backend channel requests (pty-req, window-change, env, shell, exec, subsystem, signal).
-	go func() {
-		defer allWG.Done()
-		for req := range clientReqs {
-			ok, reqErr := backendChan.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(reqErr == nil && ok, nil)
-			}
-		}
-		_ = backendChan.Close()
-	}()
-
-	// Forward backend -> client channel requests (exit-status, exit-signal).
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		for req := range backendReqs {
-			ok, reqErr := clientChan.SendRequest(req.Type, req.WantReply, req.Payload)
-			if req.WantReply {
-				_ = req.Reply(reqErr == nil && ok, nil)
-			}
-		}
-	}()
-
-	// Client stdin -> backend stdin.
-	go func() {
-		defer allWG.Done()
-		_, _ = io.Copy(backendChan, clientChan)
-		_ = backendChan.CloseWrite()
-	}()
-
-	// Backend stdout -> client stdout.
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		_, _ = io.Copy(clientChan, backendChan)
-		_ = clientChan.CloseWrite()
-	}()
-
-	// Backend stderr -> client stderr.
-	go func() {
-		defer backendWG.Done()
-		defer allWG.Done()
-		_, _ = io.Copy(clientChan.Stderr(), backendChan.Stderr())
-	}()
-
-	backendWG.Wait()
-	_ = clientChan.Close()
-	_ = backendChan.Close()
-	allWG.Wait()
-}
-
-// wsNetConn adapts a binary Gorilla WebSocket to net.Conn for golang.org/x/crypto/ssh.
-type wsNetConn struct {
-	ws      *websocket.Conn
-	readMu  sync.Mutex
-	writeMu sync.Mutex
-	reader  io.Reader
-}
-
-func newWSNetConn(ws *websocket.Conn) *wsNetConn {
-	return &wsNetConn{ws: ws}
-}
-
-func (c *wsNetConn) Read(p []byte) (int, error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	for {
-		if c.reader == nil {
-			msgType, r, err := c.ws.NextReader()
-			if err != nil {
-				return 0, err
-			}
-			if msgType != websocket.BinaryMessage {
-				continue
-			}
-			c.reader = r
-		}
-		n, err := c.reader.Read(p)
-		if errors.Is(err, io.EOF) {
-			c.reader = nil
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		return n, err
-	}
-}
-
-func (c *wsNetConn) Write(p []byte) (int, error) {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
-func (c *wsNetConn) Close() error                       { return c.ws.Close() }
-func (c *wsNetConn) LocalAddr() net.Addr                { return c.ws.LocalAddr() }
-func (c *wsNetConn) RemoteAddr() net.Addr               { return c.ws.RemoteAddr() }
-func (c *wsNetConn) SetDeadline(t time.Time) error      { _ = c.ws.SetReadDeadline(t); return c.ws.SetWriteDeadline(t) }
-func (c *wsNetConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
-func (c *wsNetConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
 
 // Run starts the SSH gateway using configuration read from stdin JSON so secrets
 // are never exposed in process command-line arguments.

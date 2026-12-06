@@ -179,9 +179,9 @@ func TestBrowserProxyRejectsRedirectBeforeFollowingAndRetainsDeclaredRelativeRed
 	defer infrastructure.Close()
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/escape" {
-			http.Redirect(w, r, infrastructure.URL+"/secret", 302)
+			http.Redirect(w, r, infrastructure.URL+"/secret", http.StatusFound)
 		} else if r.URL.Path == "/relative" {
-			http.Redirect(w, r, "/allowed?view=1", 302)
+			http.Redirect(w, r, "/allowed?view=1", http.StatusFound)
 		} else {
 			io.WriteString(w, "declared App")
 		}

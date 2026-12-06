@@ -18,7 +18,7 @@ import (
 // inherits it. Children that need a token receive it explicitly.
 func takeConnectorToken() string {
 	token := os.Getenv("KABIRO_CONNECTOR_TOKEN")
-	os.Unsetenv("KABIRO_CONNECTOR_TOKEN")
+	_ = os.Unsetenv("KABIRO_CONNECTOR_TOKEN")
 	return token
 }
 

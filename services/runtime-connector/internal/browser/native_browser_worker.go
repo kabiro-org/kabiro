@@ -470,11 +470,13 @@ func (worker *nativeBrowserWorker) close() error {
 	}
 	if runtime.wait != nil {
 		select {
-		case <-runtime.wait:
+		case err := <-runtime.wait:
+			_ = err
 		case <-time.After(8 * time.Second):
 			procutil.StopAssignedProcess(runtime.command)
 			select {
-			case <-runtime.wait:
+			case err := <-runtime.wait:
+				_ = err
 			case <-time.After(2 * time.Second):
 				return errors.New("browser process cleanup was not confirmed")
 			}

@@ -101,7 +101,7 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
-		(errors.As(err, &transient) && (transient.Timeout() || transient.Temporary()))
+		(errors.As(err, &transient) && transient.Timeout())
 }
 
 func AssignedEnvironment(base []string, values map[string]string) []string {

@@ -160,7 +160,7 @@ func callWithPool(ctx context.Context, c command, pool *connPool) (proto.Message
 		if err != nil {
 			return nil, err
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 	}
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+strings.TrimSpace(string(token)))
 	client := ate.NewControlClient(conn)

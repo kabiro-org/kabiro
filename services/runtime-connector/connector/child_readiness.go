@@ -54,7 +54,7 @@ func waitForChannelsWithClient(ctx context.Context, assignment Assignment, proce
 			authorizeAgentRequest(request, channel, assignment)
 			response, err := client.Do(request)
 			if err == nil {
-				io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
+				_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64<<10))
 				response.Body.Close()
 				if response.StatusCode >= 200 && response.StatusCode < 400 {
 					break

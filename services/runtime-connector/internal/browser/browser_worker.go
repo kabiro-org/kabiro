@@ -56,7 +56,7 @@ func RunBrowserWorker(ctx context.Context) error {
 		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
 	defer server.Close()
-	go server.Serve(listener)
+	go func() { _ = server.Serve(listener) }()
 	command := exec.Command("/usr/local/bin/node", arguments...)
 	// Do not inherit the parent process environment. In particular, never pass
 	// Kabiro, model provider, forge, proxy or connector credentials to upstream.
@@ -90,11 +90,13 @@ func RunBrowserWorker(ctx context.Context) error {
 		server.Close()
 		procutil.TerminateAssignedProcess(command)
 		select {
-		case <-finished:
+		case err := <-finished:
+			_ = err
 		case <-time.After(6 * time.Second):
 			procutil.StopAssignedProcess(command)
 			select {
-			case <-finished:
+			case err := <-finished:
+				_ = err
 			case <-time.After(3 * time.Second):
 			}
 		}
@@ -130,7 +132,7 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 		IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
 	defer server.Close()
-	go server.Serve(listener)
+	go func() { _ = server.Serve(listener) }()
 
 	primaryApp := channels[0].Name
 	for _, ch := range channels {
