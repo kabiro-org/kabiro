@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun
-FROM registry.k8s.io/kubectl:v1.35.10@sha256:4e1d541a3d62f74637974e4c71f3cea91b9a36ffd059ab45e355648898783837 AS kubectl
+FROM registry.k8s.io/kubectl:v1.36.7@sha256:3f2cf571aa96e47b5df0c4770aef92322e9c6542ca8c3c412a5cb6c108a24ecc AS kubectl
 
 FROM docker.io/library/golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS substrate-control
 WORKDIR /src
@@ -25,7 +25,7 @@ RUN apk add --no-cache build-base
 COPY scripts/kabiro/build-sqlite.sh /build-sqlite.sh
 RUN sh /build-sqlite.sh "$SQLITE_SOURCE" "$SQLITE_SHA256" /kabiro-sqlite
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS tools
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS tools
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update && apt-get install --yes --no-install-recommends ca-certificates git util-linux openssl \
   && rm -rf /var/lib/apt/lists/*

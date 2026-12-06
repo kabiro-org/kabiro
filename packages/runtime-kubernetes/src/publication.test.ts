@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { parse } from "yaml";
 import { runtimeVerificationProcess } from "./verification-process";
@@ -15,7 +15,28 @@ test("native publication Node fetch uses the admitted egress proxy without resol
   const originAddress = origin.address();
   if (!originAddress || typeof originAddress === "string")
     throw Error("Owned origin listener missing");
-  const proxy = createServer((_request, response) => response.writeHead(403).end());
+  const proxy = createServer((request, response) => {
+    const target = request.url ? new URL(request.url) : null;
+    if (target?.host !== "publication.invalid") {
+      response.writeHead(403).end();
+      return;
+    }
+    requests.push(`${target.hostname}:${target.port || "80"}`);
+    const upstream = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: originAddress.port,
+        method: request.method,
+        path: `${target.pathname}${target.search}`,
+      },
+      (upstreamResponse) => {
+        response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+        upstreamResponse.pipe(response);
+      },
+    );
+    upstream.once("error", () => response.writeHead(502).end());
+    request.pipe(upstream);
+  });
   proxy.on("connect", (request, socket, head) => {
     requests.push(request.url ?? "");
     if (request.url !== "publication.invalid:80") {

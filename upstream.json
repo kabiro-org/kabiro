@@ -1,7 +1,7 @@
 {
   "kubectl": {
-    "version": "1.35.10",
-    "image": "registry.k8s.io/kubectl:v1.35.10@sha256:4e1d541a3d62f74637974e4c71f3cea91b9a36ffd059ab45e355648898783837"
+    "version": "1.36.7",
+    "image": "registry.k8s.io/kubectl:v1.36.7@sha256:3f2cf571aa96e47b5df0c4770aef92322e9c6542ca8c3c412a5cb6c108a24ecc"
   },
   "mkcert": {
     "version": "1.4.4",
@@ -27,12 +27,12 @@
     "sha3_256": "b6ced585c750916b1052667239a12c25a7ff34e7f06e1e6e01ecb0427657d9c4"
   },
   "node": {
-    "version": "24.22.3",
-    "image": "docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc"
+    "version": "26.14.0",
+    "image": "docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc"
   },
   "nodeDevelopment": {
-    "version": "24.22.3",
-    "image": "docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54"
+    "version": "26.14.0",
+    "image": "docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c"
   },
   "go": {
     "version": "1.27.4",

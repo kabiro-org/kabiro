@@ -1,4 +1,4 @@
-# Reference multi-node Substrate v1.0.0 WorkerPool for production clusters.
+# Reference multi-node Substrate v1.0.1 WorkerPool for production clusters.
 #
 # Recommended 2-pool cluster topology:
 #   1. Control/System node pool: runs Kabiro, Postgres, Zero, Forgejo, OpenBao,

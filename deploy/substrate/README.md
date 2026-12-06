@@ -1,6 +1,6 @@
 # Substrate Operator Profile
 
-Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.0** (`agent-substrate/substrate`, commit `b34fbee742906494b5eb4f1f36987176bf8770a4`) using gVisor (`runsc`) or Cloud Hypervisor microVM workers.
+Kabiro runs all Project Workspaces, Coding turns, Verification, Previews, and isolated Browsers on **pinned official Substrate v1.0.1** (`agent-substrate/substrate`, commit `20778a6dbb01f13024642851bb592bf67c9fec05`) using gVisor (`runsc`) or Cloud Hypervisor microVM workers.
 
 ## Runtime responsibilities
 
@@ -15,7 +15,7 @@ After first Source admission, the native Actor remains the canonical Source owne
 
 ## Qualification scope
 
-- **Primary verified product path**: Linux `arm64` Kubernetes cluster with official Substrate v1.0.0, gVisor worker profile, shared multi-replica WorkerPool, and Kabiro's Helm chart.
+- **Primary verified product path**: Linux `arm64` Kubernetes cluster with official Substrate v1.0.1, gVisor worker profile, shared multi-replica WorkerPool, and Kabiro's Helm chart.
 - **Component & packaging checks**: `bun run connector:check` (host + Linux `-race`), `bun run substrate:check` (`-race`), `bun run test:unit`, and `bun run test:controllers` qualify adapters, charts, and controller invariants without requiring a live cluster.
 - **Live native & paid lanes**: Explicitly opt-in via `bun run test:native` and `bun run test:live` using separately owned cluster fixtures; never part of default unit tests.
 
@@ -47,7 +47,7 @@ Use **shared, multi-replica WorkerPools** rather than one WorkerPool per Project
 
 ## Pins and build
 
-- [pins.json](pins.json) pins the official Substrate v1.0.0 commit, Worker/CLI checksums, and gVisor nightly archive SHA256/SHA512 checksums.
+- [pins.json](pins.json) pins the official Substrate v1.0.1 commit, Worker/CLI checksums, and gVisor nightly archive SHA256/SHA512 checksums.
 - [internal_flags.json](internal_flags.json) is embedded in `Worker.Dockerfile` (`--tar-timestamp-resolution=nanoseconds` is required for reliable incremental snapshots).
 
 Build and push the pinned worker image for your target architecture (`arm64` or `amd64`):

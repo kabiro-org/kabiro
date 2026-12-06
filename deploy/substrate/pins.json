@@ -1,16 +1,16 @@
 {
   "substrate": {
-    "release": "v1.0.0",
-    "commit": "b34fbee742906494b5eb4f1f36987176bf8770a4",
-    "workerImage": "ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:f8987236c6256f58c4b2625e543b43f4ae4bdded6ee6821c03d966effb7c0f17",
+    "release": "v1.0.1",
+    "commit": "20778a6dbb01f13024642851bb592bf67c9fec05",
+    "workerImage": "ghcr.io/agent-substrate/substrate/ateworker-gvisor@sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a",
     "architectures": {
       "amd64": {
-        "workerSha256": "bcbe90cd52dd71f23d6449538cb2611fa865457ced36c7029be408f952b43102",
-        "cliSha256": "9f2444d8c9327cf3efa13d46468f6d83b856c5080017a29747249e1220605569"
+        "workerSha256": "1936926a1a778c06270db35a0570c3d64d3c15e4e0a897a1faaaac46df409194",
+        "cliSha256": "4e0ae7354d34a58bc094b7d9eb640f759d34300cbc23ee5cdbe3f9e7e06ab35b"
       },
       "arm64": {
-        "workerSha256": "5542aaa7673689077986bc722b2b1fa6c1eee4fb94abe690ae07f716d108e539",
-        "cliSha256": "7a475bc2592e7ad8eed15c8a27fb5c8986d6ed634b8415e07df7406259b76737"
+        "workerSha256": "c58050ad023b082792f74cc39ec4f78d765ffcab7ef4a0054d5bb5ab926e76e4",
+        "cliSha256": "e202c6b9b655a24f4df65daf8c78695725ef32edc28854ae06bb9667943f116c"
       }
     }
   },

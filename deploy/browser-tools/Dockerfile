@@ -7,7 +7,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-browser-worker 
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-native-browser ./cmd/kabiro-native-browser
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-recording-encoder ./cmd/kabiro-recording-encoder
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS mcp
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS mcp
 WORKDIR /opt/kabiro/browser-mcp
 COPY upstream.json /tmp/upstream.json
 RUN tarball="$(npm pack --silent --ignore-scripts chrome-devtools-mcp@1.13.0)" \
@@ -24,7 +24,7 @@ FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791c
 RUN chromium="$(find /ms-playwright -type f -path '/ms-playwright/chromium-*/chrome-linux*/chrome')" \
   && test -n "$chromium" && cp -a "$(dirname "$chromium")" /chromium
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c
 # Playwright's minimal encoder cannot decode Puppeteer's PNG frames. Use the
 # exact Debian FFmpeg package, without changing Chromium or the MCP upstream.
 RUN apt-get update && apt-get install --yes --no-install-recommends \

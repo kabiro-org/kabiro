@@ -7,7 +7,7 @@
   "packageManager": "bun@1.4.5",
   "engines": {
     "bun": "1.4.5",
-    "node": ">=24.0.0 <25"
+    "node": ">=26.0.0 <27"
   },
   "workspaces": [
     "apps/*",
@@ -121,7 +121,7 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",
     "@types/bun": "1.4.5",
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.11",
     "drizzle-kit": "0.31.11",
     "drizzle-zero": "0.21.0",
     "tailwindcss": "4.3.5",
@@ -141,7 +141,7 @@
     "@solidjs/web": "2.0.3",
     "@tanstack/solid-start": "2.0.0-rc.11",
     "@ts-morph/common": {
-      "minimatch": "11.0.9"
+      "minimatch": "11.0.10"
     },
     "cloudevents": {
       "uuid": "11.1.1"

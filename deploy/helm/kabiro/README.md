@@ -7,7 +7,7 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 ## Prerequisites
 
 - **Kubernetes cluster** with Linux `arm64` or `amd64` control-plane nodes and a dynamic RWO `StorageClass` supporting POSIX permissions (set `storageClass` if no default exists).
-- **Official Substrate v1.0.0** installed on a dedicated runtime worker pool matching your target worker architecture (`linux/arm64` or `linux/amd64`), plus durable snapshot storage — see [deploy/substrate/README.md](../../substrate/README.md) and [deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml).
+- **Official Substrate v1.0.1** installed on a dedicated runtime worker pool matching your target worker architecture (`linux/arm64` or `linux/amd64`), plus durable snapshot storage — see [deploy/substrate/README.md](../../substrate/README.md) and [deploy/substrate/worker-pool.yaml](../../substrate/worker-pool.yaml).
 - **Projected identities & Router trust**:
   - Cluster support for `servicedns.podcert.ate.dev/identity` ClusterTrustBundle, 600s audience-bound tokens, and `podidentity.podcert.ate.dev/identity`.
   - Allow Kabiro Pod's exact SPIFFE identity (`spiffe://cluster.local/ns/<ns>/sa/<sa>`) on the native Router ([commissioning steps](../../substrate/README.md#commission-kabiro-router-identity)).

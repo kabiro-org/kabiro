@@ -1,5 +1,5 @@
 // substrate-control is a one-RPC process boundary, not a lifecycle controller.
-// It uses the official v1.0.0 generated public client. Nothing is retried.
+// It uses the official v1.0.1 generated public client. Nothing is retried.
 package main
 
 import (

@@ -81,7 +81,7 @@ function normalize(bootstrap: Record<string, unknown>, apply: boolean) {
   return bootstrap;
 }
 
-// expected is read from the verified v1.0.0 checkout, never supplied by the CM.
+// expected is read from the verified v1.0.1 checkout, never supplied by the CM.
 // Comparing the ENTIRE bootstrap preserves policy filters and HTTP pooling, not
 // just the two TLS snippets. Only the declared nine scalar edits are accepted.
 export function overlaySubstrateEgress(value: unknown, expected: Record<string, unknown>) {

@@ -1,6 +1,6 @@
 ARG KABIRO_LANGUAGE_TOOLS_IMAGE=kabiro-runtime:language-proof
 FROM ${KABIRO_LANGUAGE_TOOLS_IMAGE} AS tools
-FROM docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS dependencies
+FROM docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS dependencies
 WORKDIR /opt/project-seed
 COPY test/fixtures/language-project/package.json test/fixtures/language-project/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund

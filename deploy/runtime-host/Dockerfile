@@ -6,7 +6,7 @@ RUN go mod download
 COPY services/runtime-connector ./
 RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
-FROM docker.io/library/node:24.22.3-alpine3.23@sha256:3946fb783fdce8a2812136ea694bc95c698c4f4096f3fd18568dc27a8ac389dc AS node
+FROM docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS node
 
 FROM node AS language-node-musl
 RUN mkdir -p /opt/node-runtime/lib \
@@ -14,7 +14,7 @@ RUN mkdir -p /opt/node-runtime/lib \
   && cp -L /usr/lib/libstdc++.so.6 /opt/node-runtime/lib/libstdc++.so.6 \
   && cp -L /usr/lib/libgcc_s.so.1 /opt/node-runtime/lib/libgcc_s.so.1
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS language-node-glibc
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS language-node-glibc
 RUN mkdir -p /opt/node-runtime/lib \
   && cp -L /usr/local/bin/node /opt/node-runtime/node \
   && cp -L "$(find /usr/lib -name libstdc++.so.6 -print -quit)" /opt/node-runtime/lib/libstdc++.so.6 \
@@ -62,7 +62,7 @@ RUN runner_arch="$(node -e "process.stdout.write(process.argv[1] === 'arm64' ? '
   && chmod 0555 /usr/local/bin/forgejo-runner \
   && test "$(forgejo-runner --version | awk '{print $3}')" = "v$runner_version"
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS theia
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS theia
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 
@@ -78,7 +78,7 @@ RUN npm ci --no-audit --no-fund
 COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
 RUN npm run build
 
-FROM docker.io/library/node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS developer-ide
+FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS developer-ide
 COPY --from=theia /src/deploy/theia-ide/browser-app/lib /opt/kabiro/theia/lib
 COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
 # Source checkouts can have a restrictive umask. This published application

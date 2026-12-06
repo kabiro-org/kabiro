@@ -636,8 +636,8 @@ describe("Substrate concrete profile", () => {
   });
 
   test("pins official assets and unchanged release worker, never disguises nightly as v7", async () => {
-    expect(pins.substrate.release).toBe("v1.0.0");
-    expect(pins.substrate.commit).toBe("b34fbee742906494b5eb4f1f36987176bf8770a4");
+    expect(pins.substrate.release).toBe("v1.0.1");
+    expect(pins.substrate.commit).toBe("20778a6dbb01f13024642851bb592bf67c9fec05");
     expect(pins.gvisor.commit).toBe("975fb172241c7946a9f67b4f52e0349d9240589a");
     expect(pins.gvisor.architectures.amd64.sha512).toBe(
       "02fb9b8b49fc2bdcb7ff9f2a8a4159219f416c0f670ffc54c401651e53081454d3fbce54d7783bd2c3d1bf246fd677d9ec04934e3c3f64605050b26dd433b114",
