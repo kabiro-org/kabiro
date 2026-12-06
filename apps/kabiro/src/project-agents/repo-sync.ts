@@ -5,6 +5,8 @@ import {
   discoverRepoTargetFolders,
   generateMastraAgentFiles,
   isMastraCandidatePath,
+  isMastraPackageManifestPath,
+  normalizeProjectAgentCapabilities,
   type ProjectAgentView,
   parseMastraRepoFiles,
   projectAgentPublishBranch,
@@ -44,10 +46,13 @@ export function createProjectAgentRepoSync(dependencies: {
   ): Promise<RepoInspectionResult> {
     const empty: RepoInspectionResult = {
       mastraRoots: [],
+      installedMastraPackages: [],
       repoTargetFolders: [],
       repoAgents: [],
       repoWorkflows: [],
       repoTools: [],
+      repoProcessors: [],
+      repoScorers: [],
     };
     let repoPaths: string[] = [];
     const fileByPath = new Map<string, string>();
@@ -65,8 +70,12 @@ export function createProjectAgentRepoSync(dependencies: {
           const entries = await forge.listFiles(repository, defaultBranch.headSha);
           repoPaths = entries.map((entry) => entry.path);
           const candidateFiles = entries
-            .filter((entry) => isMastraCandidatePath(entry.path) && entry.size <= 128_000)
-            .slice(0, 100);
+            .filter(
+              (entry) =>
+                (isMastraCandidatePath(entry.path) || isMastraPackageManifestPath(entry.path)) &&
+                entry.size <= 128_000,
+            )
+            .slice(0, 115);
           const loaded = await Promise.all(
             candidateFiles.map(async (entry) => ({
               path: entry.path,
@@ -90,7 +99,7 @@ export function createProjectAgentRepoSync(dependencies: {
         runtimeHub,
         userID,
         projectID,
-        (path) => isMastraCandidatePath(path),
+        (path) => isMastraCandidatePath(path) || isMastraPackageManifestPath(path),
       );
       if (overlay) {
         const pathSet = new Set(repoPaths);
@@ -157,7 +166,7 @@ export function createProjectAgentRepoSync(dependencies: {
           description: target.description || `Imported from ${target.path}`,
           instructions: target.instructions || target.instructionsPreview,
           modelId: rawModel ?? null,
-          temperature: null,
+          temperature: target.temperature ?? null,
           memoryEnabled: true,
           mcpConnectionIds: [],
           subAgentIds: [],
@@ -167,6 +176,7 @@ export function createProjectAgentRepoSync(dependencies: {
             id: crypto.randomUUID(),
             addedAt: now.toISOString(),
           })),
+          capabilities: normalizeProjectAgentCapabilities(target.capabilities),
           revisions: [
             {
               version: 1,
@@ -242,12 +252,14 @@ export function createProjectAgentRepoSync(dependencies: {
         description: match.description || existing.description,
         instructions: nextInstructions,
         modelId: rawModel ?? existing.modelId,
+        temperature: match.temperature ?? existing.temperature,
         skills: match.skills.map((s) => ({ ...s, id: crypto.randomUUID() })),
         knowledgeDocs: match.knowledgeDocs.map((d) => ({
           ...d,
           id: crypto.randomUUID(),
           addedAt: now.toISOString(),
         })),
+        capabilities: normalizeProjectAgentCapabilities(match.capabilities),
         revisions: nextRevisions,
         updatedAt: now,
       })
@@ -325,6 +337,7 @@ export function createProjectAgentRepoSync(dependencies: {
       memoryEnabled: agentRow.memoryEnabled,
       skills: agentRow.skills ?? [],
       knowledgeDocs: agentRow.knowledgeDocs ?? [],
+      capabilities: normalizeProjectAgentCapabilities(agentRow.capabilities),
       evals: evalRows.map((e) => ({ name: e.name, prompt: e.prompt, expected: e.expected })),
       bootstrap: {
         includeTelemetry: !existingTelemetry,

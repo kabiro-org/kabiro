@@ -111,19 +111,52 @@ async function fixture(
           { headers: { "content-type": "text/event-stream" } },
         );
       }
-      const chunks = [
-        {
-          ...common,
-          object: "chat.completion.chunk",
-          choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
-        },
-        {
-          ...common,
-          object: "chat.completion.chunk",
-          choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-        },
-      ];
+      const chunks = searchOnly
+        ? [
+            {
+              ...common,
+              object: "chat.completion.chunk",
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: "assistant",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "owned-search",
+                        type: "function",
+                        function: {
+                          name: "searchProject",
+                          arguments: JSON.stringify({ query: searchQuery, source: searchSource }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            {
+              ...common,
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            },
+          ]
+        : [
+            {
+              ...common,
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
+            },
+            {
+              ...common,
+              object: "chat.completion.chunk",
+              choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            },
+          ];
       return new Response(
         `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
         { headers: { "content-type": "text/event-stream" } },
@@ -276,7 +309,9 @@ test.each([false, true])(
       );
       expect(owned.requests()).toBe(2);
       for (const body of owned.requestedBodies)
-        expect(body.includes("This task clarifies one selected Ticket.")).toBe(singleTicket);
+        expect(body.includes("This explicit Interview clarifies one selected Ticket:")).toBe(
+          singleTicket,
+        );
     } finally {
       await owned.dispose();
     }
@@ -295,7 +330,8 @@ test("each live answer snapshot validates account access once through its durabl
   );
   const first = Promise.withResolvers<void>();
   let accountReads = 0;
-  let snapshotAccountReads = 0;
+  let firstSnapshotAccountReads = 0;
+  let secondSnapshotAccountReads = -1;
   let pending: Promise<unknown> | undefined;
   owned.database.client.options.debug = (_connection, query, parameters) => {
     if (query.includes('from "auth"."user"')) {
@@ -319,9 +355,10 @@ test("each live answer snapshot validates account access once through its durabl
           admitted: () => {},
           answerText: (_turnID, text) => {
             if (text === "Hello") {
+              firstSnapshotAccountReads = accountReads;
               accountReads = 0;
               first.resolve();
-            } else if (text === "Hello world") snapshotAccountReads = accountReads;
+            } else if (text === "Hello world") secondSnapshotAccountReads = accountReads;
           },
         },
       );
@@ -335,7 +372,8 @@ test("each live answer snapshot validates account access once through its durabl
     await Bun.sleep(50);
     owned.releaseTail();
     await pending;
-    expect(snapshotAccountReads).toBe(1);
+    expect(firstSnapshotAccountReads).toBeGreaterThanOrEqual(1);
+    expect(secondSnapshotAccountReads).toBe(0);
     expect(owned.requests()).toBe(1);
   } finally {
     owned.releaseTail();

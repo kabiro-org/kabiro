@@ -89,6 +89,7 @@ export function createApiProtocol(services: ApiServices) {
         request.method === "GET" &&
         deployOidcIssuer
       ) {
+        await deployOidcIssuer.ensureInitialized();
         return json(deployOidcIssuer.jwksDocument());
       }
       if (url.pathname.startsWith("/api/auth/")) return kabiroAuth.handler(request);

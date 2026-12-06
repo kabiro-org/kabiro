@@ -1,7 +1,14 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { monitoringHook, projectAgent, projectAgentEval, projectAgentRun } from "#db/schema";
 import {
+  monitoringHook,
+  operation,
+  projectAgent,
+  projectAgentEval,
+  projectAgentRun,
+} from "#db/schema";
+import {
+  normalizeProjectAgentCapabilities,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES,
   PROJECT_AGENT_MAX_KNOWLEDGE_DOCS,
   type ProjectAgentChatRequest,
@@ -32,6 +39,7 @@ import type { createModelConnections, createModelSettingsController } from "../m
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import type { RuntimeHub } from "../runtime/transport-api";
 import type { createWorkspaceCommands } from "../workspace/api";
+import { createWorkspaceAgentExecutor, findAwakeWorkspaceID } from "./agent-workspace-exec";
 import { createProjectAgentRepoSync } from "./repo-sync";
 import {
   executeProjectAgentChat,
@@ -61,6 +69,7 @@ function toAgentView(row: AgentRow): ProjectAgentView {
     subAgentIds: row.subAgentIds ?? [],
     skills: row.skills ?? [],
     knowledgeDocs: row.knowledgeDocs ?? [],
+    capabilities: normalizeProjectAgentCapabilities(row.capabilities),
     revisions: row.revisions ?? [],
     publishedBranch: row.publishedBranch,
     publishedPrUrl: row.publishedPrUrl,
@@ -170,6 +179,36 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
     workspaceCommands && runtimeHub
       ? createWorkspaceStepExecutor({ database, workspaceCommands, runtimeHub })
       : undefined;
+
+  const executeWorkspaceAgent =
+    workspaceCommands && runtimeHub
+      ? createWorkspaceAgentExecutor({ database, workspaceCommands, runtimeHub })
+      : undefined;
+
+  async function listConfiguredEnvKeys(projectID: string): Promise<string[]> {
+    const rows = await database.db
+      .select({ payload: operation.payload })
+      .from(operation)
+      .where(
+        and(
+          eq(operation.kind, "environments.environment"),
+          eq(operation.scopeType, "project"),
+          eq(operation.scopeId, projectID),
+        ),
+      )
+      .limit(8);
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const manifest = (row.payload as { manifest?: { variables?: Array<{ name?: unknown }> } })
+        ?.manifest;
+      for (const variable of manifest?.variables ?? []) {
+        if (typeof variable?.name === "string" && variable.name.trim()) {
+          keys.add(variable.name.trim());
+        }
+      }
+    }
+    return [...keys].sort();
+  }
 
   async function requireMember(userID: string, projectID: string) {
     return database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
@@ -374,33 +413,44 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
   return {
     async snapshot(userID: string, projectID: string): Promise<ProjectAgentsStudioSnapshot> {
       const authority = await requireMember(userID, projectID);
-      const [agentsRows, evalRows, runRows, hookRows, modelInfo, mcpOptions, repoInfo] =
-        await Promise.all([
-          database.db
-            .select()
-            .from(projectAgent)
-            .where(eq(projectAgent.projectId, projectID))
-            .orderBy(desc(projectAgent.updatedAt)),
-          database.db
-            .select()
-            .from(projectAgentEval)
-            .where(eq(projectAgentEval.projectId, projectID))
-            .orderBy(asc(projectAgentEval.createdAt)),
-          database.db
-            .select()
-            .from(projectAgentRun)
-            .where(eq(projectAgentRun.projectId, projectID))
-            .orderBy(desc(projectAgentRun.createdAt))
-            .limit(120),
-          database.db
-            .select({ id: monitoringHook.id })
-            .from(monitoringHook)
-            .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-            .limit(1),
-          listAvailableModels(projectID, userID),
-          loadProjectMcpOptions(userID, projectID),
-          inspectProjectRepository(projectID, authority.develop ? userID : undefined),
-        ]);
+      const [
+        agentsRows,
+        evalRows,
+        runRows,
+        hookRows,
+        modelInfo,
+        mcpOptions,
+        repoInfo,
+        configuredEnvKeys,
+        awakeWorkspaceID,
+      ] = await Promise.all([
+        database.db
+          .select()
+          .from(projectAgent)
+          .where(eq(projectAgent.projectId, projectID))
+          .orderBy(desc(projectAgent.updatedAt)),
+        database.db
+          .select()
+          .from(projectAgentEval)
+          .where(eq(projectAgentEval.projectId, projectID))
+          .orderBy(asc(projectAgentEval.createdAt)),
+        database.db
+          .select()
+          .from(projectAgentRun)
+          .where(eq(projectAgentRun.projectId, projectID))
+          .orderBy(desc(projectAgentRun.createdAt))
+          .limit(120),
+        database.db
+          .select({ id: monitoringHook.id })
+          .from(monitoringHook)
+          .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+          .limit(1),
+        listAvailableModels(projectID, userID),
+        loadProjectMcpOptions(userID, projectID),
+        inspectProjectRepository(projectID, authority.develop ? userID : undefined),
+        listConfiguredEnvKeys(projectID),
+        findAwakeWorkspaceID(database, runtimeHub, projectID, userID),
+      ]);
 
       return {
         projectId: projectID,
@@ -408,15 +458,20 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         availableModels: modelInfo.availableModels,
         canPublishToRepo: Boolean(forge && forgeOwner && (authority.develop || authority.manage)),
         hasMonitoringHook: hookRows.length > 0,
+        workspaceAwake: Boolean(awakeWorkspaceID),
         agents: agentsRows.map(toAgentView),
         evals: evalRows.map(toEvalView),
         runs: runRows.map(toRunView),
         mcpConnections: mcpOptions,
         mastraRoots: repoInfo.mastraRoots,
         repoTargetFolders: repoInfo.repoTargetFolders,
+        installedMastraPackages: repoInfo.installedMastraPackages,
+        configuredEnvKeys,
         repoAgents: repoInfo.repoAgents,
         repoWorkflows: repoInfo.repoWorkflows,
         repoTools: repoInfo.repoTools,
+        repoProcessors: repoInfo.repoProcessors,
+        repoScorers: repoInfo.repoScorers,
       };
     },
 
@@ -460,6 +515,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
             subAgentIds: input.subAgentIds,
             skills: input.skills,
             knowledgeDocs: [],
+            capabilities: normalizeProjectAgentCapabilities(input.capabilities),
             revisions: [
               {
                 version: 1,
@@ -537,6 +593,9 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
               : {}),
             ...(input.subAgentIds !== undefined ? { subAgentIds: input.subAgentIds } : {}),
             ...(input.skills !== undefined ? { skills: input.skills } : {}),
+            ...(input.capabilities !== undefined
+              ? { capabilities: normalizeProjectAgentCapabilities(input.capabilities) }
+              : {}),
             revisions: nextRevisions,
             updatedAt: new Date(),
           })
@@ -697,23 +756,58 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
 
       const startedAt = Date.now();
       try {
-        const execution = await executeProjectAgentChat({
-          agentId: agentRow.id,
-          name: agentRow.name,
-          instructions: agentRow.instructions,
-          skills: agentRow.skills ?? [],
-          knowledgeDocs: agentRow.knowledgeDocs ?? [],
-          modelId,
-          temperature: agentRow.temperature,
-          memoryEnabled: agentRow.memoryEnabled,
-          connection,
-          message: input.message,
-          history: input.history,
-          tools,
-          ...(stream?.signal ? { signal: stream.signal } : {}),
-          ...(stream?.onDelta ? { onDelta: stream.onDelta } : {}),
-          ...(stream?.onStep ? { onStep: stream.onStep } : {}),
-        });
+        const capabilities = normalizeProjectAgentCapabilities(agentRow.capabilities);
+        let execution: Awaited<ReturnType<typeof executeProjectAgentChat>> | null = null;
+
+        if (executeWorkspaceAgent) {
+          const repoScan = await inspectProjectRepository(projectID, userID).catch(() => null);
+          const repoMatch = repoScan?.repoAgents.find(
+            (ra) => slugifyAgentName(ra.id || ra.name) === agentRow.slug,
+          );
+          if (repoMatch) {
+            const wsRes = await executeWorkspaceAgent({
+              userID,
+              projectID,
+              mastraRoot: repoMatch.mastraRoot,
+              agentSlug: repoMatch.id || agentRow.slug,
+              message: input.message,
+              history: agentRow.memoryEnabled ? input.history : [],
+              scorerIds: capabilities.scorers,
+            });
+            if (wsRes.executed) {
+              for (const step of wsRes.steps) stream?.onStep?.(step);
+              if (wsRes.outputText) stream?.onDelta?.(wsRes.outputText);
+              execution = {
+                outputText: wsRes.outputText,
+                modelId: wsRes.modelId,
+                durationMs: wsRes.durationMs,
+                inputTokens: wsRes.inputTokens,
+                outputTokens: wsRes.outputTokens,
+                steps: wsRes.steps,
+              };
+            }
+          }
+        }
+
+        if (!execution) {
+          execution = await executeProjectAgentChat({
+            agentId: agentRow.id,
+            name: agentRow.name,
+            instructions: agentRow.instructions,
+            skills: agentRow.skills ?? [],
+            knowledgeDocs: agentRow.knowledgeDocs ?? [],
+            modelId,
+            temperature: agentRow.temperature,
+            memoryEnabled: agentRow.memoryEnabled,
+            connection,
+            message: input.message,
+            history: input.history,
+            tools,
+            ...(stream?.signal ? { signal: stream.signal } : {}),
+            ...(stream?.onDelta ? { onDelta: stream.onDelta } : {}),
+            ...(stream?.onStep ? { onStep: stream.onStep } : {}),
+          });
+        }
 
         const [savedRun] = await database.db
           .insert(projectAgentRun)
@@ -854,32 +948,85 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
 
       const updatedEvals: ProjectAgentEvalView[] = [];
       const createdRuns: ProjectAgentRunView[] = [];
+      const evalCapabilities = normalizeProjectAgentCapabilities(agentRow.capabilities);
+      const evalRepoMatch = executeWorkspaceAgent
+        ? (await inspectProjectRepository(projectID, userID).catch(() => null))?.repoAgents.find(
+            (ra) => slugifyAgentName(ra.id || ra.name) === agentRow.slug,
+          )
+        : undefined;
 
       for (const testCase of targets) {
         const startedAt = Date.now();
         try {
-          const execution = await executeProjectAgentChat({
-            agentId: agentRow.id,
-            name: agentRow.name,
-            instructions: agentRow.instructions,
-            skills: agentRow.skills ?? [],
-            knowledgeDocs: agentRow.knowledgeDocs ?? [],
-            modelId,
-            temperature: agentRow.temperature,
-            memoryEnabled: false,
-            connection,
-            message: testCase.prompt,
-            history: [],
-            tools,
-          });
+          let execution: Awaited<ReturnType<typeof executeProjectAgentChat>> | null = null;
+          let repoScorerResults:
+            | Array<{ id: string; score: number; reason?: string | undefined }>
+            | undefined;
 
-          const verdict = await gradeAgentEvalResponse({
+          if (executeWorkspaceAgent && evalRepoMatch) {
+            const wsRes = await executeWorkspaceAgent({
+              userID,
+              projectID,
+              mastraRoot: evalRepoMatch.mastraRoot,
+              agentSlug: evalRepoMatch.id || agentRow.slug,
+              message: testCase.prompt,
+              history: [],
+              scorerIds: evalCapabilities.scorers,
+            });
+            if (wsRes.executed) {
+              execution = {
+                outputText: wsRes.outputText,
+                modelId: wsRes.modelId,
+                durationMs: wsRes.durationMs,
+                inputTokens: wsRes.inputTokens,
+                outputTokens: wsRes.outputTokens,
+                steps: wsRes.steps,
+              };
+              repoScorerResults = wsRes.scorerResults;
+            }
+          }
+
+          if (!execution) {
+            execution = await executeProjectAgentChat({
+              agentId: agentRow.id,
+              name: agentRow.name,
+              instructions: agentRow.instructions,
+              skills: agentRow.skills ?? [],
+              knowledgeDocs: agentRow.knowledgeDocs ?? [],
+              modelId,
+              temperature: agentRow.temperature,
+              memoryEnabled: false,
+              connection,
+              message: testCase.prompt,
+              history: [],
+              tools,
+            });
+          }
+
+          const judgeVerdict = await gradeAgentEvalResponse({
             prompt: testCase.prompt,
             expected: testCase.expected,
             actualOutput: execution.outputText,
             modelId,
             connection,
           });
+          const failedRepoScorer = repoScorerResults?.find((s) => s.score < 0.5);
+          const avgRepoScore =
+            repoScorerResults && repoScorerResults.length > 0
+              ? repoScorerResults.reduce((acc, s) => acc + s.score, 0) / repoScorerResults.length
+              : null;
+          const verdict = {
+            pass: judgeVerdict.pass && !failedRepoScorer,
+            score:
+              avgRepoScore !== null
+                ? Number(((judgeVerdict.score + avgRepoScore) / 2).toFixed(2))
+                : judgeVerdict.score,
+            reason: failedRepoScorer
+              ? `${judgeVerdict.reason} [Scorer ${failedRepoScorer.id}: ${failedRepoScorer.reason || `score ${failedRepoScorer.score}`}]`
+              : repoScorerResults && repoScorerResults.length > 0
+                ? `${judgeVerdict.reason} [${repoScorerResults.map((s) => `${s.id}: ${Math.round(s.score * 100)}%`).join(", ")}]`
+                : judgeVerdict.reason,
+          };
 
           const now = new Date();
           const [updatedEval] = await database.db

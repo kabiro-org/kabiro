@@ -1451,65 +1451,6 @@ test("successful outcome and exact-turn commit intent settle together", async ()
   }
 });
 
-test.each([
-  "I could not finish the integration and tests within this turn.",
-  [
-    "```kabiro-build-result",
-    JSON.stringify({
-      status: "incomplete",
-      summary: "The controller is not integrated.",
-      criteria: [],
-      checks: [],
-      remaining: ["Connect the component and run the normal checks."],
-    }),
-    "```",
-  ].join("\n"),
-])(
-  "a frozen report-contract admission still cannot submit an unfinished native stop: %s",
-  async (answer) => {
-    const owned = await fixture();
-    const commandID = crypto.randomUUID();
-    try {
-      owned.finish(answer);
-      const admission = createChangeAdmission(owned.database, buildModelID);
-      const accepted = await admission.admit(owned.changeID, owned.userID, {
-        kind: "change-prompt",
-        commandId: commandID,
-        text: "Finish the approved implementation",
-      });
-      // Model a retained, never-dispatched historical admission through its
-      // fixture input. Production code cannot rewrite admitted instructions.
-      await owned.database.client.begin(async (sql) => {
-        await sql`SET LOCAL session_replication_role = 'replica'`;
-        await sql`UPDATE kabiro.change_agent_turn_intent
-        SET prompt_text=prompt_text || E'\\nKabiro Build completion report v1: criteria=1'
-        WHERE turn_id=${accepted.turn.id}`;
-        await sql`UPDATE kabiro.agent_turn SET authority=authority-'submissionPolicy'
-          WHERE id=${accepted.turn.id}`;
-      });
-      await owned
-        .controller()
-        .prompt(owned.changeID, "Finish the approved implementation", owned.userID, commandID);
-      await owned.controller().recover();
-      await owned.requested;
-      owned.release();
-      await until(async () => (await owned.controller().get(owned.changeID)).state === "failed");
-      expect(await owned.turn(commandID)).toMatchObject({
-        state: "failed",
-        summary: expect.stringContaining("Implementation incomplete"),
-      });
-      expect(owned.commitCalls).toEqual([]);
-      expect(
-        await owned.database
-          .client`SELECT id FROM kabiro.change_commit_operation WHERE change_id = ${owned.changeID}`,
-      ).toHaveLength(0);
-      expect(owned.requests()).toBe(1);
-    } finally {
-      await owned.dispose();
-    }
-  },
-);
-
 test("a new goal submits ordinary native output for Verification without treating submission as Delivery", async () => {
   const owned = await fixture();
   const commandID = crypto.randomUUID();

@@ -314,13 +314,13 @@ test("a changed Conversation mode fences pending dispatch and admission cannot b
     `;
     expect(await owned.store().beginDispatch(turn.id, owner.ownerToken)).toBeNull();
     await owned.database.client`
-      UPDATE kabiro.ticket_conversation SET mode = 'plan'
+      UPDATE kabiro.ticket_conversation SET mode = 'build'
       WHERE id = ${owned.command.conversationId}
     `;
     expect(await owned.store().beginDispatch(turn.id, owner.ownerToken)).toBeNull();
     await expect(
       Promise.resolve(owned.database.client`
-      UPDATE kabiro.agent_turn SET authority = ${JSON.stringify({ ...owned.authority, mode: "plan" })}::jsonb
+      UPDATE kabiro.agent_turn SET authority = ${JSON.stringify({ ...owned.authority, mode: "build" })}::jsonb
       WHERE id = ${turn.id}
     `),
     ).rejects.toThrow("Agent Turn admission is immutable");

@@ -182,7 +182,6 @@ export function createExternalTurnRecovery(deps: ExternalTurnRecoveryDeps) {
           client,
           turnID,
           ownerToken,
-          browserTransport: intent.browserTransport,
           isReview: Boolean(owned.authority.review),
         });
         await recordNativeSkillLoads(

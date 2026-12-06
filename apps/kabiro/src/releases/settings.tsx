@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Feedback } from "../ui/feedback";
 import { SettingsCardSkeleton } from "../ui/settings-controls";
@@ -10,8 +10,16 @@ export function ReleaseSettings(props: {
   projectID: string;
   active: boolean;
   embedded?: boolean | undefined;
+  refreshTick?: number | undefined;
 }) {
   const state = createReleaseSettingsState(props);
+
+  createEffect(
+    () => props.refreshTick,
+    (tick) => {
+      if (tick && tick > 0) state.refresh();
+    },
+  );
 
   return (
     <section
@@ -33,20 +41,18 @@ export function ReleaseSettings(props: {
         <p class="release-note m-0 max-w-[72ch] text-xs font-normal text-ink-muted">
           {t("settingsOps.releaseIntro")}
         </p>
-        <div class="settings-section-actions">
-          <button
-            type="button"
-            class={
-              props.embedded
-                ? "quiet-button h-7.5 px-2.5 text-xs cursor-pointer"
-                : "quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
-            }
-            disabled={state.busy()}
-            onClick={() => state.refresh()}
-          >
-            {t("settingsOps.releaseRefreshBtn")}
-          </button>
-        </div>
+        <Show when={!props.embedded}>
+          <div class="settings-section-actions">
+            <button
+              type="button"
+              class="quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11"
+              disabled={state.busy()}
+              onClick={() => state.refresh()}
+            >
+              {t("settingsOps.releaseRefreshBtn")}
+            </button>
+          </div>
+        </Show>
       </div>
       <Show when={state.loadError()}>
         <p

@@ -398,7 +398,7 @@ test("System publication is immutable, idempotent and role-scoped; Plan really l
         owned.database
           .client`UPDATE kabiro.skill_revision SET content = '{}'::jsonb WHERE id = ${id}`,
       ),
-    ).rejects.toThrow("skill_revision is immutable");
+    ).rejects.toThrow("skill_revision content is immutable");
     await expect(
       Promise.resolve(
         owned.database

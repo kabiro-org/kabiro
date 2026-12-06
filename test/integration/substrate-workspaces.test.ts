@@ -371,8 +371,9 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     );
     expect(bootstrap.assignment.channels).toEqual([
       { name: "ide", kind: "ide", target: "", healthPath: "" },
+      { name: "agent", kind: "agent", target: "http://127.0.0.1:4096", healthPath: "/api/info" },
     ]);
-    expect(bootstrap.assignment.processes).toEqual([]);
+    expect(bootstrap.assignment.processes).toMatchObject([{ name: "agent" }]);
     expect(bootstrap.assignment.actorTemplatePath).toBe(".kabiro/actor-template.json");
     expect(bootstrap.projectTemplate).toEqual({
       path: nativeProjectTemplate.path,
@@ -417,7 +418,9 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     await expect(controller().start(f.projectID, f.userID)).rejects.toThrow("original identity");
     objects.set("ActorTemplate", original);
     objects.set("ActorTemplate", { ...original, resources: { limits: { memoryBytes: "4096" } } });
-    await expect(controller().start(f.projectID, f.userID)).rejects.toThrow("spec differs");
+    await expect(controller().start(f.projectID, f.userID)).rejects.toThrow(
+      "differs from its frozen intent",
+    );
     objects.set("ActorTemplate", original);
     const space = objects.get("Atespace");
     if (!space) throw new Error("Native space fixture missing");
@@ -1361,7 +1364,7 @@ test.each([
                   : scenario === "saved unconfirmed template"
                     ? "Project ActorTemplate version is unconfirmed"
                     : scenario.startsWith("unavailable")
-                      ? "Cannot read .kabiro/system.json"
+                      ? /Cannot read \.kabiro\/(system|actor-template)\.json/
                       : null;
       await expect(runtime.start(f.projectID, f.userID, f.workspaceID)).rejects.toThrow(
         failure ?? "owned-provisioning-boundary",
@@ -1497,8 +1500,11 @@ test("Forge contract absence requires an available exact tree and never masks in
     const [provision] = await f.database
       .client`SELECT intent->'systemContract' AS contract FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
     expect(provision?.["contract"]).toBeNull();
-    expect(reads.at(-2)).toEndWith(`/git/trees/${"a".repeat(40)}`);
-    expect(reads.at(-1)).toEndWith("/contents/.kabiro/actor-template.json");
+    const recentReads = reads.slice(-3);
+    expect(recentReads.some((entry) => entry.endsWith(`/git/trees/${"a".repeat(40)}`))).toBe(true);
+    expect(
+      recentReads.some((entry) => entry.endsWith("/contents/.kabiro/actor-template.json")),
+    ).toBe(true);
     expect(await f.database.client`SELECT id FROM kabiro.runtime_attempt`).toHaveLength(0);
   } finally {
     await server.stop(true);

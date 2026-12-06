@@ -20,7 +20,7 @@ Built on Kubernetes for Linux `arm64` and `amd64`, using **pinned official Subst
 
 > **Why “Kabiro”?** Named after *Kabeirô* (sea nymph and consort of Hephaestus, god of the forge) and the *Kabeiroi* of Greek antiquity — divine master smiths and protectors of seafarers. Kabiro unites both principles for software engineering: **disciplined craft** inside isolated build environments and **safe navigation** through clear governance and human approval gates.
 
-[Quickstart](#quickstart) · [Features](#features) · [Local agents via MCP](#local-agents-via-mcp) · [Architecture](#architecture) · [Commands and test lanes](#commands-and-test-lanes) · [Install](#install)
+[Quickstart](#quickstart) · [Features](#features) · [Local agents & IDEs via MCP and SSH](#local-agents--ides-via-mcp-and-ssh) · [Architecture](#architecture) · [Commands and test lanes](#commands-and-test-lanes) · [Install](#install)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/lifecycle-dark.svg">
@@ -120,19 +120,23 @@ Need loopback port-forwards to a Helm release without Ingress? Run `mise exec --
 </picture>
 </details>
 
-## Local agents via MCP
+## Local agents & IDEs via MCP and SSH
 
-Use your own local coding agent directly against Factory's remote Substrate compute — no Factory-specific plugin required. Factory authenticates clients via user OAuth with PKCE and never imports your local browser sessions or model credentials.
+Use your own local IDE (VS Code, Cursor, Zed, Neovim) or coding agent (`t3code`, OpenCode, Claude Code, Codex) directly against Kabiro's Requirements, Wiki, Verification, Review, and isolated Substrate compute. Kabiro authenticates clients via user OAuth with PKCE or your registered SSH public keys and never copies source files, browser sessions, or secrets to your laptop.
 
 ```sh
-# OpenCode V2 (other MCP clients use the same URL and OAuth PKCE flow)
-opencode mcp add factory --url https://YOUR_FACTORY/api/mcp
+# Connect your local coding agent via MCP (other MCP clients use the same URL and OAuth PKCE flow)
+opencode mcp add kabiro --url https://YOUR_KABIRO/api/mcp
 # Then sign in via /mcps
+# To open a Workspace in VS Code, Cursor, or Zed over SSH, add your SSH public key in Security
+# settings and copy the generated Remote-SSH config from the Workspace "Connect Local IDE" dialog.
 ```
 
-- **Workspace lifecycle**: `listProjects`, `listWorkspaces`, `listTicketWorkspaces`, `openWorkspace`, `startWorkspace`, `pauseWorkspace`. Commands and container-file access wake paused compute automatically without restarting explicitly stopped/failed compute or starting AI inference.
+- **Factory context & feedback**: `listTickets`, `getTicket` (approved spec revisions, technical design, active Change), `listWikiPages`, `readWikiPage`, `searchWiki`, `getChangeDelivery` (exact-commit Verification, independent Review findings, App QA evidence, PR status), and `getWorkspaceSsh` — all read-only without waking compute or starting inference.
+- **Workspace lifecycle**: `listProjects`, `listWorkspaces`, `listTicketWorkspaces`, `openWorkspace`, `startWorkspace`, `pauseWorkspace`. Commands, container-file access, and SSH tunnels wake paused compute automatically without restarting explicitly stopped/failed compute or starting AI inference.
+- **Native Remote-SSH tunnel**: `/api/workspaces/:workspaceID/ssh` tunnels OpenSSH (`ProxyCommand`) through Kabiro's OAuth and writer-epoch boundary into an embedded pure-Go SSH server in `runtime-connector` (no `sshd` in Project images, loopback-only port forwarding, zero listening TCP port inside the sandbox).
 - **Files, transfers & terminals**: Checkout-relative or absolute container file tools with optimistic version checks; `beginFileTransfer` / `commitFileTransfer` for SHA-256-verified binary transfers up to 128 MiB; remote commands survive laptop disconnects.
-- **Collaboration & Ticket handoff**: `shareWorkspace` grants observation or collaboration on personal Workspaces; `readSharedDocument`, `editSharedDocument`, and `saveSharedDocument` edit live Yjs buffers under your authenticated identity; `takeOverTicketEditing` handles explicit writer handoff for Ticket Workspaces.
+- **Collaboration & Ticket handoff**: `shareWorkspace` grants observation or collaboration on personal Workspaces; `readSharedDocument`, `editSharedDocument`, and `saveSharedDocument` edit live Yjs buffers under your authenticated identity; `takeOverTicketEditing` and `releaseTicketEditing` handle explicit writer handoff for Ticket Workspaces.
 
 ## Architecture
 

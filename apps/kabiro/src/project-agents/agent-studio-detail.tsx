@@ -1,7 +1,10 @@
 import { diffWords } from "diff";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
+  DEFAULT_AGENT_CAPABILITIES,
   isAgentSyncedWithRepo,
+  normalizeProjectAgentCapabilities,
+  type ProjectAgentCapabilities,
   type ProjectAgentChatMessage,
   type ProjectAgentEvalView,
   type ProjectAgentRunStep,
@@ -10,6 +13,8 @@ import {
   type ProjectAgentView,
   type ProjectMcpOption,
   type RepoAgentSummary,
+  type RepoProcessorSummary,
+  type RepoScorerSummary,
   type RepoToolSummary,
   type RepoWorkflowSummary,
   slugifyAgentName,
@@ -68,6 +73,11 @@ export interface AgentStudioDetailProps {
   repoTargetFolders: readonly string[];
   repoTools: readonly RepoToolSummary[];
   repoWorkflows: readonly RepoWorkflowSummary[];
+  repoProcessors: readonly RepoProcessorSummary[];
+  repoScorers: readonly RepoScorerSummary[];
+  installedMastraPackages: readonly string[];
+  configuredEnvKeys: readonly string[];
+  workspaceAwake: boolean;
   defaultModelId: string | null;
   availableModels: readonly string[];
   canPublishToRepo: boolean;
@@ -79,6 +89,7 @@ export interface AgentStudioDetailProps {
   onIntegrateWithAI: (input: { title: string; prompt: string }) => void;
   onBuildCodeTool: () => void;
   onOpenSection: (section: "tools" | "workflows") => void;
+  onOpenSystem?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }
@@ -124,6 +135,10 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   };
   const initialSkills = () => props.agent?.skills ?? props.repoAgent?.skills ?? [];
   const knowledgeDocs = () => props.agent?.knowledgeDocs ?? props.repoAgent?.knowledgeDocs ?? [];
+  const initialCapabilities = (): ProjectAgentCapabilities =>
+    normalizeProjectAgentCapabilities(
+      props.agent?.capabilities ?? props.repoAgent?.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
+    );
 
   // Editable draft fields
   const [name, setName] = createSignal(initialName());
@@ -133,12 +148,18 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   const [temperature, setTemperature] = createSignal<string>(
     props.agent?.temperature !== null && props.agent?.temperature !== undefined
       ? String(props.agent.temperature)
-      : "",
+      : props.repoAgent?.temperature !== null && props.repoAgent?.temperature !== undefined
+        ? String(props.repoAgent.temperature)
+        : "",
   );
   const [memoryEnabled, setMemoryEnabled] = createSignal(props.agent?.memoryEnabled ?? true);
   const [mcpIds, setMcpIds] = createSignal<string[]>(props.agent?.mcpConnectionIds ?? []);
   const [subAgentIds, setSubAgentIds] = createSignal<string[]>(props.agent?.subAgentIds ?? []);
   const [skills, setSkills] = createSignal<ProjectAgentSkill[]>(initialSkills());
+  const [capabilities, setCapabilities] = createSignal<ProjectAgentCapabilities>(
+    initialCapabilities(),
+  );
+  const [speakReplies, setSpeakReplies] = createSignal(false);
 
   // Autosave & action state
   const [saveState, setSaveState] = createSignal<"idle" | "saving" | "saved">("idle");
@@ -224,6 +245,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         setMcpIds(props.agent?.mcpConnectionIds ?? []);
         setSubAgentIds(props.agent?.subAgentIds ?? []);
         setSkills(initialSkills());
+        setCapabilities(initialCapabilities());
         setLastPrUrl(props.agent?.publishedPrUrl ?? null);
         setLastBranch(props.agent?.publishedBranch ?? null);
         setSelectedMastraRoot(props.repoAgent?.mastraRoot ?? props.mastraRoots[0] ?? "src/mastra");
@@ -241,6 +263,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         instructions: instructions(),
         skills: skills(),
         knowledgeDocs: knowledgeDocs(),
+        capabilities: capabilities(),
       },
       repo,
     );
@@ -361,11 +384,25 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     return Number.isFinite(n) ? Math.min(2, Math.max(0, n)) : null;
   };
 
-  async function persistNow(recordRevision = false) {
+  let pendingSaves = 0;
+
+  async function persistNow(
+    recordRevision = false,
+    overrides?: {
+      instructions?: string;
+      modelId?: string | null;
+      memoryEnabled?: boolean;
+      mcpConnectionIds?: string[];
+      subAgentIds?: string[];
+      skills?: ProjectAgentSkill[];
+      capabilities?: ProjectAgentCapabilities;
+    },
+  ) {
     if (autosaveTimer) {
       clearTimeout(autosaveTimer);
       autosaveTimer = undefined;
     }
+    pendingSaves += 1;
     setSaveState("saving");
     setError("");
     try {
@@ -378,23 +415,29 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
             {
               name: name().trim() || target.name,
               description: description().trim(),
-              instructions: instructions(),
-              modelId: modelId().trim() || null,
+              instructions: overrides?.instructions ?? instructions(),
+              modelId:
+                overrides?.modelId !== undefined ? overrides.modelId : modelId().trim() || null,
               temperature: parsedTemp(),
-              memoryEnabled: memoryEnabled(),
-              mcpConnectionIds: mcpIds(),
-              subAgentIds: subAgentIds(),
-              skills: skills(),
+              memoryEnabled: overrides?.memoryEnabled ?? memoryEnabled(),
+              mcpConnectionIds: overrides?.mcpConnectionIds ?? mcpIds(),
+              subAgentIds: overrides?.subAgentIds ?? subAgentIds(),
+              skills: overrides?.skills ?? skills(),
+              capabilities: overrides?.capabilities ?? capabilities(),
               recordRevision,
             },
           ],
         }),
       );
-      if (!autosaveTimer) setSaveState("saved");
-      await props.onChanged();
+      if (pendingSaves === 1) {
+        await props.onChanged();
+        if (!autosaveTimer) setSaveState("saved");
+      }
     } catch (cause) {
-      if (!autosaveTimer) setSaveState("idle");
+      if (pendingSaves === 1 && !autosaveTimer) setSaveState("idle");
       setError(errorText(cause));
+    } finally {
+      pendingSaves = Math.max(0, pendingSaves - 1);
     }
   }
 
@@ -452,16 +495,18 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
     const title = newSkillName().trim();
     const content = newSkillContent().trim();
     if (!title || !content) return;
-    setSkills((prev) => [...prev, { id: crypto.randomUUID(), name: title, content }]);
+    const nextSkills = [...skills(), { id: crypto.randomUUID(), name: title, content }];
+    setSkills(nextSkills);
     setNewSkillName("");
     setNewSkillContent("");
     setSkillFormOpen(false);
-    void persistNow(false);
+    void persistNow(false, { skills: nextSkills });
   }
 
   function removeSkill(id: string) {
-    setSkills((prev) => prev.filter((s) => s.id !== id));
-    void persistNow(false);
+    const nextSkills = skills().filter((s) => s.id !== id);
+    setSkills(nextSkills);
+    void persistNow(false, { skills: nextSkills });
   }
 
   async function sendChat(event?: Event) {
@@ -591,6 +636,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
               );
             } else if (payload.type === "done") {
               const run = payload.run;
+              speakPreviewText(run.outputText);
               setTurns((prev) =>
                 prev.map((item) =>
                   item.id === assistantTurnId
@@ -856,13 +902,53 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
   }
 
   function toggleMcp(id: string) {
-    setMcpIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    void persistNow(false);
+    const prev = mcpIds();
+    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+    setMcpIds(next);
+    void persistNow(false, { mcpConnectionIds: next });
   }
 
   function toggleSubAgent(id: string) {
-    setSubAgentIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    void persistNow(false);
+    const prev = subAgentIds();
+    const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+    setSubAgentIds(next);
+    void persistNow(false, { subAgentIds: next });
+  }
+
+  function toggleRepoTool(toolId: string) {
+    const current = capabilities();
+    const nextTools = current.tools.includes(toolId)
+      ? current.tools.filter((id) => id !== toolId)
+      : [...current.tools, toolId];
+    const nextCaps = normalizeProjectAgentCapabilities({ ...current, tools: nextTools });
+    setCapabilities(nextCaps);
+    void persistNow(false, { capabilities: nextCaps });
+  }
+
+  function updateCapabilities(next: ProjectAgentCapabilities) {
+    const normalized = normalizeProjectAgentCapabilities(next);
+    setCapabilities(normalized);
+    void persistNow(false, { capabilities: normalized });
+  }
+
+  const voiceActive = () => Boolean(capabilities().voice && capabilities().voice?.mode !== "off");
+
+  function speakPreviewText(raw: string) {
+    if (!speakReplies() || !voiceActive() || typeof window === "undefined") return;
+    const synth = window.speechSynthesis;
+    if (!synth || !raw.trim()) return;
+    const clean = raw
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[*_`#>]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 600);
+    if (!clean) return;
+    synth.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean);
+    const lang = capabilities().voice?.language;
+    if (lang && lang !== "auto") utterance.lang = lang;
+    synth.speak(utterance);
   }
 
   const hasMastraInRepo = () => props.mastraRoots.length > 0;
@@ -927,6 +1013,16 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <Show when={props.onOpenSystem}>
+            <button
+              type="button"
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-sm border border-line-subtle bg-window px-2.5 text-xs font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink [&_svg]:size-3.5"
+              onClick={() => props.onOpenSystem?.()}
+            >
+              <Icon name="system" />
+              <span>{t("desktop.agentsOpenInSystem")}</span>
+            </button>
+          </Show>
           <Show when={lastPrUrl()}>
             {(url) => (
               <a
@@ -1184,7 +1280,12 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                                   onClick={() => {
                                     setInstructions(rev.instructions);
                                     if (rev.modelId !== undefined) setModelId(rev.modelId ?? "");
-                                    void persistNow(false);
+                                    void persistNow(false, {
+                                      instructions: rev.instructions,
+                                      ...(rev.modelId !== undefined
+                                        ? { modelId: rev.modelId ?? null }
+                                        : {}),
+                                    });
                                   }}
                                 >
                                   {t("desktop.agentsRevisionsRestore")}
@@ -1362,22 +1463,46 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                 </div>
               </Show>
 
-              {/* Discovered Repository Tools & Workflows (Wonderful-style tactile pills) */}
+              {/* Discovered Repository Tools (toggleable per agent) & Workflows */}
               <Show when={props.repoTools.length > 0 || props.repoWorkflows.length > 0}>
                 <div class="flex flex-wrap items-center gap-2">
                   <For each={props.repoTools}>
-                    {(tool) => (
-                      <button
-                        type="button"
-                        class="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-line-subtle bg-card py-1.5 pr-3 pl-1.5 font-mono text-xs text-ink shadow-control transition-all hover:border-line-accent hover:text-river-deep"
-                        onClick={() => props.onOpenSection("tools")}
-                      >
-                        <span class="inline-grid size-6 place-items-center rounded-lg bg-code text-ink-soft [&_svg]:size-3.5">
-                          <Icon name="ide" />
-                        </span>
-                        <span>{tool.name}</span>
-                      </button>
-                    )}
+                    {(tool) => {
+                      const active = () => capabilities().tools.includes(tool.id);
+                      return (
+                        <div
+                          data-active={active() ? "true" : "false"}
+                          class="inline-flex items-center overflow-hidden rounded-xl border border-line-subtle bg-card shadow-control transition-all hover:border-line-accent data-[active=true]:border-line-accent data-[active=true]:bg-accent"
+                        >
+                          <button
+                            type="button"
+                            title={tool.description || tool.path}
+                            class="inline-flex cursor-pointer items-center gap-2 border-0 bg-transparent py-1.5 pr-2 pl-1.5 font-mono text-xs text-ink"
+                            onClick={() => toggleRepoTool(tool.id)}
+                          >
+                            <span
+                              class={`inline-grid size-6 place-items-center rounded-lg [&_svg]:size-3.5 ${
+                                active() ? "bg-window text-river-deep" : "bg-code text-ink-soft"
+                              }`}
+                            >
+                              <Icon name={active() ? "check" : "ide"} />
+                            </span>
+                            <span class={active() ? "font-semibold text-river-deep" : "text-ink"}>
+                              {tool.name}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            class="cursor-pointer border-0 border-l border-line-subtle bg-transparent px-2 py-1.5 text-[11px] text-ink-faint hover:text-ink"
+                            title={tool.path}
+                            aria-label={`Inspect ${tool.name}`}
+                            onClick={() => props.onOpenSection("tools")}
+                          >
+                            ↗
+                          </button>
+                        </div>
+                      );
+                    }}
                   </For>
                   <For each={props.repoWorkflows}>
                     {(wf) => (
@@ -1469,7 +1594,7 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                     ]}
                     onChange={(next) => {
                       setModelId(next);
-                      void persistNow(false);
+                      void persistNow(false, { modelId: next.trim() || null });
                     }}
                   />
                 </label>
@@ -1499,8 +1624,9 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
                   <Checkbox
                     checked={memoryEnabled()}
                     onCheckedChange={(checked) => {
-                      setMemoryEnabled(Boolean(checked));
-                      void persistNow(false);
+                      const next = Boolean(checked);
+                      setMemoryEnabled(next);
+                      void persistNow(false, { memoryEnabled: next });
                     }}
                   />
                   <span>{t("desktop.agentsFieldMemory")}</span>
@@ -1519,31 +1645,75 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
               </div>
             </section>
 
-            {/* CHANNELS, VOICE & MASTRA EXTENSIONS (1-click Orchestrator recipes with OTel pre-wired) */}
+            {/* VOICE, CHANNELS & SAFETY (Low/no-code Mastra integrations) */}
             <AgentExtensionsStrip
               agentName={name()}
               agentSlug={props.agent?.slug ?? slugifyAgentName(name())}
               mastraRoot={props.repoAgent?.mastraRoot || props.mastraRoots[0] || "src/mastra"}
+              capabilities={capabilities()}
+              installedPackages={props.installedMastraPackages}
+              configuredEnvKeys={props.configuredEnvKeys}
+              repoProcessors={props.repoProcessors}
+              repoScorers={props.repoScorers}
+              onChangeCapabilities={updateCapabilities}
               onWireExtension={props.onIntegrateWithAI}
+              onOpenSettings={props.onOpenSettings}
             />
           </div>
         </div>
 
         {/* RIGHT COLUMN: Live Workbench ("Does it work?") — native UI SDK segmented switcher */}
         <div class="flex min-h-0 flex-col bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
-          <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-5 py-2">
-            <SettingsScopeTabs
-              label={t("desktop.agentsTabChat")}
-              value={workbenchTab()}
-              options={[
-                { id: "chat", label: t("desktop.agentsTabChat") },
-                { id: "evals", label: `${t("desktop.agentsTabEvals")} (${agentEvals().length})` },
-              ]}
-              onChange={(next) => setWorkbenchTab(next)}
-            />
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-5 py-2">
+            <div class="flex items-center gap-2.5">
+              <SettingsScopeTabs
+                label={t("desktop.agentsTabChat")}
+                value={workbenchTab()}
+                options={[
+                  { id: "chat", label: t("desktop.agentsTabChat") },
+                  { id: "evals", label: `${t("desktop.agentsTabEvals")} (${agentEvals().length})` },
+                ]}
+                onChange={(next) => setWorkbenchTab(next)}
+              />
+              <Show when={props.repoAgent}>
+                <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle bg-window px-2 py-0.5 text-[10.5px] font-medium text-ink-muted">
+                  <span
+                    class={`size-1.5 rounded-full ${
+                      props.workspaceAwake ? "bg-[var(--color-success)]" : "bg-ink-faint"
+                    }`}
+                  />
+                  <span>
+                    {props.workspaceAwake
+                      ? t("desktop.agentsRuntimeWorkspace")
+                      : t("desktop.agentsRuntimePreview")}
+                  </span>
+                </span>
+              </Show>
+            </div>
 
             <Show when={workbenchTab() === "chat"}>
               <div class="flex items-center gap-1.5">
+                <Show when={voiceActive()}>
+                  <button
+                    type="button"
+                    data-active={speakReplies() ? "true" : "false"}
+                    class="inline-flex cursor-pointer items-center gap-1 rounded-pill border border-line-subtle bg-transparent px-2.5 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:border-line-accent hover:text-ink data-[active=true]:border-line-accent data-[active=true]:bg-accent data-[active=true]:text-river-deep [&_svg]:size-3"
+                    onClick={() => {
+                      const next = !speakReplies();
+                      setSpeakReplies(next);
+                      if (!next && typeof window !== "undefined") {
+                        window.speechSynthesis?.cancel();
+                      }
+                    }}
+                  >
+                    <Icon name="mic" />
+                    <span>
+                      {speakReplies()
+                        ? t("desktop.agentsVoiceSpeakStop")
+                        : t("desktop.agentsVoiceSpeakReplies")}
+                    </span>
+                  </button>
+                </Show>
                 <Show when={props.repoAgent && !isPublished()}>
                   <button
                     type="button"

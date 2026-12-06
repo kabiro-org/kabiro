@@ -330,4 +330,62 @@ describe("system topology synthesis & layout", () => {
     expect(dbEdge?.inferred).toBeUndefined();
     expect(dbEdge?.label).toBe("postgresql · 4 ms");
   });
+
+  test.each([
+    {
+      name: "links nested monorepo agent and workflow explicitly to owning service by path prefix",
+      repoPaths: [
+        "apps/forms-admin/package.json",
+        "apps/assistant-api/package.json",
+        "apps/assistant-api/src/mastra/agents/anna/config.ts",
+        "apps/assistant-api/src/mastra/workflows/search-overview.ts",
+      ],
+      repoFiles: [
+        {
+          path: "apps/assistant-api/src/mastra/agents/anna/config.ts",
+          content:
+            'import { agentConfig } from "@mastra/core/agent"; export default agentConfig({ id: "anna", name: "Anna" });',
+        },
+        {
+          path: "apps/assistant-api/src/mastra/workflows/search-overview.ts",
+          content:
+            'import { createStep, createWorkflow } from "@mastra/core/workflows"; const s = createStep({ id: "fetch", execute: async () => ({}) }); export const wf = createWorkflow({ id: "search-overview" }).then(s).commit();',
+        },
+      ],
+      expectedOwner: "service:assistant-api",
+      expectedInferred: undefined,
+    },
+    {
+      name: "falls back to primary service with inferred flag when agent lives at root src/mastra",
+      repoPaths: ["apps/forms-admin/package.json", "src/mastra/agents/anna/config.ts"],
+      repoFiles: [
+        {
+          path: "src/mastra/agents/anna/config.ts",
+          content:
+            'import { agentConfig } from "@mastra/core/agent"; export default agentConfig({ id: "anna", name: "Anna" });',
+        },
+      ],
+      expectedOwner: "service:forms-admin",
+      expectedInferred: true,
+    },
+  ])(
+    "service-to-agent structural edge resolution: $name",
+    ({ repoPaths, repoFiles, expectedOwner, expectedInferred }) => {
+      const snap = synthesizeSystemTopology({
+        projectId: "proj-adac",
+        projectName: "ADAC Astro",
+        hasMonitoringHook: false,
+        repoPaths,
+        repoFiles,
+        studioAgents: [],
+        productionRuns: [],
+        incidents: [],
+        mcps: [],
+        latestRelease: null,
+      });
+      const agentEdge = snap.edges.find((e) => e.to === "agent:anna");
+      expect(agentEdge?.from).toBe(expectedOwner);
+      expect(agentEdge?.inferred).toBe(expectedInferred);
+    },
+  );
 });

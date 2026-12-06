@@ -99,7 +99,17 @@ export function createDeliveryController(
       return;
     }
     running.add(changeID);
-    dirty.delete(changeID);
+    try {
+      do {
+        dirty.delete(changeID);
+        await reconcilePass(changeID);
+      } while (dirty.delete(changeID) && !closed);
+    } finally {
+      running.delete(changeID);
+    }
+  }
+
+  async function reconcilePass(changeID: string) {
     let projectLock: ReturnType<Database["coordination"]> | undefined;
     let projectLockID: string | undefined;
     try {
@@ -296,18 +306,13 @@ export function createDeliveryController(
           ),
         );
     } finally {
-      try {
-        if (projectLock) {
-          try {
-            if (projectLockID)
-              await projectLock`SELECT pg_advisory_unlock(hashtextextended(${projectLockID},0))`;
-          } finally {
-            await projectLock.end();
-          }
+      if (projectLock) {
+        try {
+          if (projectLockID)
+            await projectLock`SELECT pg_advisory_unlock(hashtextextended(${projectLockID},0))`;
+        } finally {
+          await projectLock.end();
         }
-      } finally {
-        running.delete(changeID);
-        if (dirty.delete(changeID) && !closed) void reconcile(changeID);
       }
     }
   }

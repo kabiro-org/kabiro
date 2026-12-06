@@ -713,7 +713,7 @@ try {
       INSERT INTO kabiro.conversation_entry(
         id, conversation_id, ordinal, kind, actor, mode, body, created_by
       ) VALUES (
-        ${conversationEntryID}, ${conversationID}, 1, 'user-message', 'user', 'investigate',
+        ${conversationEntryID}, ${conversationID}, 1, 'user-message', 'user', 'plan',
         'Immutable conversation entry', ${userID}
       )
     `;

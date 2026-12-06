@@ -25,14 +25,22 @@ import { AgentStudioDetail, type UnifiedAgentOption } from "./agent-studio-detai
 import { ActivityCatalogView, ToolsAndMcpsCatalogView } from "./studio-catalog-views";
 import { WorkflowGraphView } from "./workflow-graph-view";
 
+export type AgentsStudioTarget = {
+  kind: "agent" | "workflow";
+  id: string;
+  nonce?: number | undefined;
+};
+
 export interface AgentsWorkspaceProps {
   projectID: string;
   projectName: string;
+  initialTarget?: AgentsStudioTarget | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onOpenStudioOrchestrator?:
     | ((input: { focus: StudioFocus; message?: string; autoSend?: boolean }) => void)
     | undefined;
   onOpenSettings?: (() => void) | undefined;
+  onOpenSystem?: (() => void) | undefined;
   onOpenSystemSignals?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: (() => void) | undefined;
@@ -249,6 +257,33 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       setSelectedAgentKey(match.key);
     }
   }
+
+  // Honor deep-link navigation from System Studio (e.g. clicking "Open in Agents Studio" on an agent/workflow node)
+  let lastAppliedTargetKey = "";
+  createEffect(
+    () => [props.initialTarget, snapshot()] as const,
+    ([target, snap]) => {
+      if (!target || !snap) return;
+      const targetKey = `${target.kind}:${target.id}:${target.nonce ?? 0}`;
+      if (targetKey === lastAppliedTargetKey) return;
+      lastAppliedTargetKey = targetKey;
+      if (target.kind === "workflow") {
+        const normalized = slugifyAgentName(target.id);
+        const match = snap.repoWorkflows.find(
+          (wf) =>
+            wf.id === target.id ||
+            wf.name === target.id ||
+            slugifyAgentName(wf.id) === normalized ||
+            slugifyAgentName(wf.name) === normalized,
+        );
+        setSelectedAgentKey(null);
+        setSelectedWorkflowId(match?.id ?? snap.repoWorkflows[0]?.id);
+        setSection("workflows");
+      } else {
+        openAgentBySlugOrId(target.id);
+      }
+    },
+  );
 
   async function ensureMaterialized(entry: UnifiedAgentEntry): Promise<ProjectAgentView> {
     if (entry.agent) return entry.agent;
@@ -732,6 +767,11 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                       repoTargetFolders={snap().repoTargetFolders}
                       repoTools={snap().repoTools}
                       repoWorkflows={snap().repoWorkflows}
+                      repoProcessors={snap().repoProcessors}
+                      repoScorers={snap().repoScorers}
+                      installedMastraPackages={snap().installedMastraPackages}
+                      configuredEnvKeys={snap().configuredEnvKeys}
+                      workspaceAwake={snap().workspaceAwake}
                       defaultModelId={snap().defaultModelId}
                       availableModels={snap().availableModels}
                       canPublishToRepo={snap().canPublishToRepo}
@@ -782,6 +822,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                         setSelectedAgentKey(null);
                         setSection(targetSection);
                       }}
+                      onOpenSystem={props.onOpenSystem}
                       onOpenPreview={props.onOpenPreview}
                       onOpenSettings={props.onOpenSettings}
                     />

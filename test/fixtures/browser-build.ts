@@ -13,10 +13,7 @@ const root = resolve(import.meta.dirname, "../..");
 async function buildKabiro(environment: Environment, signal?: AbortSignal) {
   await runProcess(["mise", "exec", "--", "bun", "--no-env-file", "run", "kabiro:build"], {
     cwd: root,
-    env: {
-      KABIRO_SKIP_PRECOMPRESS: "1",
-      ...environment,
-    },
+    env: environment,
     output: "inherit",
     signal,
   });

@@ -1,7 +1,6 @@
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/transport-api";
-import { nativeSkillManifestInput } from "../skills/api";
 import { personalGitStatus } from "../workspace/api";
 import type { AgentActivity, AgentTurnStore, RuntimeController } from "./controller-types";
 import { installedOpenCodeSkillIDs } from "./opencode-adapter";
@@ -26,7 +25,7 @@ export async function installNativeSkills(
   },
 ): Promise<void> {
   const { attemptID, turnID, ownerToken, client, location, intent, skillRevisionIDs } = params;
-  const manifest = nativeSkillManifestInput.parse(intent.skillManifest);
+  const manifest = intent.skillManifest;
   if (manifest.files.length > 0)
     await hub.parentOperation(
       attemptID,

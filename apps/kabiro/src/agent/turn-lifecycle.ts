@@ -82,14 +82,13 @@ export async function connectTurnBrowserAndSources(params: {
   client: OpenCodeClient;
   turnID: string;
   ownerToken: string;
-  browserTransport: AgentIntent["browserTransport"];
   isReview: boolean;
 }): Promise<void> {
-  const { browser, client, turnID, ownerToken, browserTransport, isReview } = params;
+  const { browser, client, turnID, ownerToken, isReview } = params;
   const browserGrant = await browser?.prepare(turnID, ownerToken);
-  if (browserTransport === "mcp" && browserGrant)
-    await connectOpenCodeBrowser(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
-  if (!isReview && browserGrant)
+  if (!browserGrant) return;
+  await connectOpenCodeBrowser(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
+  if (!isReview)
     await connectOpenCodeSources(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
 }
 

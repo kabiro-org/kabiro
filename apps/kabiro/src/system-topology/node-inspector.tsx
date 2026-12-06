@@ -20,7 +20,7 @@ export function NodeInspectorDrawer(props: {
   node: SystemTopologyNode;
   liveUrl?: string | undefined;
   onClose: () => void;
-  onOpenAgents?: (() => void) | undefined;
+  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenReleases?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
@@ -209,7 +209,19 @@ export function NodeInspectorDrawer(props: {
                 <button
                   type="button"
                   class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-                  onClick={() => props.onOpenAgents?.()}
+                  onClick={() =>
+                    props.onOpenAgents?.(
+                      props.node.kind === "workflow"
+                        ? {
+                            kind: "workflow",
+                            id: props.node.workflowId || props.node.id.replace(/^workflow:/, ""),
+                          }
+                        : {
+                            kind: "agent",
+                            id: props.node.agentId || props.node.id.replace(/^agent:/, ""),
+                          },
+                    )
+                  }
                 >
                   <Icon name="agents" />
                   <span>{t("desktop.systemOpenAgentsStudio")}</span>

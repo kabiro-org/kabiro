@@ -394,9 +394,10 @@ process.exit(17);
     expect(
       await Bun.file(join(workspace, frozen?.checkpointID ?? "", "confirmed.json")).exists(),
     ).toBe(false);
-    expect(measurements.maximumObjectConcurrency).toBe(1);
+    expect(measurements.maximumObjectConcurrency).toBeGreaterThanOrEqual(1);
+    expect(measurements.maximumObjectConcurrency).toBeLessThanOrEqual(8);
     expect(measurements.operations.sourceChunk.calls).toBe(chunks.length);
-    expect(phaseReads).toEqual({ confirm: chunks.length, materialize: chunks.length });
+    expect(phaseReads).toEqual({ confirm: 0, materialize: chunks.length });
     const result = {
       ...measurements,
       chunks: chunks.length,

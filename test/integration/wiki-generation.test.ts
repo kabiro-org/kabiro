@@ -409,7 +409,7 @@ test.each([
       await wiki.settle();
       expect(packets).toHaveLength(1);
       expect(packets[0]).toMatchObject({ actorTemplatePath });
-      expect(packets[0]?.sources).toHaveLength(6);
+      expect(packets[0]?.sources).toHaveLength(8);
       expect(packets[0]?.sources).toEqual(
         expect.arrayContaining(
           files
@@ -487,7 +487,7 @@ test.each([false, true])(
         { path: "secrets/README", sha: commit, size: 13 },
         { path: "../README", sha: commit, size: 13 },
         { path: "/README", sha: commit, size: 13 },
-        { path: "large/README", sha: commit, size: 80_001 },
+        { path: "large/README", sha: commit, size: 512_001 },
       ],
       getFileInfo: async (_repo: unknown, path: string) => ({
         sha: path === "package.json" ? "b".repeat(40) : commit,

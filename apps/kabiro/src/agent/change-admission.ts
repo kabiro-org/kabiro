@@ -67,8 +67,6 @@ export function createChangeAdmission(
       command,
       {
         mode: "build",
-        submissionPolicy: "native",
-        browserTransport: "mcp",
         modelId: policy.modelID,
         ...(policy.modelConnection ? { modelConnection: policy.modelConnection } : {}),
         ...(policy.codingReasoning ? { codingReasoning: policy.codingReasoning } : {}),

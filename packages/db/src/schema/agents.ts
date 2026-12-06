@@ -41,6 +41,28 @@ export type ProjectAgentRevisionRecord = {
   evalTotal?: number | undefined;
 };
 
+export type ProjectAgentCapabilitiesRecord = {
+  tools?: string[] | undefined;
+  voice?: {
+    mode: "off" | "composite" | "realtime";
+    provider?: string | undefined;
+    inputProvider?: string | undefined;
+    outputProvider?: string | undefined;
+    model?: string | undefined;
+    speaker?: string | undefined;
+    language?: string | undefined;
+  } | null;
+  channels?: Array<{ kind: "web" | "voice-ws" | "slack" | "teams" | "discord"; enabled: boolean }>;
+  guardrails?: {
+    pii?: Array<"iban" | "email" | "phone" | "secrets"> | undefined;
+    promptInjection?: boolean | undefined;
+    customProcessors?: string[] | undefined;
+  };
+  scorers?: string[] | undefined;
+  schedules?: Array<{ id: string; cron: string; prompt: string; enabled: boolean }>;
+  a2a?: { enabled: boolean } | undefined;
+};
+
 export type ProjectAgentRunStepRecord = {
   id: string;
   kind: "model" | "tool" | "sub-agent" | "workflow-step";
@@ -70,6 +92,10 @@ export const projectAgent = kabiroSchema.table(
     knowledgeDocs: jsonb("knowledge_docs")
       .$type<ProjectAgentKnowledgeRecord[]>()
       .default([])
+      .notNull(),
+    capabilities: jsonb("capabilities")
+      .$type<ProjectAgentCapabilitiesRecord>()
+      .default({})
       .notNull(),
     revisions: jsonb("revisions").$type<ProjectAgentRevisionRecord[]>().default([]).notNull(),
     publishedBranch: text("published_branch"),

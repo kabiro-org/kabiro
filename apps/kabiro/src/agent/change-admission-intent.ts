@@ -250,8 +250,6 @@ export async function readTurnDispatchIntent(database: AdmissionDatabase, turnID
       attemptID: changeAgentTurnIntent.runtimeAttemptId,
       skillManifest: changeAgentTurnIntent.skillManifest,
       skills: changeAgentTurnIntent.skillAttachments,
-      submissionPolicy: query<"native" | null>`${agentTurn.authority}->>'submissionPolicy'`,
-      browserTransport: query<"mcp" | null>`${agentTurn.authority}->>'browserTransport'`,
       criteria: query<number>`jsonb_array_length(${requirementRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
     })
     .from(changeAgentTurnIntent)
@@ -267,7 +265,10 @@ export async function readTurnDispatchIntent(database: AdmissionDatabase, turnID
     text: [rows[0].text, await database.client.begin((sql) => attachmentContextIn(sql, turnID))]
       .filter(Boolean)
       .join("\n\n"),
-    skillManifest: nativeSkillManifestInput.parse(rows[0].skillManifest),
+    skillManifest:
+      rows[0].skillManifest === null
+        ? nativeSkillManifest([])
+        : nativeSkillManifestInput.parse(rows[0].skillManifest),
     skills: z
       .array(z.object({ id: z.string() }).strict())
       .max(16)

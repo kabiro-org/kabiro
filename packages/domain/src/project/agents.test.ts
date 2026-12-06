@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildMastraWiringPrompt,
   discoverRepoTargetFolders,
+  evaluateMastraIntegrationStatus,
   evaluateWorkflowBranchLabel,
   generateMastraAgentFiles,
   isAgentSyncedWithRepo,
   isMastraCandidatePath,
+  isMastraPackageManifestPath,
+  normalizeProjectAgentCapabilities,
   parseMastraRepoFiles,
   projectAgentPublishBranch,
+  requiredPackagesForVoice,
   slugifyAgentName,
 } from "./agents";
 
@@ -288,5 +293,220 @@ export const onboardingWorkflow = createWorkflow({
     ["Default", {}, null],
   ] as const)("evaluates workflow branch label %s", (label, payload, expected) => {
     expect(evaluateWorkflowBranchLabel(label, payload)).toBe(expected);
+  });
+
+  test.each([
+    {
+      name: "ready when package and env vars are configured",
+      installedPackages: ["@mastra/core", "@mastra/voice-google-gemini-live"],
+      configuredEnvKeys: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+      requiredPackages: ["@mastra/voice-google-gemini-live"],
+      requiredEnvVars: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+      expectedStatus: "ready" as const,
+      expectedMissingPkgs: [],
+      expectedMissingEnv: [],
+    },
+    {
+      name: "needs-package when Mastra integration package is absent",
+      installedPackages: ["@mastra/core"],
+      configuredEnvKeys: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+      requiredPackages: ["@mastra/voice-google-gemini-live"],
+      requiredEnvVars: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+      expectedStatus: "needs-package" as const,
+      expectedMissingPkgs: ["@mastra/voice-google-gemini-live"],
+      expectedMissingEnv: [],
+    },
+    {
+      name: "needs-env when package is installed but secret is missing",
+      installedPackages: ["@mastra/core", "@chat-adapter/slack"],
+      configuredEnvKeys: ["SLACK_BOT_TOKEN"],
+      requiredPackages: ["@chat-adapter/slack"],
+      requiredEnvVars: ["SLACK_BOT_TOKEN", "SLACK_SIGNING_SECRET"],
+      expectedStatus: "needs-env" as const,
+      expectedMissingPkgs: [],
+      expectedMissingEnv: ["SLACK_SIGNING_SECRET"],
+    },
+  ])(
+    "evaluateMastraIntegrationStatus: $name",
+    ({
+      installedPackages,
+      configuredEnvKeys,
+      requiredPackages,
+      requiredEnvVars,
+      expectedStatus,
+      expectedMissingPkgs,
+      expectedMissingEnv,
+    }) => {
+      const result = evaluateMastraIntegrationStatus({
+        installedPackages,
+        configuredEnvKeys,
+        requiredPackages,
+        requiredEnvVars,
+      });
+      expect(result).toEqual({
+        status: expectedStatus,
+        missingPackages: [...expectedMissingPkgs],
+        missingEnvVars: [...expectedMissingEnv],
+      });
+    },
+  );
+
+  test("discovers processors, scorers, package.json Mastra deps, and auto-infers wired capabilities", () => {
+    expect(isMastraPackageManifestPath("package.json")).toBe(true);
+    expect(isMastraPackageManifestPath("apps/assistant-api/package.json")).toBe(true);
+    expect(isMastraPackageManifestPath("node_modules/@mastra/core/package.json")).toBe(false);
+
+    const parsed = parseMastraRepoFiles([
+      {
+        path: "apps/assistant-api/package.json",
+        content: JSON.stringify({
+          dependencies: {
+            "@mastra/core": "^1.87.0",
+            "@mastra/voice-google-gemini-live": "^1.0.0",
+          },
+        }),
+      },
+      {
+        path: "apps/assistant-api/src/mastra/agents/anna/config.ts",
+        content: `import { agentConfig } from "@mastra/core/agent";
+export default agentConfig({
+  id: "anna",
+  name: "Anna",
+  model: "google/gemini-3.1-flash-lite",
+  defaultOptions: { modelSettings: { temperature: 0 } },
+});`,
+      },
+      {
+        path: "apps/assistant-api/src/mastra/agents/anna/instructions.md",
+        content: "Du bist Anna.",
+      },
+      {
+        path: "apps/assistant-api/src/mastra/tools/fuel-prices.ts",
+        content: `import { createTool } from "@mastra/core/tools";
+export const fuelPricesTool = createTool({ id: "fuel-prices", description: "Live fuel prices" });`,
+      },
+      {
+        path: "apps/assistant-api/src/mastra/processors/pii-guardrail.ts",
+        content: `export const piiGuardrailProcessor = {
+  id: "pii-guardrail" as const,
+  name: "PII Guardrail",
+  description: "Redacts PII",
+  processInput({ messages }) { return messages; },
+};`,
+      },
+      {
+        path: "apps/assistant-api/src/mastra/scorers/adac-grounding.ts",
+        content: `import { createScorer } from "@mastra/core/evals";
+export const adacGroundingScorer = createScorer({ id: "adac-grounding", description: "Domain grounding check" });`,
+      },
+      {
+        path: "apps/assistant-api/src/mastra/index.ts",
+        content: `import { GeminiLiveVoice } from "@mastra/voice-google-gemini-live";
+import { fuelPricesTool } from "./tools/fuel-prices";
+import { piiGuardrailProcessor } from "./processors/pii-guardrail";
+import { adacGroundingScorer } from "./scorers/adac-grounding";
+export const agent = { tools: { fuelPricesTool }, inputProcessors: [piiGuardrailProcessor], scorers: { adacGroundingScorer }, voice: new GeminiLiveVoice() };`,
+      },
+    ]);
+
+    expect(parsed.installedMastraPackages).toEqual([
+      "@mastra/core",
+      "@mastra/voice-google-gemini-live",
+    ]);
+    expect(parsed.repoProcessors).toHaveLength(1);
+    expect(parsed.repoProcessors[0]?.id).toBe("pii-guardrail");
+    expect(parsed.repoScorers).toHaveLength(1);
+    expect(parsed.repoScorers[0]?.id).toBe("adac-grounding");
+    expect(parsed.repoAgents[0]?.temperature).toBe(0);
+    expect(parsed.repoAgents[0]?.capabilities).toMatchObject({
+      tools: ["fuel-prices"],
+      voice: { mode: "realtime", provider: "google-gemini-live" },
+      guardrails: { customProcessors: ["pii-guardrail"] },
+      scorers: ["adac-grounding"],
+    });
+  });
+
+  test("round-trips declarative capabilities.json via generateMastraAgentFiles and parseMastraRepoFiles", () => {
+    const capabilities = normalizeProjectAgentCapabilities({
+      tools: ["fuel-prices", "traffic-news"],
+      voice: {
+        mode: "realtime",
+        provider: "google-gemini-live",
+        speaker: "Puck",
+        language: "de-DE",
+      },
+      channels: [{ kind: "slack", enabled: true }],
+      guardrails: {
+        pii: ["iban", "phone"],
+        promptInjection: true,
+        customProcessors: ["pii-guardrail"],
+      },
+      scorers: ["adac-grounding"],
+      schedules: [{ id: "s1", cron: "0 9 * * 1-5", prompt: "Daily check", enabled: true }],
+      a2a: { enabled: true },
+    });
+
+    const req = requiredPackagesForVoice(capabilities.voice);
+    expect(req.packages).toEqual(["@mastra/voice-google-gemini-live"]);
+    expect(req.envVars).toEqual(["GOOGLE_GENERATIVE_AI_API_KEY"]);
+    expect(
+      buildMastraWiringPrompt({
+        kind: "voice",
+        agentName: "Anna",
+        agentSlug: "anna",
+        mastraRoot: "apps/assistant-api/src/mastra",
+        capabilities,
+      }),
+    ).toContain("@mastra/voice-google-gemini-live");
+
+    const files = generateMastraAgentFiles({
+      mastraRoot: "apps/assistant-api/src/mastra",
+      slug: "anna",
+      name: "Anna",
+      description: "ADAC Assistant",
+      instructions: "Du bist Anna.",
+      modelId: "google/gemini-3.1-flash-lite",
+      defaultModelId: null,
+      temperature: 0,
+      memoryEnabled: true,
+      skills: [],
+      knowledgeDocs: [],
+      evals: [],
+      capabilities,
+    });
+
+    expect(
+      files.some((f) => f.path === "apps/assistant-api/src/mastra/agents/anna/capabilities.json"),
+    ).toBe(true);
+
+    const reparsed = parseMastraRepoFiles(files);
+    const repoAgent = reparsed.repoAgents[0];
+    expect(repoAgent).toBeDefined();
+    if (!repoAgent) throw new Error("Expected reparsed agent");
+    expect(repoAgent.capabilities).toEqual(capabilities);
+    expect(
+      isAgentSyncedWithRepo(
+        {
+          instructions: "Du bist Anna.",
+          description: "ADAC Assistant",
+          skills: [],
+          knowledgeDocs: [],
+          capabilities,
+        },
+        repoAgent,
+      ),
+    ).toBe(true);
+    expect(
+      isAgentSyncedWithRepo(
+        {
+          instructions: "Du bist Anna.",
+          description: "ADAC Assistant",
+          skills: [],
+          knowledgeDocs: [],
+          capabilities: { ...capabilities, tools: ["fuel-prices"] },
+        },
+        repoAgent,
+      ),
+    ).toBe(false);
   });
 });

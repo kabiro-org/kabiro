@@ -184,8 +184,6 @@ export function createReviewAdmission(
           ...authority,
           conversationVersion: change.conversationVersion,
           requirementRevisionId: change.revisionID,
-          submissionPolicy: "native",
-          browserTransport: "mcp",
           // Reviewer guidance is fixed and read-only. Implementation packages
           // can contain scripts and are not activated in the independent Session.
           skillRevisionIds: [],

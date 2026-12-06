@@ -114,8 +114,11 @@ test("registration rejects a repository-name/slug mismatch without persisting ro
       code: "invalid",
       message: "Project repository name must match its slug.",
     });
-    for (const table of ["project", "project_membership", "operation"])
+    for (const table of ["project", "project_membership", "runtime_attempt"])
       expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
+    expect(
+      await database.client`SELECT * FROM kabiro.operation WHERE scope_type NOT IN ('installation', 'user')`,
+    ).toHaveLength(0);
     expect(prepared).toBe(0);
     expect(reads).toBe(0);
   } finally {
@@ -177,7 +180,7 @@ test.each(["mismatched", "unavailable"] as const)(
       for (const table of ["project", "project_membership", "runtime_attempt"])
         expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
       expect(
-        await database.client`SELECT * FROM kabiro.operation WHERE scope_type <> 'installation'`,
+        await database.client`SELECT * FROM kabiro.operation WHERE scope_type NOT IN ('installation', 'user')`,
       ).toHaveLength(0);
       expect(prepared).toBe(0);
     } finally {
@@ -262,7 +265,7 @@ test.each(["manager", "account"] as const)(
       for (const table of ["project", "project_membership", "runtime_attempt"])
         expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
       expect(
-        await database.client`SELECT * FROM kabiro.operation WHERE scope_type <> 'installation'`,
+        await database.client`SELECT * FROM kabiro.operation WHERE scope_type NOT IN ('installation', 'user')`,
       ).toHaveLength(0);
     } finally {
       finished.resolve();
@@ -359,8 +362,11 @@ test.each(["manager", "account", "directory"] as const)(
       });
       expect(registered).toBe(0);
       expect(reads).toBe(0);
-      for (const table of ["project", "project_membership", "operation"])
+      for (const table of ["project", "project_membership", "runtime_attempt"])
         expect(await database.client.unsafe(`SELECT * FROM kabiro.${table}`)).toHaveLength(0);
+      expect(
+        await database.client`SELECT * FROM kabiro.operation WHERE scope_type NOT IN ('installation', 'user')`,
+      ).toHaveLength(0);
     } finally {
       release?.();
       await Promise.allSettled([blocker, registration]);

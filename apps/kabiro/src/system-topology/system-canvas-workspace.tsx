@@ -58,7 +58,7 @@ export type SystemCanvasWorkspaceProps = {
   onOpenSettings?:
     | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
     | undefined;
-  onOpenAgents?: (() => void) | undefined;
+  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
 };

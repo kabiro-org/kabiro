@@ -4,6 +4,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { addSSHKey, listSSHKeys, removeSSHKey } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";
+import { Input, Textarea } from "../ui/input";
 import { SettingsCard } from "../ui/settings-controls";
 
 export function SSHKeysSettings() {
@@ -117,7 +118,7 @@ export function SSHKeysSettings() {
           >
             <label class="grid gap-1 text-xs font-medium text-ink">
               <span>{t("settingsCore.sshKeysTitleLabel")}</span>
-              <input
+              <Input
                 type="text"
                 maxlength={80}
                 value={title()}
@@ -128,7 +129,7 @@ export function SSHKeysSettings() {
             </label>
             <label class="grid gap-1 text-xs font-medium text-ink">
               <span>{t("settingsCore.sshKeysPublicKeyLabel")}</span>
-              <textarea
+              <Textarea
                 rows={3}
                 required
                 value={publicKey()}

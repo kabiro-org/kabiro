@@ -126,6 +126,13 @@ for (const path of paths) {
     links += 1;
   }
 }
-for (const expected of ["README.md", "AGENTS.md", "SECURITY.md"])
+const allowedRootDocs = new Set(["README.md", "AGENTS.md", "SECURITY.md"]);
+for (const expected of allowedRootDocs)
   requireValid(paths.includes(resolve(root, expected)), `Missing ${expected}`);
+for (const path of paths) {
+  const rel = relative(root, path);
+  if (!rel.includes("/") && !allowedRootDocs.has(rel)) {
+    throw new Error(`Unexpected root Markdown file (update existing doc owners instead): ${rel}`);
+  }
+}
 console.log({ documents: paths.length, links, result: "passed" });

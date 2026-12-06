@@ -38,7 +38,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
     let sends = 0;
     let remoteHead = head;
     const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
-      connected: (id) => id === currentAttemptID,
+      connected: (id) => id === currentAttemptID || id === owned.attemptID,
       async parentOperation(id, operation, beforeSend) {
         expect(id).toBe(currentAttemptID);
         const input = JSON.parse(String(operation["data"])) as {
@@ -83,7 +83,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
       "Account access is disabled",
     );
     await expect(
-      git.read(
+      git.mutate(
         fixtureValue(
           (
             await database.client<
@@ -93,10 +93,18 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
           "( await database.client< Array<{ id: string }> >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.ch",
         ).id,
         owned.userID,
+        "fetch",
+        { commandID: crypto.randomUUID(), expectedHead: head },
       ),
-    ).rejects.toThrow("personal Workspace");
+    ).rejects.toThrow("personal Workspaces");
     expect(sends).toBe(0);
-    expect(await git.read(workspaceID, owned.userID)).toEqual({ head, branch: "main", files: [] });
+    expect(await git.read(workspaceID, owned.userID)).toEqual({
+      head,
+      branch: "main",
+      defaultBranch: "main",
+      workspaceKind: "personal",
+      files: [],
+    });
     expect(
       await database.client`SELECT id FROM kabiro.operation WHERE kind='workspace.personal_git' AND scope_type='workspace' AND scope_id=${workspaceID}`,
     ).toHaveLength(0);
@@ -111,7 +119,13 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
       permission: "collaborate",
       expectedVersion: 0,
     });
-    expect(await git.read(workspaceID, peer)).toEqual({ head, branch: "main", files: [] });
+    expect(await git.read(workspaceID, peer)).toEqual({
+      head,
+      branch: "main",
+      defaultBranch: "main",
+      workspaceKind: "personal",
+      files: [],
+    });
     expect(
       (
         await git.mutate(workspaceID, peer, "fetch", {
@@ -174,7 +188,7 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
         commandID: stopCommandID,
         expectedHead: next,
       }),
-    ).rejects.toThrow("Personal Workspace execution changed");
+    ).rejects.toThrow("Workspace execution changed");
     expect(sends).toBe(beforeStop);
     expect(await personalGitRepository(database, stopCommandID)).toBeNull();
     const [stopped] = await database.client<{ state: string; attempt: string }[]>`

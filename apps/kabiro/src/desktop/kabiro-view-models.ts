@@ -255,9 +255,18 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       }));
   });
 
-  function openAgentsSpace(beside = false, companion?: SplitPaneSlot | null) {
+  const [agentsInitialTarget, setAgentsInitialTarget] = createSignal<
+    { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
+  >(undefined);
+
+  function openAgentsSpace(
+    beside = false,
+    companion?: SplitPaneSlot | null,
+    target?: { kind: "agent" | "workflow"; id: string },
+  ) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
+    if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
     const openTab = () =>
       workspaceActions.openWorkspaceTab({
         id: `agents:${projectID}`,
@@ -502,8 +511,12 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       beside = true,
       options?: { toggle?: boolean; full?: boolean; companion?: SplitPaneSlot | null },
     ) => openOrchestrator(beside, options),
-    openAgentsSpace: (beside = false, companion?: SplitPaneSlot | null) =>
-      openAgentsSpace(beside, companion),
+    openAgentsSpace: (
+      beside = false,
+      companion?: SplitPaneSlot | null,
+      target?: { kind: "agent" | "workflow"; id: string },
+    ) => openAgentsSpace(beside, companion, target),
+    agentsInitialTarget,
     openSystemSpace: (
       beside = false,
       companion?: SplitPaneSlot | null,

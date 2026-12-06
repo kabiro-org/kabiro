@@ -15,7 +15,6 @@ const input: TerminalInput = {
   promptID: "msg_owned_input",
   text: "Owned exact input",
   criteria: 1,
-  submissionPolicy: "native",
 };
 const final = {
   id: "msg_owned_final",

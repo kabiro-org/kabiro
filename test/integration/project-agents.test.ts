@@ -46,12 +46,34 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(created.skills).toHaveLength(1);
     expect(created.revisions).toHaveLength(1);
 
-    // Updating instructions records a new prompt revision
+    // Updating instructions and Mastra capabilities records a new prompt revision and persists JSONB
     const revised = await controller.updateAgent(contributor, projectID, created.id, {
       instructions: "Always cite our return policy and escalate above 500 EUR.",
+      capabilities: {
+        tools: ["fuel-prices"],
+        voice: {
+          mode: "realtime",
+          provider: "google-gemini-live",
+          speaker: "Puck",
+          language: "de-DE",
+        },
+        channels: [{ kind: "slack", enabled: true }],
+        guardrails: { pii: ["iban"], promptInjection: true, customProcessors: ["pii-guardrail"] },
+        scorers: ["adac-grounding"],
+        schedules: [],
+        a2a: { enabled: false },
+      },
     });
     expect(revised.revisions).toHaveLength(2);
     expect(revised.revisions[1]?.version).toBe(2);
+    expect(revised.capabilities.voice).toMatchObject({
+      mode: "realtime",
+      provider: "google-gemini-live",
+      speaker: "Puck",
+      language: "de-DE",
+    });
+    expect(revised.capabilities.tools).toEqual(["fuel-prices"]);
+    expect(revised.capabilities.guardrails.promptInjection).toBe(true);
 
     // Unique slug disambiguation on duplicate name
     const duplicate = await controller.createAgent(manager, projectID, {

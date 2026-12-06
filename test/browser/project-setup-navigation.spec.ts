@@ -124,13 +124,9 @@ for (const device of [
         },
       });
       await signIn(page);
-      const emptyBoard = page.getByRole("region", { name: "Empty project board", exact: true });
-      await expect(emptyBoard.locator(".lane")).toHaveCount(4);
-      for (const lane of await emptyBoard.locator(".lane").all()) {
-        await expect(lane).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-        await expect(lane).toHaveCSS("border-top-width", "0px");
-        await expect(lane).toHaveCSS("border-radius", "0px");
-      }
+      await expect(
+        page.getByText("Choose a Project to open its Ticket board.", { exact: true }),
+      ).toBeVisible();
       await openProjectMenu(page);
       await page.getByRole("button", { name: /^(Create project|Continue setup)$/ }).click();
       const setup = page.getByRole("region", { name: "Project setup", exact: true });

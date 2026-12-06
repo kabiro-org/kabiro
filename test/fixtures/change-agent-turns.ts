@@ -428,6 +428,16 @@ export async function fixture(
       installedSkills = [...new Set(manifest.files.map((file) => file.path.split("/")[0] ?? ""))];
       return { commitSHA: "", remoteSHA: "" };
     }
+    if (action === "workspace-git") {
+      const payload = JSON.parse(String(operation["data"] ?? "{}")) as { branch?: string };
+      return {
+        data: JSON.stringify({
+          head: "d".repeat(40),
+          branch: payload.branch ?? "main",
+          files: [],
+        }),
+      };
+    }
     const records = await database.client<Array<{ state: string; operationState: string }>>`
       SELECT turn.state, operation.state AS "operationState" FROM kabiro.agent_turn turn
         JOIN kabiro.change_commit_operation operation ON operation.id = turn.id

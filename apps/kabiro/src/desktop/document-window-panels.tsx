@@ -358,6 +358,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
               <AgentsWorkspace
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
+                initialTarget={model.agentsInitialTarget()}
                 onBuildWithOrchestrator={(input) =>
                   void model.openStudioOrchestrator({
                     focus: {
@@ -372,6 +373,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                 }
                 onOpenStudioOrchestrator={(input) => void model.openStudioOrchestrator(input)}
                 onOpenSettings={() => model.openSettings()}
+                onOpenSystem={() => model.openSystemSpace(false, undefined, "topology")}
                 onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
                 onOpenPreview={() => model.openPreviewSpace()}
                 onOpenIDE={() => {
@@ -405,7 +407,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                     autoSend: false,
                   })
                 }
-                onOpenAgents={() => model.openAgentsSpace(false)}
+                onOpenAgents={(target) => model.openAgentsSpace(false, undefined, target)}
                 onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
                 onOpenSettings={() => model.openSettings()}
               />

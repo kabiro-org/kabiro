@@ -573,6 +573,11 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
         availableModels: ["gpt-6.1-sol"],
         canPublishToRepo: true,
         hasMonitoringHook: true,
+        workspaceAwake: false,
+        installedMastraPackages: ["@mastra/core"],
+        configuredEnvKeys: [],
+        repoProcessors: [],
+        repoScorers: [],
       }),
       runWorkflow: async (
         _actorID: string,
@@ -801,4 +806,289 @@ test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating
   await expect(page.getByText(/Input loaded from trace/i)).toBeVisible();
   await expect(page.getByLabel(/Test input \(JSON\)/i)).toHaveValue(/Replay VIP refund/);
   await expect(page.getByRole("button", { name: /Run workflow/i })).toBeVisible();
+});
+
+test("System Studio deep-links into Agents Studio and low/no-code Mastra integrations (Dual Voice, Tools, Channels, Guardrails, Scorers) work end-to-end", async ({
+  page,
+}) => {
+  const screenshotDir = resolve(process.cwd(), ".kabiro/test-results/project-agents");
+  await mkdir(screenshotDir, { recursive: true });
+  const projectID = await addProject("ADAC Astro", "adac-astro");
+  const annaID = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  // Seed Anna into real PostgreSQL so System Studio AND updateProjectAgent run 100% live against the real backend!
+  await database.client`INSERT INTO kabiro.project_agent(id,project_id,slug,name,description,instructions,model_id,temperature,memory_enabled,capabilities,created_by)
+    VALUES(
+      ${annaID},
+      ${projectID},
+      'anna',
+      'Anna',
+      'ADAC KI-Assistentin für Websitewissen, Spritpreise, Verkehr und Autosuche',
+      'Du bist Anna, die KI-Assistentin des ADAC.',
+      'gemini-3.1-flash-lite',
+      0,
+      true,
+      ${JSON.stringify({
+        tools: ["vertex-answer", "fuel-prices"],
+        voice: null,
+        channels: [],
+        guardrails: { pii: [], promptInjection: false, customProcessors: ["pii-guardrail"] },
+        scorers: ["adac-grounding"],
+        schedules: [],
+        a2a: { enabled: false },
+      })}::jsonb,
+      ${userID}
+    )`;
+
+  type DbCap = {
+    tools: string[];
+    voice: null | {
+      mode: "off" | "composite" | "realtime";
+      provider?: string;
+      inputProvider?: string;
+      outputProvider?: string;
+      model?: string;
+      speaker?: string;
+      language?: string;
+    };
+    channels: Array<{ kind: "web" | "voice-ws" | "slack" | "teams" | "discord"; enabled: boolean }>;
+    guardrails: {
+      pii: Array<"iban" | "email" | "phone" | "secrets">;
+      promptInjection: boolean;
+      customProcessors: string[];
+    };
+    scorers: string[];
+    schedules: Array<{ id: string; cron: string; prompt: string; enabled: boolean }>;
+    a2a: { enabled: boolean };
+  };
+
+  async function readDbCapabilities(): Promise<{ capabilities: DbCap; updatedAt: string }> {
+    const [row] = await database.client<Array<{ capabilities: DbCap; updated_at: Date | string }>>`
+      SELECT capabilities, updated_at FROM kabiro.project_agent WHERE id = ${annaID}`;
+    if (!row) throw new Error("Expected Anna row in PostgreSQL");
+    return {
+      capabilities: row.capabilities,
+      updatedAt:
+        row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+    };
+  }
+
+  await mockKabiroFunctions(page, {
+    projectAgents: {
+      snapshot: async () => {
+        const dbRow = await readDbCapabilities();
+        return {
+          projectId: projectID,
+          defaultModelId: "gemini-3.1-flash-lite",
+          availableModels: ["gemini-3.1-flash-lite", "gpt-6.1-sol"],
+          canPublishToRepo: true,
+          hasMonitoringHook: true,
+          workspaceAwake: true,
+          installedMastraPackages: ["@mastra/core", "@mastra/pg"],
+          configuredEnvKeys: ["GOOGLE_GENERATIVE_AI_API_KEY"],
+          mastraRoots: ["apps/assistant-api/src/mastra"],
+          repoTargetFolders: ["apps/assistant-api", "apps/web"],
+          mcpConnections: [],
+          evals: [],
+          runs: [],
+          agents: [
+            {
+              id: annaID,
+              projectId: projectID,
+              slug: "anna",
+              name: "Anna",
+              description:
+                "ADAC KI-Assistentin für Websitewissen, Spritpreise, Verkehr und Autosuche",
+              instructions: "Du bist Anna, die KI-Assistentin des ADAC.",
+              modelId: "gemini-3.1-flash-lite",
+              temperature: 0,
+              memoryEnabled: true,
+              mcpConnectionIds: [],
+              subAgentIds: [],
+              skills: [],
+              knowledgeDocs: [],
+              capabilities: dbRow.capabilities,
+              revisions: [
+                {
+                  version: 1,
+                  savedAt: now,
+                  instructions: "Du bist Anna, die KI-Assistentin des ADAC.",
+                  modelId: "gemini-3.1-flash-lite",
+                },
+              ],
+              publishedBranch: null,
+              publishedPrUrl: null,
+              publishedAt: null,
+              createdAt: now,
+              updatedAt: dbRow.updatedAt,
+            },
+          ],
+          repoAgents: [
+            {
+              id: "anna",
+              name: "Anna",
+              description:
+                "ADAC KI-Assistentin für Websitewissen, Spritpreise, Verkehr und Autosuche",
+              path: "apps/assistant-api/src/mastra/agents/anna/config.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              model: "google/gemini-3.1-flash-lite",
+              temperature: 0,
+              instructionsPreview: "Du bist Anna, die KI-Assistentin des ADAC.",
+              instructions: "Du bist Anna, die KI-Assistentin des ADAC.",
+              skills: [],
+              knowledgeDocs: [],
+              capabilities: {
+                tools: ["vertex-answer", "fuel-prices"],
+                voice: null,
+                channels: [],
+                guardrails: {
+                  pii: [],
+                  promptInjection: false,
+                  customProcessors: ["pii-guardrail"],
+                },
+                scorers: ["adac-grounding"],
+                schedules: [],
+                a2a: { enabled: false },
+              },
+              evals: [],
+              sourceCode: "",
+            },
+          ],
+          repoTools: [
+            {
+              id: "vertex-answer",
+              name: "vertex-answer",
+              description: "ADAC Websitewissen",
+              path: "apps/assistant-api/src/mastra/tools/vertex-answer.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+            {
+              id: "fuel-prices",
+              name: "fuel-prices",
+              description: "Live Kraftstoffpreise",
+              path: "apps/assistant-api/src/mastra/tools/fuel-prices.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+            {
+              id: "traffic-news",
+              name: "traffic-news",
+              description: "Aktuelle Verkehrsmeldungen",
+              path: "apps/assistant-api/src/mastra/tools/traffic-news.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+            {
+              id: "vehicle-search",
+              name: "vehicle-search",
+              description: "ADAC Autokatalog",
+              path: "apps/assistant-api/src/mastra/tools/vehicle-search.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+          ],
+          repoWorkflows: [],
+          repoProcessors: [
+            {
+              id: "pii-guardrail",
+              name: "ADAC PII & Prompt-Injection Guardrail",
+              description: "Redacts IBANs, phones, emails and blocks prompt injection.",
+              path: "apps/assistant-api/src/mastra/processors/pii-guardrail.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+          ],
+          repoScorers: [
+            {
+              id: "adac-grounding",
+              name: "ADAC Grounding",
+              description: "Verifies approved adac.de citations.",
+              path: "apps/assistant-api/src/mastra/scorers/adac-grounding.ts",
+              mastraRoot: "apps/assistant-api/src/mastra",
+              sourceCode: "",
+            },
+          ],
+        };
+      },
+    },
+  });
+
+  // 1. Start in System Studio -> click Anna -> click "Open in Agents Studio" -> deep-links straight into Anna!
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  const annaNode = page.locator('[data-system-node="agent:anna"]');
+  await expect(annaNode).toBeVisible();
+  await annaNode.click();
+  await expect(page.getByRole("button", { name: "Open in Agents Studio" })).toBeVisible();
+  await page.getByRole("button", { name: "Open in Agents Studio" }).click();
+
+  // Deep-linked straight into Anna's Agent Detail (not the empty/list overview!)
+  await expect(page.getByRole("heading", { name: "Anna", exact: true })).toBeVisible();
+  await expect(page.getByText("Live Mastra (Workspace)")).toBeVisible();
+
+  // 2. Toggle repo tool `traffic-news` on -> persisted to real PostgreSQL!
+  const trafficBtn = page.getByRole("button", { name: "traffic-news", exact: true });
+  await trafficBtn.scrollIntoViewIfNeeded();
+  await trafficBtn.click();
+  await expect
+    .poll(async () => (await readDbCapabilities()).capabilities.tools)
+    .toContain("traffic-news");
+
+  // 3. Enable Realtime (Dual Voice) -> Google Gemini Live appears expanded, Speak replies toggle appears in Chat!
+  await page.getByRole("button", { name: /Realtime \(Dual Voice\)/i }).click();
+  await expect
+    .poll(async () => (await readDbCapabilities()).capabilities.voice?.mode)
+    .toBe("realtime");
+  await expect(page.getByRole("button", { name: /Speak replies/i })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Install & wire/i }).first()).toBeVisible();
+
+  // 4. Add Slack channel via the Linear "+ Add" menu
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Slack" }).click();
+  await expect
+    .poll(async () =>
+      (await readDbCapabilities()).capabilities.channels.some((c) => c.kind === "slack"),
+    )
+    .toBe(true);
+
+  // 5. Toggle Safety & Quality: prompt injection + IBAN redaction + verify repo processor & scorer pills active
+  await page.getByLabel("Block prompt injection").check();
+  await page.getByRole("button", { name: "IBAN", exact: true }).click();
+  await expect
+    .poll(async () => (await readDbCapabilities()).capabilities.guardrails.promptInjection)
+    .toBe(true);
+  await expect
+    .poll(async () => (await readDbCapabilities()).capabilities.guardrails.pii)
+    .toContain("iban");
+  await expect(page.getByRole("button", { name: "pii-guardrail", exact: true })).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+  await expect(page.getByRole("button", { name: "adac-grounding", exact: true })).toHaveAttribute(
+    "data-active",
+    "true",
+  );
+
+  // Capture light & dark screenshots scrolled to the Mastra Integrations + Safety & Quality sections
+  await page.getByRole("heading", { name: /Safety & quality/i }).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-mastra-integrations-light.png") });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: resolve(screenshotDir, "studio-mastra-integrations-dark.png") });
+  await page.emulateMedia({ colorScheme: "light" });
+
+  // 6. Clicking "Install & wire →" opens the Agents Studio Orchestrator focused on Anna with @mastra/voice-google-gemini-live pre-filled
+  await page
+    .getByRole("button", { name: /Install & wire/i })
+    .first()
+    .click();
+  await expect(page.locator('textarea[name="message"]').first()).toHaveValue(
+    /voice-google-gemini-live/,
+  );
+
+  // 7. Clicking "System" in Agent Detail header jumps back to System Studio
+  await page.getByRole("button", { name: "System", exact: true }).last().click();
+  await expect(page.locator('[data-system-node="agent:anna"]')).toBeVisible();
 });

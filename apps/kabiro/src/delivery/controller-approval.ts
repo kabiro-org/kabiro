@@ -112,6 +112,7 @@ export async function approveDelivery(
         OR (
           ${allowHumanIncomplete}::boolean
           AND review.state = 'incomplete'
+          AND review.finding_source_id IS NULL
           AND NOT EXISTS (
             SELECT 1
             FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
@@ -318,6 +319,7 @@ export async function approveDelivery(
           OR (
             ${allowHumanIncomplete}::boolean
             AND review.state='incomplete'
+            AND review.finding_source_id IS NULL
             AND NOT EXISTS (
               SELECT 1
               FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding

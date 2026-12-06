@@ -232,7 +232,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         client,
         turnID,
         ownerToken,
-        browserTransport: intent.browserTransport,
         isReview: Boolean(reviewAuthority),
       });
       const inbox = await promptRecordedOpenCodeInput(client, intent, true);

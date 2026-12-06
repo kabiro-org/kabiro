@@ -32,7 +32,15 @@ async function setup(reviewMS = 0) {
             SELECT state,stop_intended_at IS NOT NULL AS stopping FROM kabiro.runtime_attempt WHERE id=${id}`;
           expect(intent).toEqual({ state: "pausing", stopping: false });
           paused.push(id);
-          if (rejectPause) throw new Error("Owned Pause dispatch response unavailable");
+          if (rejectPause) {
+            await database.client`
+              INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
+              VALUES(${crypto.randomUUID()},'runtime.actor_rpc','runtime_attempt',${id},
+                ${`runtime.actor_rpc:suspend:${id}`},'attempted',
+                ${JSON.stringify({ action: "suspend", attemptedAt: new Date().toISOString() })}::jsonb)
+              ON CONFLICT (idempotency_key) DO NOTHING`;
+            throw new Error("Owned Pause dispatch response unavailable");
+          }
         },
       },
       1,

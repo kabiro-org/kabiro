@@ -43,7 +43,6 @@ export type TerminalInput = {
   promptID: string;
   text: string;
   criteria: number;
-  submissionPolicy: "native" | null;
 };
 type Message = {
   id: string;

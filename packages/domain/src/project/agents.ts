@@ -1,4 +1,47 @@
 import { z } from "zod";
+import {
+  capabilitiesEqual,
+  DEFAULT_AGENT_CAPABILITIES,
+  hasActiveCapabilities,
+  normalizeProjectAgentCapabilities,
+  type ProjectAgentCapabilities,
+  type ProjectAgentCapabilitiesInput,
+  projectAgentCapabilitiesSchema,
+} from "./mastra-integrations";
+
+export {
+  buildMastraWiringPrompt,
+  capabilitiesEqual,
+  DEFAULT_AGENT_CAPABILITIES,
+  evaluateMastraIntegrationStatus,
+  hasActiveCapabilities,
+  MASTRA_CHANNEL_CATALOG,
+  MASTRA_GUARDRAIL_PII_OPTIONS,
+  MASTRA_VOICE_LANGUAGES,
+  MASTRA_VOICE_PROVIDERS,
+  type MastraChannelOption,
+  type MastraIntegrationReadiness,
+  type MastraVoiceProviderOption,
+  normalizeProjectAgentCapabilities,
+  type ProjectAgentCapabilities,
+  type ProjectAgentCapabilitiesInput,
+  type ProjectAgentChannelConfig,
+  type ProjectAgentChannelKind,
+  type ProjectAgentGuardrailsConfig,
+  type ProjectAgentPiiRule,
+  type ProjectAgentScheduleConfig,
+  type ProjectAgentVoiceConfig,
+  type ProjectAgentVoiceMode,
+  projectAgentCapabilitiesSchema,
+  projectAgentChannelConfigSchema,
+  projectAgentChannelKindSchema,
+  projectAgentGuardrailsConfigSchema,
+  projectAgentPiiRuleSchema,
+  projectAgentScheduleConfigSchema,
+  projectAgentVoiceConfigSchema,
+  projectAgentVoiceModeSchema,
+  requiredPackagesForVoice,
+} from "./mastra-integrations";
 
 export const PROJECT_AGENT_MAX_KNOWLEDGE_DOCS = 10;
 export const PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES = 150_000;
@@ -42,6 +85,7 @@ export const projectAgentCreateInput = z.object({
   mcpConnectionIds: z.array(z.uuid()).max(20).default([]),
   subAgentIds: z.array(z.uuid()).max(20).default([]),
   skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).default([]),
+  capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
 });
 export type ProjectAgentCreate = z.input<typeof projectAgentCreateInput>;
 
@@ -55,6 +99,7 @@ export const projectAgentUpdateInput = z.object({
   mcpConnectionIds: z.array(z.uuid()).max(20).optional(),
   subAgentIds: z.array(z.uuid()).max(20).optional(),
   skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).optional(),
+  capabilities: projectAgentCapabilitiesSchema.optional(),
   recordRevision: z.boolean().optional(),
 });
 export type ProjectAgentUpdate = z.input<typeof projectAgentUpdateInput>;
@@ -73,6 +118,7 @@ export const projectAgentViewSchema = z.object({
   subAgentIds: z.array(z.string()),
   skills: z.array(projectAgentSkillSchema),
   knowledgeDocs: z.array(projectAgentKnowledgeDocSchema),
+  capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
   revisions: z.array(projectAgentRevisionSchema),
   publishedBranch: z.string().nullable(),
   publishedPrUrl: z.string().nullable(),
@@ -197,6 +243,26 @@ export const repoToolSummarySchema = z.object({
 });
 export type RepoToolSummary = z.infer<typeof repoToolSummarySchema>;
 
+export const repoProcessorSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  path: z.string(),
+  mastraRoot: z.string().default("src/mastra"),
+  sourceCode: z.string(),
+});
+export type RepoProcessorSummary = z.infer<typeof repoProcessorSummarySchema>;
+
+export const repoScorerSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  path: z.string(),
+  mastraRoot: z.string().default("src/mastra"),
+  sourceCode: z.string(),
+});
+export type RepoScorerSummary = z.infer<typeof repoScorerSummarySchema>;
+
 export const repoAgentSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -204,10 +270,12 @@ export const repoAgentSummarySchema = z.object({
   path: z.string(),
   mastraRoot: z.string().default("src/mastra"),
   model: z.string().nullable(),
+  temperature: z.number().nullable().default(null),
   instructionsPreview: z.string(),
   instructions: z.string().default(""),
   skills: z.array(projectAgentSkillSchema).default([]),
   knowledgeDocs: z.array(projectAgentKnowledgeDocSchema).default([]),
+  capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
   evals: z
     .array(z.object({ name: z.string(), prompt: z.string(), expected: z.string() }))
     .default([]),
@@ -325,15 +393,20 @@ export const projectAgentsStudioSnapshotSchema = z.object({
   availableModels: z.array(z.string()),
   canPublishToRepo: z.boolean(),
   hasMonitoringHook: z.boolean().default(false),
+  workspaceAwake: z.boolean().default(false),
   agents: z.array(projectAgentViewSchema),
   evals: z.array(projectAgentEvalViewSchema),
   runs: z.array(projectAgentRunViewSchema),
   mcpConnections: z.array(projectMcpOptionSchema),
   mastraRoots: z.array(z.string()).default([]),
   repoTargetFolders: z.array(z.string()).default([]),
+  installedMastraPackages: z.array(z.string()).default([]),
+  configuredEnvKeys: z.array(z.string()).default([]),
   repoAgents: z.array(repoAgentSummarySchema),
   repoWorkflows: z.array(repoWorkflowSummarySchema),
   repoTools: z.array(repoToolSummarySchema),
+  repoProcessors: z.array(repoProcessorSummarySchema).default([]),
+  repoScorers: z.array(repoScorerSummarySchema).default([]),
 });
 export type ProjectAgentsStudioSnapshot = z.infer<typeof projectAgentsStudioSnapshotSchema>;
 
@@ -372,6 +445,11 @@ export function isMastraCandidatePath(path: string): boolean {
   return /(?:^|\/)(?:src\/)?mastra\/.+\.(?:ts|tsx|js|mjs|md|json)$/i.test(path);
 }
 
+export function isMastraPackageManifestPath(path: string): boolean {
+  if (IGNORED_PATH_SEGMENTS.test(path)) return false;
+  return path === "package.json" || /^(?:apps|packages|services)\/[^/]+\/package\.json$/.test(path);
+}
+
 export function extractMastraRoot(path: string): string {
   const match = path.match(/^((?:.*\/)?(?:src\/)?mastra)\//i);
   return match?.[1] ?? "src/mastra";
@@ -388,14 +466,21 @@ export function discoverRepoTargetFolders(paths: readonly string[]): string[] {
 }
 
 export function isAgentSyncedWithRepo(
-  agent: Pick<ProjectAgentView, "instructions" | "description" | "skills" | "knowledgeDocs">,
-  repoAgent: Pick<RepoAgentSummary, "instructions" | "description" | "skills" | "knowledgeDocs">,
+  agent: Pick<ProjectAgentView, "instructions" | "description" | "skills" | "knowledgeDocs"> & {
+    capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
+  },
+  repoAgent: Pick<RepoAgentSummary, "instructions" | "description" | "skills" | "knowledgeDocs"> & {
+    capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
+  },
 ): boolean {
   if (agent.instructions.trim() !== repoAgent.instructions.trim()) return false;
   if (agent.skills.length !== repoAgent.skills.length) return false;
   if (agent.knowledgeDocs.length !== repoAgent.knowledgeDocs.length) return false;
   for (let i = 0; i < agent.skills.length; i += 1) {
     if (agent.skills[i]?.content.trim() !== repoAgent.skills[i]?.content.trim()) return false;
+  }
+  if (agent.capabilities !== undefined && repoAgent.capabilities !== undefined) {
+    if (!capabilitiesEqual(agent.capabilities, repoAgent.capabilities)) return false;
   }
   return true;
 }
@@ -417,6 +502,7 @@ export function generateMastraAgentFiles(input: {
   skills: readonly ProjectAgentSkill[];
   knowledgeDocs: readonly ProjectAgentKnowledgeDoc[];
   evals: readonly { name: string; prompt: string; expected: string }[];
+  capabilities?: ProjectAgentCapabilitiesInput | null | undefined;
   bootstrap?:
     | {
         includeTelemetry?: boolean | undefined;
@@ -463,6 +549,21 @@ export function generateMastraAgentFiles(input: {
       content: `${input.instructions.trim() || `You are ${input.name}.`}\n`,
     },
   ];
+
+  const normalizedCapabilities = normalizeProjectAgentCapabilities(input.capabilities);
+  if (hasActiveCapabilities(normalizedCapabilities)) {
+    files.push({
+      path: `${root}/capabilities.json`,
+      content: `${JSON.stringify(
+        {
+          memory: input.memoryEnabled,
+          ...normalizedCapabilities,
+        },
+        null,
+        2,
+      )}\n`,
+    });
+  }
 
   const usedSkillPaths = new Set<string>();
   for (let i = 0; i < input.skills.length; i += 1) {
@@ -642,19 +743,48 @@ function extractBalancedBlock(source: string, startIndex: number, maxChars = 140
  */
 export function parseMastraRepoFiles(files: readonly { path: string; content: string }[]): {
   mastraRoots: string[];
+  installedMastraPackages: string[];
   repoAgents: RepoAgentSummary[];
   repoWorkflows: RepoWorkflowSummary[];
   repoTools: RepoToolSummary[];
+  repoProcessors: RepoProcessorSummary[];
+  repoScorers: RepoScorerSummary[];
 } {
   const mastraRootSet = new Set<string>();
+  const installedPkgSet = new Set<string>();
   const repoAgents: RepoAgentSummary[] = [];
   const repoWorkflows: RepoWorkflowSummary[] = [];
   const repoTools: RepoToolSummary[] = [];
+  const repoProcessors: RepoProcessorSummary[] = [];
+  const repoScorers: RepoScorerSummary[] = [];
+  const explicitCapabilitiesAgentIds = new Set<string>();
 
   const fileMap = new Map(files.map((f) => [f.path, f.content]));
 
-  // 1. File-based agents: (<prefix>/)?(src/)?mastra/agents/<slug>/config.ts + sibling skills/knowledge/evals
+  // 0. Inspect package.json files for installed @mastra/* & @chat-adapter/* packages
   for (const file of files) {
+    if (!/(?:^|\/)package\.json$/i.test(file.path)) continue;
+    try {
+      const parsed = JSON.parse(file.content) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      for (const deps of [parsed.dependencies, parsed.devDependencies]) {
+        if (!deps || typeof deps !== "object") continue;
+        for (const pkg of Object.keys(deps)) {
+          if (pkg.startsWith("@mastra/") || pkg.startsWith("@chat-adapter/")) {
+            installedPkgSet.add(pkg);
+          }
+        }
+      }
+    } catch {
+      /* Ignore malformed package.json during static scan. */
+    }
+  }
+
+  // 1. File-based agents, tools, processors, scorers & workflows under mastra/**
+  for (const file of files) {
+    if (!isMastraCandidatePath(file.path)) continue;
     const mastraRoot = extractMastraRoot(file.path);
     mastraRootSet.add(mastraRoot);
 
@@ -668,11 +798,18 @@ export function parseMastraRepoFiles(files: readonly { path: string; content: st
       const nameMatch = file.content.match(/\bname\s*:\s*["'`]([^"'`]+)["'`]/);
       const descMatch = file.content.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/);
       const modelMatch = file.content.match(/\bmodel\s*:\s*["'`]([^"'`]+)["'`]/);
+      const tempMatch = file.content.match(/\btemperature\s*:\s*(-?\d+(?:\.\d+)?)/);
+      const parsedTemp = tempMatch?.[1] !== undefined ? Number(tempMatch[1]) : null;
+      const temperature =
+        parsedTemp !== null && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2
+          ? parsedTemp
+          : null;
       const instructions = (fileMap.get(`${folderPrefix}instructions.md`) ?? "").trim();
 
       const skills: ProjectAgentSkill[] = [];
       const knowledgeDocs: ProjectAgentKnowledgeDoc[] = [];
       let evals: Array<{ name: string; prompt: string; expected: string }> = [];
+      let capabilities: ProjectAgentCapabilities = { ...DEFAULT_AGENT_CAPABILITIES };
 
       for (const candidate of files) {
         if (!candidate.path.startsWith(folderPrefix)) continue;
@@ -720,6 +857,16 @@ export function parseMastraRepoFiles(files: readonly { path: string; content: st
           } catch {
             /* Ignore malformed evals.json in preview parse. */
           }
+          continue;
+        }
+        if (rel === "capabilities.json") {
+          try {
+            const parsed = JSON.parse(candidate.content);
+            capabilities = normalizeProjectAgentCapabilities(parsed);
+            explicitCapabilitiesAgentIds.add(idMatch?.[1] ?? folder);
+          } catch {
+            /* Ignore malformed capabilities.json in preview parse. */
+          }
         }
       }
 
@@ -730,10 +877,12 @@ export function parseMastraRepoFiles(files: readonly { path: string; content: st
         path: file.path,
         mastraRoot,
         model: modelMatch?.[1] ?? null,
+        temperature,
         instructionsPreview: instructions.slice(0, 400),
         instructions,
         skills,
         knowledgeDocs,
+        capabilities,
         evals,
         sourceCode: file.content,
       });
@@ -760,13 +909,69 @@ export function parseMastraRepoFiles(files: readonly { path: string; content: st
           path: file.path,
           mastraRoot,
           model: modelMatch?.[1] ?? null,
+          temperature: null,
           instructionsPreview: instr.slice(0, 400),
           instructions: instr,
           skills: [],
           knowledgeDocs: [],
+          capabilities: { ...DEFAULT_AGENT_CAPABILITIES },
           evals: [],
           sourceCode: snippet,
         });
+      }
+    }
+
+    // 1b. Processors / Guardrails: `processors/*.ts` or `satisfies Processor`
+    if (
+      /\.(?:ts|tsx|js|mjs)$/.test(file.path) &&
+      (/(?:^|\/)processors\//i.test(file.path) ||
+        /\bsatisfies\s+Processor\b/.test(file.content) ||
+        /\bprocessInput\s*\(|\bprocessOutputResult\s*\(/.test(file.content))
+    ) {
+      const procRegex = /(?:const|export\s+const)\s+(\w+)\s*=\s*\{/g;
+      for (const match of file.content.matchAll(procRegex)) {
+        const idx = match.index ?? 0;
+        const varName = match[1] ?? "processor";
+        const snippet = extractBalancedBlock(file.content, idx);
+        if (!/\b(?:processInput|processOutputResult|processOutputStream)\b/.test(snippet)) continue;
+        const idMatch = snippet.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/);
+        const nameMatch = snippet.match(/\bname\s*:\s*["'`]([^"'`]+)["'`]/);
+        const descMatch = snippet.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/);
+        const id = idMatch?.[1] ?? slugifyAgentName(varName);
+        if (!repoProcessors.some((p) => p.id === id && p.mastraRoot === mastraRoot)) {
+          repoProcessors.push({
+            id,
+            name: nameMatch?.[1] ?? id,
+            description: descMatch?.[1] ?? "",
+            path: file.path,
+            mastraRoot,
+            sourceCode: snippet,
+          });
+        }
+      }
+    }
+
+    // 1c. Scorers: `createScorer({ id: ..., description: ... })`
+    if (/createScorer\s*\(/.test(file.content) && /\.(?:ts|tsx|js|mjs)$/.test(file.path)) {
+      const scorerRegex = /(?:const|export\s+const)\s+(\w+)\s*=\s*createScorer\s*\(/g;
+      for (const match of file.content.matchAll(scorerRegex)) {
+        const idx = match.index ?? 0;
+        const varName = match[1] ?? "scorer";
+        const snippet = extractBalancedBlock(file.content, idx);
+        const idMatch = snippet.match(/\bid\s*:\s*["'`]([^"'`]+)["'`]/);
+        const nameMatch = snippet.match(/\bname\s*:\s*["'`]([^"'`]+)["'`]/);
+        const descMatch = snippet.match(/\bdescription\s*:\s*["'`]([^"'`]+)["'`]/);
+        const id = idMatch?.[1] ?? slugifyAgentName(varName);
+        if (!repoScorers.some((s) => s.id === id && s.mastraRoot === mastraRoot)) {
+          repoScorers.push({
+            id,
+            name: nameMatch?.[1] ?? id,
+            description: descMatch?.[1] ?? "",
+            path: file.path,
+            mastraRoot,
+            sourceCode: snippet,
+          });
+        }
       }
     }
 
@@ -1041,10 +1246,103 @@ export function parseMastraRepoFiles(files: readonly { path: string; content: st
     }
   }
 
+  // 4. Infer wired Mastra capabilities from `<mastraRoot>/index.ts` for agents without explicit capabilities.json
+  for (const agent of repoAgents) {
+    if (explicitCapabilitiesAgentIds.has(agent.id)) continue;
+    const indexSource =
+      fileMap.get(`${agent.mastraRoot}/index.ts`) ??
+      fileMap.get(`${agent.mastraRoot}/index.js`) ??
+      "";
+    if (!indexSource) continue;
+
+    const rootTools = repoTools.filter((t) => t.mastraRoot === agent.mastraRoot);
+    const rootProcessors = repoProcessors.filter((p) => p.mastraRoot === agent.mastraRoot);
+    const rootScorers = repoScorers.filter((s) => s.mastraRoot === agent.mastraRoot);
+
+    const matchedTools = rootTools
+      .filter((t) => {
+        const camel = t.id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+        return (
+          indexSource.includes(t.id) ||
+          indexSource.includes(`${camel}Tool`) ||
+          indexSource.includes(camel)
+        );
+      })
+      .map((t) => t.id);
+
+    const matchedProcessors = rootProcessors
+      .filter((p) => {
+        const camel = p.id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+        return (
+          indexSource.includes(p.id) ||
+          indexSource.includes(`${camel}Processor`) ||
+          indexSource.includes(camel)
+        );
+      })
+      .map((p) => p.id);
+
+    const matchedScorers = rootScorers
+      .filter((s) => {
+        const camel = s.id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+        return (
+          indexSource.includes(s.id) ||
+          indexSource.includes(`${camel}Scorer`) ||
+          indexSource.includes(camel)
+        );
+      })
+      .map((s) => s.id);
+
+    let voice: ProjectAgentCapabilities["voice"] = null;
+    if (/@mastra\/voice-google-gemini-live/.test(indexSource)) {
+      voice = { mode: "realtime", provider: "google-gemini-live" };
+    } else if (/@mastra\/voice-openai-realtime/.test(indexSource)) {
+      voice = { mode: "realtime", provider: "openai-realtime" };
+    } else if (/CompositeVoice|@mastra\/core\/voice|@mastra\/voice-/.test(indexSource)) {
+      voice = {
+        mode: "composite",
+        inputProvider: /voice-deepgram/.test(indexSource)
+          ? "deepgram"
+          : /voice-openai/.test(indexSource)
+            ? "openai"
+            : "in-cluster-whisper",
+        outputProvider: /voice-elevenlabs/.test(indexSource)
+          ? "elevenlabs"
+          : /voice-cartesia/.test(indexSource)
+            ? "cartesia"
+            : "openai",
+      };
+    }
+
+    const channels: ProjectAgentCapabilities["channels"] = [];
+    if (/@chat-adapter\/slack/.test(indexSource)) channels.push({ kind: "slack", enabled: true });
+    if (/@chat-adapter\/teams/.test(indexSource)) channels.push({ kind: "teams", enabled: true });
+    if (/@chat-adapter\/discord/.test(indexSource))
+      channels.push({ kind: "discord", enabled: true });
+
+    const a2aEnabled = /@mastra\/core\/a2a/.test(indexSource);
+
+    agent.capabilities = normalizeProjectAgentCapabilities({
+      tools: matchedTools,
+      voice,
+      channels,
+      guardrails: {
+        pii: [],
+        promptInjection: false,
+        customProcessors: matchedProcessors,
+      },
+      scorers: matchedScorers,
+      schedules: [],
+      a2a: { enabled: a2aEnabled },
+    });
+  }
+
   return {
     mastraRoots: [...mastraRootSet].sort(),
+    installedMastraPackages: [...installedPkgSet].sort(),
     repoAgents,
     repoWorkflows,
     repoTools,
+    repoProcessors,
+    repoScorers,
   };
 }

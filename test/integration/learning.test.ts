@@ -672,7 +672,7 @@ test("source collection retains real personal scope and never treats an unsuppor
     const saved = learningCase.parse(
       rows.find((row) => row["id"] === `turn:${turn}`)?.["snapshot"],
     );
-    expect(saved.activity).toBe("research");
+    expect(saved.activity).toBe("project-message");
     expect(saved.evidence.find((item) => item.id.endsWith(":source:0"))).toMatchObject({
       body: "knowledge:owned:v1\nActual source read. MAX_RETRIES = 3.",
       truncated: false,

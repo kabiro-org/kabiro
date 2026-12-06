@@ -482,7 +482,7 @@ if (process.argv.includes("--serve")) {
           WHERE source.workspace_id=${path[1] ?? ""} AND source.owner='actor' AND source.writable
             AND attempt.id=${connection.attemptID}
             AND attempt.state='ready' AND attempt.stop_intended_at IS NULL
-            AND binding.delete_intended_at IS NULL AND binding.deleted_at IS NULL`
+            AND attempt.delete_intended_at IS NULL AND attempt.deleted_at IS NULL`
           : [];
         const confirmed =
           !!owner &&

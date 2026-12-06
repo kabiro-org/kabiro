@@ -737,9 +737,27 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
   }
 
   const explicitIncoming = new Set([...edges.values()].map((e) => e.to));
-  const serviceIds = [...nodes.values()].filter((n) => n.kind === "service").map((n) => n.id);
+  const serviceNodes = [...nodes.values()].filter((n) => n.kind === "service");
+  const serviceIds = serviceNodes.map((n) => n.id);
   const datastoreIds = [...nodes.values()].filter((n) => n.kind === "datastore").map((n) => n.id);
   const primaryServiceId = serviceIds[0];
+
+  const owningServiceForPath = (repoPath: string | undefined): string | undefined => {
+    if (!repoPath) return undefined;
+    const normalized = repoPath.replace(/^\/+/, "");
+    let best: { id: string; len: number } | undefined;
+    for (const svc of serviceNodes) {
+      if (!svc.repoPath) continue;
+      const prefix = svc.repoPath.replace(/^\/+|\/+$/g, "");
+      if (!prefix || prefix === "." || prefix === "package.json") continue;
+      if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
+        if (!best || prefix.length > best.len) {
+          best = { id: svc.id, len: prefix.length };
+        }
+      }
+    }
+    return best?.id;
+  };
 
   if (input.latestRelease) {
     const releaseId = `release:${input.latestRelease.version}`;
@@ -757,9 +775,11 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     for (const node of nodes.values()) {
       if (explicitIncoming.has(node.id)) continue;
       if (node.kind === "workflow") {
-        addEdge(primaryServiceId, node.id, "calls", "workflow", true);
+        const ownerId = owningServiceForPath(node.repoPath);
+        addEdge(ownerId ?? primaryServiceId, node.id, "calls", "workflow", !ownerId);
       } else if (node.kind === "agent") {
-        addEdge(primaryServiceId, node.id, "serves", "agent", true);
+        const ownerId = owningServiceForPath(node.repoPath);
+        addEdge(ownerId ?? primaryServiceId, node.id, "serves", "agent", !ownerId);
       }
     }
   }
