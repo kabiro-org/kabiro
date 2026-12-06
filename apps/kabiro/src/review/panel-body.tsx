@@ -297,7 +297,6 @@ export function ReviewPanelBody(props: {
                               active={props.active && stageMode() === "recording"}
                               fullscreen={isFullscreen()}
                               activeScenarioTitle={activeRunningScenario()}
-                              onRequestFullscreen={() => void toggleStageFullscreen()}
                               onError={props.onError}
                             />
                             <RecordingScenarioSummary

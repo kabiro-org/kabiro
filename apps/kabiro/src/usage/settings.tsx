@@ -18,6 +18,7 @@ import {
 } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getCurrentCompute, getUsage, saveUsage } from "../server-functions/usage";
+import { ChoiceSelect } from "../ui/select";
 import {
   SettingsAuthorityBadge,
   SettingsCard,
@@ -689,38 +690,52 @@ export function UsageSettings(props: {
                         </label>
                       )}
                     </For>
-                    <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                      {t("settingsCore.usageComputeTier")}
-                      <select
+                    <div class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
+                      <label for="usage-compute-tier">{t("settingsCore.usageComputeTier")}</label>
+                      <ChoiceSelect
+                        id="usage-compute-tier"
+                        aria-label={t("settingsCore.usageComputeTier")}
                         value={policy().computeTier}
-                        onChange={(event) =>
+                        options={[
+                          { value: "small", label: t("settingsCore.usageComputeTierSmall") },
+                          { value: "medium", label: t("settingsCore.usageComputeTierMedium") },
+                          { value: "large", label: t("settingsCore.usageComputeTierLarge") },
+                        ]}
+                        onChange={(next) =>
                           setPolicy((previous) => ({
                             ...previous,
-                            computeTier: event.currentTarget.value as ComputeTier,
+                            computeTier: next as ComputeTier,
                           }))
                         }
-                      >
-                        <option value="small">{t("settingsCore.usageComputeTierSmall")}</option>
-                        <option value="medium">{t("settingsCore.usageComputeTierMedium")}</option>
-                        <option value="large">{t("settingsCore.usageComputeTierLarge")}</option>
-                      </select>
-                    </label>
-                    <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
-                      {t("settingsCore.usageOvercommitPercent")}
-                      <select
+                      />
+                      <small class="text-xs text-ink-muted">
+                        {t("settingsCore.usageComputeTierHint")}
+                      </small>
+                    </div>
+                    <div class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
+                      <label for="usage-overcommit-percent">
+                        {t("settingsCore.usageOvercommitPercent")}
+                      </label>
+                      <ChoiceSelect
+                        id="usage-overcommit-percent"
+                        aria-label={t("settingsCore.usageOvercommitPercent")}
                         value={String(policy().overcommitPercent)}
-                        onChange={(event) =>
+                        options={[
+                          { value: "100", label: t("settingsCore.usageOvercommitStrict") },
+                          { value: "150", label: t("settingsCore.usageOvercommitBalanced") },
+                          { value: "200", label: t("settingsCore.usageOvercommitHigh") },
+                        ]}
+                        onChange={(next) =>
                           setPolicy((previous) => ({
                             ...previous,
-                            overcommitPercent: Number(event.currentTarget.value),
+                            overcommitPercent: Number(next),
                           }))
                         }
-                      >
-                        <option value="100">{t("settingsCore.usageOvercommitStrict")}</option>
-                        <option value="150">{t("settingsCore.usageOvercommitBalanced")}</option>
-                        <option value="200">{t("settingsCore.usageOvercommitHigh")}</option>
-                      </select>
-                    </label>
+                      />
+                      <small class="text-xs text-ink-muted">
+                        {t("settingsCore.usageOvercommitHint")}
+                      </small>
+                    </div>
                     <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
                       {t("settingsCore.usageFinishReserve")}
                       <div class="flex items-center gap-2">

@@ -17,6 +17,18 @@ import (
 	"time"
 )
 
+const previewOpenboxConfigPath = "/tmp/kabiro-openbox-rc.xml"
+const previewOpenboxConfig = `<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <applications>
+    <application class="*">
+      <decor>no</decor>
+      <maximized>yes</maximized>
+    </application>
+  </applications>
+</openbox_config>
+`
+
 const (
 	desktopDisplay       = ":99"
 	desktopGeometry      = "1280x720"
@@ -621,7 +633,13 @@ func startVirtualDesktopMode(ctx context.Context, withAgentDesktop bool) (deskto
 
 	var wmCmd *exec.Cmd
 	if openbox, lookErr := exec.LookPath("openbox"); lookErr == nil {
-		wmCmd = exec.CommandContext(ctx, openbox)
+		wmArgs := []string{}
+		if !withAgentDesktop {
+			if os.WriteFile(previewOpenboxConfigPath, []byte(previewOpenboxConfig), 0600) == nil {
+				wmArgs = append(wmArgs, "--config-file", previewOpenboxConfigPath)
+			}
+		}
+		wmCmd = exec.CommandContext(ctx, openbox, wmArgs...)
 		wmCmd.Env = state.env()
 		wmCmd.Stdout = io.Discard
 		wmCmd.Stderr = io.Discard

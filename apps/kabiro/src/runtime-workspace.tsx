@@ -556,7 +556,6 @@ function AttachedRuntimeFrame(props: {
     props.attempt?.state === "resuming" && Boolean(props.attempt?.failure);
   const [previewSurface, setPreviewSurface] = createSignal<"browser" | "desktop">("browser");
   const [vncStatus, setVncStatus] = createSignal<VncConnectionState>("disconnected");
-  const [vncScaleFit, setVncScaleFit] = createSignal(true);
   const [vncAttempt, setVncAttempt] = createSignal(0);
   let captureVncFrame: (() => Promise<void>) | undefined;
   const [vncCapture, setVncCapture] = createSignal<
@@ -823,15 +822,7 @@ function AttachedRuntimeFrame(props: {
                   : t("workspace.vncDisconnected")}
             </span>
           </div>
-          <div class="flex flex-none items-center gap-1">
-            <button
-              type="button"
-              class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
-              aria-pressed={vncScaleFit() ? "true" : "false"}
-              onClick={() => setVncScaleFit((prev) => !prev)}
-            >
-              {vncScaleFit() ? t("workspace.vncScaleFit") : t("workspace.vncScaleActual")}
-            </button>
+          <div class="flex flex-none items-center gap-1.5">
             <Show when={props.review}>
               <button
                 type="button"
@@ -843,13 +834,15 @@ function AttachedRuntimeFrame(props: {
                 <span>{t("workspace.recordingComment")}</span>
               </button>
             </Show>
-            <button
-              type="button"
-              class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
-              onClick={() => setVncAttempt((n) => n + 1)}
-            >
-              {t("workspace.vncReconnect")}
-            </button>
+            <Show when={vncStatus() === "disconnected" || vncStatus() === "failed"}>
+              <button
+                type="button"
+                class="inline-flex h-6 min-h-0 items-center px-2 py-0 rounded-pill border border-line-subtle bg-transparent text-[11px] font-medium text-ink-muted hover:text-ink cursor-pointer"
+                onClick={() => setVncAttempt((n) => n + 1)}
+              >
+                {t("workspace.vncReconnect")}
+              </button>
+            </Show>
           </div>
         </Show>
       </div>
@@ -873,14 +866,11 @@ function AttachedRuntimeFrame(props: {
                 url={previewVncURL()}
                 mode="preview"
                 active={props.active !== false}
-                hideToolbar
-                scaleToFit={vncScaleFit()}
                 connectAttempt={vncAttempt()}
                 onStatusChange={setVncStatus}
                 onRegisterCapture={(fn) => {
                   captureVncFrame = fn;
                 }}
-                canComment={Boolean(props.review)}
                 onCaptureFrame={(frame) => {
                   setVncCapture({
                     id: crypto.randomUUID(),

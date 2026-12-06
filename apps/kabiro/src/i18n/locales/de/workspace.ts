@@ -419,8 +419,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   vncConnectionUnavailable: "Verbindung zum virtuellen Desktop nicht verfügbar.",
   vncConnectionEnded: "Sitzung des virtuellen Desktops beendet.",
   vncFrameUnavailable: "Warte, bis der Desktop-Frame geladen ist, bevor du kommentierst.",
-  vncScaleFit: "Einpassen",
-  vncScaleActual: "1:1",
   vncReconnect: "Neu verbinden",
   runtimeRemoteDesktop: "Remote-Desktop",
   runtimeOpenRemoteDesktop: "Remote-Desktop öffnen",

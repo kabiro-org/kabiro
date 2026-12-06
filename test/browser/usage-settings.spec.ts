@@ -228,8 +228,10 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   await usage.getByRole("button", { name: "Edit limits", exact: true }).click();
   await expect(usage.getByLabel("Monthly Coding allowance")).toHaveValue("", { timeout: 5000 });
   await usage.getByLabel("Monthly Coding allowance").fill("1");
-  await usage.getByLabel("Workspace & desktop size").selectOption("medium");
-  await usage.getByLabel("Desktop burst overcommit").selectOption("150");
+  await usage.getByLabel("Workspace & desktop size").click();
+  await page.getByRole("option", { name: /Medium/ }).click();
+  await usage.getByLabel("Desktop burst overcommit").click();
+  await page.getByRole("option", { name: /150%/ }).click();
   await usage.getByRole("button", { name: "Save limits", exact: true }).click();
   await expect(usage.getByRole("alert")).toBeVisible();
   await usage.getByRole("button", { name: "Retry exact save" }).click();

@@ -401,8 +401,6 @@ export const workspaceEn = {
   vncConnectionUnavailable: "Virtual desktop connection unavailable.",
   vncConnectionEnded: "Virtual desktop session ended.",
   vncFrameUnavailable: "Wait for the desktop frame to load before annotating.",
-  vncScaleFit: "Fit",
-  vncScaleActual: "1:1",
   vncReconnect: "Reconnect",
   runtimeRemoteDesktop: "Remote desktop",
   runtimeOpenRemoteDesktop: "Open remote desktop",

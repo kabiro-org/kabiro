@@ -142,7 +142,7 @@ func RunPreviewDesktopWorker(ctx context.Context) error {
 	appURL := "http://" + primaryApp + ".kabiro.invalid/"
 	chromeArgs := []string{
 		"--no-sandbox", "--test-type", "--no-zygote", "--disable-dev-shm-usage",
-		"--window-size=1280,720", "--window-position=0,0",
+		"--start-maximized", "--window-size=1280,720", "--window-position=0,0",
 		"--disable-gpu", "--in-process-gpu", "--renderer-process-limit=2",
 		"--proxy-server=http://127.0.0.1:3128", "--proxy-bypass-list=<-loopback>", "--disable-quic",
 		"--disable-background-networking", "--disable-sync", "--disable-extensions",
