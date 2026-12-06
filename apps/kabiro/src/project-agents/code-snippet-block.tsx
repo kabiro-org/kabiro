@@ -49,7 +49,7 @@ export function CodeSnippetBlock(props: {
   }
 
   return (
-    <div class="code-viewer flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)]">
+    <div class="code-viewer flex min-h-0 flex-1 flex-col overflow-hidden rounded-[8px] border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)]">
       <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-3.5 py-2">
         <span class="truncate font-mono text-[11px] font-medium text-ink-muted">
           {props.filePath ?? props.language ?? "typescript"}

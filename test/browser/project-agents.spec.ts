@@ -339,6 +339,10 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.getByRole("button", { name: "Connect target" }).click();
   await expect(page.getByRole("button", { name: /Hetzner Cloud/ })).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal.png") });
+  await page.getByRole("tab", { name: "Setup guide" }).click();
+  await expect(page.getByText("setup.sh")).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-targets-modal-setup.png") });
+  await page.getByRole("tab", { name: "Connection" }).click();
   await page.getByPlaceholder("Production EU").fill("Production EU");
   await page.getByRole("button", { name: "Save target" }).click();
   await expect(page.getByText("Production EU")).toBeVisible();
@@ -360,11 +364,12 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.getByRole("menuitem", { name: /Web Service/i }).click();
   await expect(page.locator('[data-system-node^="bp:web-service-"]')).toBeVisible();
 
-  // Wire Web Service -> PostgreSQL Database and inspect live Hetzner Pulumi TS preview!
+  // Wire Web Service -> PostgreSQL Database and inspect live syntax-highlighted Hetzner Pulumi TS preview!
   await page.getByRole("button", { name: /\+ PostgreSQL Database/ }).click();
   await expect(page.getByRole("button", { name: /✓ PostgreSQL Database/ })).toBeVisible();
-  await page.getByRole("button", { name: "Pulumi TS" }).click();
-  await expect(page.getByText(/hcloud\.Server/)).toBeVisible();
+  await page.getByRole("tab", { name: "Pulumi TS" }).click();
+  await expect(page.getByText("infra/index.ts")).toBeVisible();
+  await expect(page.getByText(/hcloud\.Server/).first()).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-blueprint-builder.png") });
 
   await page.getByRole("button", { name: "Plan deploy" }).click();

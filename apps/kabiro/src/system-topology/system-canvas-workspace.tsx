@@ -20,6 +20,7 @@ import {
   type SystemTopologySnapshot,
 } from "#domain/project/system-topology";
 import { plainErrorMessage } from "../command-error";
+import { ProviderIcon } from "../deploy-targets/provider-icon";
 import { formatTime, t } from "../i18n/client";
 import { Icon, type IconName } from "../icon";
 import { AgentOrb } from "../project-agents/agent-orb";
@@ -530,6 +531,9 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-accent [&_svg]:size-3"
                 title={t("desktop.systemNavTargets")}
               >
+                <Show when={activeTarget()}>
+                  {(tgt) => <ProviderIcon provider={tgt().provider} size={13} />}
+                </Show>
                 <span class="max-w-[140px] truncate">{activeTarget()?.name}</span>
                 <Show when={activeTarget()?.lastReleaseVersion}>
                   {(ver) => <span class="font-mono text-[10.5px] text-ink-faint">v{ver()}</span>}
@@ -540,7 +544,10 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 <For each={targets()}>
                   {(item) => (
                     <MenuItem value={item.id} onSelect={() => setSelectedTargetId(item.id)}>
-                      {item.id === activeTarget()?.id ? `✓ ${item.name}` : item.name}
+                      <span class="inline-flex items-center gap-2">
+                        <ProviderIcon provider={item.provider} size={13} />
+                        <span>{item.id === activeTarget()?.id ? `✓ ${item.name}` : item.name}</span>
+                      </span>
                     </MenuItem>
                   )}
                 </For>
@@ -680,7 +687,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
       {/* Main Split: 2D Railway-style Topology Canvas + Right Inspector */}
       <div
         class={`grid min-h-0 flex-1 ${
-          selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"
+          selectedNode() ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_400px]" : "grid-cols-1"
         }`}
       >
         <div
@@ -1223,7 +1230,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                 </button>
               </div>
 
-              <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-5 py-4">
                 <Show
                   when={selectedBlueprint()}
                   fallback={
@@ -1316,41 +1323,43 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                         </div>
                       </Show>
 
-                      {/* Contextual Actions */}
-                      <div class="grid gap-2">
-                        <Show
-                          when={
-                            (node().kind === "agent" || node().kind === "workflow") &&
-                            props.onOpenAgents
-                          }
-                        >
-                          <Button
-                            type="button"
-                            class="quiet-button h-8 justify-center text-xs"
-                            onClick={() => props.onOpenAgents?.()}
+                      {/* Calm Linear Contextual Footer Actions */}
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div class="flex items-center gap-1">
+                          <Show
+                            when={
+                              (node().kind === "agent" || node().kind === "workflow") &&
+                              props.onOpenAgents
+                            }
                           >
-                            <Icon name="agents" />
-                            <span>{t("desktop.systemOpenAgentsStudio")}</span>
-                          </Button>
-                        </Show>
-                        <Show
-                          when={
-                            node().kind === "release" &&
-                            (props.onNavigateTab || props.onOpenSettings)
-                          }
-                        >
-                          <Button
-                            type="button"
-                            class="quiet-button h-8 justify-center text-xs"
-                            onClick={() => openTabOrSettings("releases", "releases")}
+                            <button
+                              type="button"
+                              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                              onClick={() => props.onOpenAgents?.()}
+                            >
+                              <Icon name="agents" />
+                              <span>{t("desktop.systemOpenAgentsStudio")}</span>
+                            </button>
+                          </Show>
+                          <Show
+                            when={
+                              node().kind === "release" &&
+                              (props.onNavigateTab || props.onOpenSettings)
+                            }
                           >
-                            <Icon name="settings" />
-                            <span>{t("desktop.systemOpenReleases")}</span>
-                          </Button>
-                        </Show>
-                        <Button
+                            <button
+                              type="button"
+                              class="inline-flex h-7.5 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+                              onClick={() => openTabOrSettings("releases", "releases")}
+                            >
+                              <Icon name="release" />
+                              <span>{t("desktop.systemOpenReleases")}</span>
+                            </button>
+                          </Show>
+                        </div>
+                        <button
                           type="button"
-                          class="quiet-button h-8 justify-center text-xs"
+                          class="quiet-button h-7.5 px-2.5 text-xs font-medium"
                           onClick={() =>
                             props.onBuildWithOrchestrator({
                               title: `${t("desktop.systemInspectAiTitle")}: ${node().label}`,
@@ -1372,7 +1381,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                         >
                           <Icon name="agent" />
                           <span>{t("desktop.systemInspectWithAi")}</span>
-                        </Button>
+                        </button>
                       </div>
                     </div>
                   }
