@@ -335,8 +335,7 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // 6. Connect a Managed Deploy Target inside System -> Targets, Test Connection, Plan & Approve on Topology, check Releases audit trail
-  await page.getByRole("button", { name: "Connect target" }).click();
+  // 6. Connect a Managed Deploy Target inside System -> Targets (1-click auto-opens form!), Test Connection, Plan & Approve on Topology, check Releases audit trail
   await page.getByRole("button", { name: "Connect target" }).click();
   await page.getByPlaceholder("Production EU").fill("Production EU");
   await page.getByRole("button", { name: "Save target" }).click();

@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createMemo, onSettled } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { InterviewQuestion } from "#domain/conversation/conversation";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import type { KabiroZeroContext, KabiroZeroSchema } from "#zero-schema";
@@ -275,9 +275,18 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     openTab();
   }
 
-  function openSystemSpace(beside = false, companion?: SplitPaneSlot | null) {
+  const [systemInitialTab, setSystemInitialTab] = createSignal<
+    "topology" | "releases" | "signals" | "targets" | undefined
+  >(undefined);
+
+  function openSystemSpace(
+    beside = false,
+    companion?: SplitPaneSlot | null,
+    initialTab?: "topology" | "releases" | "signals" | "targets",
+  ) {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
+    if (initialTab) setSystemInitialTab(initialTab);
     const openTab = () =>
       workspaceActions.openWorkspaceTab({
         id: `system:${projectID}`,
@@ -421,8 +430,12 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     ) => openOrchestrator(beside, options),
     openAgentsSpace: (beside = false, companion?: SplitPaneSlot | null) =>
       openAgentsSpace(beside, companion),
-    openSystemSpace: (beside = false, companion?: SplitPaneSlot | null) =>
-      openSystemSpace(beside, companion),
+    openSystemSpace: (
+      beside = false,
+      companion?: SplitPaneSlot | null,
+      initialTab?: "topology" | "releases" | "signals" | "targets",
+    ) => openSystemSpace(beside, companion, initialTab),
+    systemInitialTab,
     planAgentWithOrchestrator: (input: { title?: string | undefined; prompt: string }) =>
       planAgentInTicketThread(input),
     openWikiSpace: (beside = false, companion?: SplitPaneSlot | null) =>

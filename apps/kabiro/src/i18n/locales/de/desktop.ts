@@ -222,12 +222,10 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   systemAutoLayout: "Auto-Layout",
   systemFixInThread: "Im Thread fixen",
   systemRecentSignalsTitle: "Aktuelle Produktions-Vorfälle",
-  systemNoIncidents: "Keine offenen Produktions-Vorfälle gemeldet.",
   systemStagePromotions: "Stage-Promotion & Rollback",
   systemPromoteToTarget: "Auf {{ target }} planen",
   systemRollbackTo: "Rollback auf v{{ version }}",
   systemAuditTrail: "Deployment-Verlauf",
-  systemNoPromotions: "Noch keine Deployments protokolliert.",
   systemAddComponentMenuHint:
     "Wähle einen Baustein für sauberen Pulumi-TypeScript-Code in einem eigenen Thread.",
   paletteKeywordsWiki: "wiki doku dokumentation wissen seiten docs knowledge",

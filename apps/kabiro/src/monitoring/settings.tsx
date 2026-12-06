@@ -12,6 +12,7 @@ import { createMonitoringSettingsState } from "./settings-state";
 
 export function MonitoringSettings(props: {
   active: boolean;
+  embedded?: boolean | undefined;
   project: { id: string; name: string } | undefined;
   onOpenMCP(): void;
   navigation?: JSX.Element;
@@ -91,7 +92,13 @@ export function MonitoringSettings(props: {
       <Show when={!activeSecret()}>
         <header class="input-overview-heading workspace-heading mb-5">
           <div class="workspace-heading-title basis-auto">
-            <h2 class="input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink">
+            <h2
+              class={
+                props.embedded
+                  ? "m-0 text-sm font-semibold tracking-[var(--tracking-tight)] text-ink"
+                  : "input-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink"
+              }
+            >
               {t("settingsOps.monitoringTitle")}
             </h2>
             <div class="workspace-action-leading">{props.navigation}</div>

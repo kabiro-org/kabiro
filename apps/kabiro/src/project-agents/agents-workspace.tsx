@@ -28,6 +28,7 @@ export interface AgentsWorkspaceProps {
   projectName: string;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
+  onOpenSystemSignals?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;
   onOpenIDE?: (() => void) | undefined;
 }
@@ -827,7 +828,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                   }}
                   onRefresh={refresh}
                   onInvestigateWithAI={props.onBuildWithOrchestrator}
-                  onOpenSettings={props.onOpenSettings}
+                  onOpenSettings={props.onOpenSystemSignals ?? props.onOpenSettings}
                 />
               </Match>
             </Switch>

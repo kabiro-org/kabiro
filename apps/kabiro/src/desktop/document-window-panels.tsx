@@ -320,6 +320,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
                 onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
                 onOpenSettings={() => model.openSettings()}
+                onOpenSystemSignals={() => model.openSystemSpace(false, undefined, "signals")}
                 onOpenPreview={() => model.openPreviewSpace()}
                 onOpenIDE={() => {
                   const target = model.ideTargets().find((entry) => !entry.changeId);
@@ -336,6 +337,7 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
                 projectSlug={model.selectedProject()?.slug}
+                initialTab={model.systemInitialTab()}
                 onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
                 onOpenAgents={() => model.openAgentsSpace(false)}
                 onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}

@@ -215,12 +215,10 @@ export const desktopEn = {
   systemAutoLayout: "Auto-layout",
   systemFixInThread: "Fix in thread",
   systemRecentSignalsTitle: "Live production incidents",
-  systemNoIncidents: "No open production incidents recorded.",
   systemStagePromotions: "Stage promotions & rollback",
   systemPromoteToTarget: "Plan on {{ target }}",
   systemRollbackTo: "Rollback to v{{ version }}",
   systemAuditTrail: "Deployment audit trail",
-  systemNoPromotions: "No deployment promotions recorded yet.",
   systemAddComponentMenuHint:
     "Choose a starter block to author Pulumi TypeScript in a focused thread.",
   paletteKeywordsWiki: "wiki docs documentation knowledge pages",
