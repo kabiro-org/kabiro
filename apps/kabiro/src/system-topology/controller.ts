@@ -3,6 +3,7 @@ import type { createDatabase } from "#db/client";
 import {
   monitoringHook,
   monitoringIncident,
+  operation,
   project,
   projectAgent,
   projectAgentRun,
@@ -10,6 +11,8 @@ import {
 } from "#db/schema";
 import { isMastraCandidatePath } from "#domain/project/agents";
 import {
+  isPulumiInfraPath,
+  type SystemNodePosition,
   type SystemTopologyReleaseSummary,
   type SystemTopologySnapshot,
   synthesizeSystemTopology,
@@ -18,6 +21,8 @@ import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { createMCPConnections } from "../mcp/api";
+
+const LAYOUT_KIND = "system.layout";
 
 function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
@@ -32,86 +37,107 @@ export function createSystemTopologyController(dependencies: {
 }) {
   const { database, forge, forgeOwner, mcpConnections } = dependencies;
 
+  async function requireSystemAuthority(userID: string, projectID: string) {
+    const access = await database.client.begin(async (sql) =>
+      projectAccessIn(sql, userID, projectID),
+    );
+    if (!access.develop && !access.manage) {
+      throw new CommandError(
+        "forbidden",
+        "Developer or Project Manager permission is required to view System topology.",
+      );
+    }
+    return access;
+  }
+
   return {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
-      const access = await database.client.begin(async (sql) =>
-        projectAccessIn(sql, userID, projectID),
-      );
-      if (!access.develop && !access.manage) {
-        throw new CommandError(
-          "forbidden",
-          "Developer or Project Manager permission is required to view System topology.",
-        );
-      }
+      await requireSystemAuthority(userID, projectID);
 
-      const [[proj], hooks, agents, prodRuns, incidents, releases] = await Promise.all([
-        database.db
-          .select({ id: project.id, name: project.name, repositoryUrl: project.repositoryUrl })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .limit(1),
-        database.db
-          .select({ id: monitoringHook.id })
-          .from(monitoringHook)
-          .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-          .limit(1),
-        database.db
-          .select({
-            id: projectAgent.id,
-            slug: projectAgent.slug,
-            name: projectAgent.name,
-            description: projectAgent.description,
-            mcpConnectionIds: projectAgent.mcpConnectionIds,
-            subAgentIds: projectAgent.subAgentIds,
-          })
-          .from(projectAgent)
-          .where(eq(projectAgent.projectId, projectID)),
-        database.db
-          .select({
-            id: projectAgentRun.id,
-            agentId: projectAgentRun.agentId,
-            entityName: projectAgentRun.entityName,
-            kind: projectAgentRun.kind,
-            status: projectAgentRun.status,
-            environment: projectAgentRun.environment,
-            promptVersion: projectAgentRun.promptVersion,
-            durationMs: projectAgentRun.durationMs,
-            feedbackScore: projectAgentRun.feedbackScore,
-          })
-          .from(projectAgentRun)
-          .where(
-            and(eq(projectAgentRun.projectId, projectID), eq(projectAgentRun.source, "production")),
-          )
-          .orderBy(desc(projectAgentRun.createdAt))
-          .limit(200),
-        database.db
-          .select({
-            id: monitoringIncident.id,
-            title: monitoringIncident.title,
-            status: monitoringIncident.state,
-            context: monitoringIncident.context,
-            ticketId: monitoringIncident.ticketId,
-            createdAt: monitoringIncident.lastSeenAt,
-          })
-          .from(monitoringIncident)
-          .where(eq(monitoringIncident.projectId, projectID))
-          .orderBy(desc(monitoringIncident.lastSeenAt))
-          .limit(60),
-        database.db
-          .select({
-            id: projectRelease.id,
-            version: projectRelease.version,
-            commitSha: projectRelease.commitSha,
-            publishedAt: projectRelease.publishedAt,
-            artifacts: projectRelease.artifacts,
-          })
-          .from(projectRelease)
-          .where(
-            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
-          )
-          .orderBy(desc(projectRelease.publishedAt))
-          .limit(1),
-      ]);
+      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow]] = await Promise.all(
+        [
+          database.db
+            .select({ id: project.id, name: project.name, repositoryUrl: project.repositoryUrl })
+            .from(project)
+            .where(eq(project.id, projectID))
+            .limit(1),
+          database.db
+            .select({ id: monitoringHook.id })
+            .from(monitoringHook)
+            .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+            .limit(1),
+          database.db
+            .select({
+              id: projectAgent.id,
+              slug: projectAgent.slug,
+              name: projectAgent.name,
+              description: projectAgent.description,
+              mcpConnectionIds: projectAgent.mcpConnectionIds,
+              subAgentIds: projectAgent.subAgentIds,
+            })
+            .from(projectAgent)
+            .where(eq(projectAgent.projectId, projectID)),
+          database.db
+            .select({
+              id: projectAgentRun.id,
+              agentId: projectAgentRun.agentId,
+              entityName: projectAgentRun.entityName,
+              kind: projectAgentRun.kind,
+              status: projectAgentRun.status,
+              environment: projectAgentRun.environment,
+              promptVersion: projectAgentRun.promptVersion,
+              durationMs: projectAgentRun.durationMs,
+              feedbackScore: projectAgentRun.feedbackScore,
+            })
+            .from(projectAgentRun)
+            .where(
+              and(
+                eq(projectAgentRun.projectId, projectID),
+                eq(projectAgentRun.source, "production"),
+              ),
+            )
+            .orderBy(desc(projectAgentRun.createdAt))
+            .limit(200),
+          database.db
+            .select({
+              id: monitoringIncident.id,
+              title: monitoringIncident.title,
+              status: monitoringIncident.state,
+              context: monitoringIncident.context,
+              ticketId: monitoringIncident.ticketId,
+              createdAt: monitoringIncident.lastSeenAt,
+            })
+            .from(monitoringIncident)
+            .where(eq(monitoringIncident.projectId, projectID))
+            .orderBy(desc(monitoringIncident.lastSeenAt))
+            .limit(60),
+          database.db
+            .select({
+              id: projectRelease.id,
+              version: projectRelease.version,
+              commitSha: projectRelease.commitSha,
+              publishedAt: projectRelease.publishedAt,
+              artifacts: projectRelease.artifacts,
+            })
+            .from(projectRelease)
+            .where(
+              and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
+            )
+            .orderBy(desc(projectRelease.publishedAt))
+            .limit(12),
+          database.db
+            .select({ payload: operation.payload })
+            .from(operation)
+            .where(
+              and(
+                eq(operation.kind, LAYOUT_KIND),
+                eq(operation.scopeType, "project"),
+                eq(operation.scopeId, projectID),
+              ),
+            )
+            .limit(1),
+        ],
+      );
 
       // Optional MCP view
       const mcps: Array<{ id: string; name: string; description: string; connected: boolean }> = [];
@@ -133,7 +159,7 @@ export function createSystemTopologyController(dependencies: {
         }
       }
 
-      // Optional Forgejo repo scan
+      // Optional Forgejo repo scan (Mastra + Pulumi infra/*.ts + actor template)
       let repoPaths: string[] = [];
       const repoFiles: Array<{ path: string; content: string }> = [];
       const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
@@ -147,10 +173,11 @@ export function createSystemTopologyController(dependencies: {
             .filter(
               (entry) =>
                 (isMastraCandidatePath(entry.path) ||
+                  isPulumiInfraPath(entry.path) ||
                   entry.path === ".kabiro/actor-template.json") &&
                 entry.size <= 128_000,
             )
-            .slice(0, 60);
+            .slice(0, 75);
           const loaded = await Promise.all(
             candidates.map(async (entry) => ({
               path: entry.path,
@@ -166,16 +193,22 @@ export function createSystemTopologyController(dependencies: {
         }
       }
 
-      const rel = releases[0];
-      const latestRelease: SystemTopologyReleaseSummary | null = rel?.publishedAt
-        ? {
-            id: rel.id,
-            version: rel.version,
-            commitSha: rel.commitSha,
-            publishedAt: rel.publishedAt.toISOString(),
-            artifactCount: Array.isArray(rel.artifacts) ? rel.artifacts.length : 0,
-          }
-        : null;
+      const releaseSummaries: SystemTopologyReleaseSummary[] = releases
+        .filter((r) => Boolean(r.publishedAt))
+        .map((r) => ({
+          id: r.id,
+          version: r.version,
+          commitSha: r.commitSha,
+          publishedAt: (r.publishedAt as Date).toISOString(),
+          artifactCount: Array.isArray(r.artifacts) ? r.artifacts.length : 0,
+        }));
+      const latestRelease = releaseSummaries[0] ?? null;
+
+      const rawLayout = (layoutRow?.payload ?? {}) as {
+        positions?: Record<string, SystemNodePosition>;
+      };
+      const nodePositions =
+        rawLayout.positions && typeof rawLayout.positions === "object" ? rawLayout.positions : {};
 
       return synthesizeSystemTopology({
         projectId: projectID,
@@ -183,6 +216,8 @@ export function createSystemTopologyController(dependencies: {
         hasMonitoringHook: hooks.length > 0,
         repoPaths,
         repoFiles,
+        nodePositions,
+        releases: releaseSummaries,
         studioAgents: agents.map((a) => ({
           id: a.id,
           slug: a.slug,
@@ -199,6 +234,64 @@ export function createSystemTopologyController(dependencies: {
         mcps,
         latestRelease,
       });
+    },
+
+    async saveLayout(
+      userID: string,
+      projectID: string,
+      positions: Record<string, SystemNodePosition>,
+    ): Promise<{ saved: true; positions: Record<string, SystemNodePosition> }> {
+      await requireSystemAuthority(userID, projectID);
+      const sanitized: Record<string, SystemNodePosition> = {};
+      for (const [key, pos] of Object.entries(positions).slice(0, 200)) {
+        if (
+          key.length > 0 &&
+          key.length <= 160 &&
+          Number.isFinite(pos.x) &&
+          Number.isFinite(pos.y)
+        ) {
+          sanitized[key] = {
+            x: Math.max(0, Math.min(8000, Math.round(pos.x))),
+            y: Math.max(0, Math.min(8000, Math.round(pos.y))),
+          };
+        }
+      }
+
+      const now = new Date();
+      const [existing] = await database.db
+        .select({ id: operation.id })
+        .from(operation)
+        .where(
+          and(
+            eq(operation.kind, LAYOUT_KIND),
+            eq(operation.scopeType, "project"),
+            eq(operation.scopeId, projectID),
+          ),
+        )
+        .limit(1);
+
+      if (existing) {
+        await database.db
+          .update(operation)
+          .set({ payload: { positions: sanitized }, updatedAt: now })
+          .where(eq(operation.id, existing.id));
+      } else {
+        await database.db.insert(operation).values({
+          id: crypto.randomUUID(),
+          kind: LAYOUT_KIND,
+          scopeType: "project",
+          scopeId: projectID,
+          idempotencyKey: `${LAYOUT_KIND}:${projectID}`,
+          state: "active",
+          payload: { positions: sanitized },
+          result: {},
+          createdBy: userID,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+
+      return { saved: true, positions: sanitized };
     },
   };
 }

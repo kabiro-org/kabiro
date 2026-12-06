@@ -347,9 +347,6 @@ export function SettingsWorkspace(props: {
             label: t("settingsCore.navGroupProject", { name: props.project.name }),
             categories: [
               ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
-              "monitoring",
-              "releases",
-              ...(props.developer || canManage() ? (["deployTargets"] as Category[]) : []),
               ...(canManage() ? (["people"] as Category[]) : []),
             ] as Category[],
           },

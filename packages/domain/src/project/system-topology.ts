@@ -55,12 +55,76 @@ export type SystemTopologyReleaseSummary = {
   artifactCount: number;
 };
 
+export type SystemNodePosition = { x: number; y: number };
+
+export type SystemComponentCatalogItem = {
+  id: string;
+  kind: SystemNodeKind;
+  label: string;
+  description: string;
+  promptHint: string;
+};
+
+export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
+  {
+    id: "web-service",
+    kind: "service",
+    label: "Web Service / API",
+    description: "HTTP service or container with health checks & OTLP",
+    promptHint:
+      "a stateless Web Service / HTTP API container with health checks, autoscaling, and OTLP telemetry wired to KABIRO_OTEL_ENDPOINT",
+  },
+  {
+    id: "worker",
+    kind: "service",
+    label: "Background Worker / Function",
+    description: "Async job consumer or serverless function",
+    promptHint:
+      "a background worker or serverless function consuming async jobs with OTLP trace propagation",
+  },
+  {
+    id: "postgres",
+    kind: "datastore",
+    label: "PostgreSQL Database",
+    description: "Managed relational database with secret wiring",
+    promptHint:
+      "a managed PostgreSQL database (RDS / Cloud SQL / Kubernetes StatefulSet) with credentials injected via DATABASE_URL",
+  },
+  {
+    id: "redis-queue",
+    kind: "datastore",
+    label: "Redis / Queue",
+    description: "In-memory cache or message queue",
+    promptHint:
+      "a Redis cache or managed queue with REDIS_URL / QUEUE_URL wired cleanly into consuming services",
+  },
+  {
+    id: "object-storage",
+    kind: "datastore",
+    label: "Object Storage Bucket",
+    description: "Private S3/GCS/R2 bucket with least-privilege access",
+    promptHint:
+      "a private object storage bucket (S3 / GCS / R2 / Garage) with encryption at rest and least-privilege IAM",
+  },
+  {
+    id: "mastra-agent",
+    kind: "agent",
+    label: "Mastra AI Agent",
+    description: "Autonomous agent with tools, guardrails & GenAI OTLP",
+    promptHint:
+      "a Mastra AI Agent service wired to KABIRO_OTEL_ENDPOINT for gen_ai.* traces and Agents Studio evaluation",
+  },
+];
+
 export type SystemTopologySnapshot = {
   projectId: string;
   mode: "observed";
   hasMonitoringHook: boolean;
   environments: string[];
   latestRelease: SystemTopologyReleaseSummary | null;
+  releases: SystemTopologyReleaseSummary[];
+  recentIncidents: SystemTopologyIncidentRef[];
+  nodePositions: Record<string, SystemNodePosition>;
   nodes: SystemTopologyNode[];
   edges: SystemTopologyEdge[];
   summary: {
@@ -78,6 +142,8 @@ export type SystemTopologyInput = {
   hasMonitoringHook: boolean;
   repoPaths: readonly string[];
   repoFiles: ReadonlyArray<{ path: string; content: string }>;
+  nodePositions?: Record<string, SystemNodePosition> | undefined;
+  releases?: readonly SystemTopologyReleaseSummary[] | undefined;
   studioAgents: ReadonlyArray<{
     id: string;
     slug: string;
@@ -115,6 +181,112 @@ export type SystemTopologyInput = {
 };
 
 const IGNORED_PATH = /(?:^|\/)(?:node_modules|dist|build|\.git|\.next|coverage)(?:\/|$)/i;
+
+export function isPulumiInfraPath(path: string): boolean {
+  if (IGNORED_PATH.test(path)) return false;
+  return (
+    /(?:^|\/)infra\/.+\.(?:ts|tsx|mts)$/i.test(path) ||
+    /(?:^|\/)pulumi\/.+\.(?:ts|tsx|mts)$/i.test(path) ||
+    /(?:^|\/)Pulumi\.ya?ml$/i.test(path)
+  );
+}
+
+const PULUMI_DATASTORE_HINT =
+  /(?:rds|postgres|sql|database|redis|elasticache|cache|queue|sqs|pubsub|bucket|storage|s3|dynamodb|cosmos|mongo|kafka|nats|kv|d1|r2)/i;
+
+export function parsePulumiInfraResources(
+  repoFiles: ReadonlyArray<{ path: string; content: string }>,
+): {
+  nodes: Array<{
+    id: string;
+    varName: string;
+    kind: "service" | "datastore";
+    label: string;
+    typeLabel: string;
+    repoPath: string;
+  }>;
+  edges: Array<{ from: string; to: string; label?: string }>;
+} {
+  const nodes: Array<{
+    id: string;
+    varName: string;
+    kind: "service" | "datastore";
+    label: string;
+    typeLabel: string;
+    repoPath: string;
+  }> = [];
+  const varToNodeId = new Map<string, string>();
+  const fileEntries: Array<{ path: string; content: string }> = [];
+
+  const resourceRe =
+    /(?:const|let|var|export\s+const)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+([A-Za-z_][A-Za-z0-9_.]*)\s*\(\s*["'`]([^"'`]+)["'`]/g;
+
+  for (const file of repoFiles) {
+    if (!/\.(?:ts|tsx|mts)$/i.test(file.path) || !isPulumiInfraPath(file.path)) continue;
+    fileEntries.push(file);
+    resourceRe.lastIndex = 0;
+    for (const match of file.content.matchAll(resourceRe)) {
+      const varName = match[1];
+      const ctor = match[2];
+      const resourceName = match[3];
+      if (!varName || !ctor || !resourceName) continue;
+      // Ignore standard JS/TS built-ins & pulumi.Config / StackReference
+      if (
+        /^(?:URL|Date|Map|Set|Error|RegExp|Promise|pulumi\.Config|pulumi\.StackReference)$/.test(
+          ctor,
+        )
+      ) {
+        continue;
+      }
+      if (!ctor.includes(".")) continue;
+      const isDatastore =
+        PULUMI_DATASTORE_HINT.test(ctor) || PULUMI_DATASTORE_HINT.test(resourceName);
+      const kind: "service" | "datastore" = isDatastore ? "datastore" : "service";
+      const slug = slugifyAgentName(resourceName);
+      const id = `${kind}:${slug}`;
+      if (!varToNodeId.has(varName)) {
+        varToNodeId.set(varName, id);
+      }
+      if (!nodes.some((n) => n.id === id)) {
+        nodes.push({
+          id,
+          varName,
+          kind,
+          label: resourceName,
+          typeLabel: ctor,
+          repoPath: file.path,
+        });
+      }
+    }
+  }
+
+  const edges: Array<{ from: string; to: string; label?: string }> = [];
+  const edgeKeys = new Set<string>();
+  for (const file of fileEntries) {
+    const fileNodes = nodes.filter((n) => n.repoPath === file.path);
+    for (const node of fileNodes) {
+      const declIdx = file.content.indexOf(`new ${node.typeLabel}`);
+      if (declIdx === -1) continue;
+      const snippet = file.content.slice(declIdx, declIdx + 1200);
+      const depsMatch = /dependsOn\s*:\s*\[([^\]]+)\]/m.exec(snippet);
+      if (depsMatch?.[1]) {
+        for (const token of depsMatch[1].split(",")) {
+          const depVar = token.trim();
+          const depId = varToNodeId.get(depVar);
+          if (depId && depId !== node.id) {
+            const key = `${node.id}->${depId}`;
+            if (!edgeKeys.has(key)) {
+              edgeKeys.add(key);
+              edges.push({ from: node.id, to: depId, label: "dependsOn" });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { nodes, edges };
+}
 
 function parseOtelIncidentContext(raw: string): {
   service?: string;
@@ -301,6 +473,25 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     }
   }
 
+  // 2b. Pulumi IaC resources declared in infra/*.ts
+  const pulumiGraph = parsePulumiInfraResources(input.repoFiles);
+  for (const res of pulumiGraph.nodes) {
+    addNode({
+      id: res.id,
+      kind: res.kind,
+      label: res.label,
+      subtitle: res.typeLabel,
+      health: "unknown",
+      source: "repo",
+      repoPath: res.repoPath,
+      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
+      recentIncidents: [],
+    });
+  }
+  for (const edge of pulumiGraph.edges) {
+    addEdge(edge.from, edge.to, "uses", edge.label);
+  }
+
   // 3. Connected MCPs
   for (const mcp of input.mcps) {
     addNode({
@@ -404,14 +595,30 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
 
   // 5. Overlay Monitoring OTLP Incidents onto Services & Agents
   let totalOpenIncidents = 0;
+  const recentIncidents: SystemTopologyIncidentRef[] = [];
   for (const inc of input.incidents) {
     const isOpen = ["queued", "diagnosing", "implementing"].includes(inc.status);
     if (isOpen) totalOpenIncidents += 1;
     const parsed = parseOtelIncidentContext(inc.context);
+    const svcName = parsed?.service || "app";
+    if (recentIncidents.length < 25) {
+      recentIncidents.push({
+        id: inc.id,
+        title: inc.title,
+        status: inc.status,
+        service: svcName,
+        environment: parsed?.environment,
+        version: parsed?.version,
+        route: parsed?.route,
+        durationMs: parsed?.durationMs,
+        error: parsed?.error,
+        ticketId: inc.ticketId,
+        createdAt: inc.createdAt,
+      });
+    }
     if (!parsed) continue;
     if (parsed.environment) envSet.add(parsed.environment);
 
-    const svcName = parsed.service || "app";
     const slug = slugifyAgentName(svcName);
     const targetId =
       agentNodeBySlug.get(slug) ??
@@ -521,6 +728,13 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
     hasMonitoringHook: input.hasMonitoringHook,
     environments: [...envSet].sort(),
     latestRelease: input.latestRelease,
+    releases: input.releases
+      ? [...input.releases]
+      : input.latestRelease
+        ? [input.latestRelease]
+        : [],
+    recentIncidents,
+    nodePositions: input.nodePositions ?? {},
     nodes: allNodes,
     edges: [...edges.values()],
     summary: {
@@ -562,6 +776,7 @@ const KIND_COLUMN: Record<SystemNodeKind, number> = {
 export function layoutSystemTopologyGraph(
   nodes: readonly SystemTopologyNode[],
   edges: readonly SystemTopologyEdge[],
+  customPositions?: Readonly<Record<string, SystemNodePosition>>,
 ): {
   positioned: PositionedSystemNode[];
   edges: PositionedSystemEdge[];
@@ -588,7 +803,11 @@ export function layoutSystemTopologyGraph(
 
   const maxRows = Math.max(...activeCols.map((c) => columns.get(c)?.length ?? 1), 1);
   const contentHeight = maxRows * SYSTEM_NODE_HEIGHT + Math.max(0, maxRows - 1) * rowGap;
-  const totalHeight = Math.max(380, contentHeight + padY * 2);
+  let totalHeight = Math.max(380, contentHeight + padY * 2);
+  let totalWidth = Math.max(
+    820,
+    padX * 2 + activeCols.length * SYSTEM_NODE_WIDTH + Math.max(0, activeCols.length - 1) * colGap,
+  );
 
   const byId = new Map<string, PositionedSystemNode>();
   const positioned: PositionedSystemNode[] = [];
@@ -597,14 +816,23 @@ export function layoutSystemTopologyGraph(
     const list = columns.get(colKey) ?? [];
     const colHeight = list.length * SYSTEM_NODE_HEIGHT + Math.max(0, list.length - 1) * rowGap;
     const startY = Math.round((totalHeight - colHeight) / 2);
-    const x = padX + visualColIdx * (SYSTEM_NODE_WIDTH + colGap);
+    const defaultX = padX + visualColIdx * (SYSTEM_NODE_WIDTH + colGap);
 
     list.forEach((node, rowIdx) => {
+      const override = customPositions?.[node.id];
+      const x =
+        override && Number.isFinite(override.x) ? Math.max(16, Math.round(override.x)) : defaultX;
+      const y =
+        override && Number.isFinite(override.y)
+          ? Math.max(16, Math.round(override.y))
+          : startY + rowIdx * (SYSTEM_NODE_HEIGHT + rowGap);
+      totalWidth = Math.max(totalWidth, x + SYSTEM_NODE_WIDTH + padX);
+      totalHeight = Math.max(totalHeight, y + SYSTEM_NODE_HEIGHT + padY);
       const item: PositionedSystemNode = {
         node,
         column: visualColIdx,
         x,
-        y: startY + rowIdx * (SYSTEM_NODE_HEIGHT + rowGap),
+        y,
       };
       positioned.push(item);
       byId.set(node.id, item);
@@ -624,11 +852,6 @@ export function layoutSystemTopologyGraph(
     const path = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
     positionedEdges.push({ edge, from, to, path });
   }
-
-  const totalWidth = Math.max(
-    820,
-    padX * 2 + activeCols.length * SYSTEM_NODE_WIDTH + Math.max(0, activeCols.length - 1) * colGap,
-  );
 
   return {
     positioned,

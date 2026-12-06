@@ -37,6 +37,7 @@ export type DeployRunnerRequest = {
   credentials: StoredDeployTargetSecret | undefined;
   otelEndpoint: string | null;
   otelToken: string | null;
+  oidcToken?: string | null | undefined;
 };
 
 export type DeployRunnerResult =
@@ -186,6 +187,15 @@ export function buildRunnerEnvironment(input: {
   const providerToken = request.credentials?.providerToken?.trim();
   if (providerToken) secretsToScrub.push(providerToken);
 
+  const oidcJwt = request.oidcToken?.trim();
+  if (oidcJwt) {
+    secretsToScrub.push(oidcJwt);
+    files["oidc-token"] = oidcJwt;
+  }
+  const oidcTokenPath = oidcJwt
+    ? `${secretMountDir}/oidc-token`
+    : "/var/run/secrets/kabiro-oidc/token";
+
   if (request.target.provider === "kubernetes") {
     if (providerToken) {
       files["kubeconfig"] = providerToken;
@@ -197,10 +207,10 @@ export function buildRunnerEnvironment(input: {
     if (providerToken) env["HCLOUD_TOKEN"] = providerToken;
   } else if (request.target.provider === "aws") {
     if (request.target.authMode === "oidc" && request.target.oidcRoleArn) {
-      needsOidcProjection = true;
+      needsOidcProjection = !oidcJwt;
       oidcAudience = "sts.amazonaws.com";
       env["AWS_ROLE_ARN"] = request.target.oidcRoleArn;
-      env["AWS_WEB_IDENTITY_TOKEN_FILE"] = "/var/run/secrets/kabiro-oidc/token";
+      env["AWS_WEB_IDENTITY_TOKEN_FILE"] = oidcTokenPath;
     } else if (providerToken) {
       const parts = providerToken.split(":");
       if (parts.length >= 2 && parts[0] && parts[1]) {
@@ -215,13 +225,33 @@ export function buildRunnerEnvironment(input: {
     }
   } else if (request.target.provider === "gcp") {
     if (request.target.authMode === "oidc" && request.target.oidcRoleArn) {
-      needsOidcProjection = true;
+      needsOidcProjection = !oidcJwt;
       oidcAudience = "https://iam.googleapis.com";
       env["GOOGLE_IMPERSONATE_SERVICE_ACCOUNT"] = request.target.oidcRoleArn;
-      env["KABIRO_OIDC_TOKEN_FILE"] = "/var/run/secrets/kabiro-oidc/token";
+      env["KABIRO_OIDC_TOKEN_FILE"] = oidcTokenPath;
     } else if (providerToken) {
       files["gcp-credentials.json"] = providerToken;
       env["GOOGLE_APPLICATION_CREDENTIALS"] = `${secretMountDir}/gcp-credentials.json`;
+    }
+  } else if (request.target.provider === "azure") {
+    if (request.target.authMode === "oidc" && request.target.oidcRoleArn) {
+      needsOidcProjection = !oidcJwt;
+      oidcAudience = "api://AzureADTokenExchange";
+      const [clientId, tenantId, subscriptionId] = request.target.oidcRoleArn.split("/");
+      env["ARM_USE_OIDC"] = "true";
+      env["ARM_OIDC_TOKEN_FILE_PATH"] = oidcTokenPath;
+      if (clientId?.trim()) env["ARM_CLIENT_ID"] = clientId.trim();
+      if (tenantId?.trim()) env["ARM_TENANT_ID"] = tenantId.trim();
+      if (subscriptionId?.trim()) env["ARM_SUBSCRIPTION_ID"] = subscriptionId.trim();
+    } else if (providerToken) {
+      const parts = providerToken.split(":");
+      if (parts[0]?.trim()) env["ARM_CLIENT_ID"] = parts[0].trim();
+      if (parts[1]?.trim()) {
+        env["ARM_CLIENT_SECRET"] = parts[1].trim();
+        secretsToScrub.push(parts[1].trim());
+      }
+      if (parts[2]?.trim()) env["ARM_TENANT_ID"] = parts[2].trim();
+      if (parts[3]?.trim()) env["ARM_SUBSCRIPTION_ID"] = parts[3].trim();
     }
   }
 

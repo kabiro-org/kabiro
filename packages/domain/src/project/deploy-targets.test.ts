@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildProviderSetupSnippet,
   canApproveDeployTarget,
   canonicalDeployPlanPayload,
   deployTargetSaveInput,
   generatePulumiStarterFiles,
+  providerSupportsOidc,
   summarizeDeployPlan,
 } from "./deploy-targets";
 
@@ -91,4 +93,24 @@ describe("deploy targets domain contract", () => {
     expect(files[1]?.content).toContain("KABIRO_OTEL_ENDPOINT");
     expect(files[1]?.content).toContain("@pulumi/cloudflare");
   });
+
+  test.each([
+    { provider: "aws" as const, oidc: true, expectedSnippet: "sts:AssumeRoleWithWebIdentity" },
+    { provider: "gcp" as const, oidc: true, expectedSnippet: "workload-identity-pools" },
+    { provider: "azure" as const, oidc: true, expectedSnippet: "api://AzureADTokenExchange" },
+    { provider: "kubernetes" as const, oidc: false, expectedSnippet: "kabiro-deployer" },
+    { provider: "cloudflare" as const, oidc: false, expectedSnippet: "Cloudflare Dashboard" },
+    { provider: "hetzner" as const, oidc: false, expectedSnippet: "Hetzner Cloud Console" },
+  ])(
+    "providerSupportsOidc & buildProviderSetupSnippet for $provider",
+    ({ provider, oidc, expectedSnippet }) => {
+      expect(providerSupportsOidc(provider)).toBe(oidc);
+      const guide = buildProviderSetupSnippet({
+        provider,
+        issuerUrl: "https://kabiro.example.com/api/deploy-oidc",
+        subject: "project:demo:target:prod:env:production",
+      });
+      expect(guide.snippet).toContain(expectedSnippet);
+    },
+  );
 });

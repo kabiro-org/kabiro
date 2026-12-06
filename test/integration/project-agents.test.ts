@@ -372,6 +372,29 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     expect(liveApply.promotion.state).toBe("succeeded");
     expect(liveApply.target.liveUrls).toEqual(["https://demo.example.com"]);
     expect(liveApply.promotion.logs).toContain("pulumi up succeeded");
+
+    // 10. Stage 4: OIDC connection check, live provider testConnection & persisted Drag-to-Arrange canvas layout
+    const awsTarget = await isolatedRunnerTargets.save(manager, projectID, {
+      name: "AWS Enterprise",
+      provider: "aws",
+      environment: "production",
+      authMode: "oidc",
+      oidcRoleArn: "arn:aws:iam::123456789012:role/kabiro-prod",
+    });
+    const awsCheck = await isolatedRunnerTargets.testConnection(
+      developerOnly,
+      projectID,
+      awsTarget.id,
+    );
+    expect(awsCheck.ok).toBe(true);
+    expect(awsCheck.details.some((d) => d.includes("/api/deploy-oidc"))).toBe(true);
+
+    const savedLayout = await topology.saveLayout(developerOnly, projectID, {
+      "agent:support-assistant": { x: 310, y: 140 },
+    });
+    expect(savedLayout.saved).toBe(true);
+    const afterLayoutSnap = await topology.snapshot(developerOnly, projectID);
+    expect(afterLayoutSnap.nodePositions["agent:support-assistant"]).toEqual({ x: 310, y: 140 });
   } finally {
     await database.client.end();
   }

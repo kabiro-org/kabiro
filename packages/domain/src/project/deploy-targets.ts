@@ -1,7 +1,14 @@
 import { z } from "zod";
 import { slugifyAgentName } from "./agents";
 
-export const deployTargetProvider = z.enum(["kubernetes", "aws", "cloudflare", "gcp", "hetzner"]);
+export const deployTargetProvider = z.enum([
+  "kubernetes",
+  "aws",
+  "azure",
+  "cloudflare",
+  "gcp",
+  "hetzner",
+]);
 export type DeployTargetProvider = z.infer<typeof deployTargetProvider>;
 
 export const deployTargetEnvironment = z.enum(["development", "staging", "production"]);
@@ -192,6 +199,117 @@ export function summarizeDeployPlan(
   return summary;
 }
 
+export type DeployTargetConnectionTestResult = {
+  ok: boolean;
+  mode: "live" | "validated";
+  summary: string;
+  checkedAt: string;
+  details: string[];
+};
+
+export function providerSupportsOidc(provider: DeployTargetProvider): boolean {
+  return provider === "aws" || provider === "gcp" || provider === "azure";
+}
+
+export function buildProviderSetupSnippet(input: {
+  provider: DeployTargetProvider;
+  issuerUrl: string;
+  subject: string;
+}): { title: string; language: "json" | "bash"; snippet: string } {
+  const issuer = input.issuerUrl.replace(/\/+$/, "");
+  const host = issuer.replace(/^https?:\/\//i, "");
+
+  if (input.provider === "aws") {
+    return {
+      title: "AWS IAM Role Trust Policy (OIDC)",
+      language: "json",
+      snippet: JSON.stringify(
+        {
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Effect: "Allow",
+              Principal: {
+                Federated: `arn:aws:iam::<ACCOUNT_ID>:oidc-provider/${host}`,
+              },
+              Action: "sts:AssumeRoleWithWebIdentity",
+              Condition: {
+                StringEquals: {
+                  [`${host}:aud`]: "sts.amazonaws.com",
+                  [`${host}:sub`]: input.subject,
+                },
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+    };
+  }
+
+  if (input.provider === "gcp") {
+    return {
+      title: "GCP Workload Identity Pool Provider (OIDC)",
+      language: "bash",
+      snippet: [
+        "gcloud iam workload-identity-pools providers create-oidc kabiro \\",
+        "  --location=global \\",
+        "  --workload-identity-pool=kabiro-pool \\",
+        `  --issuer-uri="${issuer}" \\`,
+        '  --allowed-audiences="https://iam.googleapis.com" \\',
+        `  --attribute-mapping="google.subject=assertion.sub" \\`,
+        `  --attribute-condition="assertion.sub=='${input.subject}'"`,
+      ].join("\n"),
+    };
+  }
+
+  if (input.provider === "azure") {
+    return {
+      title: "Azure Entra ID Federated Credential (OIDC)",
+      language: "json",
+      snippet: JSON.stringify(
+        {
+          name: "kabiro-deploy-target",
+          issuer,
+          subject: input.subject,
+          audiences: ["api://AzureADTokenExchange"],
+        },
+        null,
+        2,
+      ),
+    };
+  }
+
+  if (input.provider === "kubernetes") {
+    return {
+      title: "Scoped Kubernetes ServiceAccount Kubeconfig",
+      language: "bash",
+      snippet: [
+        "kubectl create namespace <app-namespace>",
+        "kubectl -n <app-namespace> create serviceaccount kabiro-deployer",
+        "# Bind a namespace-scoped Role (avoid cluster-admin) and paste its kubeconfig below.",
+      ].join("\n"),
+    };
+  }
+
+  if (input.provider === "cloudflare") {
+    return {
+      title: "Cloudflare Scoped API Token",
+      language: "bash",
+      snippet:
+        "# Cloudflare Dashboard -> My Profile -> API Tokens -> Create Custom Token\n# Grant only Workers Scripts / Pages / DNS edit for the target account & zone.",
+    };
+  }
+
+  return {
+    title: "Hetzner Cloud Project Token",
+    language: "bash",
+    snippet:
+      "# Hetzner Cloud Console -> Select Project -> Security -> API Tokens -> Generate Read & Write token.",
+  };
+}
+
 export function generatePulumiStarterFiles(input: {
   projectSlug: string;
   provider: DeployTargetProvider;
@@ -205,9 +323,11 @@ export function generatePulumiStarterFiles(input: {
         ? "@pulumi/cloudflare"
         : input.provider === "gcp"
           ? "@pulumi/gcp"
-          : input.provider === "hetzner"
-            ? "@pulumi/hcloud"
-            : "@pulumi/aws";
+          : input.provider === "azure"
+            ? "@pulumi/azure-native"
+            : input.provider === "hetzner"
+              ? "@pulumi/hcloud"
+              : "@pulumi/aws";
 
   return [
     {

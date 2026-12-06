@@ -71,6 +71,7 @@ export async function createKabiroApplication() {
     mcpConnections: platform.mcpConnections,
     mcpOAuthCallback: platform.mcpOAuthCallback,
     mcpSourceEndpoint: runtime.mcpSourceEndpoint,
+    deployOidcIssuer: services.deployOidcIssuer,
     externalMCP: services.externalMCP,
     workspaceTransferRoutes: runtime.workspaceTransferRoutes,
     monitoringRoutes: product.monitoringRoutes,

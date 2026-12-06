@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   layoutSystemTopologyGraph,
+  parsePulumiInfraResources,
+  SYSTEM_COMPONENT_CATALOG,
   SYSTEM_NODE_HEIGHT,
   SYSTEM_NODE_WIDTH,
   synthesizeSystemTopology,
@@ -187,5 +189,48 @@ describe("system topology synthesis & layout", () => {
       latestRelease: null,
     });
     expect(snap.nodes.find((n) => n.id === "agent:helper")?.health).toBe(expectedHealth);
+  });
+
+  test("parsePulumiInfraResources extracts services, datastores, dependsOn edges, and layout honors custom positions", () => {
+    const parsed = parsePulumiInfraResources([
+      {
+        path: "infra/index.ts",
+        content: [
+          'const primaryDb = new aws.rds.Instance("orders-postgres", { engine: "postgres" });',
+          'const apiSvc = new aws.ecs.Service("orders-api", { desiredCount: 2 }, { dependsOn: [primaryDb] });',
+        ].join("\n"),
+      },
+    ]);
+    expect(parsed.nodes.map((n) => `${n.kind}:${n.label}`)).toEqual([
+      "datastore:orders-postgres",
+      "service:orders-api",
+    ]);
+    expect(parsed.edges).toEqual([
+      { from: "service:orders-api", to: "datastore:orders-postgres", label: "dependsOn" },
+    ]);
+    expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
+
+    const snap = synthesizeSystemTopology({
+      projectId: "proj-3",
+      projectName: "Orders",
+      hasMonitoringHook: false,
+      repoPaths: ["infra/index.ts"],
+      repoFiles: [
+        {
+          path: "infra/index.ts",
+          content: 'const primaryDb = new aws.rds.Instance("orders-postgres", {});',
+        },
+      ],
+      nodePositions: { "datastore:orders-postgres": { x: 420, y: 180 } },
+      studioAgents: [],
+      productionRuns: [],
+      incidents: [],
+      mcps: [],
+      latestRelease: null,
+    });
+    const layout = layoutSystemTopologyGraph(snap.nodes, snap.edges, snap.nodePositions);
+    const dbPos = layout.positioned.find((p) => p.node.id === "datastore:orders-postgres");
+    expect(dbPos?.x).toBe(420);
+    expect(dbPos?.y).toBe(180);
   });
 });

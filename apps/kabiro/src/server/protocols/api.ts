@@ -27,6 +27,7 @@ type ApiServices = Pick<
   | "sourceProtocol"
   | "wikiSourceUpdates"
 > & {
+  deployOidcIssuer?: KabiroApplication["deployOidcIssuer"];
   voiceRoutes?: KabiroApplication["voiceRoutes"];
   projectAgentRoutes?: KabiroApplication["projectAgentRoutes"];
 };
@@ -36,6 +37,7 @@ export function createApiProtocol(services: ApiServices) {
     attachmentRoutes,
     database,
     demandRuntime,
+    deployOidcIssuer,
     developerIDEEdge,
     kabiroAuth,
     kabiroOrigin,
@@ -75,6 +77,20 @@ export function createApiProtocol(services: ApiServices) {
       if (sourceEvent?.[1]) return await wikiSourceUpdates.receive(request, sourceEvent[1]);
       if (url.pathname === "/api/auth/.well-known/openid-configuration" && request.method === "GET")
         return json(await kabiroAuth.discovery());
+      if (
+        url.pathname === "/api/deploy-oidc/.well-known/openid-configuration" &&
+        request.method === "GET" &&
+        deployOidcIssuer
+      ) {
+        return json(deployOidcIssuer.discoveryDocument());
+      }
+      if (
+        url.pathname === "/api/deploy-oidc/jwks.json" &&
+        request.method === "GET" &&
+        deployOidcIssuer
+      ) {
+        return json(deployOidcIssuer.jwksDocument());
+      }
       if (url.pathname.startsWith("/api/auth/")) return kabiroAuth.handler(request);
       if (url.pathname === "/api/mcp") return externalMCP(request);
       if (url.pathname.startsWith("/api/workspace-transfers/"))

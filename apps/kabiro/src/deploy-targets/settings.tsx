@@ -1,9 +1,13 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
-import type {
-  DeployTargetAuthMode,
-  DeployTargetEnvironment,
-  DeployTargetProvider,
-  DeployTargetView,
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  buildProviderSetupSnippet,
+  type DeployTargetAuthMode,
+  type DeployTargetConnectionTestResult,
+  type DeployTargetEnvironment,
+  type DeployTargetProvider,
+  type DeployTargetView,
+  deployTargetSlug,
+  providerSupportsOidc,
 } from "#domain/project/deploy-targets";
 import { plainErrorMessage } from "../command-error";
 import { formatTime, t } from "../i18n/client";
@@ -13,6 +17,7 @@ import {
   listProjectDeployTargets,
   saveProjectDeployTarget,
   scaffoldDeployTargetInfra,
+  testDeployTargetConnection,
 } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
@@ -22,8 +27,9 @@ import { ChoiceSelect } from "../ui/select";
 const PROVIDERS: ReadonlyArray<{ value: DeployTargetProvider; label: string }> = [
   { value: "kubernetes", label: "Kubernetes" },
   { value: "aws", label: "AWS" },
-  { value: "cloudflare", label: "Cloudflare" },
+  { value: "azure", label: "Azure" },
   { value: "gcp", label: "Google Cloud (GCP)" },
+  { value: "cloudflare", label: "Cloudflare" },
   { value: "hetzner", label: "Hetzner Cloud" },
 ];
 
@@ -33,12 +39,24 @@ const ENVIRONMENTS: ReadonlyArray<{ value: DeployTargetEnvironment; label: strin
   { value: "development", label: "Development" },
 ];
 
-export function DeployTargetSettings(props: { projectID: string; active?: boolean | undefined }) {
+export function DeployTargetSettings(props: {
+  projectID: string;
+  projectSlug?: string | undefined;
+  active?: boolean | undefined;
+  onTargetsChanged?: (() => void) | undefined;
+}) {
   const [targets, setTargets] = createSignal<DeployTargetView[]>([]);
   const [canManage, setCanManage] = createSignal(false);
+  const [oidcIssuerUrl, setOidcIssuerUrl] = createSignal<string | null>(null);
+  const [oidcPublicHttpsReady, setOidcPublicHttpsReady] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [saving, setSaving] = createSignal(false);
   const [scaffoldingId, setScaffoldingId] = createSignal<string | null>(null);
+  const [testingId, setTestingId] = createSignal<string | null>(null);
+  const [testResults, setTestResults] = createSignal<
+    Record<string, DeployTargetConnectionTestResult>
+  >({});
+  const [copiedSnippet, setCopiedSnippet] = createSignal(false);
   const [notice, setNotice] = createSignal("");
   const [error, setError] = createSignal("");
   const [formOpen, setFormOpen] = createSignal(false);
@@ -67,6 +85,8 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
       const data = await serverCall(listProjectDeployTargets({ data: [props.projectID] }));
       setTargets(data.targets);
       setCanManage(data.canManage);
+      setOidcIssuerUrl(data.oidcIssuerUrl);
+      setOidcPublicHttpsReady(data.oidcPublicHttpsReady);
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
@@ -155,6 +175,7 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
       );
       setFormOpen(false);
       await refresh();
+      props.onTargetsChanged?.();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
@@ -184,6 +205,45 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
     } finally {
       setScaffoldingId(null);
+    }
+  }
+
+  async function testTarget(target: DeployTargetView) {
+    setTestingId(target.id);
+    setError("");
+    try {
+      const res = await serverCall(
+        testDeployTargetConnection({ data: [props.projectID, target.id] }),
+      );
+      setTestResults((prev) => ({ ...prev, [target.id]: res }));
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setTestingId(null);
+    }
+  }
+
+  const expectedOidcSubject = createMemo(() => {
+    const slug = deployTargetSlug(name().trim() || "target");
+    const projSlug = props.projectSlug || "project";
+    return `project:${projSlug}:target:${slug}:env:${environment()}`;
+  });
+
+  const setupGuide = createMemo(() =>
+    buildProviderSetupSnippet({
+      provider: provider(),
+      issuerUrl: oidcIssuerUrl() || `${window.location.origin}/api/deploy-oidc`,
+      subject: expectedOidcSubject(),
+    }),
+  );
+
+  async function copySetupSnippet() {
+    try {
+      await navigator.clipboard.writeText(setupGuide().snippet);
+      setCopiedSnippet(true);
+      setTimeout(() => setCopiedSnippet(false), 1800);
+    } catch {
+      /* Clipboard may be unavailable in non-secure contexts */
     }
   }
 
@@ -260,7 +320,7 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
                 onChange={(next) => {
                   const p = next as DeployTargetProvider;
                   setProvider(p);
-                  setAuthMode(p === "aws" || p === "gcp" ? "oidc" : "token");
+                  setAuthMode(providerSupportsOidc(p) ? "oidc" : "token");
                 }}
               />
             </label>
@@ -323,13 +383,61 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
                 </span>
                 <Input
                   class="h-8.5 font-mono text-xs"
-                  placeholder="arn:aws:iam::123456789012:role/kabiro-deploy"
+                  placeholder={
+                    provider() === "azure"
+                      ? "<client-id>/<tenant-id>/<subscription-id>"
+                      : provider() === "gcp"
+                        ? "deployer@my-project.iam.gserviceaccount.com"
+                        : "arn:aws:iam::123456789012:role/kabiro-deploy"
+                  }
                   value={oidcRoleArn()}
                   onValueChange={setOidcRoleArn}
                 />
               </label>
             </Show>
           </div>
+
+          {/* Provider-guided Connection Setup (OIDC Trust Policy / Scoped Token guide) */}
+          <details class="rounded-md border border-line-subtle bg-window/50 px-3.5 py-2.5 text-xs">
+            <summary class="cursor-pointer font-medium text-ink-soft select-none">
+              {t("desktop.deployTargetsSetupGuide")} — {setupGuide().title}
+            </summary>
+            <div class="mt-2.5 grid gap-2.5">
+              <Show when={providerSupportsOidc(provider()) && authMode() === "oidc"}>
+                <div class="grid gap-1 font-mono text-[11px] text-ink-muted">
+                  <div>
+                    <span class="text-ink-faint">{t("desktop.deployTargetsOidcIssuer")}: </span>
+                    <span class="text-ink select-all">
+                      {oidcIssuerUrl() || `${window.location.origin}/api/deploy-oidc`}
+                    </span>
+                  </div>
+                  <div>
+                    <span class="text-ink-faint">{t("desktop.deployTargetsOidcSubject")}: </span>
+                    <span class="text-ink select-all">{expectedOidcSubject()}</span>
+                  </div>
+                </div>
+                <Show when={!oidcPublicHttpsReady()}>
+                  <p class="m-0 text-[11px] text-ink-muted">
+                    {t("desktop.deployTargetsOidcLocalHint")}
+                  </p>
+                </Show>
+              </Show>
+              <div class="flex items-center justify-end">
+                <button
+                  type="button"
+                  class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-river-deep hover:bg-code"
+                  onClick={() => void copySetupSnippet()}
+                >
+                  {copiedSnippet()
+                    ? t("desktop.deployTargetsCopied")
+                    : t("desktop.deployTargetsCopySnippet")}
+                </button>
+              </div>
+              <pre class="m-0 max-h-48 overflow-auto rounded-md bg-code p-2.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink-soft">
+                {setupGuide().snippet}
+              </pre>
+            </div>
+          </details>
 
           {/* Write-Only Runtime Secrets (sealed in OpenBao, invisible to Coding Workspaces) */}
           <div class="grid gap-2">
@@ -468,75 +576,116 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
         >
           <div class="divide-y divide-line-subtle border-y border-line-subtle">
             <For each={targets()}>
-              {(target) => (
-                <article class="flex flex-wrap items-center justify-between gap-4 py-3.5">
-                  <div class="grid min-w-0 gap-1">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <strong class="text-sm font-semibold text-ink">{target.name}</strong>
-                      <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] text-ink-soft">
-                        {target.provider}
-                      </span>
-                      <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10.5px] font-medium text-river-deep">
-                        {target.environment}
-                      </span>
-                      <Show when={target.lastReleaseVersion}>
-                        {(ver) => (
-                          <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>
-                        )}
-                      </Show>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
-                      <span>{target.authMode === "oidc" ? "OIDC" : "OpenBao token"}</span>
-                      <span>·</span>
-                      <span>
-                        {target.stateBackendMode === "external"
-                          ? target.stateBackendUrl
-                          : t("desktop.deployTargetsStateGarage")}
-                      </span>
-                      <Show when={target.secretKeys.length > 0}>
-                        <span>·</span>
-                        <span>{target.secretKeys.length} secret(s)</span>
-                      </Show>
-                      <Show when={target.lastDeployedAt}>
-                        {(at) => (
-                          <>
+              {(target) => {
+                const testResult = () => testResults()[target.id];
+                return (
+                  <article class="grid gap-2 py-3.5">
+                    <div class="flex flex-wrap items-center justify-between gap-4">
+                      <div class="grid min-w-0 gap-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <strong class="text-sm font-semibold text-ink">{target.name}</strong>
+                          <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10.5px] text-ink-soft">
+                            {target.provider}
+                          </span>
+                          <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10.5px] font-medium text-river-deep">
+                            {target.environment}
+                          </span>
+                          <Show when={target.lastReleaseVersion}>
+                            {(ver) => (
+                              <span class="font-mono text-[11px] text-ink-muted">v{ver()}</span>
+                            )}
+                          </Show>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2 font-mono text-[11px] text-ink-faint">
+                          <span>{target.authMode === "oidc" ? "OIDC" : "OpenBao token"}</span>
+                          <span>·</span>
+                          <span>
+                            {target.stateBackendMode === "external"
+                              ? target.stateBackendUrl
+                              : t("desktop.deployTargetsStateGarage")}
+                          </span>
+                          <Show when={target.secretKeys.length > 0}>
                             <span>·</span>
-                            <span>{formatTime(at())}</span>
-                          </>
-                        )}
-                      </Show>
+                            <span>{target.secretKeys.length} secret(s)</span>
+                          </Show>
+                          <Show when={target.lastDeployedAt}>
+                            {(at) => (
+                              <>
+                                <span>·</span>
+                                <span>{formatTime(at())}</span>
+                              </>
+                            )}
+                          </Show>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
+                          disabled={testingId() === target.id}
+                          onClick={() => void testTarget(target)}
+                        >
+                          {testingId() === target.id
+                            ? t("desktop.deployTargetsTesting")
+                            : t("desktop.deployTargetsTestConnection")}
+                        </button>
+                        <Show when={canManage()}>
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
+                            disabled={scaffoldingId() === target.id}
+                            onClick={() => void scaffoldTarget(target)}
+                          >
+                            {scaffoldingId() === target.id
+                              ? t("desktop.deployTargetsScaffolding")
+                              : t("desktop.deployTargetsScaffold")}
+                          </button>
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink"
+                            onClick={() => openEdit(target)}
+                          >
+                            {t("common.edit")}
+                          </button>
+                          <button
+                            type="button"
+                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-faint hover:text-danger"
+                            onClick={() => void removeTarget(target)}
+                          >
+                            {t("common.remove")}
+                          </button>
+                        </Show>
+                      </div>
                     </div>
-                  </div>
-                  <Show when={canManage()}>
-                    <div class="flex items-center gap-2">
-                      <button
-                        type="button"
-                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
-                        disabled={scaffoldingId() === target.id}
-                        onClick={() => void scaffoldTarget(target)}
-                      >
-                        {scaffoldingId() === target.id
-                          ? t("desktop.deployTargetsScaffolding")
-                          : t("desktop.deployTargetsScaffold")}
-                      </button>
-                      <button
-                        type="button"
-                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink"
-                        onClick={() => openEdit(target)}
-                      >
-                        {t("common.edit")}
-                      </button>
-                      <button
-                        type="button"
-                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-faint hover:text-danger"
-                        onClick={() => void removeTarget(target)}
-                      >
-                        {t("common.remove")}
-                      </button>
-                    </div>
-                  </Show>
-                </article>
-              )}
+
+                    <Show when={testResult()}>
+                      {(res) => (
+                        <div
+                          class={`grid gap-1 rounded-md px-3 py-2 text-xs ${
+                            res().ok
+                              ? "border border-line-subtle bg-window/60 text-ink-soft"
+                              : "border border-line-danger bg-danger-surface text-danger"
+                          }`}
+                        >
+                          <div class="flex items-center gap-2 font-medium">
+                            <span
+                              class={`size-1.5 flex-none rounded-full ${
+                                res().ok ? "bg-[var(--color-success)]" : "bg-[var(--color-danger)]"
+                              }`}
+                            />
+                            <span>{res().summary}</span>
+                          </div>
+                          <Show when={res().details.length > 0}>
+                            <div class="grid gap-0.5 pl-3.5 font-mono text-[10.5px] opacity-80">
+                              <For each={res().details}>{(line) => <span>{line}</span>}</For>
+                            </div>
+                          </Show>
+                        </div>
+                      )}
+                    </Show>
+                  </article>
+                );
+              }}
             </For>
           </div>
         </Show>

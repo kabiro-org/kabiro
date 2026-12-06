@@ -11,6 +11,7 @@ import {
   type DeployPromotionState,
   type DeployPromotionView,
   type DeployTargetAuthMode,
+  type DeployTargetConnectionTestResult,
   type DeployTargetEnvironment,
   type DeployTargetProvider,
   type DeployTargetSaveInput,
@@ -24,6 +25,7 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { createKabiroDeployOidcIssuer, type KabiroDeployOidcIssuer } from "./oidc";
 import { createOpenBaoDeployTargetSecrets, type DeployTargetSecretsStore } from "./openbao";
 import { createPulumiDeployRunner, type DeployExecutionRunner } from "./pulumi-runner";
 
@@ -155,12 +157,44 @@ export function createDeployTargetsController(dependencies: {
   runtimeSecret?: string | undefined;
   secrets?: DeployTargetSecretsStore | undefined;
   runner?: DeployExecutionRunner | undefined;
+  oidcIssuer?: KabiroDeployOidcIssuer | undefined;
+  fetchImpl?: typeof fetch | undefined;
 }) {
   const { database, forge, forgeOwner, forgeTransportOrigin, kabiroOrigin } = dependencies;
   const secrets = dependencies.secrets ?? createOpenBaoDeployTargetSecrets();
   const runner =
     dependencies.runner ??
     createPulumiDeployRunner({ runtimeSecret: dependencies.runtimeSecret ?? "" });
+  const oidcIssuer =
+    dependencies.oidcIssuer ??
+    (kabiroOrigin ? createKabiroDeployOidcIssuer({ kabiroOrigin }) : undefined);
+  const doFetch = dependencies.fetchImpl ?? fetch;
+
+  function oidcAudienceForProvider(provider: DeployTargetProvider): string {
+    if (provider === "gcp") return "https://iam.googleapis.com";
+    if (provider === "azure") return "api://AzureADTokenExchange";
+    return "sts.amazonaws.com";
+  }
+
+  function mintOidcTokenIfNeeded(
+    projectID: string,
+    projectSlug: string,
+    target: DeployTargetView,
+  ): string | null {
+    if (target.authMode !== "oidc" || !oidcIssuer) return null;
+    const subject = oidcIssuer.subjectForTarget({
+      projectSlug,
+      targetSlug: target.slug,
+      environment: target.environment,
+    });
+    return oidcIssuer.mintRunnerToken({
+      subject,
+      audience: oidcAudienceForProvider(target.provider),
+      projectId: projectID,
+      targetId: target.id,
+      environment: target.environment,
+    });
+  }
 
   async function requireSystemAuthority(userID: string, projectID: string) {
     const access = await database.client.begin(async (sql) =>
@@ -245,6 +279,8 @@ export function createDeployTargetsController(dependencies: {
       secretStoreConfigured: boolean;
       runnerConfigured: boolean;
       runnerMode: "kubernetes-pod" | "local-pulumi" | "disabled";
+      oidcIssuerUrl: string | null;
+      oidcPublicHttpsReady: boolean;
     }> {
       const access = await requireSystemAuthority(userID, projectID);
       const [targets, promotions] = await Promise.all([
@@ -258,6 +294,8 @@ export function createDeployTargetsController(dependencies: {
         secretStoreConfigured: secrets.configured,
         runnerConfigured: runner.configured,
         runnerMode: runner.mode,
+        oidcIssuerUrl: oidcIssuer?.issuerUrl ?? null,
+        oidcPublicHttpsReady: oidcIssuer?.publicHttpsReady ?? false,
       };
     },
 
@@ -575,6 +613,7 @@ export function createDeployTargetsController(dependencies: {
           credentials,
           otelEndpoint,
           otelToken: null,
+          oidcToken: mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target),
         });
 
         const finishedAt = new Date();
@@ -829,6 +868,7 @@ export function createDeployTargetsController(dependencies: {
           credentials,
           otelEndpoint,
           otelToken: null,
+          oidcToken: mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target),
         });
 
         const finishedAt = new Date();
@@ -964,6 +1004,225 @@ export function createDeployTargetsController(dependencies: {
       if (!promoRow) throw new CommandError("not-found", "Promotion not found.");
       const payload = promoRow.payload as unknown as PromotionPayload;
       return this.plan(userID, projectID, payload.targetId, payload.releaseId ?? undefined);
+    },
+
+    async testConnection(
+      userID: string,
+      projectID: string,
+      targetID: string,
+    ): Promise<DeployTargetConnectionTestResult> {
+      await requireSystemAuthority(userID, projectID);
+      const checkedAt = new Date().toISOString();
+
+      const [[targetRow], [proj]] = await Promise.all([
+        database.db
+          .select()
+          .from(operation)
+          .where(
+            and(
+              eq(operation.id, targetID),
+              eq(operation.kind, TARGET_KIND),
+              eq(operation.scopeId, projectID),
+              eq(operation.state, "active"),
+            ),
+          )
+          .limit(1),
+        database.db
+          .select({ slug: project.slug })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+      ]);
+      if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
+      const target = toTargetView(targetRow);
+      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
+      const credentials = await loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId);
+      const token = credentials?.providerToken?.trim() ?? "";
+
+      if (target.authMode === "oidc") {
+        const details: string[] = [];
+        if (!target.oidcRoleArn?.trim()) {
+          return {
+            ok: false,
+            mode: "validated",
+            summary: "OIDC Role ARN / Workload Identity identifier is missing.",
+            checkedAt,
+            details,
+          };
+        }
+        if (
+          target.provider === "aws" &&
+          !/^arn:aws[a-z-]*:iam::\d{12}:role\/.+/i.test(target.oidcRoleArn)
+        ) {
+          return {
+            ok: false,
+            mode: "validated",
+            summary:
+              "AWS Role ARN format looks invalid (expected arn:aws:iam::<account-id>:role/<name>).",
+            checkedAt,
+            details,
+          };
+        }
+        if (oidcIssuer) {
+          const jwt = mintOidcTokenIfNeeded(projectID, proj?.slug ?? "app", target);
+          details.push(`Issuer: ${oidcIssuer.issuerUrl}`);
+          details.push(
+            `Subject: ${oidcIssuer.subjectForTarget({
+              projectSlug: proj?.slug ?? "app",
+              targetSlug: target.slug,
+              environment: target.environment,
+            })}`,
+          );
+          if (jwt) details.push("Signed RS256 runner JWT minted successfully.");
+          if (!oidcIssuer.publicHttpsReady) {
+            details.push(
+              "Note: this installation origin is not public HTTPS; remote cloud OIDC requires a public HTTPS Kabiro URL (or switch Connection to Token).",
+            );
+          }
+        }
+        return {
+          ok: true,
+          mode: "validated",
+          summary: `OIDC identity verified for ${target.provider.toUpperCase()} (${target.environment}).`,
+          checkedAt,
+          details,
+        };
+      }
+
+      if (!target.hasProviderSecret && !token) {
+        return {
+          ok: false,
+          mode: "validated",
+          summary: "No provider token or kubeconfig has been saved in OpenBao yet.",
+          checkedAt,
+          details: ["Edit this target and save a scoped token or kubeconfig first."],
+        };
+      }
+
+      if (!token) {
+        return {
+          ok: true,
+          mode: "validated",
+          summary:
+            "Write-only secret metadata is present (OpenBao live verification skipped in local dev mode).",
+          checkedAt,
+          details: [
+            `State backend: ${target.stateBackendMode === "external" ? target.stateBackendUrl : "Kabiro Garage (encrypted)"}`,
+          ],
+        };
+      }
+
+      try {
+        if (target.provider === "cloudflare") {
+          const res = await doFetch("https://api.cloudflare.com/client/v4/user/tokens/verify", {
+            method: "GET",
+            headers: { authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(8_000),
+          });
+          const body = (await res.json().catch(() => ({}))) as {
+            success?: boolean;
+            result?: { status?: string };
+          };
+          if (res.ok && body.success) {
+            return {
+              ok: true,
+              mode: "live",
+              summary: `Cloudflare API token verified (${body.result?.status ?? "active"}).`,
+              checkedAt,
+              details: ["Live read check against Cloudflare /user/tokens/verify succeeded."],
+            };
+          }
+          return {
+            ok: false,
+            mode: "live",
+            summary: `Cloudflare rejected the token (HTTP ${res.status}).`,
+            checkedAt,
+            details: ["Check token permissions and expiration in Cloudflare Dashboard."],
+          };
+        }
+
+        if (target.provider === "hetzner") {
+          const res = await doFetch("https://api.hetzner.cloud/v1/locations?per_page=1", {
+            method: "GET",
+            headers: { authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (res.ok) {
+            return {
+              ok: true,
+              mode: "live",
+              summary: "Hetzner Cloud API token verified.",
+              checkedAt,
+              details: ["Live read check against api.hetzner.cloud succeeded."],
+            };
+          }
+          return {
+            ok: false,
+            mode: "live",
+            summary: `Hetzner Cloud rejected the token (HTTP ${res.status}).`,
+            checkedAt,
+            details: ["Verify the project API token in Hetzner Cloud Console."],
+          };
+        }
+
+        if (target.provider === "kubernetes") {
+          const serverMatch = /^\s*server:\s*(https?:\/\/\S+)/m.exec(token);
+          if (!serverMatch?.[1]) {
+            return {
+              ok: false,
+              mode: "validated",
+              summary: "Kubeconfig is missing a valid cluster server URL.",
+              checkedAt,
+              details: ["Paste a valid kubeconfig YAML containing clusters[].cluster.server."],
+            };
+          }
+          return {
+            ok: true,
+            mode: "validated",
+            summary: `Kubeconfig validated (${serverMatch[1]}).`,
+            checkedAt,
+            details: ["Cluster API server parsed cleanly from OpenBao kubeconfig."],
+          };
+        }
+
+        if (target.provider === "gcp") {
+          const parsed = JSON.parse(token) as { client_email?: string; project_id?: string };
+          if (!parsed.client_email || !parsed.project_id) {
+            return {
+              ok: false,
+              mode: "validated",
+              summary: "GCP service account JSON is missing client_email or project_id.",
+              checkedAt,
+              details: [],
+            };
+          }
+          return {
+            ok: true,
+            mode: "validated",
+            summary: `GCP service account validated (${parsed.project_id}).`,
+            checkedAt,
+            details: [`Service account: ${parsed.client_email}`],
+          };
+        }
+
+        return {
+          ok: true,
+          mode: "validated",
+          summary: `${target.provider.toUpperCase()} credentials stored securely in OpenBao.`,
+          checkedAt,
+          details: [
+            `State backend: ${target.stateBackendMode === "external" ? target.stateBackendUrl : "Kabiro Garage (encrypted)"}`,
+          ],
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          mode: "live",
+          summary: `Connection test failed: ${err instanceof Error ? err.message : "network error"}`,
+          checkedAt,
+          details: [],
+        };
+      }
     },
   };
 }

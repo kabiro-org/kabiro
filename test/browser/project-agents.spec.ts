@@ -183,10 +183,10 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
     page.getByRole("heading", { name: "Customer Support Agent", exact: true }),
   ).toBeVisible();
 
-  // 2. Open Settings -> Inputs & publishing and create an OTel-enabled endpoint
-  await page.goto(`/projects/${projectID}/settings`, { waitUntil: "domcontentloaded" });
-  const nav = page.getByRole("navigation", { name: "Settings navigation" });
-  await nav.getByRole("button", { name: /Inputs & publishing/i }).click();
+  // 2. Open System Studio -> Signals and create an OTel-enabled endpoint
+  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  const systemNav = page.getByRole("navigation", { name: "System studio navigation" });
+  await systemNav.getByRole("button", { name: "Signals", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Inputs & publishing" })).toBeVisible();
   await page.getByRole("button", { name: "Add endpoint" }).click();
   await page.locator("form.input-editor input[required]").fill("Prod OTel");
@@ -335,22 +335,37 @@ test("Signals & delivery OTel setup card and Agents Studio Version Comparison Tr
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-dark.png") });
   await page.emulateMedia({ colorScheme: "light" });
 
-  // 6. Connect a Managed Deploy Target in Settings -> Plan & Approve directly on System Canvas
+  // 6. Connect a Managed Deploy Target inside System -> Targets, Test Connection, Plan & Approve on Topology, check Releases audit trail
   await page.getByRole("button", { name: "Connect target" }).click();
-  await expect(page.getByRole("heading", { name: "Deploy targets" })).toBeVisible();
   await page.getByRole("button", { name: "Connect target" }).click();
   await page.getByPlaceholder("Production EU").fill("Production EU");
   await page.getByRole("button", { name: "Save target" }).click();
   await expect(page.getByText("Production EU")).toBeVisible();
   await expect(page.getByText("Kabiro Garage state")).toBeVisible();
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByText(/No provider token or kubeconfig/i)).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-studio-targets.png") });
 
-  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
+  const sysNav = page.getByRole("navigation", { name: "System studio navigation" });
+  await sysNav.getByRole("button", { name: "Topology", exact: true }).click();
   await expect(page.getByRole("button", { name: /Production EU/ })).toBeVisible();
+
+  // Verify Component Starter Popover opens cleanly on + Add component
+  await page.getByRole("button", { name: "Add component" }).click();
+  await expect(page.getByRole("menuitem", { name: /PostgreSQL Database/i })).toBeVisible();
+  await page.getByRole("button", { name: "Add component" }).click();
+
   await page.getByRole("button", { name: "Plan deploy" }).click();
   await expect(page.getByRole("button", { name: /Approve & Deploy/ })).toBeVisible();
   await page.screenshot({ path: resolve(screenshotDir, "system-topology-managed-plan.png") });
   await page.getByRole("button", { name: /Approve & Deploy/ }).click();
   await expect(page.getByText(/Deployed v/)).toBeVisible();
+
+  // Verify System -> Releases shows Deployment Audit Trail
+  await sysNav.getByRole("button", { name: "Releases", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Deployment audit trail" })).toBeVisible();
+  await expect(page.getByText("succeeded")).toBeVisible();
+  await page.screenshot({ path: resolve(screenshotDir, "system-studio-releases.png") });
 });
 
 test("Workflow Canvas renders tactile pill nodes, edge insert controls, floating zoom dock, and full-file code inspector", async ({

@@ -46,11 +46,11 @@ test("choosing a settings page with the keyboard keeps focus on that page", asyn
   await page.goto(`/projects/${projectID}/settings`);
   await page.waitForSelector(".settings-layout");
   const nav = page.locator(".settings-navigation-groups");
-  const releases = nav.getByRole("button", { name: "Releases", exact: true });
-  await releases.focus();
+  const members = nav.getByRole("button", { name: "Members", exact: true });
+  await members.focus();
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("heading", { name: "Releases", level: 2 })).toBeVisible();
-  await expect(releases).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Members", level: 2 })).toBeVisible();
+  await expect(members).toBeFocused();
 });
 
 test("the account menu starts on its first action", async ({ page }) => {
@@ -146,7 +146,7 @@ test("choosing a page from the compact settings menu leaves focus on the title b
     page.evaluate(() =>
       Boolean(document.activeElement?.classList.contains("workspace-navigation-trigger")),
     );
-  for (const name of ["Environments", "Inputs & publishing"]) {
+  for (const name of ["Environments", "Members"]) {
     await trigger.focus();
     await page.keyboard.press("Enter");
     await page

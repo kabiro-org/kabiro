@@ -1,11 +1,17 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
-import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
+import type {
+  DeployPlanAction,
+  DeployPromotionView,
+  DeployTargetView,
+} from "#domain/project/deploy-targets";
 import {
   layoutSystemTopologyGraph,
+  SYSTEM_COMPONENT_CATALOG,
   SYSTEM_NODE_HEIGHT,
   SYSTEM_NODE_WIDTH,
   type SystemNodeHealth,
   type SystemNodeKind,
+  type SystemNodePosition,
   type SystemTopologyNode,
   type SystemTopologySnapshot,
 } from "#domain/project/system-topology";
@@ -20,14 +26,22 @@ import {
   reconcileDeployPromotion,
 } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
-import { getProjectSystemTopology } from "../server-functions/system-topology";
+import {
+  getProjectSystemTopology,
+  saveProjectSystemLayout,
+} from "../server-functions/system-topology";
 import { Button } from "../ui/button";
 import { SettingsScopeTabs } from "../ui/settings-controls";
+
+export type SystemStudioTab = "topology" | "releases" | "signals" | "targets";
 
 export type SystemCanvasWorkspaceProps = {
   projectID: string;
   projectName: string;
   active?: boolean | undefined;
+  selectedTargetId?: string | null | undefined;
+  refreshTrigger?: number | undefined;
+  onNavigateTab?: ((tab: SystemStudioTab) => void) | undefined;
   onOpenSettings?:
     | ((category?: "monitoring" | "releases" | "environment" | "deployTargets") => void)
     | undefined;
@@ -97,6 +111,8 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const [planningTarget, setPlanningTarget] = createSignal(false);
   const [applyingPromo, setApplyingPromo] = createSignal(false);
   const [planDetailsOpen, setPlanDetailsOpen] = createSignal(false);
+  const [addMenuOpen, setAddMenuOpen] = createSignal(false);
+  const [nodePositions, setNodePositions] = createSignal<Record<string, SystemNodePosition>>({});
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
@@ -105,7 +121,27 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
 
   let dragStart: { x: number; y: number; panX: number; panY: number } | null = null;
+  let nodeDrag: {
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null = null;
+  let suppressNextNodeClick = false;
   let canvasRef: HTMLDivElement | undefined;
+
+  function openTabOrSettings(
+    tab: SystemStudioTab,
+    fallbackCategory: "monitoring" | "releases" | "deployTargets",
+  ) {
+    if (props.onNavigateTab) {
+      props.onNavigateTab(tab);
+      return;
+    }
+    props.onOpenSettings?.(fallbackCategory);
+  }
 
   async function loadSnapshot() {
     setLoading(true);
@@ -116,11 +152,15 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         serverCall(listProjectDeployTargets({ data: [props.projectID] })).catch(() => null),
       ]);
       setSnapshot(next);
+      setNodePositions(next.nodePositions ?? {});
       if (deployData) {
         setTargets(deployData.targets);
         setPromotions(deployData.promotions);
         setCanManageTargets(deployData.canManage);
-        if (
+        const preferred = props.selectedTargetId;
+        if (preferred && deployData.targets.some((tgt) => tgt.id === preferred)) {
+          setSelectedTargetId(preferred);
+        } else if (
           deployData.targets.length > 0 &&
           (!selectedTargetId() || !deployData.targets.some((tgt) => tgt.id === selectedTargetId()))
         ) {
@@ -195,7 +235,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   }
 
   createEffect(
-    () => [props.projectID, props.active] as const,
+    () => [props.projectID, props.active, props.refreshTrigger, props.selectedTargetId] as const,
     ([id, active]) => {
       if (!id || active === false) return;
       void loadSnapshot();
@@ -224,7 +264,34 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     return snap.edges.filter((edge) => allowed.has(edge.from) && allowed.has(edge.to));
   });
 
-  const graph = createMemo(() => layoutSystemTopologyGraph(filteredNodes(), filteredEdges()));
+  const graph = createMemo(() =>
+    layoutSystemTopologyGraph(filteredNodes(), filteredEdges(), nodePositions()),
+  );
+
+  const planActionByNodeId = createMemo(() => {
+    const map = new Map<string, DeployPlanAction>();
+    const promo = activePromotion();
+    if (promo?.state !== "plan_ready" || !promo.plan) return map;
+    for (const node of filteredNodes()) {
+      const nodeSlug = node.id.split(":").slice(1).join(":").toLowerCase();
+      const nodeLabel = node.label.toLowerCase();
+      const match = promo.plan.resources.find((res) => {
+        const resName = res.name.toLowerCase();
+        const resUrn = res.urn.toLowerCase();
+        return (
+          resName === nodeLabel ||
+          resName === nodeSlug ||
+          (nodeSlug.length >= 2 && resUrn.endsWith(`::${nodeSlug}`))
+        );
+      });
+      if (match && match.action !== "same") {
+        map.set(node.id, match.action);
+      }
+    }
+    return map;
+  });
+
+  const hasCustomLayout = createMemo(() => Object.keys(nodePositions()).length > 0);
 
   const selectedNode = createMemo<SystemTopologyNode | undefined>(() => {
     const id = selectedNodeId();
@@ -245,6 +312,20 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   });
 
   const onWindowPointerMove = (event: PointerEvent) => {
+    if (nodeDrag) {
+      const dx = (event.clientX - nodeDrag.startClientX) / zoom();
+      const dy = (event.clientY - nodeDrag.startClientY) / zoom();
+      if (!nodeDrag.moved && Math.hypot(dx, dy) > 5) {
+        nodeDrag.moved = true;
+      }
+      if (nodeDrag.moved) {
+        const nextX = Math.max(16, Math.round(nodeDrag.origX + dx));
+        const nextY = Math.max(16, Math.round(nodeDrag.origY + dy));
+        const draggedId = nodeDrag.id;
+        setNodePositions((prev) => ({ ...prev, [draggedId]: { x: nextX, y: nextY } }));
+      }
+      return;
+    }
     if (!dragStart) return;
     setPan({
       x: dragStart.panX + (event.clientX - dragStart.x),
@@ -252,6 +333,14 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
     });
   };
   const onWindowPointerUp = () => {
+    if (nodeDrag?.moved) {
+      suppressNextNodeClick = true;
+      const positions = nodePositions();
+      void serverCall(saveProjectSystemLayout({ data: [props.projectID, positions] })).catch(
+        () => {},
+      );
+    }
+    nodeDrag = null;
     dragStart = null;
   };
 
@@ -267,6 +356,12 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   function resetViewport() {
     setZoom(1);
     setPan({ x: 0, y: 0 });
+  }
+
+  function resetAutoLayout() {
+    setNodePositions({});
+    resetViewport();
+    void serverCall(saveProjectSystemLayout({ data: [props.projectID, {}] })).catch(() => {});
   }
 
   function stepNode(delta: number) {
@@ -351,40 +446,76 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <Icon name="refresh" />
           </button>
 
-          <Show when={props.onOpenSettings && targets().length > 0}>
+          <Show when={(props.onNavigateTab || props.onOpenSettings) && targets().length > 0}>
             <button
               type="button"
               class="inline-grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
               aria-label={t("desktop.deployTargetsManage")}
               title={t("desktop.deployTargetsManage")}
-              onClick={() => props.onOpenSettings?.("deployTargets")}
+              onClick={() => openTabOrSettings("targets", "deployTargets")}
             >
               <Icon name="settings" />
             </button>
           </Show>
 
-          <button
-            type="button"
-            class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
-            onClick={() =>
-              props.onBuildWithOrchestrator({
-                title: t("desktop.systemAddComponentTitle"),
-                prompt: t("desktop.systemAddComponentPrompt", { project: props.projectName }),
-              })
-            }
-          >
-            <Icon name="plus" />
-            <span>{t("desktop.systemAddComponent")}</span>
-          </button>
+          <div class="relative">
+            <button
+              type="button"
+              aria-expanded={addMenuOpen() ? "true" : "false"}
+              class="inline-flex h-7.5 cursor-pointer items-center gap-1 rounded-md border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-code hover:text-ink [&_svg]:size-3.5"
+              onClick={() => {
+                setAddMenuOpen((open) => !open);
+              }}
+            >
+              <Icon name="plus" />
+              <span>{t("desktop.systemAddComponent")}</span>
+            </button>
+
+            <Show when={addMenuOpen()}>
+              <div
+                role="menu"
+                aria-label={t("desktop.systemAddComponentTitle")}
+                class="absolute top-[calc(100%+6px)] right-0 z-20 grid w-72 gap-1 rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-2 text-left shadow-float backdrop-blur-md"
+              >
+                <p class="m-0 px-2 pt-1 pb-1.5 text-[11px] leading-snug text-ink-faint">
+                  {t("desktop.systemAddComponentMenuHint")}
+                </p>
+                <For each={SYSTEM_COMPONENT_CATALOG}>
+                  {(entry) => (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="flex cursor-pointer items-start gap-2.5 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-code"
+                      onClick={() => {
+                        setAddMenuOpen(false);
+                        props.onBuildWithOrchestrator({
+                          title: `${t("desktop.systemAddComponentTitle")}: ${entry.label}`,
+                          prompt: `Add ${entry.promptHint} for **${props.projectName}** using clean Pulumi TypeScript IaC in \`infra/\`, connected to the existing services cleanly.`,
+                        });
+                      }}
+                    >
+                      <span class="mt-0.5 inline-grid size-5.5 flex-none place-items-center rounded-md bg-code text-ink-soft [&_svg]:size-3.5">
+                        <Icon name={kindIcon(entry.kind)} />
+                      </span>
+                      <span class="grid min-w-0">
+                        <strong class="truncate text-xs font-medium text-ink">{entry.label}</strong>
+                        <span class="truncate text-[11px] text-ink-muted">{entry.description}</span>
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </div>
 
           <Show
             when={activeTarget()}
             fallback={
-              <Show when={props.onOpenSettings}>
+              <Show when={props.onNavigateTab || props.onOpenSettings}>
                 <Button
                   type="button"
                   class="primary-button h-7.5 px-3 text-xs"
-                  onClick={() => props.onOpenSettings?.("deployTargets")}
+                  onClick={() => openTabOrSettings("targets", "deployTargets")}
                 >
                   <span>{t("desktop.deployTargetsConnect")}</span>
                 </Button>
@@ -477,11 +608,11 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               fallback={
                 <div class="mx-auto flex h-full max-w-md flex-col items-center justify-center gap-3 px-6 text-center">
                   <p class="m-0 text-sm text-ink-muted">{t("desktop.systemEmpty")}</p>
-                  <Show when={props.onOpenSettings}>
+                  <Show when={props.onNavigateTab || props.onOpenSettings}>
                     <Button
                       type="button"
                       class="quiet-button h-8 px-3 text-xs"
-                      onClick={() => props.onOpenSettings?.("monitoring")}
+                      onClick={() => openTabOrSettings("signals", "monitoring")}
                     >
                       <Icon name="settings" />
                       <span>{t("desktop.systemConnectOtel")}</span>
@@ -543,28 +674,48 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                   </For>
                 </svg>
 
-                {/* Two-Zone Topology Nodes */}
+                {/* Two-Zone Topology Nodes (Draggable + Live Plan Diff Markers) */}
                 <For each={graph().positioned}>
                   {(item) => {
                     const selected = () => selectedNodeId() === item.node.id;
                     const dimmed = () =>
                       Boolean(selectedNodeId() && !connectedNodeIds().has(item.node.id));
+                    const planAction = () => planActionByNodeId().get(item.node.id);
                     return (
                       <button
                         type="button"
                         data-system-node={item.node.id}
                         data-selected={selected() ? "true" : "false"}
                         data-dimmed={dimmed() ? "true" : "false"}
-                        class="absolute grid cursor-pointer overflow-hidden rounded-xl border border-line-subtle bg-card p-0 text-left shadow-control transition-all hover:border-line-accent data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20"
+                        class="absolute grid cursor-grab overflow-hidden rounded-xl border border-line-subtle bg-card p-0 text-left shadow-control transition-[border-color,box-shadow,opacity] hover:border-line-accent active:cursor-grabbing data-[dimmed=true]:opacity-55 data-[selected=true]:border-river-deep data-[selected=true]:ring-2 data-[selected=true]:ring-river-deep/20"
                         style={{
                           left: `${item.x}px`,
                           top: `${item.y}px`,
                           width: `${SYSTEM_NODE_WIDTH}px`,
                           height: `${SYSTEM_NODE_HEIGHT}px`,
                         }}
-                        onClick={() => setSelectedNodeId(selected() ? null : item.node.id)}
+                        onPointerDown={(event) => {
+                          if (event.button !== 0) return;
+                          event.stopPropagation();
+                          setAddMenuOpen(false);
+                          nodeDrag = {
+                            id: item.node.id,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
+                            origX: item.x,
+                            origY: item.y,
+                            moved: false,
+                          };
+                        }}
+                        onClick={() => {
+                          if (suppressNextNodeClick) {
+                            suppressNextNodeClick = false;
+                            return;
+                          }
+                          setSelectedNodeId(selected() ? null : item.node.id);
+                        }}
                       >
-                        {/* Top Zone: Identity + Health */}
+                        {/* Top Zone: Identity + Plan Diff Badge + Health */}
                         <div class="flex min-w-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1.5">
                           <div class="flex min-w-0 items-center gap-2">
                             <Show
@@ -586,10 +737,35 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                               </span>
                             </div>
                           </div>
-                          <span
-                            class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
-                            title={healthLabel(item.node.health)}
-                          />
+                          <div class="flex flex-none items-center gap-1.5">
+                            <Show when={planAction()}>
+                              {(act) => (
+                                <span
+                                  data-plan-marker={act()}
+                                  class={`inline-grid size-4.5 place-items-center rounded-full font-mono text-[10.5px] font-semibold ${
+                                    act() === "create"
+                                      ? "bg-success-surface text-[var(--color-success)]"
+                                      : act() === "delete"
+                                        ? "bg-danger-surface text-danger"
+                                        : "bg-accent text-river-deep"
+                                  }`}
+                                  title={`Planned: ${act()}`}
+                                >
+                                  {act() === "create"
+                                    ? "+"
+                                    : act() === "delete"
+                                      ? "-"
+                                      : act() === "replace"
+                                        ? "↻"
+                                        : "~"}
+                                </span>
+                              )}
+                            </Show>
+                            <span
+                              class={`size-2 flex-none rounded-full ${healthDotClass(item.node.health)}`}
+                              title={healthLabel(item.node.health)}
+                            />
+                          </div>
                         </div>
 
                         {/* Bottom Zone: Version / OTLP Telemetry Strip */}
@@ -861,6 +1037,16 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             >
               {t("desktop.systemZoomReset")}
             </button>
+            <Show when={hasCustomLayout()}>
+              <span class="h-3 w-px bg-line-subtle" />
+              <button
+                type="button"
+                class="cursor-pointer rounded-pill border-0 bg-transparent px-2 py-0.5 text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
+                onClick={resetAutoLayout}
+              >
+                {t("desktop.systemAutoLayout")}
+              </button>
+            </Show>
           </div>
         </div>
 
@@ -1003,11 +1189,15 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
                         <span>{t("desktop.systemOpenAgentsStudio")}</span>
                       </Button>
                     </Show>
-                    <Show when={node().kind === "release" && props.onOpenSettings}>
+                    <Show
+                      when={
+                        node().kind === "release" && (props.onNavigateTab || props.onOpenSettings)
+                      }
+                    >
                       <Button
                         type="button"
                         class="quiet-button h-8 justify-center text-xs"
-                        onClick={() => props.onOpenSettings?.("releases")}
+                        onClick={() => openTabOrSettings("releases", "releases")}
                       >
                         <Icon name="settings" />
                         <span>{t("desktop.systemOpenReleases")}</span>

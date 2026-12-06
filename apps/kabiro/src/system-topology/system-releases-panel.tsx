@@ -1,0 +1,185 @@
+import { createEffect, createSignal, For, Show } from "solid-js";
+import type { DeployPromotionView, DeployTargetView } from "#domain/project/deploy-targets";
+import type { SystemTopologyReleaseSummary } from "#domain/project/system-topology";
+import { plainErrorMessage } from "../command-error";
+import { formatTime, t } from "../i18n/client";
+import { ReleaseSettings } from "../releases/settings";
+import {
+  listProjectDeployTargets,
+  planProjectDeployPromotion,
+} from "../server-functions/deploy-targets";
+import { serverCall } from "../server-functions/result";
+import { getProjectSystemTopology } from "../server-functions/system-topology";
+
+export function SystemReleasesPanel(props: {
+  projectID: string;
+  active: boolean;
+  onPlanReady?: ((targetID: string) => void) | undefined;
+}) {
+  const [targets, setTargets] = createSignal<DeployTargetView[]>([]);
+  const [promotions, setPromotions] = createSignal<DeployPromotionView[]>([]);
+  const [releases, setReleases] = createSignal<SystemTopologyReleaseSummary[]>([]);
+  const [planningKey, setPlanningKey] = createSignal<string | null>(null);
+  const [error, setError] = createSignal("");
+
+  async function refresh() {
+    if (!props.projectID) return;
+    setError("");
+    try {
+      const [deployData, topo] = await Promise.all([
+        serverCall(listProjectDeployTargets({ data: [props.projectID] })),
+        serverCall(getProjectSystemTopology({ data: [props.projectID] })),
+      ]);
+      setTargets(deployData.targets);
+      setPromotions(deployData.promotions);
+      setReleases(topo.releases ?? []);
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  createEffect(
+    () => [props.projectID, props.active] as const,
+    ([id, active]) => {
+      if (!id || !active) return;
+      void refresh();
+    },
+  );
+
+  async function planReleaseOnTarget(targetID: string, releaseID: string) {
+    const key = `${targetID}:${releaseID}`;
+    setPlanningKey(key);
+    setError("");
+    try {
+      await serverCall(
+        planProjectDeployPromotion({ data: [props.projectID, targetID, releaseID] }),
+      );
+      await refresh();
+      props.onPlanReady?.(targetID);
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setPlanningKey(null);
+    }
+  }
+
+  const targetNameById = (id: string) =>
+    targets().find((tgt) => tgt.id === id)?.name ?? id.slice(0, 8);
+
+  return (
+    <div class="mx-auto grid w-full max-w-[54rem] gap-8 px-6 py-6">
+      <Show when={error()}>
+        {(msg) => (
+          <div class="rounded-md border border-line-danger bg-danger-surface px-3.5 py-2 text-xs text-danger">
+            {msg()}
+          </div>
+        )}
+      </Show>
+
+      {/* Stage Promotion & 1-Click Rollback */}
+      <Show when={targets().length > 0 && releases().length > 0}>
+        <section class="grid gap-3 border-b border-line-subtle pb-6">
+          <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
+            {t("desktop.systemStagePromotions")}
+          </h2>
+          <div class="divide-y divide-line-subtle border-y border-line-subtle">
+            <For each={releases().slice(0, 8)}>
+              {(rel, idx) => (
+                <div class="flex flex-wrap items-center justify-between gap-3 py-2.5 text-xs">
+                  <div class="flex items-center gap-2.5">
+                    <strong class="font-mono text-ink">v{rel.version}</strong>
+                    <span class="font-mono text-[11px] text-ink-faint">
+                      {rel.commitSha.slice(0, 7)}
+                    </span>
+                    <span class="text-ink-faint">·</span>
+                    <span class="text-ink-muted">{formatTime(rel.publishedAt)}</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <For each={targets()}>
+                      {(target) => {
+                        const isCurrent = () => target.lastReleaseVersion === rel.version;
+                        const isRollback = () =>
+                          idx() > 0 && Boolean(target.lastReleaseVersion) && !isCurrent();
+                        const key = `${target.id}:${rel.id}`;
+                        return (
+                          <button
+                            type="button"
+                            disabled={planningKey() === key || isCurrent()}
+                            class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft transition-colors hover:border-line-accent hover:text-ink disabled:cursor-default disabled:opacity-50"
+                            onClick={() => void planReleaseOnTarget(target.id, rel.id)}
+                          >
+                            {isCurrent()
+                              ? `${target.name} · live`
+                              : isRollback()
+                                ? t("desktop.systemRollbackTo", { version: rel.version })
+                                : t("desktop.systemPromoteToTarget", { target: target.name })}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+        </section>
+      </Show>
+
+      {/* Promotion Audit Trail */}
+      <section class="grid gap-3 border-b border-line-subtle pb-6">
+        <h2 class="m-0 font-sans text-sm font-semibold tracking-[var(--tracking-tight)] text-ink">
+          {t("desktop.systemAuditTrail")}
+        </h2>
+        <Show
+          when={promotions().length > 0}
+          fallback={<p class="m-0 text-xs text-ink-muted">{t("desktop.systemNoPromotions")}</p>}
+        >
+          <div class="divide-y divide-line-subtle border-y border-line-subtle">
+            <For each={promotions().slice(0, 12)}>
+              {(promo) => (
+                <div class="grid gap-1 py-2.5 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span
+                        class={`size-1.5 rounded-full ${
+                          promo.state === "succeeded"
+                            ? "bg-[var(--color-success)]"
+                            : promo.state === "plan_ready"
+                              ? "bg-river-deep"
+                              : promo.state === "uncertain" ||
+                                  promo.state === "failed" ||
+                                  promo.state === "plan_failed"
+                                ? "bg-[var(--color-danger)]"
+                                : "bg-ink-faint"
+                        }`}
+                      />
+                      <strong class="font-medium text-ink">{targetNameById(promo.targetId)}</strong>
+                      <span class="font-mono text-[11px] text-ink-muted">
+                        v{promo.releaseVersion}
+                      </span>
+                      <span class="rounded-pill bg-card-subtle px-2 py-0.5 font-mono text-[10px] text-ink-soft">
+                        {promo.state}
+                      </span>
+                      <span class="font-mono text-[10px] text-ink-faint">
+                        {promo.executionMode}
+                      </span>
+                    </div>
+                    <span class="font-mono text-[10.5px] text-ink-faint">
+                      {formatTime(promo.updatedAt)}
+                    </span>
+                  </div>
+                  <Show when={promo.summaryMessage}>
+                    <p class="m-0 pl-3.5 text-[11.5px] text-ink-muted">{promo.summaryMessage}</p>
+                  </Show>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+      </section>
+
+      {/* Immutable Release Publisher & Access */}
+      <ReleaseSettings projectID={props.projectID} active={props.active} />
+    </div>
+  );
+}

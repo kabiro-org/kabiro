@@ -25,8 +25,8 @@ const KnowledgeWorkspace = lazy(async () => ({
 const AgentsWorkspace = lazy(async () => ({
   default: (await import("../project-agents/agents-workspace")).AgentsWorkspace,
 }));
-const SystemCanvasWorkspace = lazy(async () => ({
-  default: (await import("../system-topology/system-canvas-workspace")).SystemCanvasWorkspace,
+const SystemStudioWorkspace = lazy(async () => ({
+  default: (await import("../system-topology/system-studio-workspace")).SystemStudioWorkspace,
 }));
 
 export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
@@ -332,19 +332,14 @@ export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
         <Match when={model.workspaceView() === "system"}>
           <Show when={model.selectedProjectID()} keyed>
             {(projectID) => (
-              <SystemCanvasWorkspace
+              <SystemStudioWorkspace
                 projectID={projectID}
                 projectName={model.selectedProject()?.name ?? t("desktop.project")}
+                projectSlug={model.selectedProject()?.slug}
                 onBuildWithOrchestrator={(input) => void model.planAgentWithOrchestrator(input)}
                 onOpenAgents={() => model.openAgentsSpace(false)}
                 onOpenTicket={(ticketID) => model.openTicketBeside(ticketID)}
-                onOpenSettings={(category) =>
-                  model.openSettings(
-                    category === "monitoring" || category === "deployTargets"
-                      ? { scope: "project", category }
-                      : undefined,
-                  )
-                }
+                onOpenSettings={() => model.openSettings()}
               />
             )}
           </Show>

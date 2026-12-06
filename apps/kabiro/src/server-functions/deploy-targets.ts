@@ -78,3 +78,15 @@ export const scaffoldDeployTargetInfra = createServerFn({ method: "POST" })
       ),
     ),
   );
+
+export const testDeployTargetConnection = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string, targetID: string]) => args)
+  .handler(async ({ data: [projectID, targetID] }) =>
+    kabiroWrite((context) =>
+      context.deployTargets.testConnection(
+        context.actorID,
+        z.uuid().parse(projectID),
+        z.uuid().parse(targetID),
+      ),
+    ),
+  );

@@ -9,6 +9,7 @@ import { kabiroBuildDirectory } from "../build-directory";
 import { createTicketService } from "../change/service";
 import { createDeliveryService } from "../delivery/service";
 import { createDeployTargetsController } from "../deploy-targets/controller";
+import { createKabiroDeployOidcIssuer } from "../deploy-targets/oidc";
 import { createInboxService } from "../inbox/service";
 import { installationInMaintenance } from "../installation/maintenance";
 import { createKnowledgeService } from "../knowledge/service";
@@ -84,6 +85,7 @@ export async function wireServices({
     forgeOwner,
     mcpConnections: platform.mcpConnections,
   });
+  const deployOidcIssuer = createKabiroDeployOidcIssuer({ kabiroOrigin });
   const deployTargetsController = createDeployTargetsController({
     database,
     forge: platform.forgeClient,
@@ -91,6 +93,7 @@ export async function wireServices({
     forgeTransportOrigin,
     kabiroOrigin,
     runtimeSecret,
+    oidcIssuer: deployOidcIssuer,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();
@@ -241,6 +244,7 @@ export async function wireServices({
   });
 
   return {
+    deployOidcIssuer,
     externalMCP,
     projectAgentRoutes,
     serverFunctionEndpoint,

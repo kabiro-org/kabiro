@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { createPublicKey, createVerify } from "node:crypto";
 import type { DeployTargetView } from "#domain/project/deploy-targets";
+import { createKabiroDeployOidcIssuer } from "./oidc";
 import {
   buildRunnerEnvironment,
   createPulumiDeployRunner,
@@ -329,5 +331,47 @@ describe("Pulumi deploy runner", () => {
       otelToken: null,
     });
     expect(uncertainResult.status).toBe("uncertain");
+  });
+
+  test("Kabiro deploy OIDC issuer publishes valid discovery + JWKS and mints verifiable RS256 runner JWTs", () => {
+    const issuer = createKabiroDeployOidcIssuer({ kabiroOrigin: "https://kabiro.example.com" });
+    expect(issuer.publicHttpsReady).toBe(true);
+    const discovery = issuer.discoveryDocument();
+    expect(discovery.issuer).toBe("https://kabiro.example.com/api/deploy-oidc");
+    expect(discovery.jwks_uri).toBe("https://kabiro.example.com/api/deploy-oidc/jwks.json");
+
+    const jwks = issuer.jwksDocument();
+    const jwk = jwks.keys[0];
+    expect(jwk?.["alg"]).toBe("RS256");
+
+    const subject = issuer.subjectForTarget({
+      projectSlug: "shop",
+      targetSlug: "prod-eu",
+      environment: "production",
+    });
+    const jwt = issuer.mintRunnerToken({
+      subject,
+      audience: "sts.amazonaws.com",
+      projectId: "p1",
+      targetId: "t1",
+      environment: "production",
+    });
+    const [headB64, bodyB64, sigB64] = jwt.split(".");
+    expect(headB64 && bodyB64 && sigB64).toBeTruthy();
+
+    const verifier = createVerify("RSA-SHA256");
+    verifier.update(`${headB64}.${bodyB64}`);
+    verifier.end();
+    const pubKey = createPublicKey({ key: jwk as unknown as JsonWebKey, format: "jwk" });
+    expect(verifier.verify(pubKey, Buffer.from(sigB64 ?? "", "base64url"))).toBe(true);
+
+    const claims = JSON.parse(Buffer.from(bodyB64 ?? "", "base64url").toString("utf8")) as {
+      sub: string;
+      aud: string;
+      iss: string;
+    };
+    expect(claims.sub).toBe("project:shop:target:prod-eu:env:production");
+    expect(claims.aud).toBe("sts.amazonaws.com");
+    expect(claims.iss).toBe("https://kabiro.example.com/api/deploy-oidc");
   });
 });
