@@ -90,8 +90,9 @@ export function Icon(props: { name: IconName }) {
           <path d="M9 4v16m7-11-3 3 3 3" />
         </Match>
         <Match when={props.name === "agents"}>
-          <circle cx="12" cy="12" r="5.2" />
-          <ellipse cx="12" cy="12" rx="9.5" ry="3.8" transform="rotate(-24 12 12)" />
+          <path d="M12 7V4H9" />
+          <rect x="4" y="7" width="16" height="12" rx="3" />
+          <path d="M2 13h2m16 0h2M9.5 12.5v1.5m5-1.5v1.5" />
         </Match>
         <Match when={props.name === "system"}>
           <path d="m12 3-8.5 4.7L12 12.4l8.5-4.7L12 3Z" />

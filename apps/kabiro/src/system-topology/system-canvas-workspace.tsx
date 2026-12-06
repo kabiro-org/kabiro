@@ -96,6 +96,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const [selectedTargetId, setSelectedTargetId] = createSignal<string | null>(null);
   const [planningTarget, setPlanningTarget] = createSignal(false);
   const [applyingPromo, setApplyingPromo] = createSignal(false);
+  const [planDetailsOpen, setPlanDetailsOpen] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
@@ -615,13 +616,16 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             </Show>
           </Show>
 
-          {/* Floating Bottom-Center Promotion Action Pill (Linear-style — only visible when a plan is ready or just deployed) */}
+          {/* Floating Bottom-Center Promotion Action Pill + Expandable Diff & Logs Popover */}
           <Show
             when={
               activeTarget() &&
               activePromotion() &&
               (activePromotion()?.state === "plan_ready" ||
-                activePromotion()?.state === "succeeded")
+                activePromotion()?.state === "succeeded" ||
+                activePromotion()?.state === "plan_failed" ||
+                activePromotion()?.state === "failed" ||
+                activePromotion()?.state === "uncertain")
             }
           >
             {(() => {
@@ -629,76 +633,198 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               const promo = () => activePromotion();
               const canApproveThis = () =>
                 target()?.environment !== "production" || canManageTargets();
+              const isErrorState = () => {
+                const s = promo()?.state;
+                return s === "plan_failed" || s === "failed" || s === "uncertain";
+              };
+              const hasDetails = () =>
+                Boolean((promo()?.plan?.resources.length ?? 0) > 0 || promo()?.logs);
               return (
                 <div
                   data-canvas-dock="true"
-                  class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md"
+                  class="absolute bottom-4 left-1/2 z-10 flex max-w-[calc(100%-12rem)] -translate-x-1/2 flex-col items-center gap-2"
                 >
-                  <Show
-                    when={promo()?.state === "plan_ready"}
-                    fallback={
-                      <span class="flex items-center gap-2 truncate text-ink-soft">
-                        <span class="size-1.5 flex-none rounded-full bg-[var(--color-success)]" />
-                        <span class="truncate">{promo()?.summaryMessage}</span>
-                      </span>
-                    }
-                  >
-                    <Show when={promo()?.plan}>
-                      {(plan) => (
-                        <span class="inline-flex flex-none items-center gap-1.5 font-mono text-[11px] font-medium">
-                          <Show when={plan().summary.create > 0}>
-                            <span class="text-[var(--color-success)]">
-                              +{plan().summary.create}
+                  <Show when={planDetailsOpen() && hasDetails()}>
+                    <div class="w-[min(520px,calc(100vw-3rem))] max-h-[42vh] overflow-y-auto rounded-xl border border-line-strong bg-[rgb(var(--surface-rgb))]/98 p-3.5 text-xs shadow-float backdrop-blur-md">
+                      <div class="mb-2 flex items-center justify-between gap-2 border-b border-line-subtle pb-2">
+                        <div class="flex items-center gap-2">
+                          <span class="font-medium text-ink">
+                            {t("desktop.deployTargetsDetails")}
+                          </span>
+                          <Show when={promo()?.plan?.driftDetected}>
+                            <span class="rounded-pill bg-warning-surface px-2 py-0.5 font-mono text-[10px] font-medium text-warning">
+                              {t("desktop.deployTargetsDriftDetected")}
                             </span>
                           </Show>
-                          <Show when={plan().summary.update > 0}>
-                            <span class="text-river-deep">~{plan().summary.update}</span>
-                          </Show>
-                          <Show when={plan().summary.delete > 0}>
-                            <span class="text-danger">-{plan().summary.delete}</span>
-                          </Show>
-                          <Show
-                            when={
-                              plan().summary.create === 0 &&
-                              plan().summary.update === 0 &&
-                              plan().summary.delete === 0
-                            }
-                          >
-                            <span class="text-ink-muted">0</span>
-                          </Show>
-                        </span>
-                      )}
-                    </Show>
-                    <span class="h-3.5 w-px flex-none bg-line-subtle" />
-                    <button
-                      type="button"
-                      class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
-                      disabled={planningTarget() || applyingPromo()}
-                      onClick={() => void runPlan()}
-                    >
-                      {t("desktop.deployTargetsReplan")}
-                    </button>
-                    <Button
-                      type="button"
-                      class="primary-button h-7 rounded-pill px-3 text-xs"
-                      disabled={applyingPromo() || !canApproveThis()}
-                      title={
-                        !canApproveThis()
-                          ? t("desktop.deployTargetsProdManagerRequired")
-                          : undefined
-                      }
-                      onClick={() => void runApproveAndApply()}
-                    >
-                      <Icon name="check" />
-                      <span>
-                        {applyingPromo()
-                          ? t("desktop.deployTargetsApplying")
-                          : t("desktop.deployTargetsApproveApply", {
-                              version: `v${promo()?.releaseVersion ?? ""}`,
-                            })}
-                      </span>
-                    </Button>
+                        </div>
+                        <button
+                          type="button"
+                          class="cursor-pointer border-0 bg-transparent px-1 text-sm text-ink-muted hover:text-ink"
+                          aria-label="Close plan details"
+                          onClick={() => setPlanDetailsOpen(false)}
+                        >
+                          ×
+                        </button>
+                      </div>
+
+                      <Show when={(promo()?.plan?.resources.length ?? 0) > 0}>
+                        <div class="divide-y divide-line-subtle">
+                          <For each={promo()?.plan?.resources ?? []}>
+                            {(res) => (
+                              <div class="flex items-center justify-between gap-3 py-1.5 font-mono text-[11px]">
+                                <div class="flex min-w-0 items-center gap-2">
+                                  <span
+                                    class={
+                                      res.action === "create"
+                                        ? "text-[var(--color-success)]"
+                                        : res.action === "delete"
+                                          ? "text-danger"
+                                          : res.action === "same"
+                                            ? "text-ink-faint"
+                                            : "text-river-deep"
+                                    }
+                                  >
+                                    {res.action === "create"
+                                      ? "+"
+                                      : res.action === "delete"
+                                        ? "-"
+                                        : res.action === "replace"
+                                          ? "↻"
+                                          : res.action === "same"
+                                            ? "="
+                                            : "~"}
+                                  </span>
+                                  <span class="truncate text-ink">{res.name}</span>
+                                </div>
+                                <span class="truncate text-[10px] text-ink-faint">{res.type}</span>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+
+                      <Show when={promo()?.logs}>
+                        {(logs) => (
+                          <div class="mt-2.5 border-t border-line-subtle pt-2.5">
+                            <span class="mb-1 block text-[10.5px] font-medium text-ink-faint">
+                              {t("desktop.deployTargetsRunnerLogs")}
+                            </span>
+                            <pre class="m-0 max-h-40 overflow-auto rounded-md bg-code p-2 font-mono text-[10.5px] leading-relaxed whitespace-pre-wrap text-ink-soft">
+                              {logs()}
+                            </pre>
+                          </div>
+                        )}
+                      </Show>
+                    </div>
                   </Show>
+
+                  <div class="flex items-center gap-2.5 rounded-pill border border-line-strong bg-[rgb(var(--surface-rgb))]/95 py-1.5 pr-2 pl-3.5 text-xs shadow-float backdrop-blur-md">
+                    <Show
+                      when={promo()?.state === "plan_ready"}
+                      fallback={
+                        <>
+                          <button
+                            type="button"
+                            class="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-xs text-ink-soft hover:text-ink"
+                            disabled={!hasDetails()}
+                            onClick={() => {
+                              setPlanDetailsOpen((open) => !open);
+                            }}
+                          >
+                            <span
+                              class={`size-1.5 flex-none rounded-full ${
+                                isErrorState()
+                                  ? "bg-[var(--color-danger)]"
+                                  : "bg-[var(--color-success)]"
+                              }`}
+                            />
+                            <span class="truncate">{promo()?.summaryMessage}</span>
+                          </button>
+                          <Show when={isErrorState()}>
+                            <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                            <button
+                              type="button"
+                              class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+                              disabled={planningTarget()}
+                              onClick={() =>
+                                void (promo()?.state === "uncertain" ? runReconcile() : runPlan())
+                              }
+                            >
+                              {t("desktop.deployTargetsReplan")}
+                            </button>
+                          </Show>
+                        </>
+                      }
+                    >
+                      <Show when={promo()?.plan}>
+                        {(plan) => (
+                          <button
+                            type="button"
+                            aria-expanded={planDetailsOpen() ? "true" : "false"}
+                            title={t("desktop.deployTargetsDetails")}
+                            class="inline-flex flex-none cursor-pointer items-center gap-1.5 rounded-pill border-0 bg-transparent px-1 py-0.5 font-mono text-[11px] font-medium transition-colors hover:bg-code"
+                            onClick={() => {
+                              setPlanDetailsOpen((open) => !open);
+                            }}
+                          >
+                            <Show when={plan().summary.create > 0}>
+                              <span class="text-[var(--color-success)]">
+                                +{plan().summary.create}
+                              </span>
+                            </Show>
+                            <Show when={plan().summary.update > 0}>
+                              <span class="text-river-deep">~{plan().summary.update}</span>
+                            </Show>
+                            <Show when={plan().summary.replace > 0}>
+                              <span class="text-warning">↻{plan().summary.replace}</span>
+                            </Show>
+                            <Show when={plan().summary.delete > 0}>
+                              <span class="text-danger">-{plan().summary.delete}</span>
+                            </Show>
+                            <Show
+                              when={
+                                plan().summary.create === 0 &&
+                                plan().summary.update === 0 &&
+                                plan().summary.replace === 0 &&
+                                plan().summary.delete === 0
+                              }
+                            >
+                              <span class="text-ink-muted">0</span>
+                            </Show>
+                          </button>
+                        )}
+                      </Show>
+                      <span class="h-3.5 w-px flex-none bg-line-subtle" />
+                      <button
+                        type="button"
+                        class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted hover:text-ink disabled:opacity-45"
+                        disabled={planningTarget() || applyingPromo()}
+                        onClick={() => void runPlan()}
+                      >
+                        {t("desktop.deployTargetsReplan")}
+                      </button>
+                      <Button
+                        type="button"
+                        class="primary-button h-7 rounded-pill px-3 text-xs"
+                        disabled={applyingPromo() || !canApproveThis()}
+                        title={
+                          !canApproveThis()
+                            ? t("desktop.deployTargetsProdManagerRequired")
+                            : undefined
+                        }
+                        onClick={() => void runApproveAndApply()}
+                      >
+                        <Icon name="check" />
+                        <span>
+                          {applyingPromo()
+                            ? t("desktop.deployTargetsApplying")
+                            : t("desktop.deployTargetsApproveApply", {
+                                version: `v${promo()?.releaseVersion ?? ""}`,
+                              })}
+                        </span>
+                      </Button>
+                    </Show>
+                  </div>
                 </div>
               );
             })()}

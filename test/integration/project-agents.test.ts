@@ -263,6 +263,115 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
     );
     expect(applied.promotion.state).toBe("succeeded");
     expect(applied.target.lastReleaseVersion).toBe(prodPlan.releaseVersion);
+
+    // 9. Stage 3 isolated Pulumi runner: real plan with drift + uncertain apply recovery + succeeded apply with liveUrls
+    await database.client`UPDATE kabiro.project SET repository_url = 'http://forge.local/kabiro/demo.git' WHERE id = ${projectID}`;
+    let applyMode: "uncertain" | "ok" = "uncertain";
+    const isolatedRunnerTargets = createDeployTargetsController({
+      database,
+      kabiroOrigin: "https://kabiro.local",
+      runner: {
+        configured: true,
+        mode: "kubernetes-pod",
+        async execute(req) {
+          if (req.mode === "plan") {
+            expect(req.otelEndpoint).toContain("/api/monitoring/hooks/");
+            return {
+              status: "ok",
+              executionMode: "kubernetes-pod",
+              liveUrls: ["https://demo.example.com"],
+              logs: "pulumi refresh + preview ok",
+              plan: {
+                engine: "pulumi",
+                refreshed: true,
+                driftDetected: true,
+                resources: [
+                  {
+                    urn: "urn:pulumi:staging::demo::kubernetes:apps/v1:Deployment::web",
+                    type: "kubernetes:apps/v1:Deployment",
+                    name: "web",
+                    action: "update",
+                    detail: "Changed: image",
+                  },
+                ],
+                summary: { create: 0, update: 1, replace: 0, delete: 0 },
+                outputs: { url: "https://demo.example.com" },
+                urls: ["https://demo.example.com"],
+              },
+            };
+          }
+          if (applyMode === "uncertain") {
+            return {
+              status: "uncertain",
+              executionMode: "kubernetes-pod",
+              error: "Runner timed out mid-apply. Refresh state before retrying.",
+              logs: "last log line",
+            };
+          }
+          return {
+            status: "ok",
+            executionMode: "kubernetes-pod",
+            liveUrls: ["https://demo.example.com"],
+            logs: "pulumi up succeeded",
+            plan: {
+              engine: "pulumi",
+              refreshed: true,
+              driftDetected: false,
+              resources: [
+                {
+                  urn: "urn:pulumi:staging::demo::kubernetes:apps/v1:Deployment::web",
+                  type: "kubernetes:apps/v1:Deployment",
+                  name: "web",
+                  action: "update",
+                },
+              ],
+              summary: { create: 0, update: 1, replace: 0, delete: 0 },
+              outputs: { url: "https://demo.example.com" },
+              urls: ["https://demo.example.com"],
+            },
+          };
+        },
+      },
+    });
+
+    const stagingTarget = await isolatedRunnerTargets.save(manager, projectID, {
+      name: "Staging EU",
+      provider: "kubernetes",
+      environment: "staging",
+    });
+    const pulumiPlan = await isolatedRunnerTargets.plan(developerOnly, projectID, stagingTarget.id);
+    expect(pulumiPlan.executionMode).toBe("kubernetes-pod");
+    expect(pulumiPlan.plan?.engine).toBe("pulumi");
+    expect(pulumiPlan.plan?.driftDetected).toBe(true);
+    expect(pulumiPlan.logs).toContain("pulumi refresh + preview ok");
+
+    // Developer can apply staging; uncertain apply MUST NOT mark target deployed
+    const uncertainApply = await isolatedRunnerTargets.approveAndApply(
+      developerOnly,
+      projectID,
+      pulumiPlan.id,
+      pulumiPlan.planHash ?? "",
+    );
+    expect(uncertainApply.promotion.state).toBe("uncertain");
+    expect(uncertainApply.target.lastReleaseVersion).toBeNull();
+
+    // Reconcile re-plans cleanly, then second apply succeeds with real liveUrls
+    applyMode = "ok";
+    const reconciledPlan = await isolatedRunnerTargets.reconcile(
+      developerOnly,
+      projectID,
+      uncertainApply.promotion.id,
+    );
+    expect(reconciledPlan.state).toBe("plan_ready");
+    const liveApply = await isolatedRunnerTargets.approveAndApply(
+      developerOnly,
+      projectID,
+      reconciledPlan.id,
+      reconciledPlan.planHash ?? "",
+    );
+    expect(liveApply.promotion.state).toBe("succeeded");
+    expect(liveApply.target.liveUrls).toEqual(["https://demo.example.com"]);
+    expect(liveApply.promotion.logs).toContain("pulumi up succeeded");
   } finally {
     await database.client.end();
   }

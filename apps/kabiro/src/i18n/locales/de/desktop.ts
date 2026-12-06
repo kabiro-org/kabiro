@@ -201,6 +201,12 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   deployTargetsReconcile: "Unklar — Zustand prüfen",
   deployTargetsProdManagerRequired:
     "Für Deployments nach Produktion ist eine Freigabe durch Projektmanagement erforderlich.",
+  deployTargetsScaffold: "Pulumi anlegen",
+  deployTargetsScaffolding: "Wird angelegt…",
+  deployTargetsScaffolded: "Pulumi-Starter in {{ dir }}/ committet",
+  deployTargetsDetails: "Plan-Details",
+  deployTargetsDriftDetected: "Drift erkannt",
+  deployTargetsRunnerLogs: "Runner-Logs",
   paletteKeywordsWiki: "wiki doku dokumentation wissen seiten docs knowledge",
   paletteKeywordsPreview: "live app vorschau preview produktion staging main",
   paletteKeywordsIde: "meine ide editor code workspace",

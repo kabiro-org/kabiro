@@ -123,6 +123,8 @@ export type DeployTargetView = {
   updatedAt: string;
 };
 
+export type DeployExecutionMode = "kubernetes-pod" | "local-pulumi" | "preview";
+
 export type DeployPromotionView = {
   id: string;
   projectId: string;
@@ -131,10 +133,12 @@ export type DeployPromotionView = {
   releaseVersion: string;
   commitSha: string;
   state: DeployPromotionState;
+  executionMode: DeployExecutionMode;
   planHash: string | null;
   plan: DeployPlanDiff | null;
   liveUrls: string[];
   summaryMessage: string;
+  logs: string;
   plannedBy: string | null;
   approvedBy: string | null;
   approvedAt: string | null;

@@ -88,6 +88,9 @@ export async function wireServices({
     database,
     forge: platform.forgeClient,
     forgeOwner,
+    forgeTransportOrigin,
+    kabiroOrigin,
+    runtimeSecret,
   });
   const projectAgentRoutes = createProjectAgentRoutes(projectAgentsController);
   const buildDirectory = kabiroBuildDirectory();

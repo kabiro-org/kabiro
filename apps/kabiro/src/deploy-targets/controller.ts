@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { operation, project, projectAgent, projectRelease } from "#db/schema";
+import { monitoringHook, operation, project, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
   canonicalDeployPlanPayload,
+  type DeployExecutionMode,
   type DeployPlanDiff,
   type DeployPlanResource,
   type DeployPromotionState,
@@ -17,12 +18,14 @@ import {
   deployPlanDiffSchema,
   deployTargetSaveInput,
   deployTargetSlug,
+  generatePulumiStarterFiles,
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
 import type { createForgejoClient } from "#forge/forge";
 import { projectAccessIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { createOpenBaoDeployTargetSecrets, type DeployTargetSecretsStore } from "./openbao";
+import { createPulumiDeployRunner, type DeployExecutionRunner } from "./pulumi-runner";
 
 const TARGET_KIND = "deploy.target";
 const PROMOTION_KIND = "deploy.promotion";
@@ -55,6 +58,7 @@ type PromotionPayload = {
   releaseId: string | null;
   releaseVersion: string;
   commitSha: string;
+  executionMode?: DeployExecutionMode;
   planHash: string | null;
   plan: DeployPlanDiff | null;
   plannedBy: string | null;
@@ -65,11 +69,27 @@ type PromotionPayload = {
 type PromotionResult = {
   liveUrls?: string[];
   summaryMessage?: string;
+  logs?: string;
 };
 
 function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
   return match?.[1] ?? null;
+}
+
+function resolveCloneURL(rawUrl: string | null | undefined, transportOrigin?: string): string {
+  const trimmed = rawUrl?.trim() ?? "";
+  if (!trimmed) return "";
+  if (!transportOrigin) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    const transport = new URL(transportOrigin);
+    parsed.protocol = transport.protocol;
+    parsed.host = transport.host;
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
 }
 
 function toTargetView(row: typeof operation.$inferSelect): DeployTargetView {
@@ -111,10 +131,12 @@ function toPromotionView(row: typeof operation.$inferSelect): DeployPromotionVie
     releaseVersion: payload.releaseVersion,
     commitSha: payload.commitSha,
     state: row.state as DeployPromotionState,
+    executionMode: payload.executionMode ?? "preview",
     planHash: payload.planHash ?? null,
     plan: payload.plan ?? null,
     liveUrls: Array.isArray(result.liveUrls) ? result.liveUrls : [],
     summaryMessage: result.summaryMessage ?? row.error ?? "",
+    logs: result.logs ?? "",
     plannedBy: payload.plannedBy ?? row.createdBy ?? null,
     approvedBy: payload.approvedBy ?? null,
     approvedAt: payload.approvedAt ?? null,
@@ -128,10 +150,17 @@ export function createDeployTargetsController(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
   forgeOwner?: string | undefined;
+  forgeTransportOrigin?: string | undefined;
+  kabiroOrigin?: string | undefined;
+  runtimeSecret?: string | undefined;
   secrets?: DeployTargetSecretsStore | undefined;
+  runner?: DeployExecutionRunner | undefined;
 }) {
-  const { database, forge, forgeOwner } = dependencies;
+  const { database, forge, forgeOwner, forgeTransportOrigin, kabiroOrigin } = dependencies;
   const secrets = dependencies.secrets ?? createOpenBaoDeployTargetSecrets();
+  const runner =
+    dependencies.runner ??
+    createPulumiDeployRunner({ runtimeSecret: dependencies.runtimeSecret ?? "" });
 
   async function requireSystemAuthority(userID: string, projectID: string) {
     const access = await database.client.begin(async (sql) =>
@@ -189,6 +218,22 @@ export function createDeployTargetsController(dependencies: {
       .limit(30);
   }
 
+  async function resolveProjectOtelEndpoint(projectID: string): Promise<string | null> {
+    if (!kabiroOrigin) return null;
+    const [hook] = await database.db
+      .select({ id: monitoringHook.id })
+      .from(monitoringHook)
+      .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+      .limit(1);
+    if (!hook) return null;
+    return `${kabiroOrigin.replace(/\/+$/, "")}/api/monitoring/hooks/${hook.id}/otlp/v1/traces`;
+  }
+
+  async function loadTargetCredentials(projectID: string, secretRevisionId: string | null) {
+    if (!secretRevisionId || !secrets.configured) return undefined;
+    return secrets.read(`deploy-targets/${projectID}/${secretRevisionId}`);
+  }
+
   return {
     async list(
       userID: string,
@@ -198,6 +243,8 @@ export function createDeployTargetsController(dependencies: {
       promotions: DeployPromotionView[];
       canManage: boolean;
       secretStoreConfigured: boolean;
+      runnerConfigured: boolean;
+      runnerMode: "kubernetes-pod" | "local-pulumi" | "disabled";
     }> {
       const access = await requireSystemAuthority(userID, projectID);
       const [targets, promotions] = await Promise.all([
@@ -209,6 +256,8 @@ export function createDeployTargetsController(dependencies: {
         promotions: promotions.map(toPromotionView),
         canManage: access.manage,
         secretStoreConfigured: secrets.configured,
+        runnerConfigured: runner.configured,
+        runnerMode: runner.mode,
       };
     },
 
@@ -332,6 +381,74 @@ export function createDeployTargetsController(dependencies: {
       return { deleted: true };
     },
 
+    async scaffoldInfra(
+      userID: string,
+      projectID: string,
+      targetID: string,
+    ): Promise<{ commitSha: string; files: string[] }> {
+      await requireSystemAuthority(userID, projectID);
+      if (!forge || !forgeOwner) {
+        throw new CommandError("unavailable", "Project Git repository is not configured.");
+      }
+
+      const [[targetRow], [proj]] = await Promise.all([
+        database.db
+          .select()
+          .from(operation)
+          .where(
+            and(
+              eq(operation.id, targetID),
+              eq(operation.kind, TARGET_KIND),
+              eq(operation.scopeId, projectID),
+              eq(operation.state, "active"),
+            ),
+          )
+          .limit(1),
+        database.db
+          .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+      ]);
+      if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
+      const target = toTargetView(targetRow);
+      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
+      if (!repoName) {
+        throw new CommandError("conflict", "Project repository has not been initialized yet.");
+      }
+
+      const repository = { owner: forgeOwner, name: repoName };
+      const branch = await forge.getDefaultBranch(repository);
+      const existingYaml = await forge.getOptionalFile(
+        repository,
+        `${target.workingDir}/Pulumi.yaml`,
+        branch.headSha,
+      );
+      if (existingYaml) {
+        throw new CommandError(
+          "conflict",
+          `${target.workingDir}/Pulumi.yaml already exists in the repository.`,
+        );
+      }
+
+      const starterFiles = generatePulumiStarterFiles({
+        projectSlug: proj?.slug ?? "app",
+        provider: target.provider,
+        workingDir: target.workingDir,
+      });
+
+      const result = await forge.upsertFiles({
+        repository,
+        branch: branch.name,
+        message: `Scaffold Pulumi TypeScript starter in ${target.workingDir}/ for ${target.name}`,
+        files: starterFiles,
+      });
+      return {
+        commitSha: result.commitSha,
+        files: starterFiles.map((f) => f.path),
+      };
+    },
+
     async plan(
       userID: string,
       projectID: string,
@@ -354,6 +471,7 @@ export function createDeployTargetsController(dependencies: {
         .limit(1);
       if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
       const target = toTargetView(targetRow);
+      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
 
       const [[proj], releaseRows, studioAgents] = await Promise.all([
         database.db
@@ -405,6 +523,115 @@ export function createDeployTargetsController(dependencies: {
         }
       }
 
+      const cloneUrl = resolveCloneURL(proj?.repositoryUrl, forgeTransportOrigin);
+      const shouldRunIsolatedPulumi =
+        runner.configured && (hasPulumiProgram || (!forge && Boolean(cloneUrl)));
+
+      if (shouldRunIsolatedPulumi) {
+        const promoId = crypto.randomUUID();
+        const startedAt = new Date();
+        const initialPayload: PromotionPayload = {
+          targetId: target.id,
+          releaseId: rel?.id ?? null,
+          releaseVersion,
+          commitSha,
+          executionMode: runner.mode === "disabled" ? "preview" : runner.mode,
+          planHash: null,
+          plan: null,
+          plannedBy: userID,
+          approvedBy: null,
+          approvedAt: null,
+        };
+
+        // Persist planning intent BEFORE spawning the isolated runner pod
+        await database.db.insert(operation).values({
+          id: promoId,
+          kind: PROMOTION_KIND,
+          scopeType: "project",
+          scopeId: projectID,
+          idempotencyKey: `${PROMOTION_KIND}:${target.id}:${promoId}`,
+          state: "planning",
+          payload: initialPayload,
+          result: { summaryMessage: `Running Pulumi refresh & preview in isolated runner…` },
+          createdBy: userID,
+          createdAt: startedAt,
+          updatedAt: startedAt,
+        });
+
+        const [credentials, otelEndpoint] = await Promise.all([
+          loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId),
+          resolveProjectOtelEndpoint(projectID),
+        ]);
+
+        const runResult = await runner.execute({
+          mode: "plan",
+          promotionId: promoId,
+          projectId: projectID,
+          projectSlug: proj?.slug ?? "app",
+          target,
+          commitSha,
+          releaseVersion,
+          repositoryCloneUrl: cloneUrl,
+          credentials,
+          otelEndpoint,
+          otelToken: null,
+        });
+
+        const finishedAt = new Date();
+        if (runResult.status !== "ok") {
+          const [failedRow] = await database.db
+            .update(operation)
+            .set({
+              state: "plan_failed",
+              error: runResult.error,
+              result: {
+                summaryMessage: runResult.error,
+                logs: runResult.logs,
+              },
+              completedAt: finishedAt,
+              updatedAt: finishedAt,
+            })
+            .where(eq(operation.id, promoId))
+            .returning();
+          if (!failedRow) throw new CommandError("conflict", "Failed to record plan failure.");
+          return toPromotionView(failedRow);
+        }
+
+        const planHash = createHash("sha256")
+          .update(
+            canonicalDeployPlanPayload({
+              targetId: target.id,
+              releaseVersion,
+              commitSha,
+              plan: runResult.plan,
+            }),
+          )
+          .digest("hex");
+
+        const driftPrefix = runResult.plan.driftDetected ? "Drift detected · " : "";
+        const [readyRow] = await database.db
+          .update(operation)
+          .set({
+            state: "plan_ready",
+            payload: {
+              ...initialPayload,
+              executionMode: runResult.executionMode,
+              planHash,
+              plan: runResult.plan,
+            },
+            result: {
+              liveUrls: runResult.liveUrls,
+              logs: runResult.logs,
+              summaryMessage: `${driftPrefix}Pulumi plan ready (+${runResult.plan.summary.create} ~${runResult.plan.summary.update} -${runResult.plan.summary.delete}).`,
+            },
+            updatedAt: finishedAt,
+          })
+          .where(eq(operation.id, promoId))
+          .returning();
+        if (!readyRow) throw new CommandError("conflict", "Failed to save Pulumi plan.");
+        return toPromotionView(readyRow);
+      }
+
       const isFirstDeploy = !target.lastReleaseVersion;
       const action: "create" | "update" = isFirstDeploy ? "create" : "update";
       const providerPrefix =
@@ -441,7 +668,7 @@ export function createDeployTargetsController(dependencies: {
           : `https://${proj?.slug ?? "app"}.${target.environment}.internal`;
 
       const plan = deployPlanDiffSchema.parse({
-        engine: hasPulumiProgram ? "pulumi" : "synthesized",
+        engine: "synthesized",
         refreshed: true,
         driftDetected: false,
         resources,
@@ -475,6 +702,7 @@ export function createDeployTargetsController(dependencies: {
         releaseId: rel?.id ?? null,
         releaseVersion,
         commitSha,
+        executionMode: "preview",
         planHash,
         plan,
         plannedBy: userID,
@@ -494,8 +722,8 @@ export function createDeployTargetsController(dependencies: {
           payload,
           result: {
             summaryMessage: hasPulumiProgram
-              ? `Refreshed state & planned ${plan.summary.create} create, ${plan.summary.update} update (${target.workingDir}/Pulumi.yaml).`
-              : `Prepared deployment preview (${plan.summary.create} create, ${plan.summary.update} update). Scaffold ${target.workingDir}/Pulumi.yaml for live cloud execution.`,
+              ? `Preview ready (+${plan.summary.create} ~${plan.summary.update}). Configure KABIRO_PULUMI_RUNNER_IMAGE for live cluster execution.`
+              : `Prepared deployment preview (+${plan.summary.create} ~${plan.summary.update}). Scaffold ${target.workingDir}/Pulumi.yaml for live cloud execution.`,
           },
           createdBy: userID,
           createdAt: now,
@@ -552,6 +780,7 @@ export function createDeployTargetsController(dependencies: {
         .limit(1);
       if (!targetRow) throw new CommandError("not-found", "Deploy Target not found.");
       const target = toTargetView(targetRow);
+      const rawTargetPayload = targetRow.payload as unknown as TargetPayload;
 
       if (!canApproveDeployTarget(target.environment, access)) {
         throw new CommandError(
@@ -576,6 +805,103 @@ export function createDeployTargetsController(dependencies: {
           updatedAt: now,
         })
         .where(eq(operation.id, promoRow.id));
+
+      if (promoPayload.plan?.engine === "pulumi" && runner.configured) {
+        const [[proj], credentials, otelEndpoint] = await Promise.all([
+          database.db
+            .select({ slug: project.slug, repositoryUrl: project.repositoryUrl })
+            .from(project)
+            .where(eq(project.id, projectID))
+            .limit(1),
+          loadTargetCredentials(projectID, rawTargetPayload.secretRevisionId),
+          resolveProjectOtelEndpoint(projectID),
+        ]);
+
+        const applyResult = await runner.execute({
+          mode: "apply",
+          promotionId: promoRow.id,
+          projectId: projectID,
+          projectSlug: proj?.slug ?? "app",
+          target,
+          commitSha: promoPayload.commitSha,
+          releaseVersion: promoPayload.releaseVersion,
+          repositoryCloneUrl: resolveCloneURL(proj?.repositoryUrl, forgeTransportOrigin),
+          credentials,
+          otelEndpoint,
+          otelToken: null,
+        });
+
+        const finishedAt = new Date();
+        if (applyResult.status === "failed" || applyResult.status === "uncertain") {
+          const nextState: DeployPromotionState =
+            applyResult.status === "uncertain" ? "uncertain" : "failed";
+          const [failedPromo] = await database.db
+            .update(operation)
+            .set({
+              state: nextState,
+              error: applyResult.error,
+              result: {
+                summaryMessage: applyResult.error,
+                logs: applyResult.logs,
+              },
+              completedAt: finishedAt,
+              updatedAt: finishedAt,
+            })
+            .where(eq(operation.id, promoRow.id))
+            .returning();
+          if (!failedPromo) {
+            throw new CommandError("conflict", "Failed to record promotion status.");
+          }
+          return {
+            target,
+            promotion: toPromotionView(failedPromo),
+          };
+        }
+
+        const urls =
+          applyResult.liveUrls.length > 0 ? applyResult.liveUrls : (promoPayload.plan?.urls ?? []);
+        const [updatedPromo] = await database.db
+          .update(operation)
+          .set({
+            state: "succeeded",
+            payload: {
+              ...approvedPayload,
+              executionMode: applyResult.executionMode,
+              plan: applyResult.plan,
+            },
+            result: {
+              liveUrls: urls,
+              logs: applyResult.logs,
+              summaryMessage: `Deployed v${promoPayload.releaseVersion} to ${target.name} (${target.provider} · ${target.environment}).`,
+            },
+            completedAt: finishedAt,
+            updatedAt: finishedAt,
+          })
+          .where(eq(operation.id, promoRow.id))
+          .returning();
+
+        const [updatedTarget] = await database.db
+          .update(operation)
+          .set({
+            result: {
+              lastReleaseVersion: promoPayload.releaseVersion,
+              lastCommitSha: promoPayload.commitSha,
+              lastDeployedAt: finishedAt.toISOString(),
+              liveUrls: urls,
+            },
+            updatedAt: finishedAt,
+          })
+          .where(eq(operation.id, targetRow.id))
+          .returning();
+
+        if (!updatedPromo || !updatedTarget) {
+          throw new CommandError("conflict", "Failed to record promotion outcome.");
+        }
+        return {
+          target: toTargetView(updatedTarget),
+          promotion: toPromotionView(updatedPromo),
+        };
+      }
 
       const urls = promoPayload.plan?.urls ?? [];
       const finishedAt = new Date();

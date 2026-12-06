@@ -12,6 +12,7 @@ import {
   deleteProjectDeployTarget,
   listProjectDeployTargets,
   saveProjectDeployTarget,
+  scaffoldDeployTargetInfra,
 } from "../server-functions/deploy-targets";
 import { serverCall } from "../server-functions/result";
 import { Button } from "../ui/button";
@@ -37,6 +38,8 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
   const [canManage, setCanManage] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [saving, setSaving] = createSignal(false);
+  const [scaffoldingId, setScaffoldingId] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal("");
   const [error, setError] = createSignal("");
   const [formOpen, setFormOpen] = createSignal(false);
   const [editingId, setEditingId] = createSignal<string | undefined>(undefined);
@@ -161,11 +164,26 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
 
   async function removeTarget(target: DeployTargetView) {
     setError("");
+    setNotice("");
     try {
       await serverCall(deleteProjectDeployTarget({ data: [props.projectID, target.id] }));
       await refresh();
     } catch (cause) {
       setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    }
+  }
+
+  async function scaffoldTarget(target: DeployTargetView) {
+    setScaffoldingId(target.id);
+    setError("");
+    setNotice("");
+    try {
+      await serverCall(scaffoldDeployTargetInfra({ data: [props.projectID, target.id] }));
+      setNotice(t("desktop.deployTargetsScaffolded", { dir: target.workingDir }));
+    } catch (cause) {
+      setError(plainErrorMessage(cause instanceof Error ? cause.message : String(cause)));
+    } finally {
+      setScaffoldingId(null);
     }
   }
 
@@ -180,6 +198,14 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
           </Button>
         </Show>
       </div>
+
+      <Show when={notice()}>
+        {(msg) => (
+          <div class="rounded-md border border-line-subtle bg-card px-3.5 py-2 text-xs text-ink-soft">
+            {msg()}
+          </div>
+        )}
+      </Show>
 
       <Show when={error()}>
         {(msg) => (
@@ -485,6 +511,16 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
                     <div class="flex items-center gap-2">
                       <button
                         type="button"
+                        class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink disabled:opacity-45"
+                        disabled={scaffoldingId() === target.id}
+                        onClick={() => void scaffoldTarget(target)}
+                      >
+                        {scaffoldingId() === target.id
+                          ? t("desktop.deployTargetsScaffolding")
+                          : t("desktop.deployTargetsScaffold")}
+                      </button>
+                      <button
+                        type="button"
                         class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-soft hover:bg-code hover:text-ink"
                         onClick={() => openEdit(target)}
                       >
@@ -495,7 +531,7 @@ export function DeployTargetSettings(props: { projectID: string; active?: boolea
                         class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-ink-faint hover:text-danger"
                         onClick={() => void removeTarget(target)}
                       >
-                        {t("common.delete")}
+                        {t("common.remove")}
                       </button>
                     </div>
                   </Show>
