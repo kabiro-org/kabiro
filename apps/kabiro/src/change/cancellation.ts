@@ -74,7 +74,7 @@ export function createChangeCancellation(database: Database, runtime: RuntimeCon
     const projectID = projects[0]?.projectID;
     if (!projectID) return;
     const change = await database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`runtime:${projectID}`}))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${projectID}`}, 0))`;
       const [row] = await drizzleTransaction(sql)
         .update(changeTable)
         .set({

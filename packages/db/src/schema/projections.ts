@@ -27,6 +27,8 @@ export const readVersion = kabiroSchema.table(
         | "inputs"
         | "sources"
         | "releases"
+        | "system"
+        | "agents"
       >()
       .notNull(),
     resourceId: uuid("resource_id").notNull(),

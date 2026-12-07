@@ -127,7 +127,7 @@ export class ZeroClientLifecycle<T extends ZeroLifecycleClient> {
   dispose() {
     this.#stopRecovery?.();
     this.#stopRecovery = undefined;
-    void this.#client?.close();
+    void this.#client?.close().catch(() => {});
     this.#client = undefined;
     this.#key = undefined;
     this.#auth = undefined;

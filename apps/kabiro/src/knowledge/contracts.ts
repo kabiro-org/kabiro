@@ -19,7 +19,7 @@ export const codeReadResult = codeReadInput.extend({
   truncated: z.boolean(),
   nextStartLine: z.number().int().positive().nullable().optional(),
   totalLines: z.number().int().nonnegative().optional(),
-  url: z.string().url(),
+  url: z.url(),
 });
 
 export type KnowledgePage = Pick<

@@ -20,11 +20,25 @@ const administratorID = emergencyAdministratorID;
 // Failed current-password checks per account. Five failures lock changes for fifteen minutes,
 // in the same process that answers sign-in, and a success clears them.
 const passwordChangeWindow = 15 * 60_000;
+const maxTrackedPasswordFailureAccounts = 4_096;
 const passwordChangeFailures = new Map<string, number[]>();
 
 function recentPasswordFailures(userID: string) {
+  const now = Date.now();
+  if (passwordChangeFailures.size > maxTrackedPasswordFailureAccounts) {
+    for (const [key, timestamps] of passwordChangeFailures) {
+      if (!timestamps.some((at) => now - at < passwordChangeWindow)) {
+        passwordChangeFailures.delete(key);
+      }
+    }
+    while (passwordChangeFailures.size > maxTrackedPasswordFailureAccounts) {
+      const oldestKey = passwordChangeFailures.keys().next().value;
+      if (oldestKey === undefined) break;
+      passwordChangeFailures.delete(oldestKey);
+    }
+  }
   const recent = (passwordChangeFailures.get(userID) ?? []).filter(
-    (at) => Date.now() - at < passwordChangeWindow,
+    (at) => now - at < passwordChangeWindow,
   );
   if (recent.length) passwordChangeFailures.set(userID, recent);
   else passwordChangeFailures.delete(userID);

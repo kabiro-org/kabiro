@@ -229,7 +229,7 @@ export async function withSourceLock<T>(
 ): Promise<T> {
   if ("savepoint" in sql)
     return sql.savepoint(async (tx) => {
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${`source:${workspaceID}`}))`;
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${workspaceID}`}, 0))`;
       return action(tx);
     });
   // Freeze and object publication are durable facts even if a later external

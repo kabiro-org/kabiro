@@ -80,7 +80,14 @@ export class RuntimeHub {
       return;
     }
     if (!this.#channels.isCurrentConnector(socket)) return;
-    const message = JSON.parse(String(raw)) as ConnectorMessage;
+    let message: ConnectorMessage;
+    try {
+      const parsed: unknown = JSON.parse(String(raw));
+      if (!parsed || typeof parsed !== "object") return;
+      message = parsed as ConnectorMessage;
+    } catch {
+      return;
+    }
     if (
       this.#channels.handleLifecycleMessage(socket, message, (attemptID) =>
         this.#streams.checkBrowserApps(attemptID),

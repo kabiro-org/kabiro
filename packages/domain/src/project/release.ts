@@ -119,11 +119,9 @@ export const releaseSettingsView = z
 export type ReleaseSettingsView = z.output<typeof releaseSettingsView>;
 
 export function versionSuggestions(previous: string | null) {
-  const [major, minor, patch] = (previous ?? "0.0.0").split(".").map(Number) as [
-    number,
-    number,
-    number,
-  ];
+  const source =
+    previous !== null && releaseVersion.safeParse(previous).success ? previous : "0.0.0";
+  const [major, minor, patch] = source.split(".").map(Number) as [number, number, number];
   return {
     patch: `${major}.${minor}.${patch + 1}`,
     minor: `${major}.${minor + 1}.0`,

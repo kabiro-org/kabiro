@@ -124,10 +124,16 @@ class PersistentSubstrateBridge {
     try {
       parsed = JSON.parse(line);
     } catch {
+      this.#failAll(new Error("Native control bridge emitted an invalid frame"));
+      this.close();
       return;
     }
     const frame = serveFrameSchema.safeParse(parsed);
-    if (!frame.success) return;
+    if (!frame.success) {
+      this.#failAll(new Error("Native control bridge emitted an unexpected frame"));
+      this.close();
+      return;
+    }
     const entry = this.#pending.get(frame.data.id);
     if (!entry) return;
     this.#pending.delete(frame.data.id);
@@ -162,14 +168,14 @@ class PersistentSubstrateBridge {
     const payload = `${JSON.stringify({ id, ...connection, method, request })}\n`;
     return new Promise((resolve, reject) => {
       const entry: PendingRPC = { resolve, reject };
-      // Native lifecycle budgets include snapshot transfer and wakeup. Do not
-      // fail ResumeActor/SuspendActor before Substrate finishes finalization.
-      if (method !== "SuspendActor" && method !== "ResumeActor") {
-        entry.timer = setTimeout(() => {
-          if (!this.#pending.delete(id)) return;
-          reject(new Error(`Native control RPC ${method} timed out`));
-        }, 185_000);
-      }
+      // Native lifecycle budgets include snapshot transfer and wakeup, but still
+      // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
+      const timeoutMs =
+        method === "SuspendActor" || method === "ResumeActor" ? 20 * 60_000 : 185_000;
+      entry.timer = setTimeout(() => {
+        if (!this.#pending.delete(id)) return;
+        reject(new Error(`Native control RPC ${method} timed out`));
+      }, timeoutMs);
       this.#pending.set(id, entry);
       try {
         stdin.write(payload);
@@ -194,7 +200,14 @@ class PersistentSubstrateBridge {
       } catch {
         // Ignore already-closed stdin.
       }
-      if (child.exitCode === null) child.kill("SIGTERM");
+      if (child.exitCode === null) {
+        child.kill("SIGTERM");
+        const killTimer = setTimeout(() => {
+          if (child.exitCode === null) child.kill("SIGKILL");
+        }, 5_000);
+        killTimer.unref();
+        void child.exited.finally(() => clearTimeout(killTimer));
+      }
     }
     this.#failAll(new Error("Native control bridge closed"));
   }
@@ -245,18 +258,42 @@ export function createSubstrateControl(configuration: SubstrateConnection): Subs
       stderr: "pipe",
       // Do not hand Forgejo, model or human credentials to the bridge.
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-      // Native lifecycle budgets include snapshot transfer and wakeup. Do not
-      // kill their one-RPC bridge before Substrate finishes finalization.
-      timeout: method === "SuspendActor" || method === "ResumeActor" ? 0 : 185_000,
+      // Native lifecycle budgets include snapshot transfer and wakeup, but still
+      // enforce a finite upper bound so a wedged bridge cannot hang callers forever.
+      timeout: method === "SuspendActor" || method === "ResumeActor" ? 20 * 60_000 : 185_000,
     });
+    const maxStdoutBytes = 2 << 20;
+    const readBounded = async (stream: ReadableStream<Uint8Array>, maxBytes: number) => {
+      const reader = stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      let exceeded = false;
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          size += next.value.byteLength;
+          if (size > maxBytes) {
+            exceeded = true;
+            break;
+          }
+          chunks.push(next.value);
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      return { text: Buffer.concat(chunks).toString("utf8"), exceeded };
+    };
     const [stdout, stderr, exit] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
+      readBounded(child.stdout, maxStdoutBytes),
+      readBounded(child.stderr, 64 << 10),
       child.exited,
     ]);
-    if (exit !== 0 || stdout.length > 2 << 20)
-      throw new Error(`Native control response unavailable (${exit}): ${stderr.slice(0, 300)}`);
-    const value: unknown = JSON.parse(stdout);
+    if (exit !== 0 || stdout.exceeded)
+      throw new Error(
+        `Native control response unavailable (${exit}): ${stderr.text.slice(0, 300)}`,
+      );
+    const value: unknown = JSON.parse(stdout.text);
     const failure = rpcFailureSchema.safeParse(value);
     if (failure.success)
       throw new SubstrateRPCError(failure.data.error.code, failure.data.error.message);
@@ -305,7 +342,7 @@ export const nativeActor = z.object({
       .optional(),
     lastAssignedGeneration: z.number().int().nonnegative().optional(),
     snapshots: z.array(z.unknown()).optional(),
-    workerAssignment: z.object({ sandboxRuntime: nativeRuntime }).passthrough().optional(),
+    workerAssignment: z.object({ sandboxRuntime: nativeRuntime }).loose().optional(),
   }),
 });
 export type NativeActor = z.infer<typeof nativeActor>;

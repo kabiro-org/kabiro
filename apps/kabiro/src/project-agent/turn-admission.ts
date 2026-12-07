@@ -346,7 +346,7 @@ async function admitProjectTurnInTransaction(
   tx: DatabaseTransaction,
 ) {
   const { turns, modelSettings, modelConnections, skills } = deps;
-  await tx`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${request.commandId}`}))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${request.commandId}`}, 0))`;
   // A proposal can bind a draft to a Ticket. Resolve replay before looking for a new draft.
   const previous = await turns.getByCommand(request.commandId, tx);
   if (previous) {

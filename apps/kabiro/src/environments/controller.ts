@@ -65,7 +65,7 @@ export function createEnvironmentController(
     projectID: string,
     environment: ProjectEnvironment,
   ) {
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`project-environment:${projectID}:${environment}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-environment:${projectID}:${environment}`}, 0))`;
   }
   async function current(
     sql: DatabaseTransaction,

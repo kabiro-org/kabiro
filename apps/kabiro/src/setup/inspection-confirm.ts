@@ -116,7 +116,7 @@ export function createSetupInspectionConfirmer(deps: {
     try {
       const [lock] = await connection<
         { held: boolean }[]
-      >`SELECT pg_try_advisory_lock(hashtext(${`setup-confirm:${id}`})) AS held`;
+      >`SELECT pg_try_advisory_lock(hashtextextended(${`setup-confirm:${id}`}, 0)) AS held`;
       if (!lock?.held) throw new CommandError("conflict", "Confirmation is already running");
       try {
         const value = await loadInspectionRow(db, id);
@@ -178,7 +178,7 @@ export function createSetupInspectionConfirmer(deps: {
         await deps.ready(projectID, userID);
         return deps.view(projectID, userID);
       } finally {
-        await connection`SELECT pg_advisory_unlock(hashtext(${`setup-confirm:${id}`}))`;
+        await connection`SELECT pg_advisory_unlock(hashtextextended(${`setup-confirm:${id}`}, 0))`;
       }
     } finally {
       connection.release();

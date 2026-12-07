@@ -503,14 +503,14 @@ test("observing settled work never takes editing; explicit takeover retains its 
     const key = `change-writer-operation:${owned.changeID}`;
     const outer = guarded.coordination();
     try {
-      await outer`SELECT pg_advisory_lock(hashtext(${key}))`;
+      await outer`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
       await expect(
         guardedController.takeOver(owned.changeID, owned.userID, crypto.randomUUID(), initialEpoch),
       ).rejects.toThrow("Reentrant writer coordination lock");
       expect(guarded.heldKeys).toEqual([key]);
     } finally {
       try {
-        await outer`SELECT pg_advisory_unlock(hashtext(${key}))`;
+        await outer`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
       } finally {
         await outer.end({ timeout: 1 });
       }

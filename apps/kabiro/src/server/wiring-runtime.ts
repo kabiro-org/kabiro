@@ -372,9 +372,12 @@ export async function wireRuntime({
 
   function sameRuntimeOrigin(request: Request) {
     const origin = request.headers.get("origin");
-    return (
-      origin !== null && new URL(origin).origin === kabiroRequestURL(request, kabiroOrigin).origin
-    );
+    if (origin === null) return false;
+    try {
+      return new URL(origin).origin === kabiroRequestURL(request, kabiroOrigin).origin;
+    } catch {
+      return false;
+    }
   }
 
   async function runtimeReady(attemptID: string) {

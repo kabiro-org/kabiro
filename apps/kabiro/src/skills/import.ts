@@ -17,7 +17,7 @@ export function previewSkillImport(value: unknown) {
       "disable-model-invocation": z.boolean().optional(),
       compatibility: z.unknown().optional(),
     })
-    .passthrough()
+    .loose()
     .parse(parse(match[1] ?? "", { maxAliasCount: 0 }));
   const files = input.files.filter((file) => file.path !== "SKILL.md");
   const buildOnly = files.some((file) => file.path.startsWith("scripts/") || file.executable);

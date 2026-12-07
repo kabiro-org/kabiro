@@ -47,7 +47,7 @@ export const monitoringUsageId = (id: string) => `monitoring:${id}`;
 
 export async function lockMonitoringProjectIn(db: TransactionDb, projectId: string): Promise<void> {
   await db.execute(
-    query`SELECT pg_advisory_xact_lock(hashtext(${`monitoring-project:${projectId}`}))`,
+    query`SELECT pg_advisory_xact_lock(hashtextextended(${`monitoring-project:${projectId}`}, 0))`,
   );
 }
 

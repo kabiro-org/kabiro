@@ -154,7 +154,7 @@ export async function admitTurnIn(
     throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
   }
   const digest = fingerprintCommand(command);
-  await transaction`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${command.commandId}`}))`;
+  await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${command.commandId}`}, 0))`;
   const db = drizzleTransaction(transaction);
   const existing = await db
     .select()
@@ -169,7 +169,7 @@ export async function admitTurnIn(
     }
     return { turn: toTurnRecord(existing[0]), replayed: true };
   }
-  await transaction`SELECT pg_advisory_xact_lock(hashtext(${agentTurnBoundary(command)}))`;
+  await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${agentTurnBoundary(command)}, 0))`;
   const active = await db
     .select({ id: agentTurn.id })
     .from(agentTurn)

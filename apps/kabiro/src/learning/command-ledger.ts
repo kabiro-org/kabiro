@@ -89,7 +89,7 @@ export function policyIdempotencyKey(projectId: string, ownerId: string | null) 
 }
 
 export async function advisoryLock(db: ReturnType<typeof drizzleTransaction>, key: string) {
-  await db.execute(typedSQL`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+  await db.execute(typedSQL`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }
 
 export async function replayLearningCommand(

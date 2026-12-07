@@ -150,11 +150,13 @@ func RunChild(ctx context.Context, assignment Assignment, token string) error {
 			case <-ctx.Done():
 				processes.Connect(nil)
 				runtime.setControl(nil)
+				runtime.disconnectStreams()
 				control.Close()
 				return nil
 			case err := <-processes.Fatal():
 				processes.Connect(nil)
 				runtime.setControl(nil)
+				runtime.disconnectStreams()
 				return fail(err)
 			case err := <-readErrors:
 				_ = err
@@ -207,6 +209,7 @@ func (runtime *childRuntime) initDevelopment(ctx context.Context, assignment Ass
 }
 
 func (runtime *childRuntime) closeResources() {
+	runtime.disconnectStreams()
 	if runtime.languages != nil {
 		runtime.languages.CloseAll()
 	}

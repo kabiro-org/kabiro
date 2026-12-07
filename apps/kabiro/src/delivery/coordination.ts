@@ -302,7 +302,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
       const input = deliveryDelegationInput.parse(raw);
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await sql`SELECT pg_advisory_xact_lock(hashtext(${`delivery-policy:${projectID}`}))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-policy:${projectID}`}, 0))`;
         await projectAuthorityIn(sql, userID, projectID, true);
         if (input.enabled) await projectDevelopmentAuthorityIn(sql, userID, projectID);
         const [current] = await db

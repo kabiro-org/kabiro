@@ -415,7 +415,7 @@ export function createVisualReviewController(
     work: (sql: DatabaseTransaction) => Promise<{ feedbackId?: string; turnId?: string }>,
   ) {
     return database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`visual-review:${input.commandId}`}))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`visual-review:${input.commandId}`}, 0))`;
       const db = drizzleTransaction(sql);
       const [previous] = await db
         .select({

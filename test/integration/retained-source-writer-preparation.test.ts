@@ -91,7 +91,7 @@ test.each([
             await f.database.client.begin(async (sql) => {
               await sql`SET LOCAL lock_timeout='500ms'`;
               await sql`SELECT 1 FROM kabiro.change_writer WHERE change_id=${f.changeID} FOR UPDATE`;
-              await sql`SELECT pg_advisory_xact_lock(hashtext(${`source:${f.workspaceID}`}))`;
+              await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
             });
             const restore = await sources.restoreEndpoint(
               new Request(`https://kabiro.test/internal/substrate-source/${f.attemptID}`, {

@@ -17,7 +17,7 @@ const metadata = z.object({
 });
 const podSchema = z.object({
   metadata,
-  spec: z.object({ containers: z.array(z.record(z.string(), z.unknown())) }).passthrough(),
+  spec: z.object({ containers: z.array(z.record(z.string(), z.unknown())) }).loose(),
   status: z
     .object({
       phase: z.string(),

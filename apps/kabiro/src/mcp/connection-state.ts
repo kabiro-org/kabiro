@@ -67,7 +67,7 @@ export type MCPConnectionContext = {
 };
 
 export async function advisoryLock(db: MCPQueryDB, key: string) {
-  await db.execute(expression`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+  await db.execute(expression`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }
 
 export function assertConnectionActive(

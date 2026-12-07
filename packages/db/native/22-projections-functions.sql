@@ -101,7 +101,7 @@ BEGIN
   IF TG_TABLE_NAME='agent_turn' AND ticket IS NULL THEN audience := record->>'created_by'; END IF;
   IF audience='shared' AND (
     TG_TABLE_NAME='technical_design_revision' OR
-    (TG_TABLE_NAME='conversation_entry' AND record->'payload'->>'visibility'='developer') OR
+    (TG_TABLE_NAME='conversation_entry' AND (record->>'visibility'='developer' OR record->'payload'->>'visibility'='developer')) OR
     (TG_TABLE_NAME='conversation_context' AND record->>'kind'='coding') OR
     (TG_TABLE_NAME='agent_turn' AND (
       record->'authority'->>'visibility'='developer' OR

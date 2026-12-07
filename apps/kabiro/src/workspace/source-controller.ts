@@ -218,7 +218,7 @@ export function createWorkspaceSourceController(
       SELECT current_setting('lock_timeout') AS timeout`;
     await sql`SELECT set_config('lock_timeout','2000ms',true)`;
     try {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`source:${workspaceID}`}))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${workspaceID}`}, 0))`;
     } catch (cause) {
       if ((cause as { code?: string }).code !== "55P03") throw cause;
       throw new CommandError(
@@ -427,7 +427,7 @@ export function createWorkspaceSourceController(
         // Handoff can hold Change elsewhere. Do not wait behind a save that is
         // itself waiting for that Change row.
         const [lock] = await sql<{ acquired: boolean }[]>`
-          SELECT pg_try_advisory_xact_lock(hashtext(${`source:${workspace.id}`})) AS acquired`;
+          SELECT pg_try_advisory_xact_lock(hashtextextended(${`source:${workspace.id}`}, 0)) AS acquired`;
         if (!lock?.acquired)
           throw new CommandError(
             "unavailable",

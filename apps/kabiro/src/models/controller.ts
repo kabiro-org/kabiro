@@ -34,7 +34,7 @@ type DefaultModelSettingsPayload = {
 };
 
 export async function codingReasoningIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock_shared(hashtext('kabiro-model-settings'))`;
+  await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('kabiro-model-settings', 0))`;
   const [stored] = await drizzleTransaction(sql)
     .select({
       reasoning: drizzleSQL<
@@ -113,8 +113,10 @@ export function createModelSettingsController(
     build: { modelId: null, models: null, allowOverride: null },
   };
   async function lock(sql: DatabaseTransaction, write = false) {
-    if (write) await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
-    else await sql`SELECT pg_advisory_xact_lock_shared(hashtext('kabiro-model-settings'))`;
+    if (write)
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
+    else
+      await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('kabiro-model-settings', 0))`;
   }
   async function get(
     client: DatabaseTransaction | typeof database.client = database.client,

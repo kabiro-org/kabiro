@@ -147,6 +147,7 @@ function isChunkLoadError(cause: unknown): boolean {
 
 export function PaneBoundary(props: {
   loading?: JSX.Element;
+  loadingOn?: unknown;
   loadingLabel?: string;
   errorLabel?: string;
   class?: string;
@@ -155,28 +156,29 @@ export function PaneBoundary(props: {
   return (
     <Errored
       fallback={(cause, reset) => {
-        const staleChunk = isChunkLoadError(cause);
+        const staleChunk = () => isChunkLoadError(cause());
         return (
           <div
             class={`pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted${props.class ? ` ${props.class}` : ""}`}
             role="alert"
           >
             <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
-              {staleChunk
+              {staleChunk()
                 ? t("common.appUpdatedReload")
-                : (props.errorLabel ?? plainErrorFor(cause))}
+                : (props.errorLabel ?? plainErrorFor(cause()))}
             </p>
             <Button
               class="quiet-button"
-              onClick={() => (staleChunk ? window.location.reload() : reset())}
+              onClick={() => (staleChunk() ? window.location.reload() : reset())}
             >
-              {staleChunk ? t("common.reloadPage") : t("common.retry")}
+              {staleChunk() ? t("common.reloadPage") : t("common.retry")}
             </Button>
           </div>
         );
       }}
     >
       <Loading
+        on={props.loadingOn}
         fallback={
           props.loading ?? (
             <div

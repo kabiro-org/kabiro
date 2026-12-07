@@ -90,8 +90,8 @@ export function createIdleCompute(
     try {
       const recorded = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await sql`SELECT pg_advisory_xact_lock(hashtext(${`runtime:${attempt.projectID}`}))`;
-        await sql`SELECT pg_advisory_xact_lock(hashtext(${`runtime:${attempt.workspaceID}`}))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${attempt.projectID}`}, 0))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${attempt.workspaceID}`}, 0))`;
         if (attempt.changeID) {
           // Same locks as Build admission. Read work again only after acquiring them.
           const changeTable = alias(change, "change");

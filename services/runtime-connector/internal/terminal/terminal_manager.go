@@ -374,10 +374,11 @@ func (manager *Manager) Close(id string) error {
 	delete(manager.sessions, id)
 	session.cancelled = true
 	manager.revision++
-	if session.attachment != "" {
-		delete(manager.streams, session.attachment)
-	}
 	streamID := session.attachment
+	if streamID != "" {
+		delete(manager.streams, streamID)
+		session.attachment = ""
+	}
 	manager.mutex.Unlock()
 	manager.Publish()
 	_ = session.file.Close()

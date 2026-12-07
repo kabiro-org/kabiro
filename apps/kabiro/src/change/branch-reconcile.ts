@@ -237,7 +237,7 @@ export function createBranchReconciler(options: {
     const repository = { owner: operation.owner, name: operation.repository };
     const lock = await database.client.reserve();
     const db = drizzleTransaction(lock);
-    await lock`SELECT pg_advisory_lock(hashtext(${`forge:${operation.owner}/${operation.repository}`}))`;
+    await lock`SELECT pg_advisory_lock(hashtextextended(${`forge:${operation.owner}/${operation.repository}`}, 0))`;
     try {
       let branch: Awaited<ReturnType<typeof forge.ensureBranch>>;
       try {
@@ -248,7 +248,7 @@ export function createBranchReconciler(options: {
       }
       return await persistBranchSuccess(lock, db, operation, changeID, branch.headSha);
     } finally {
-      await lock`SELECT pg_advisory_unlock(hashtext(${`forge:${operation.owner}/${operation.repository}`}))`;
+      await lock`SELECT pg_advisory_unlock(hashtextextended(${`forge:${operation.owner}/${operation.repository}`}, 0))`;
       lock.release();
     }
   }

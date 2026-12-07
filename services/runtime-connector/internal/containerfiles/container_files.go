@@ -294,6 +294,20 @@ func (manager *Manager) Mutate(action string, input Request) (View, error) {
 	return View{Path: input.Path, Complete: true}, nil
 }
 
+func (manager *Manager) existingTransferLocked(id string, upload bool, path string, bytes int64, sha256, version string) (View, bool, error) {
+	if previous := manager.transfers[id]; previous != nil {
+		if previous.upload != upload || previous.path != path || previous.expected != version ||
+			(upload && (previous.bytes != bytes || previous.version != sha256)) {
+			return View{}, false, errors.New("transfer identity has different input")
+		}
+		return manager.transferView(previous), true, nil
+	}
+	if len(manager.transfers) >= 8 {
+		return View{}, false, errors.New("active file transfer limit reached")
+	}
+	return View{}, false, nil
+}
+
 func (manager *Manager) BeginUpload(input Request) (View, error) {
 	if !procutil.CommandIDPattern.MatchString(input.ID) || input.Bytes < 0 || input.Bytes > maxContainerTransfer || len(input.SHA256) != 64 {
 		return View{}, errors.New("invalid upload identity or size")
@@ -306,16 +320,12 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 		return View{}, errors.New("invalid upload destination")
 	}
 	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	if previous := manager.transfers[input.ID]; previous != nil {
-		if !previous.upload || previous.path != path || previous.bytes != input.Bytes || previous.version != input.SHA256 || previous.expected != input.Version {
-			return View{}, errors.New("transfer identity has different input")
-		}
-		return manager.transferView(previous), nil
+	view, found, err := manager.existingTransferLocked(input.ID, true, path, input.Bytes, input.SHA256, input.Version)
+	manager.mutex.Unlock()
+	if found || err != nil {
+		return view, err
 	}
-	if len(manager.transfers) >= 8 {
-		return View{}, errors.New("active file transfer limit reached")
-	}
+
 	mode := os.FileMode(0644)
 	if existing, info, err := manager.open(input.Path); err == nil {
 		version, hashErr := containerFileVersion(existing, info)
@@ -335,6 +345,12 @@ func (manager *Manager) BeginUpload(input Request) (View, error) {
 	parent.Close()
 	if !allowed {
 		return View{}, errors.New("upload destination filesystem is unavailable")
+	}
+
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	if view, found, err := manager.existingTransferLocked(input.ID, true, path, input.Bytes, input.SHA256, input.Version); found || err != nil {
+		return view, err
 	}
 	temporary := filepath.Join(filepath.Dir(path), ".kabiro-upload-"+input.ID)
 	file, err := manager.root.OpenFile(temporary, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -444,16 +460,12 @@ func (manager *Manager) BeginDownload(input Request) (View, error) {
 		return View{}, err
 	}
 	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	if previous := manager.transfers[input.ID]; previous != nil {
-		if previous.upload || previous.path != path || previous.expected != input.Version {
-			return View{}, errors.New("transfer identity has different input")
-		}
-		return manager.transferView(previous), nil
+	view, found, err := manager.existingTransferLocked(input.ID, false, path, 0, "", input.Version)
+	manager.mutex.Unlock()
+	if found || err != nil {
+		return view, err
 	}
-	if len(manager.transfers) >= 8 {
-		return View{}, errors.New("active file transfer limit reached")
-	}
+
 	file, info, err := manager.open(input.Path)
 	if err != nil {
 		return View{}, err
@@ -466,6 +478,13 @@ func (manager *Manager) BeginDownload(input Request) (View, error) {
 	if input.Version != "" && input.Version != version {
 		file.Close()
 		return View{}, errors.New("download file version changed")
+	}
+
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	if view, found, err := manager.existingTransferLocked(input.ID, false, path, 0, "", input.Version); found || err != nil {
+		file.Close()
+		return view, err
 	}
 	transfer := &containerTransfer{id: input.ID, path: path, file: file, bytes: info.Size(), version: version, expected: input.Version, before: info, expires: time.Now().Add(30 * time.Minute)}
 	manager.transfers[input.ID] = transfer

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { ForgeRepository } from "./contracts";
+import { readBoundedResponseBytes } from "./forge-http";
 
 const user = z
   .object({
@@ -500,7 +501,10 @@ export function createForgejoReleases(options: {
           signal: AbortSignal.timeout(15_000),
         },
       );
-      if (!auth.ok) throw new Error("Registry authentication was not confirmed");
+      if (!auth.ok) {
+        await auth.body?.cancel().catch(() => {});
+        throw new Error("Registry authentication was not confirmed");
+      }
       const bearer = z
         .object({ token: z.string() })
         .loose()
@@ -514,23 +518,11 @@ export function createForgejoReleases(options: {
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) throw new Error("Expected release artifact is unavailable");
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Registry manifest is empty");
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          size += next.value.byteLength;
-          if (size > 4_194_304) throw new Error("Registry manifest exceeds its bound");
-          chunks.push(next.value);
-        }
-      } finally {
-        await reader.cancel();
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error("Expected release artifact is unavailable");
       }
-      const bytes = Buffer.concat(chunks);
+      const bytes = await readBoundedResponseBytes(response, 4_194_304, "Registry manifest");
       const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
       if (response.headers.get("docker-content-digest") !== digest)
         throw new Error("Registry manifest digest mismatch");

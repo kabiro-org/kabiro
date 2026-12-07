@@ -1018,6 +1018,8 @@ type Workload = {
         serviceAccountName?: string;
         automountServiceAccountToken?: boolean;
         affinity?: unknown;
+        nodeSelector?: Record<string, string>;
+        tolerations?: Array<Record<string, unknown>>;
         containers: Container[];
         initContainers?: Container[];
         volumes?: Array<{
@@ -2093,3 +2095,45 @@ test.each([
     }
   },
 );
+
+test("propagates nodeSelector and tolerations to every Helm workload including backups and jobs", async () => {
+  const { all } = await renderAll([
+    "--set",
+    "nodeSelector.kabiro\\.dev/pool=control-plane",
+    "--set",
+    "tolerations[0].key=kabiro.dev/pool",
+    "--set",
+    "tolerations[0].operator=Equal",
+    "--set",
+    "tolerations[0].value=control-plane",
+    "--set",
+    "tolerations[0].effect=NoSchedule",
+    "--set",
+    "backup.enabled=true",
+    "--set",
+    "ingress.enabled=true",
+    "--set",
+    "ingress.tls.enabled=true",
+    "--set",
+    "voice.enabled=true",
+    "--set",
+    "maintenance.enabled=true",
+  ]);
+  const renderedWorkloads = workloads(all);
+  expect(renderedWorkloads.length).toBeGreaterThanOrEqual(10);
+  for (const item of renderedWorkloads) {
+    const podSpec = item.spec.template.spec;
+    expect(podSpec.nodeSelector).toEqual({
+      "kubernetes.io/os": "linux",
+      "kabiro.dev/pool": "control-plane",
+    });
+    expect(podSpec.tolerations).toEqual([
+      {
+        key: "kabiro.dev/pool",
+        operator: "Equal",
+        value: "control-plane",
+        effect: "NoSchedule",
+      },
+    ]);
+  }
+});

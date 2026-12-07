@@ -130,7 +130,7 @@ async function resolveReviewKind(
   judgeKey: string,
 ): Promise<"work" | "calibration" | null> {
   // Expired or unknown calibration never authorizes another paid call.
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`learning-judge:${judgeKey}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning-judge:${judgeKey}`}, 0))`;
   const calibrations = await db
     .select({ state: learningReview.state, calibrated: learningReview.calibrated })
     .from(learningReview)
@@ -269,7 +269,7 @@ async function admitInTransaction(params: {
 }) {
   const { sql, scope, request, models, connections } = params;
   const key = `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`;
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`learning:${key}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning:${key}`}, 0))`;
   const db = drizzleTransaction(sql);
   if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
   if (await hasRunningReviewForGroup(db, scope)) return null;

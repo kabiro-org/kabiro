@@ -4,7 +4,7 @@ import { type UsageCounters, unknownCounters, usageCounters } from "#domain/conv
 import type { UsageEntry } from "./journal";
 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional();
-const rawInput = z.object({ raw: z.unknown().optional() }).passthrough();
+const rawInput = z.object({ raw: z.unknown().optional() }).loose();
 const chat = z.object({
   prompt_tokens: count,
   completion_tokens: count,

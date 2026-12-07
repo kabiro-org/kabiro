@@ -55,7 +55,7 @@ export async function confirmUndispatchedReviewStopsIn(
     // wait on it while holding maintenance's admission fence, or use the
     // pre-lock snapshot to decide whether an outstanding worker exists.
     const [lock] = await sql<{ acquired: boolean }[]>`
-      SELECT pg_try_advisory_xact_lock(hashtext(${`runtime:${candidate.workspaceID}`})) AS acquired`;
+      SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${candidate.workspaceID}`}, 0)) AS acquired`;
     if (!lock?.acquired) continue;
     const confirmed = await sql<{ changeID: string }[]>`
     UPDATE kabiro.change_agent_session session SET stop_pending=false,

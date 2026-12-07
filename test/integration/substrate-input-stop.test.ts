@@ -418,7 +418,8 @@ test.each([
         const resumesBefore = resumes;
         const lock = scenario === "maintenance-busy-lock" ? f.database.coordination() : null;
         try {
-          if (lock) await lock`SELECT pg_advisory_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
+          if (lock)
+            await lock`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
           const observation =
             scenario === "maintenance-no-observer"
               ? undefined
@@ -432,7 +433,7 @@ test.each([
           await expect(beginInstallationMaintenance(f.database, observation)).rejects.toThrow();
         } finally {
           if (lock) {
-            await lock`SELECT pg_advisory_unlock(hashtext(${`runtime:${f.workspaceID}`}))`;
+            await lock`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
             await lock.end({ timeout: 1 });
           }
         }

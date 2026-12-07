@@ -58,6 +58,7 @@ type Gateway struct {
 	listener   net.Listener
 	mu         sync.Mutex
 	closed     bool
+	closedCh   chan struct{}
 	conns      map[net.Conn]struct{}
 	wg         sync.WaitGroup
 }
@@ -100,6 +101,7 @@ func New(cfg Config) (*Gateway, error) {
 		cfg:        cfg,
 		hostSigner: signer,
 		httpClient: httpClient,
+		closedCh:   make(chan struct{}),
 		conns:      make(map[net.Conn]struct{}),
 	}, nil
 }
@@ -120,8 +122,11 @@ func (g *Gateway) Start(ctx context.Context) (net.Addr, error) {
 	}()
 
 	go func() {
-		<-ctx.Done()
-		_ = g.Close()
+		select {
+		case <-ctx.Done():
+			_ = g.Close()
+		case <-g.closedCh:
+		}
 	}()
 
 	return ln.Addr(), nil
@@ -138,6 +143,7 @@ func (g *Gateway) Close() error {
 		return nil
 	}
 	g.closed = true
+	close(g.closedCh)
 	ln := g.listener
 	conns := make([]net.Conn, 0, len(g.conns))
 	for c := range g.conns {

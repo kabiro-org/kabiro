@@ -221,7 +221,7 @@ export function createApiProtocol(services: ApiServices) {
 
       if (
         url.pathname.startsWith("/api/") &&
-        request.method !== "GET" &&
+        !READ_ONLY_METHODS.has(request.method) &&
         !sameKabiroOrigin(request, services.kabiroOrigin)
       ) {
         return json({ error: "Kabiro command origin is invalid" }, 403);

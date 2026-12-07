@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -8,8 +8,8 @@ import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { WorkspaceSharingBar } from "../workspace/workspace-sharing";
 import type { AvailableWorkspace } from "../workspace/workspace-sharing-state";
 import {
-  loadDeveloperIDEWorkspace,
-  loadRuntimeWorkspace,
+  LazyDeveloperIDEWorkspace as DeveloperIDEWorkspace,
+  LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs,
   prefetchDeveloperWorkspaceChunks,
 } from "../workspace-chunks";
 import { workspaceTabRuntimeURL } from "../workspace-tabs";
@@ -19,13 +19,6 @@ import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
-
-const RuntimeWorkspaceTabs = lazy(async () => ({
-  default: (await loadRuntimeWorkspace()).RuntimeWorkspaceTabs,
-}));
-const DeveloperIDEWorkspace = lazy(async () => ({
-  default: (await loadDeveloperIDEWorkspace()).DeveloperIDEWorkspace,
-}));
 
 function splitChannelLabel(label: string): { channel?: string; title: string } {
   const separator = label.indexOf(" · ");

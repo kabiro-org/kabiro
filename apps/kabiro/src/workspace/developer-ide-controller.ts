@@ -418,7 +418,7 @@ export function createDeveloperIDEController(
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await projectDevelopmentAuthorityIn(sql, userID, projectID);
-        await sql`SELECT pg_advisory_xact_lock(hashtext(${`developer-ide-intent:${userID}`}))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`developer-ide-intent:${userID}`}, 0))`;
         const current = await row(userID, sql);
         if (!current) {
           const resourceId = crypto.randomUUID();

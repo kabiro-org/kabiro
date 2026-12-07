@@ -150,6 +150,9 @@ const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
   "saveModelConnection",
   "saveEnvironment",
   "saveProjectDeployTarget",
+  "deleteProjectDeployTarget",
+  "approveAndApplyDeployPromotion",
+  "rotateProjectInput",
   "addSSHKey",
   "removeSSHKey",
   "saveIdentityConfiguration",
@@ -193,8 +196,6 @@ export function findBrowserGatewayRootExecViolations(file: string, source: strin
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
     if (!/^func\s/.test(line)) continue;
-    // Skip methods on desktopX11Recorder, which runs exclusively inside the unprivileged UID 1000 worker.
-    if (/\bdesktopX11Recorder\b/.test(line)) continue;
     let depth = 0;
     let started = false;
     let end = i;
@@ -214,15 +215,169 @@ export function findBrowserGatewayRootExecViolations(file: string, source: strin
       }
     }
     const fnBody = lines.slice(i, end + 1).join("\n");
-    if (
-      /\bexec\.Command(?:Context)?\s*\(/.test(fnBody) &&
-      !/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/.test(fnBody)
-    ) {
+    const execCount = fnBody.match(/\bexec\.Command(?:Context)?\s*\(/g)?.length ?? 0;
+    const dropCount =
+      fnBody.match(/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/g)?.length ?? 0;
+    if (execCount > 0 && dropCount < execCount) {
       found.push(
-        `browser gateway exec.Command without privilege drop (prepareNativeBrowserProcess/prepareDesktopProcess): ${file}:${i + 1}`,
+        `browser gateway exec.Command without privilege drop (${dropCount}/${execCount} prepared via prepareNativeBrowserProcess/prepareDesktopProcess): ${file}:${i + 1}`,
       );
     }
     i = end;
+  }
+  return found;
+}
+
+export function findGoPrivilegeHardeningViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  const found: string[] = [];
+  if (
+    /\bunix\.Prctl\s*\(\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(clean) &&
+    !/\bsyscall\.AllThreadsSyscall6\s*\(\s*unix\.SYS_PRCTL\s*,\s*unix\.PR_SET_NO_NEW_PRIVS\b/.test(
+      clean,
+    )
+  ) {
+    found.push(
+      `unix.Prctl(PR_SET_NO_NEW_PRIVS) only applies to one OS thread (use syscall.AllThreadsSyscall6): ${file}`,
+    );
+  }
+  for (const match of clean.matchAll(/&syscall\.Credential\s*\{([^}]*)\}/g)) {
+    const body = match[1] ?? "";
+    if (!/\bGroups\s*:/.test(body)) {
+      found.push(
+        `syscall.Credential must explicitly set Groups (e.g. Groups: []uint32{}) to drop root supplementary groups: ${file}`,
+      );
+    }
+  }
+  return found;
+}
+
+export function findSolidErroredAccessorViolations(file: string, source: string): string[] {
+  if (!file.endsWith(".tsx") || !source.includes("<Errored")) return [];
+  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found: string[] = [];
+  function inspectFallback(node: ts.Node, errParam: string) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const callee = node.expression.text;
+      if (callee === "isChunkLoadError" || callee === "plainErrorFor") {
+        const firstArg = node.arguments[0];
+        if (firstArg && ts.isIdentifier(firstArg) && firstArg.text === errParam) {
+          const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+          found.push(
+            `Solid 2 <Errored> fallback receives an ErrorAccessor; call ${errParam}() instead of passing ${errParam} directly to ${callee}(): ${file}:${line}`,
+          );
+        }
+      }
+    }
+    ts.forEachChild(node, (child) => inspectFallback(child, errParam));
+  }
+  function visit(node: ts.Node) {
+    if (
+      ts.isJsxOpeningElement(node) &&
+      ts.isIdentifier(node.tagName) &&
+      node.tagName.text === "Errored"
+    ) {
+      for (const attr of node.attributes.properties) {
+        if (
+          !ts.isJsxAttribute(attr) ||
+          !ts.isIdentifier(attr.name) ||
+          attr.name.text !== "fallback" ||
+          !attr.initializer ||
+          !ts.isJsxExpression(attr.initializer) ||
+          !attr.initializer.expression
+        )
+          continue;
+        const expr = attr.initializer.expression;
+        if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+          const firstParam = expr.parameters[0]?.name;
+          if (firstParam && ts.isIdentifier(firstParam)) {
+            inspectFallback(expr.body, firstParam.text);
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(syntax);
+  return found;
+}
+
+export function findUnboundedFormDataViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  if (/\brequest\.formData\s*\(/.test(clean)) {
+    return [
+      `unbounded request.formData() forbidden (read bounded body stream before parsing FormData): ${file}`,
+    ];
+  }
+  return [];
+}
+
+export function findUnsafeTokenCompareViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  const found: string[] = [];
+  if (
+    /\bruntimeModelToken\s*\(/.test(clean) &&
+    /(?:authorization|x-api-key)[^;\n]*(?:===|!==)/.test(clean)
+  ) {
+    found.push(
+      `non-constant-time token comparison forbidden (use timingSafeEqual from node:crypto): ${file}`,
+    );
+  }
+  return found;
+}
+
+export function findDeprecatedZodV3Violations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  const found: string[] = [];
+  if (/\bz\.string\s*\(\s*\)\s*\.\s*(?:url|uuid)\s*\(/.test(clean)) {
+    found.push(
+      `deprecated Zod v3 z.string().url()/uuid() forbidden (use Zod v4 z.url()/z.uuid()): ${file}`,
+    );
+  }
+  if (/\.\s*passthrough\s*\(\s*\)/.test(clean)) {
+    found.push(`deprecated Zod v3 .passthrough() forbidden (use Zod v4 .loose()): ${file}`);
+  }
+  return found;
+}
+
+export function findAdvisoryLock32BitViolations(file: string, source: string): string[] {
+  if (file === "packages/db/src/client.ts") return [];
+  const clean = stripComments(source);
+  if (
+    /\bpg_(?:try_)?advisory_(?:xact_)?(?:lock|unlock)(?:_shared)?\s*\(\s*hashtext\s*\(/.test(clean)
+  ) {
+    return [
+      `32-bit hashtext() advisory lock forbidden (use 64-bit hashtextextended(key, 0)): ${file}`,
+    ];
+  }
+  return [];
+}
+
+export function findZeroProjectionEnumDriftViolations(file: string, source: string): string[] {
+  if (file !== "packages/zero-schema/src/projection.ts") return [];
+  const clean = stripComments(source);
+  const found: string[] = [];
+  // PostgreSQL-backed enum columns in Zero projection must derive from Drizzle's
+  // enumValues or $inferSelect instead of hand-writing string literal unions.
+  const requiredDerivations = [
+    "ticketState.enumValues",
+    "knowledgePageState.enumValues",
+    "conversationMode.enumValues",
+    "conversationEntryKind.enumValues",
+    "conversationActor.enumValues",
+    "changeState.enumValues",
+    "workspaceKind.enumValues",
+    "runtimeAttemptState.enumValues",
+    "isolatedRuntimeKind.enumValues",
+    "verificationState.enumValues",
+    'readVersion.$inferSelect)["scope"]',
+  ];
+  for (const required of requiredDerivations) {
+    if (!clean.includes(required)) {
+      found.push(
+        `Zero projection must derive DB enum from Drizzle schema (${required}) instead of hand-written literals: ${file}`,
+      );
+    }
   }
   return found;
 }

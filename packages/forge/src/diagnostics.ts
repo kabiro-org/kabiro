@@ -6,6 +6,7 @@ import {
 } from "#domain/conversation/verification";
 import type { ForgeRepository } from "./contracts";
 import { readVerificationDiagnostic, sanitizeVerificationOutput } from "./diagnostic-output";
+import { readBoundedResponseBytes } from "./forge-http";
 
 const runInput = z.object({
   id: z.number().int().positive(),
@@ -35,22 +36,9 @@ const excerpt = (text: string, bytes: number) =>
   Buffer.from(text).subarray(0, bytes).toString("utf8");
 
 async function boundedBody(response: Response, limit: number) {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > limit) throw new Error("Forge diagnosis response exceeds its bound");
-      chunks.push(chunk.value);
-    }
-    return Buffer.concat(chunks);
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+  return readBoundedResponseBytes(response, limit, "Forge diagnosis response", {
+    allowEmpty: true,
+  });
 }
 
 function parseVerifiedContentRange(response: Response, offset: number | undefined) {

@@ -23,7 +23,7 @@ export const saveProjectDeployTarget = createServerFn({ method: "POST" })
 export const deleteProjectDeployTarget = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, targetID: string]) => args)
   .handler(async ({ data: [projectID, targetID] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.deployTargets.remove(
         context.actorID,
         z.uuid().parse(projectID),
@@ -48,7 +48,7 @@ export const planProjectDeployPromotion = createServerFn({ method: "POST" })
 export const approveAndApplyDeployPromotion = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, promotionID: string, expectedPlanHash: string]) => args)
   .handler(async ({ data: [projectID, promotionID, expectedPlanHash] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.deployTargets.approveAndApply(
         context.actorID,
         z.uuid().parse(projectID),

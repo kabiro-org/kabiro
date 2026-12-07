@@ -4,7 +4,7 @@ WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
 RUN go mod download
 COPY services/runtime-connector ./
-RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
+RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-runtime-connector ./cmd/kabiro-runtime-connector
 
 FROM docker.io/library/node:26.14.0-alpine3.23@sha256:b8c56f4bf34a261b6f580d6b0bc56cee3bd0271208a8457935d47d5778b411cc AS node
 

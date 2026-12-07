@@ -24,9 +24,9 @@ export async function learningEnabledIn(
   projectId: string,
   ownerId: string | null,
 ) {
-  await sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`learning-policy:${projectId}:project`}))`;
+  await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`learning-policy:${projectId}:project`}, 0))`;
   if (ownerId)
-    await sql`SELECT pg_advisory_xact_lock_shared(hashtext(${`learning-policy:${projectId}:${ownerId}`}))`;
+    await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`learning-policy:${projectId}:${ownerId}`}, 0))`;
   const projectKey = `learning.policy:${projectId}:project`;
   const [disabled] = await drizzleTransaction(sql)
     .select({ id: operation.id })

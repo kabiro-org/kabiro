@@ -105,7 +105,7 @@ export async function beginInstallationMaintenance(
         // Native lifecycle owns this same lock. Never wait for it while holding
         // the installation admission fence, or use cached state as native proof.
         const [lock] = await sql<{ acquired: boolean }[]>`
-          SELECT pg_try_advisory_xact_lock(hashtext(${`runtime:${target.workspaceID}`})) AS acquired`;
+          SELECT pg_try_advisory_xact_lock(hashtextextended(${`runtime:${target.workspaceID}`}, 0)) AS acquired`;
         if (lock?.acquired && (await observeRetainedStop(sql, target))) retained.push(target);
       }
     }

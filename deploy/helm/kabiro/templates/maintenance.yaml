@@ -16,7 +16,9 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
         app.kubernetes.io/component: maintenance
     spec:
-      nodeSelector: {kubernetes.io/os: linux}
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
       restartPolicy: Never
       serviceAccountName: {{ include "kabiro.name" . }}
       automountServiceAccountToken: false

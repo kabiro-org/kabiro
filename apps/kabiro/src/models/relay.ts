@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { and, desc, eq, sql as expression, gt, inArray, isNull, not } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -90,9 +91,15 @@ async function authorizeRelayRuntime(
     .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
   if (!runtime || (runtime.changeId === null && runtime.workspaceId === null)) return null;
   const token = runtimeModelToken(secret, attemptID, Number(runtime.generation));
+  const equalSecret = (candidate: string | null, expected: string) => {
+    if (candidate === null) return false;
+    const left = Buffer.from(candidate);
+    const right = Buffer.from(expected);
+    return left.length === right.length && timingSafeEqual(left, right);
+  };
   const authorized =
-    request.headers.get("authorization") === `Bearer ${token}` ||
-    request.headers.get("x-api-key") === token;
+    equalSecret(request.headers.get("authorization"), `Bearer ${token}`) ||
+    equalSecret(request.headers.get("x-api-key"), token);
   return authorized ? runtime : null;
 }
 

@@ -294,7 +294,7 @@ export function createReviewMedia(
       let page: string | undefined;
       await database.client.begin(async (sql) => {
         await reviewChangeIn(sql, changeID, userID, true);
-        await sql`SELECT pg_advisory_xact_lock(hashtext(${`review-media:${id}`}))`;
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`review-media:${id}`}, 0))`;
         const db = drizzleTransaction(sql);
         const [previous] = await db
           .select({

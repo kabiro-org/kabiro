@@ -82,6 +82,7 @@ async function createAgentImpl(
   const input = projectAgentCreateInput.parse(raw);
 
   return ctx.database.client.begin(async (sql) => {
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-agent-create:${projectID}`}, 0))`;
     const db = drizzleTransaction(sql);
     const existingRows = await db
       .select({ slug: projectAgent.slug })
@@ -147,7 +148,8 @@ async function updateAgentImpl(
     const [existing] = await db
       .select()
       .from(projectAgent)
-      .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)));
+      .where(and(eq(projectAgent.id, agentID), eq(projectAgent.projectId, projectID)))
+      .for("update");
     if (!existing) throw new CommandError("not-found", "Agent not found.");
 
     const nextRevisions = computeNextRevisions(existing, input);

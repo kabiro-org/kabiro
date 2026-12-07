@@ -79,7 +79,7 @@ export async function resumePausedTurn(
       "Wait for the previous model call and queued input to finish before resuming",
     );
   const turnID = await database.client.begin(async (sql) => {
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`coding-resume:${commandID}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`coding-resume:${commandID}`}, 0))`;
     const input = { changeID, pausedTurnID };
     const scope = `coding-resume:${changeID}`;
     const dedupeKey = `usage.policy_command:${commandID}`;

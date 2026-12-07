@@ -270,12 +270,12 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
     await source.fenceChange(f.changeID, "43", false);
     expect(calls.at(-1)?.body).toEqual({ writerEpoch: 43, writable: false });
     expect((await native.lease(f.workspaceID))?.writerEpoch).toBe(1);
-    await lifecycle`SELECT pg_advisory_lock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = true;
     await expect(source.fenceChange(f.changeID, "44", false)).rejects.toThrow(
       "Source owner is busy",
     );
-    await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = false;
     await f.database
       .client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;
@@ -298,7 +298,8 @@ test("native Ticket Source uses the Change writer fence, not storage ownership, 
         to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ source: null, worker: null }]);
   } finally {
-    if (held) await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+    if (held)
+      await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     await lifecycle.end({ timeout: 1 });
     await source.close();
     await f.dispose();
@@ -352,7 +353,7 @@ test("native editor metadata queues brief contention under the existing exclusiv
     for (const response of await completed) expect(response.status).toBe(200);
     expect(calls).toBe(4);
     expect(maximumActive).toBe(1);
-    await lifecycle`SELECT pg_advisory_lock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = true;
     await expect(source.forward(f.workspaceID, f.userID, "read", request())).rejects.toThrow(
       "Source owner is busy",
@@ -368,7 +369,8 @@ test("native editor metadata queues brief contention under the existing exclusiv
     release.resolve();
     if (timer) clearTimeout(timer);
     await Promise.allSettled(reads);
-    if (held) await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+    if (held)
+      await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     await lifecycle.end({ timeout: 1 });
     await source.close();
     await f.dispose();
@@ -602,11 +604,11 @@ test("Source lease/confirmed generation survives lost upload reply, rejects stal
     });
     const lifecycle = f.database.coordination();
     try {
-      await lifecycle`SELECT pg_advisory_lock(hashtext(${`source:${f.workspaceID}`}))`;
+      await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
       // Status cannot start another Source process during an ownership change.
       expect(await source.available(f.workspaceID)).toBe(false);
     } finally {
-      await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+      await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
       await lifecycle.end({ timeout: 1 });
     }
     await expect(
@@ -725,11 +727,11 @@ test("native Ticket Source forwards Change writer epochs and handoff fences, nev
     fenceConfirmed = false;
     await expect(source.fenceChange(f.changeID, "44", false)).rejects.toThrow("unconfirmed");
     fenceConfirmed = true;
-    await lifecycle`SELECT pg_advisory_lock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lifecycle`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     try {
       await expect(source.fenceChange(f.changeID, "44", false)).rejects.toThrow("busy");
     } finally {
-      await lifecycle`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+      await lifecycle`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     }
     await f.database
       .client`UPDATE kabiro.change_writer SET state='unassigned',user_id=NULL,epoch=44 WHERE change_id=${f.changeID}`;

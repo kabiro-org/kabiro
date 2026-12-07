@@ -37,7 +37,7 @@ export function createChangeAdmission(
     input: ChangeAgentInput,
   ) {
     parseChangeAgentInput(input);
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${input.commandId}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${input.commandId}`}, 0))`;
     const replayed = await replayExistingCommandIn(sql, turns, changeID, userID, input);
     if (replayed) return replayed;
     const current = await loadLockedChangeContextIn(sql, changeID, userID);

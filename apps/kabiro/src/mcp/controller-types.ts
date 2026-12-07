@@ -95,7 +95,9 @@ export function hasScopeManagerAccess(
 }
 
 export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
-  await drizzleTransaction(sql).execute(expression`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
+  await drizzleTransaction(sql).execute(
+    expression`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`,
+  );
 }
 
 async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {

@@ -35,10 +35,10 @@ export const nativeCapacityPool = z.object({
             name: z.enum(["gvisor", "microvm"]),
             configRef: z
               .object({ name: z.string().min(1) })
-              .passthrough()
+              .loose()
               .optional(),
           })
-          .passthrough(),
+          .loose(),
       ]),
       template: z
         .object({
@@ -49,9 +49,9 @@ export const nativeCapacityPool = z.object({
             limits: z.record(z.string(), z.string()),
           }),
         })
-        .passthrough(),
+        .loose(),
     })
-    .passthrough(),
+    .loose(),
   status: z
     .object({ readyReplicas: z.number().int().optional(), replicas: z.number().int().optional() })
     .optional(),
@@ -268,10 +268,10 @@ export function nativeCapacityCandidates(
       items: z.array(
         z
           .object({
-            metadata: z.object({ uid: z.string() }).passthrough(),
-            spec: z.object({ nodeName: z.string().optional() }).passthrough(),
+            metadata: z.object({ uid: z.string() }).loose(),
+            spec: z.object({ nodeName: z.string().optional() }).loose(),
           })
-          .passthrough(),
+          .loose(),
       ),
     })
     .parse(podsInput).items;

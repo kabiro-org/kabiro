@@ -48,7 +48,9 @@ spec:
         app.kubernetes.io/component: voice
     spec:
       automountServiceAccountToken: false
-      nodeSelector: {kubernetes.io/os: linux}
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

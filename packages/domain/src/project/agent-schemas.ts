@@ -196,7 +196,7 @@ const repoWorkflowSummarySchema = z.object({
 });
 export type RepoWorkflowSummary = z.infer<typeof repoWorkflowSummarySchema>;
 
-const repoToolSummarySchema = z.object({
+const repoComponentSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -204,26 +204,13 @@ const repoToolSummarySchema = z.object({
   mastraRoot: z.string().default("src/mastra"),
   sourceCode: z.string(),
 });
+const repoToolSummarySchema = repoComponentSummarySchema;
 export type RepoToolSummary = z.infer<typeof repoToolSummarySchema>;
 
-const repoProcessorSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: z.string(),
-  path: z.string(),
-  mastraRoot: z.string().default("src/mastra"),
-  sourceCode: z.string(),
-});
+const repoProcessorSummarySchema = repoComponentSummarySchema;
 export type RepoProcessorSummary = z.infer<typeof repoProcessorSummarySchema>;
 
-const repoScorerSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: z.string(),
-  path: z.string(),
-  mastraRoot: z.string().default("src/mastra"),
-  sourceCode: z.string(),
-});
+const repoScorerSummarySchema = repoComponentSummarySchema;
 export type RepoScorerSummary = z.infer<typeof repoScorerSummarySchema>;
 
 const repoAgentSummarySchema = z.object({

@@ -36,7 +36,7 @@ function hashSkillContent(content: SkillContent) {
 }
 
 export async function lockSkillsIn(sql: DatabaseTransaction) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-skills'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-skills', 0))`;
 }
 
 export async function skillCapabilitiesIn(

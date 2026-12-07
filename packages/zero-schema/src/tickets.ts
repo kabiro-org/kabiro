@@ -222,7 +222,7 @@ export const zeroQueries = defineQueries({
   },
   tickets: {
     active: defineQuery(
-      z.object({ projectId: z.uuid(), limit: z.number().int().positive() }),
+      z.object({ projectId: z.uuid(), limit: z.number().int().positive().max(1000) }),
       ({ args, ctx }) => {
         const query = zql.ticket
           .where("projectId", args.projectId)
@@ -237,7 +237,7 @@ export const zeroQueries = defineQueries({
       },
     ),
     history: defineQuery(
-      z.object({ projectId: z.uuid(), limit: z.number().int().positive() }),
+      z.object({ projectId: z.uuid(), limit: z.number().int().positive().max(1000) }),
       ({ args, ctx }) => {
         const query = zql.ticket
           .where("projectId", args.projectId)
@@ -252,7 +252,7 @@ export const zeroQueries = defineQueries({
       },
     ),
     trash: defineQuery(
-      z.object({ projectId: z.uuid(), limit: z.number().int().positive() }),
+      z.object({ projectId: z.uuid(), limit: z.number().int().positive().max(1000) }),
       ({ args, ctx }) => {
         const query = zql.ticket
           .where("projectId", args.projectId)
@@ -279,7 +279,7 @@ export const zeroQueries = defineQueries({
           .where("projectId", args.projectId)
           .where("trashedAt", "IS", null)
           .where("convertedToEpicId", "IS", null);
-        for (const term of args.text.trim().split(/\s+/).filter(Boolean)) {
+        for (const term of args.text.trim().split(/\s+/).filter(Boolean).slice(0, 12)) {
           if (/^tck-?$/i.test(term)) continue;
           const reference =
             /^tck-([0-9a-f]{1,6})$/i.exec(term)?.[1]?.toLowerCase() ??

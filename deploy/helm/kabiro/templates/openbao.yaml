@@ -25,7 +25,9 @@ spec:
         checksum/existing-secrets: {{ $existing }}
         {{- end }}
     spec:
-      nodeSelector: {kubernetes.io/os: linux}
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
       automountServiceAccountToken: false
       # The image's openbao account is 100:1000. Its entrypoint is bypassed, so nothing
       # else chowns the retained raft volume; the first init container does.

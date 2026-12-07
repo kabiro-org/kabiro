@@ -302,8 +302,12 @@ func runSourceService(ctx context.Context, descriptor bool) error {
 	if os.Geteuid() != 1000 || os.Getegid() != 1000 {
 		return errors.New("native Source requires the development identity")
 	}
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		return errors.New("native Source privileges could not be bounded")
+	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
+		// Go's race detector links cgo, where AllThreadsSyscall6 returns EOPNOTSUPP.
+		// Shipped CGO_ENABLED=0 binaries apply PR_SET_NO_NEW_PRIVS to every thread.
+		if errno != syscall.EOPNOTSUPP || unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil {
+			return errors.New("native Source privileges could not be bounded")
+		}
 	}
 	var access workspacefiles.Access
 	decoder := json.NewDecoder(io.LimitReader(os.Stdin, 8193))

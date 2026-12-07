@@ -309,8 +309,8 @@ export async function commissionChangeIn(
       "Use Implement with an exact saved Requirement Revision and command identity.",
     );
   return database.client.begin(async (sql) => {
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${implementation.commandID}`}))`;
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`ticket:${ticketID}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${implementation.commandID}`}, 0))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${ticketID}`}, 0))`;
     const db = drizzleTransaction(sql);
     const [ticket] = await db
       .select({

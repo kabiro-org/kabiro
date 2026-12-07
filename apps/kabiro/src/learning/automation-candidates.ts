@@ -59,7 +59,7 @@ export async function loadedIn(
   edit: LearningEdit,
   choiceVersion?: number,
 ) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-skills'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-skills', 0))`;
   const db = drizzleTransaction(sql);
   const target = currentTarget(row, edit);
   const loaded = await targets.current(sql, target, row.actorId, row.projectId);

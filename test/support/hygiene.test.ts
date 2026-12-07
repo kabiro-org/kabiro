@@ -1,15 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import {
+  findAdvisoryLock32BitViolations,
   findBrowserGatewayRootExecViolations,
+  findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
+  findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findNonApiAuthorizeViolations,
   findSignalPropBagViolations,
+  findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  findUnboundedFormDataViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
+  findUnsafeTokenCompareViolations,
+  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -306,5 +313,149 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(hasControlledInputOnInput(source)).toBe(expected);
+  });
+
+  test.each([
+    {
+      name: "flags desktopX11Recorder exec.Command without privilege drop",
+      source: `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(grab)\n\treturn encode.Start()\n}\n`,
+      expected: 1,
+    },
+    {
+      name: "allows desktopX11Recorder when every exec.Command drops privileges",
+      source: `package browser\nfunc (r *desktopX11Recorder) Start(ctx context.Context) error {\n\tgrab := exec.CommandContext(ctx, "/usr/bin/ffmpeg")\n\t_ = prepareNativeBrowserProcess(grab)\n\tencode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder")\n\t_ = prepareNativeBrowserProcess(encode)\n\treturn encode.Start()\n}\n`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findBrowserGatewayRootExecViolations(
+        "services/runtime-connector/internal/browser/desktop_recording.go",
+        source,
+      ),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags thread-local unix.Prctl(PR_SET_NO_NEW_PRIVS)",
+      source: `if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil { return err }`,
+      expected: 1,
+    },
+    {
+      name: "allows AllThreadsSyscall6 PR_SET_NO_NEW_PRIVS",
+      source: `if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 { return errno }`,
+      expected: 0,
+    },
+    {
+      name: "flags syscall.Credential omitting Groups",
+      source: `cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000}`,
+      expected: 1,
+    },
+    {
+      name: "allows syscall.Credential with explicit empty Groups",
+      source: `cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findGoPrivilegeHardeningViolations("services/runtime-connector/internal/gitops/x.go", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags Solid 2 <Errored> fallback passing accessor directly to isChunkLoadError/plainErrorFor",
+      source: `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause) ? "a" : plainErrorFor(cause)}</p>}><div /></Errored>; }`,
+      expected: 2,
+    },
+    {
+      name: "allows Solid 2 <Errored> fallback unwrapping cause()",
+      source: `export function B() { return <Errored fallback={(cause) => <p>{isChunkLoadError(cause()) ? "a" : plainErrorFor(cause())}</p>}><div /></Errored>; }`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findSolidErroredAccessorViolations("apps/kabiro/src/ui/feedback.tsx", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags direct request.formData()",
+      source: `const form = await request.formData();`,
+      expected: 1,
+    },
+    {
+      name: "allows boundedRequest.formData()",
+      source: `const form = await boundedRequest.formData();`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findUnboundedFormDataViolations("apps/kabiro/src/voice/routes.ts", source)).toHaveLength(
+      expected,
+    );
+  });
+
+  test.each([
+    {
+      name: "flags non-constant-time runtimeModelToken comparison",
+      source: `const token = runtimeModelToken(secret, id, gen);\nconst ok = request.headers.get("authorization") === \`Bearer \${token}\`;`,
+      expected: 1,
+    },
+    {
+      name: "allows timingSafeEqual runtimeModelToken comparison",
+      source: `const token = runtimeModelToken(secret, id, gen);\nconst ok = timingSafeEqual(Buffer.from(auth), Buffer.from(token));`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findUnsafeTokenCompareViolations("apps/kabiro/src/models/relay.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags deprecated Zod v3 z.string().url()",
+      source: `const s = z.object({ url: z.string().url() });`,
+      expected: 1,
+    },
+    {
+      name: "flags deprecated Zod v3 .passthrough()",
+      source: `const s = z.object({ id: z.string() }).passthrough();`,
+      expected: 1,
+    },
+    {
+      name: "allows Zod v4 z.url() and .loose()",
+      source: `const s = z.object({ url: z.url(), id: z.uuid() }).loose();`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findDeprecatedZodV3Violations("packages/forge/src/x.ts", source)).toHaveLength(expected);
+  });
+
+  test("flags Zero projection missing Drizzle enum derivations", () => {
+    expect(
+      findZeroProjectionEnumDriftViolations(
+        "packages/zero-schema/src/projection.ts",
+        `state: enumeration<"pending" | "passed">()`,
+      ).length,
+    ).toBeGreaterThan(0);
+  });
+
+  test.each([
+    {
+      name: "flags 32-bit hashtext() advisory lock",
+      source: `await sql\`SELECT pg_advisory_xact_lock(hashtext(\${key}))\`;`,
+      expected: 1,
+    },
+    {
+      name: "allows 64-bit hashtextextended(key, 0) advisory lock",
+      source: `await sql\`SELECT pg_advisory_xact_lock(hashtextextended(\${key}, 0))\`;`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findAdvisoryLock32BitViolations("apps/kabiro/src/demo/controller.ts", source),
+    ).toHaveLength(expected);
   });
 });

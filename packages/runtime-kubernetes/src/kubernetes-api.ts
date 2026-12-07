@@ -69,7 +69,27 @@ export async function inClusterKubernetesRequest(
     ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
     tls: { ca },
   } as RequestInit);
-  const text = await response.text();
+  const maxBytes = 8 << 20;
+  let text = "";
+  const reader = response.body?.getReader();
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.byteLength;
+        if (size > maxBytes) throw new Error("Kubernetes API response exceeds size bound");
+        chunks.push(next.value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    text = Buffer.concat(chunks).toString("utf8");
+  } else {
+    text = await response.text();
+  }
   return { status: response.status, body: text };
 }
 

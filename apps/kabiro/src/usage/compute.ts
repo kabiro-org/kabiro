@@ -24,7 +24,7 @@ export async function admitComputeIn(
   if (Object.values(resources).some((value) => !Number.isSafeInteger(value) || value <= 0))
     throw new Error("Compute resource reservation must be positive finite integers");
   await lockUsageIn(sql);
-  await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-execution-capacity'))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-execution-capacity', 0))`;
   const policy = await policyIn(sql, projectID);
   const burstable = Boolean(options.burstable);
   for (const scope of [

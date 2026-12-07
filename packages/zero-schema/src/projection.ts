@@ -3,22 +3,32 @@ import { drizzleZeroConfig } from "drizzle-zero";
 import {
   candidateReview,
   change,
+  type changeState,
+  type conversationActor,
   conversationEntry,
+  type conversationEntryKind,
+  type conversationMode,
   deliveryApproval,
   developmentWorkspace,
   epic,
+  type isolatedRuntimeKind,
   knowledgePage,
   knowledgePageOutline,
+  type knowledgePageState,
   project,
   projectMembership,
   readVersion,
   requirementApproval,
   requirementRevision,
   runtimeAttempt,
+  type runtimeAttemptState,
   ticket,
   ticketConversation,
   ticketDependency,
+  type ticketState,
   verification,
+  type verificationState,
+  type workspaceKind,
 } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface/background";
 
@@ -70,7 +80,7 @@ const tables = drizzleZeroConfig(
         epicId: true,
         title: true,
         description: string(),
-        state: enumeration<"inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done">(),
+        state: enumeration<(typeof ticketState.enumValues)[number]>(),
         version: number(),
         createdBy: true,
         createdAt: number().from("created_at"),
@@ -107,7 +117,7 @@ const tables = drizzleZeroConfig(
         sortOrder: number().from("sort_order"),
         icon: enumeration<"knowledge" | "home" | "ticket" | "ide" | "preview" | "settings">(),
         metadataVersion: number().from("metadata_version"),
-        state: enumeration<"active" | "archived">(),
+        state: enumeration<(typeof knowledgePageState.enumValues)[number]>(),
         version: number(),
         currentBody: true,
         currentRevisionId: true,
@@ -123,7 +133,7 @@ const tables = drizzleZeroConfig(
         sortOrder: number().from("sort_order"),
         icon: enumeration<"knowledge" | "home" | "ticket" | "ide" | "preview" | "settings">(),
         metadataVersion: number().from("metadata_version"),
-        state: enumeration<"active" | "archived">(),
+        state: enumeration<(typeof knowledgePageState.enumValues)[number]>(),
         version: number(),
         currentRevisionId: true,
         createdAt: number().from("created_at"),
@@ -132,19 +142,7 @@ const tables = drizzleZeroConfig(
       readVersion: {
         projectId: true,
         audience: true,
-        scope: enumeration<
-          | "lifecycle"
-          | "ticket"
-          | "conversation"
-          | "review"
-          | "inbox"
-          | "knowledge"
-          | "inputs"
-          | "sources"
-          | "releases"
-          | "system"
-          | "agents"
-        >(),
+        scope: enumeration<(typeof readVersion.$inferSelect)["scope"]>(),
         resourceId: true,
         revision: string(),
       },
@@ -152,7 +150,7 @@ const tables = drizzleZeroConfig(
         id: true,
         projectId: true,
         ticketId: true,
-        mode: enumeration<"plan" | "build">(),
+        mode: enumeration<(typeof conversationMode.enumValues)[number]>(),
         version: number(),
         createdBy: true,
         createdAt: number().from("created_at"),
@@ -163,11 +161,9 @@ const tables = drizzleZeroConfig(
         id: true,
         conversationId: true,
         ordinal: number(),
-        kind: enumeration<
-          "user-message" | "agent-message" | "question" | "answer" | "requirement"
-        >(),
-        actor: enumeration<"user" | "project-agent" | "change-agent" | "system">(),
-        mode: enumeration<"plan" | "build">(),
+        kind: enumeration<(typeof conversationEntryKind.enumValues)[number]>(),
+        actor: enumeration<(typeof conversationActor.enumValues)[number]>(),
+        mode: enumeration<(typeof conversationMode.enumValues)[number]>(),
         body: true,
         visibility: enumeration<"all" | "developer">(),
         payload: json(),
@@ -200,16 +196,7 @@ const tables = drizzleZeroConfig(
         branchName: true,
         baseSha: true,
         runtimeAttemptId: true,
-        state: enumeration<
-          | "branch-pending"
-          | "starting"
-          | "active"
-          | "cancelling"
-          | "cancelled"
-          | "failed"
-          | "delivering"
-          | "delivered"
-        >(),
+        state: enumeration<(typeof changeState.enumValues)[number]>(),
         version: number(),
         createdBy: true,
         createdAt: number().from("created_at"),
@@ -220,7 +207,7 @@ const tables = drizzleZeroConfig(
       developmentWorkspace: {
         id: true,
         projectId: true,
-        kind: enumeration<"personal" | "ticket">(),
+        kind: enumeration<(typeof workspaceKind.enumValues)[number]>(),
         ownerUserId: true,
         ticketId: true,
         changeId: true,
@@ -238,25 +225,13 @@ const tables = drizzleZeroConfig(
         workspaceId: true,
         generation: number(),
         revision: true,
-        state: enumeration<
-          | "create-intended"
-          | "starting"
-          | "ready"
-          | "pausing"
-          | "paused"
-          | "resuming"
-          | "stop-intended"
-          | "stopping"
-          | "stopped"
-          | "failed"
-          | "cleanup-failed"
-        >(),
+        state: enumeration<(typeof runtimeAttemptState.enumValues)[number]>(),
         failure: true,
         declaredApps: json().from("declared_apps"),
         createdBy: true,
         createdAt: number().from("created_at"),
         updatedAt: number().from("updated_at"),
-        isolatedKind: enumeration<"staging" | "verification" | "publication">()
+        isolatedKind: enumeration<(typeof isolatedRuntimeKind.enumValues)[number]>()
           .from("isolated_kind")
           .optional(),
         verificationId: true,
@@ -272,7 +247,7 @@ const tables = drizzleZeroConfig(
         actionRunId: number().from("action_run_id").optional(),
         actionRunUrl: true,
         runtimeAttemptId: true,
-        state: enumeration<"pending" | "runner-starting" | "running" | "passed" | "failed">(),
+        state: enumeration<(typeof verificationState.enumValues)[number]>(),
         summary: true,
         createdBy: true,
         createdAt: number().from("created_at"),

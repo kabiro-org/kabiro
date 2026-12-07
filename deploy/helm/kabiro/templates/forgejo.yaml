@@ -26,7 +26,9 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
     spec:
-      nodeSelector: {kubernetes.io/os: linux}
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         runAsUser: 1000

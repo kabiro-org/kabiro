@@ -263,8 +263,8 @@ func TestSourceCheckpointFailureReasonsDoNotExposePrivatePaths(t *testing.T) {
 		{ErrPath, "path-boundary"},
 		{ErrConflict, "conflicting-writer"},
 		{ErrTooLarge, "size-limit"},
-		{errors.New("unsupported Source ownership or mode"), "ownership-mode"},
-		{errors.New("Source xattrs could not be enumerated"), "xattr-enumeration"},
+		{errSourceOwnershipMode, "ownership-mode"},
+		{errXattrEnumeration, "xattr-enumeration"},
 		{errors.New("private arbitrary error text"), "unconfirmed"},
 	} {
 		if actual := checkpointFailureReason(value.err); actual != value.reason {

@@ -192,7 +192,7 @@ export async function admitTrial(
   row: Candidate,
 ): Promise<AdmittedTrial | null> {
   return database.client.begin(async (sql) => {
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`learning-trial:${row.proposalId}:${row.phase}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning-trial:${row.proposalId}:${row.phase}`}, 0))`;
     const db = drizzleTransaction(sql);
     const trialKey = `learning.trial:${row.proposalId}:${row.phase}`;
     const [existing] = await db

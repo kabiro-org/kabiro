@@ -1463,7 +1463,7 @@ BEGIN
   IF TG_TABLE_NAME='agent_turn' AND ticket IS NULL THEN audience := record->>'created_by'; END IF;
   IF audience='shared' AND (
     TG_TABLE_NAME='technical_design_revision' OR
-    (TG_TABLE_NAME='conversation_entry' AND record->'payload'->>'visibility'='developer') OR
+    (TG_TABLE_NAME='conversation_entry' AND (record->>'visibility'='developer' OR record->'payload'->>'visibility'='developer')) OR
     (TG_TABLE_NAME='conversation_context' AND record->>'kind'='coding') OR
     (TG_TABLE_NAME='agent_turn' AND (
       record->'authority'->>'visibility'='developer' OR
@@ -3503,6 +3503,9 @@ ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_granted_b
 ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_shared_document" ADD CONSTRAINT "workspace_shared_document_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE no action ON UPDATE no action;
+CREATE INDEX "agent_turn_change_id_idx" ON "kabiro"."agent_turn" USING btree ("change_id");
+CREATE INDEX "agent_turn_conversation_id_idx" ON "kabiro"."agent_turn" USING btree ("conversation_id");
+CREATE INDEX "agent_turn_ticket_id_idx" ON "kabiro"."agent_turn" USING btree ("ticket_id");
 CREATE UNIQUE INDEX "agent_turn_active_boundary_uidx" ON "kabiro"."agent_turn" USING btree ("project_id",(
 CASE
     WHEN "change_id" IS NULL AND ("input" ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || ("input" ->> 'contextId'::text)
@@ -3521,12 +3524,14 @@ CREATE UNIQUE INDEX "build_browser_one_unclosed_session" ON "kabiro"."build_brow
 CREATE INDEX "build_browser_session_cleanup_idx" ON "kabiro"."build_browser_session" USING btree ("runtime_attempt_id") WHERE ("kabiro"."build_browser_session"."state" <> 'closed'::text);
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" USING btree ("change_id");
 CREATE UNIQUE INDEX "candidate_review_finding_source_idx" ON "kabiro"."candidate_review" USING btree ("finding_source_id") WHERE (("kabiro"."candidate_review"."finding_source_id" IS NOT NULL) AND ("kabiro"."candidate_review"."supersedes_id" IS NULL));
+CREATE INDEX "change_ticket_id_idx" ON "kabiro"."change" USING btree ("ticket_id");
 CREATE UNIQUE INDEX "change_one_active_per_ticket" ON "kabiro"."change" USING btree ("ticket_id") WHERE ("kabiro"."change"."state" = ANY (ARRAY['branch-pending'::change_state, 'starting'::change_state, 'active'::change_state, 'cancelling'::change_state]));
 CREATE UNIQUE INDEX "change_agent_opencode_session_uidx" ON "kabiro"."change_agent_session" USING btree ("opencode_session_id") WHERE ("kabiro"."change_agent_session"."opencode_session_id" IS NOT NULL);
 CREATE UNIQUE INDEX "change_commit_one_active_uidx" ON "kabiro"."change_commit_operation" USING btree ("change_id") WHERE ("kabiro"."change_commit_operation"."state" <> ALL (ARRAY['succeeded'::change_commit_state, 'failed'::change_commit_state]));
 CREATE UNIQUE INDEX "conversation_context_original" ON "kabiro"."conversation_context" USING btree ("conversation_id") WHERE "kabiro"."conversation_context"."original";
 CREATE UNIQUE INDEX "conversation_entry_question_answer_uidx" ON "kabiro"."conversation_entry" USING btree ("in_reply_to_entry_id") WHERE (("kabiro"."conversation_entry"."kind" = 'answer'::conversation_entry_kind) AND ("kabiro"."conversation_entry"."in_reply_to_entry_id" IS NOT NULL));
 CREATE UNIQUE INDEX "conversation_entry_requirement_uidx" ON "kabiro"."conversation_entry" USING btree ("requirement_revision_id") WHERE ("kabiro"."conversation_entry"."requirement_revision_id" IS NOT NULL);
+CREATE INDEX "delivery_approval_change_id_idx" ON "kabiro"."delivery_approval" USING btree ("change_id");
 CREATE UNIQUE INDEX "development_workspace_one_per_ticket" ON "kabiro"."development_workspace" USING btree ("ticket_id") WHERE ("kabiro"."development_workspace"."kind" = 'ticket'::development_workspace_kind);
 CREATE UNIQUE INDEX "development_workspace_one_personal_per_user_project" ON "kabiro"."development_workspace" USING btree ("project_id","owner_user_id") WHERE ("kabiro"."development_workspace"."kind" = 'personal'::development_workspace_kind);
 CREATE INDEX "epic_project_parent_idx" ON "kabiro"."epic" USING btree ("project_id","parent_id");
@@ -3916,5 +3921,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'96e954a23dc19bdc61a19f139cb23fb3e782c433264d98ac6dc1e8f311999ed5');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6342a46a4ecb32005f9c49b424255a8a26e12a13121465061e11d9d8295755cc');
 COMMIT;

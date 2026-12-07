@@ -200,7 +200,13 @@ export async function withCoordinationConnection<T>(
     try {
       return await run(sql);
     } finally {
-      await reserved`SELECT pg_advisory_unlock_all()`.catch(() => {});
+      const unlocked = await reserved`SELECT pg_advisory_unlock_all()`
+        .then(() => true)
+        .catch(() => false);
+      if (!unlocked) {
+        await reserved`ROLLBACK`.catch(() => {});
+        await reserved`SELECT pg_advisory_unlock_all()`.catch(() => {});
+      }
       reserved.release();
     }
   }
@@ -223,7 +229,7 @@ export async function withAdvisoryLock<T>(
   run: (sql: postgres.Sql) => Promise<T>,
   options?: AdvisoryLockOptions,
 ): Promise<T> {
-  const hash = options?.hash ?? "32";
+  const hash = options?.hash ?? "64";
   return withCoordinationConnection(database, async (sql) => {
     if (hash === "64") {
       await sql`SELECT pg_advisory_lock(hashtextextended(${lockKey}, 0))`;
@@ -244,7 +250,7 @@ export async function withTryAdvisoryLock<T>(
   run: (sql: postgres.Sql) => Promise<T>,
   options?: AdvisoryLockOptions,
 ): Promise<TryAdvisoryLockResult<T>> {
-  const hash = options?.hash ?? "32";
+  const hash = options?.hash ?? "64";
   return withCoordinationConnection(database, async (sql) => {
     const [row] =
       hash === "64"

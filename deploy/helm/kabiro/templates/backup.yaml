@@ -71,7 +71,9 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name | quote }}
         app.kubernetes.io/component: backup-store
     spec:
-      nodeSelector: {kubernetes.io/os: linux}
+      nodeSelector:
+        {{- include "kabiro.nodeSelector" . | nindent 8 }}
+      {{- include "kabiro.tolerations" . | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         runAsUser: 1000
@@ -166,7 +168,9 @@ spec:
             app.kubernetes.io/instance: {{ .Release.Name | quote }}
             app.kubernetes.io/component: backup
         spec:
-          nodeSelector: {kubernetes.io/os: linux}
+          nodeSelector:
+            {{- include "kabiro.nodeSelector" . | nindent 12 }}
+          {{- include "kabiro.tolerations" . | nindent 10 }}
           restartPolicy: Never
           serviceAccountName: {{ $name }}-backup
           # Only the runner uses this token; the Role above is its entire authority.

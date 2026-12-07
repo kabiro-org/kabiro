@@ -88,7 +88,7 @@ test("native Source forwarding uses current personal grants and the Source owner
     await expect(source.forward(f.workspaceID, other, "write", request())).rejects.toThrow(
       "Workspace not found",
     );
-    await lock`SELECT pg_advisory_lock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lock`SELECT pg_advisory_lock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = true;
     const pending = source.forward(f.workspaceID, f.userID, "write", request());
     const observed = pending.then(
@@ -97,7 +97,7 @@ test("native Source forwarding uses current personal grants and the Source owner
     );
     await f.database
       .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    await lock`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+    await lock`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     held = false;
     expect(await observed).not.toBe("unexpectedly admitted");
     expect(forwarded).toHaveLength(2);
@@ -116,7 +116,8 @@ test("native Source forwarding uses current personal grants and the Source owner
     ]).toEqual([{ source: null }]);
     expect("stop" in source).toBe(false);
   } finally {
-    if (held) await lock`SELECT pg_advisory_unlock(hashtext(${`source:${f.workspaceID}`}))`;
+    if (held)
+      await lock`SELECT pg_advisory_unlock(hashtextextended(${`source:${f.workspaceID}`}, 0))`;
     await lock.end({ timeout: 1 });
     await source.close();
     await f.dispose();

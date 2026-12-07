@@ -55,7 +55,7 @@ export async function requireSystemManager(sql: DatabaseTransaction, userID: str
 }
 
 export async function lockConnection(sql: DatabaseTransaction, id: string) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`model-connection:${id}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`model-connection:${id}`}, 0))`;
 }
 
 export async function readCurrentConnectionVersion(sql: DatabaseTransaction, id: string) {

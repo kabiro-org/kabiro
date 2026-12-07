@@ -76,7 +76,7 @@ export async function verifyBrowserAtespace(
 }
 
 export function verifyOriginalTemplate(value: unknown, row: BrowserBinding) {
-  const result = z.object({ metadata: nativeMetadata }).passthrough().parse(value);
+  const result = z.object({ metadata: nativeMetadata }).loose().parse(value);
   if (
     row.template.phase === "pending" ||
     result.metadata.atespace !== row.atespace ||

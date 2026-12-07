@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import type { ForgeRepository } from "./contracts";
+import { readBoundedResponseBytes } from "./forge-http";
 
 const mirror = z.object({
   remote_name: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
@@ -44,22 +45,8 @@ function metadata(value: z.output<typeof mirror>): RepositoryMirror {
 }
 
 async function body(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Mirror metadata is unavailable");
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      bytes += next.value.byteLength;
-      if (bytes > 262_144) throw new Error("Mirror metadata exceeds its bound");
-      chunks.push(next.value);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
+  const bytes = await readBoundedResponseBytes(response, 262_144, "Mirror metadata");
+  return JSON.parse(bytes.toString("utf8")) as unknown;
 }
 
 export function createForgejoPushMirrors(

@@ -82,11 +82,10 @@ export const workspaceQueries = {
   byProject: defineQuery(projectIdInput, ({ args, ctx }) => {
     const base = zql.developmentWorkspace
       .where("projectId", args.projectId)
+      .where(({ cmp, or }) => or(cmp("kind", "ticket"), cmp("ownerUserId", ctx.userId)))
       .orderBy("updatedAt", "desc");
     if (ctx.systemManager) return base;
-    return base
-      .where(({ cmp, or }) => or(cmp("kind", "ticket"), cmp("ownerUserId", ctx.userId)))
-      .whereExists("members", (member) => member.where("userId", ctx.userId));
+    return base.whereExists("members", (member) => member.where("userId", ctx.userId));
   }),
 };
 

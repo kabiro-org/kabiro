@@ -1,38 +1,19 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CommandError } from "../command-error";
-import { json } from "../http";
+import { json, readBoundedRequestBody } from "../http";
 import type { createMonitoringController } from "./controller";
 import { monitoringSignals } from "./payload";
 
 async function boundedBody(request: Request, limit: number) {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit)
-    throw new CommandError("conflict", "Webhook body is too large");
-  const reader = request.body?.getReader();
-  if (!reader) throw new SyntaxError("JSON body required");
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new CommandError("conflict", "Webhook body timed out")),
-      10_000,
-    );
-  });
-  try {
-    for (;;) {
-      const next = await Promise.race([reader.read(), deadline]);
-      if (next.done) break;
-      bytes += next.value.byteLength;
-      if (bytes > limit) throw new CommandError("conflict", "Webhook body is too large");
-      chunks.push(next.value);
-    }
-    return Buffer.concat(chunks);
-  } finally {
-    clearTimeout(timer);
-    await reader.cancel().catch(() => undefined);
+  const result = await readBoundedRequestBody(request, { maxBytes: limit, timeoutMs: 10_000 });
+  if (!result.ok) {
+    if (result.reason === "too-large")
+      throw new CommandError("conflict", "Webhook body is too large");
+    if (result.reason === "timeout") throw new CommandError("conflict", "Webhook body timed out");
+    throw new SyntaxError("JSON body required");
   }
+  return Buffer.from(result.bytes);
 }
 function response(value: unknown, status: number, headers?: HeadersInit) {
   const result = json(value, status);

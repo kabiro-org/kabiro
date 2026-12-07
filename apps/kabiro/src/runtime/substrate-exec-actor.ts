@@ -114,11 +114,11 @@ export async function profile(ctx: SubstrateExecContext) {
             .object({
               mode: z.enum(["GOLDEN_SNAPSHOT_MODE_DISABLED", "GOLDEN_SNAPSHOT_MODE_ENABLED"]),
             })
-            .passthrough(),
+            .loose(),
         })
-        .passthrough(),
+        .loose(),
     })
-    .passthrough()
+    .loose()
     .parse(rawTemplate);
   if (
     space.metadata.name !== ctx.atespace ||

@@ -75,7 +75,7 @@ export async function saveTechnicalDesignIn(
     turnID?: string;
   },
 ) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`ticket:${input.ticketID}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${input.ticketID}`}, 0))`;
   const db = drizzleTransaction(sql);
   const [savedTicket] = await db
     .select({

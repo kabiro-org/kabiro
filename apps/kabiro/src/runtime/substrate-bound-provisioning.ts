@@ -10,7 +10,7 @@ import {
 } from "#runtime-kubernetes/substrate-control";
 import { substrateTemplateSHA256 } from "./substrate";
 
-export const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).passthrough();
+export const boundNativeProvisioningResource = z.object({ metadata: nativeMetadata }).loose();
 type Resource = z.infer<typeof boundNativeProvisioningResource>;
 export const boundNativeProvisioningKinds = ["atespace", "policy", "template"] as const;
 type Kind = (typeof boundNativeProvisioningKinds)[number];

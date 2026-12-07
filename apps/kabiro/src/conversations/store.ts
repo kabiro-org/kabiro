@@ -97,7 +97,7 @@ export async function ensureConversationIn(
   }
   await projectAuthorityIn(transaction, userID, projectID);
   await db.execute(
-    sql<void>`SELECT pg_advisory_xact_lock(hashtext(${`conversation:${projectID}:${ticketID ?? `${resolvedSpace}:${userID}`}`}))`,
+    sql<void>`SELECT pg_advisory_xact_lock(hashtextextended(${`conversation:${projectID}:${ticketID ?? `${resolvedSpace}:${userID}`}`}, 0))`,
   );
   const [existing] = await db
     .select({

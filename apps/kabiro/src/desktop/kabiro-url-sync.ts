@@ -1,5 +1,5 @@
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createEffect, untrack } from "solid-js";
+import { createEffect, flush, untrack } from "solid-js";
 import { takeSettingsReturn } from "../access/settings-return";
 import type { Change } from "../change/contracts";
 import type { DeliveryView } from "../delivery/contracts";
@@ -148,7 +148,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
     else dependencies.selectProject(projectID, false, false);
     // Solid 2 batches writes. Commit the Project before reading scoped
     // state or opening a tab, without publishing an intermediate URL.
-    await Promise.resolve();
+    flush();
     return current();
   }
 
@@ -165,7 +165,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
       return;
     }
     dependencies.selectTicket(destination.ticketID, false, false, false);
-    await Promise.resolve();
+    flush();
     if (!current()) return;
     const loaded = await dependencies.refreshTicketDetail(destination.ticketID).catch((cause) => {
       if (current()) dependencies.discardUnavailableTicket(destination.ticketID);

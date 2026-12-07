@@ -6,6 +6,55 @@ export function json(value: unknown, status = 200, headers?: HeadersInit) {
   return Response.json(value, headers ? { status, headers } : { status });
 }
 
+export type BoundedBodyResult =
+  | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
+  | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
+
+export async function readBoundedRequestBody(
+  request: Request,
+  options: { readonly maxBytes: number; readonly timeoutMs?: number },
+): Promise<BoundedBodyResult> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > options.maxBytes) {
+    return { ok: false, reason: "too-large" };
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return { ok: false, reason: "missing" };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = Symbol("timeout");
+  const deadline =
+    options.timeoutMs !== undefined && options.timeoutMs > 0
+      ? new Promise<typeof timedOut>((resolve) => {
+          timer = setTimeout(() => {
+            void reader.cancel().catch(() => {});
+            resolve(timedOut);
+          }, options.timeoutMs);
+        })
+      : undefined;
+  try {
+    for (;;) {
+      const next = deadline ? await Promise.race([reader.read(), deadline]) : await reader.read();
+      if (next === timedOut) return { ok: false, reason: "timeout" };
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > options.maxBytes) return { ok: false, reason: "too-large" };
+      chunks.push(next.value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return { ok: true, bytes };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    await reader.cancel().catch(() => {});
+  }
+}
+
 export function sameKabiroOrigin(request: Request, kabiroOrigin?: string) {
   const origin = request.headers.get("origin");
   if (!origin) return false;

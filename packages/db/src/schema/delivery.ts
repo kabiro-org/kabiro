@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   foreignKey,
+  index,
   integer,
   jsonb,
   type PgTableExtraConfigValue,
@@ -44,6 +45,7 @@ export const change = kabiroSchema.table(
     deliveryWaitingPolicyId: uuid("delivery_waiting_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
     uniqueIndex("change_one_active_per_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(
@@ -114,6 +116,7 @@ export const deliveryApproval = kabiroSchema.table(
     deliveryPolicyId: uuid("delivery_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("delivery_approval_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
     foreignKey({
       columns: [table.approvedBy],
       foreignColumns: [authUser.id],

@@ -89,7 +89,9 @@ spec:
             app.kubernetes.io/instance: {{ .Release.Name | quote }}
             app.kubernetes.io/component: ingress-tls
         spec:
-          nodeSelector: {kubernetes.io/os: linux}
+          nodeSelector:
+            {{- include "kabiro.nodeSelector" . | nindent 12 }}
+          {{- include "kabiro.tolerations" . | nindent 10 }}
           serviceAccountName: {{ $name }}-ingress-tls
           restartPolicy: Never
           securityContext:

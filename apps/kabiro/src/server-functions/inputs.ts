@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import type { monitoringChange, monitoringSave } from "#domain/conversation/monitoring";
-import { kabiroRead, kabiroWrite } from "./context";
+import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getProjectInputs = createServerFn({ method: "POST" })
@@ -30,7 +30,7 @@ export const rotateProjectInput = createServerFn({ method: "POST" })
     (args: [projectID: string, id: string, input: z.input<typeof monitoringChange>]) => args,
   )
   .handler(async ({ data: [projectID, id, input] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.inputs.rotate(context.actorID, z.uuid().parse(projectID), z.uuid().parse(id), input),
     ),
   );

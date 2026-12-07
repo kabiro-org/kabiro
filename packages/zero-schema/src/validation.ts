@@ -40,7 +40,10 @@ export function record(value: unknown): Readonly<Record<string, unknown>> {
 }
 
 export function uuid(value: unknown, field: string) {
-  if (typeof value !== "string" || !/^[0-9a-f-]{36}$/.test(value)) {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  ) {
     throw new TypeError(`${field} must be a UUID`);
   }
   return value;

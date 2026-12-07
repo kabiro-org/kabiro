@@ -185,7 +185,7 @@ test.each([
       }
       if (scenario === "busy-workspace") {
         lock = f.database.coordination();
-        await lock`SELECT pg_advisory_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
+        await lock`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       }
       const before = await sources.lease(f.workspaceID);
       const [stop] = await f.database
@@ -283,7 +283,7 @@ test.each([
       ).toBe(true);
     } finally {
       if (lock) {
-        await lock`SELECT pg_advisory_unlock(hashtext(${`runtime:${f.workspaceID}`}))`;
+        await lock`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
         await lock.end({ timeout: 1 });
       }
       await sources.close();

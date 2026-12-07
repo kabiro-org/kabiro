@@ -20,7 +20,7 @@ import {
 const pullRequestResponse = z
   .object({
     number: z.number().int().positive(),
-    html_url: z.string().url(),
+    html_url: z.url(),
     state: z.string(),
     merged: z.boolean(),
     base: z.object({ ref: z.string().min(1), sha }).loose(),
@@ -188,6 +188,8 @@ export function createForgePullRequests(
         .split(";")
         .filter((pattern) => pattern !== VERIFICATION_WORKFLOW_PATH)
         .join(";");
+      let merged: Awaited<ReturnType<typeof mergeFastForward>> | undefined;
+      let primaryError: unknown;
       try {
         // The workflow is proven absent at the exact confirmed source commit.
         // Keep push/merge authority and every other protected path unchanged.
@@ -197,15 +199,23 @@ export function createForgePullRequests(
           if (observed.protected_file_patterns !== patterns)
             throw new ForgeConflictError("Initial setup protection change is unconfirmed");
         }
-        return await mergeFastForward(
+        merged = await mergeFastForward(
           repository,
           pullRequestNumber,
           expectedHeadSha,
           defaultBranch,
         );
-      } finally {
-        await branches.protectSetupWorkflow(repository, defaultBranch);
+      } catch (cause) {
+        primaryError = cause;
       }
+      try {
+        await branches.protectSetupWorkflow(repository, defaultBranch);
+      } catch (restoreCause) {
+        if (primaryError === undefined) throw restoreCause;
+      }
+      if (primaryError !== undefined) throw primaryError;
+      if (merged === undefined) throw new ForgeConflictError("Initial setup merge is unconfirmed");
+      return merged;
     },
     mergeFastForward,
   };

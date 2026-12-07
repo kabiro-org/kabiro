@@ -41,7 +41,7 @@ export async function admitInitialSourceSeedIn(
   sql: DatabaseTransaction,
   input: Omit<InitialSourceSeed, "version" | "id">,
 ) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`source:${input.workspaceID}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`source:${input.workspaceID}`}, 0))`;
   const db = drizzleTransaction(sql);
   if (
     (
@@ -236,7 +236,7 @@ export async function admitInitialSource(
       );
     let current = await read();
     if (await retained()) return workspaceID;
-    await sql`SELECT pg_advisory_lock(hashtext(${`runtime:${workspaceID}`}))`;
+    await sql`SELECT pg_advisory_lock(hashtextextended(${`runtime:${workspaceID}`}, 0))`;
     current = await read();
     if (await retained()) return workspaceID;
     // Missing retained Actor Source is never permission to clone over its history.

@@ -296,7 +296,7 @@ export async function writeDiskDocument(
     );
   return z
     .object({ version: z.string() })
-    .passthrough()
+    .loose()
     .parse(await response.json());
 }
 

@@ -383,7 +383,7 @@ function collectLoadedSkillsFromStep(
   const loaded = new Set<string>();
   const argSchema = z
     .object({ name: z.string().optional(), skillName: z.string().optional() })
-    .passthrough();
+    .loose();
   for (const result of step.toolResults) {
     const payload = result.payload;
     if (payload.isError || typeof payload.result !== "string") continue;

@@ -162,7 +162,7 @@ test("native lifecycle bridge waits for Substrate finalization while reads keep 
     ]) {
       await call(method, {});
       expect(options?.timeout).toBe(
-        method === "ResumeActor" || method === "SuspendActor" ? 0 : 185_000,
+        method === "ResumeActor" || method === "SuspendActor" ? 20 * 60_000 : 185_000,
       );
       expect(Object.keys(options?.env ?? {})).toEqual(["PATH"]);
     }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -138,11 +139,12 @@ func (f *rfbReadOnlyFilter) Filter(chunk []byte) ([]byte, error) {
 }
 
 type vncStream struct {
-	id       string
-	conn     net.Conn
-	readOnly bool
-	filter   rfbReadOnlyFilter
-	cancel   context.CancelFunc
+	id        string
+	conn      net.Conn
+	readOnly  bool
+	filter    rfbReadOnlyFilter
+	cancel    context.CancelFunc
+	closeSent atomic.Bool
 }
 
 type vncSessionQueue struct {
@@ -379,7 +381,11 @@ func (relay *vncRelay) openWithContext(parent context.Context, id string, readOn
 		relay.closeStream(id)
 		return err
 	}
-	go relay.pumpFromVNC(streamCtx, stream)
+	relay.wg.Add(1)
+	go func() {
+		defer relay.wg.Done()
+		relay.pumpFromVNC(streamCtx, stream)
+	}()
 	return nil
 }
 
@@ -400,7 +406,9 @@ func (relay *vncRelay) write(id string, encoded string) error {
 		filtered, filterErr := stream.filter.Filter(raw)
 		if filterErr != nil {
 			relay.closeStream(id)
-			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: filterErr.Error()})
+			if !stream.closeSent.Swap(true) {
+				_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: id, Error: filterErr.Error()})
+			}
 			return nil
 		}
 		payload = filtered
@@ -419,7 +427,9 @@ func (relay *vncRelay) pumpFromVNC(ctx context.Context, stream *vncStream) {
 	defer func() {
 		relay.stopQueue(stream.id)
 		relay.closeStream(stream.id)
-		_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: stream.id})
+		if !stream.closeSent.Swap(true) {
+			_ = relay.send(nativeBrowserFrame{Type: "vnc-close", ID: stream.id})
+		}
 	}()
 	buf := make([]byte, vncMaxChunkBytes)
 	for {

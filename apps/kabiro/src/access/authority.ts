@@ -6,20 +6,17 @@ import { CommandError } from "../command-error";
 
 export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: string) {
   const db = drizzleTransaction(sql);
-  const [user] = await db
-    .select({ id: authUser.id })
-    .from(authUser)
-    .where(eq(authUser.id, userID))
-    .for("share");
-  const [access] = await db
+  const [account] = await db
     .select({
+      id: authUser.id,
       disabledAt: accountAccess.disabledAt,
       directoryDisabledAt: accountAccess.directoryDisabledAt,
     })
-    .from(accountAccess)
-    .where(eq(accountAccess.userId, userID))
+    .from(authUser)
+    .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
+    .where(eq(authUser.id, userID))
     .for("share");
-  if (!user || !access || access.disabledAt || access.directoryDisabledAt)
+  if (!account || account.disabledAt || account.directoryDisabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
 }
 
@@ -44,13 +41,15 @@ export async function requireSystemManagerIn(
 export async function projectAccessIn(sql: DatabaseTransaction, userID: string, projectID: string) {
   await requireActiveAccountIn(sql, userID);
   const db = drizzleTransaction(sql);
-  const [member] = await db
-    .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
-    .from(projectMembership)
-    .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)))
-    .for("share");
-  const systemManager = await administratorIn(sql, userID);
-  const [row] = await db.select({ id: project.id }).from(project).where(eq(project.id, projectID));
+  const [[member], systemManager, [row]] = await Promise.all([
+    db
+      .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
+      .from(projectMembership)
+      .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)))
+      .for("share"),
+    administratorIn(sql, userID),
+    db.select({ id: project.id }).from(project).where(eq(project.id, projectID)),
+  ]);
   if (!row || (!member && !systemManager)) throw new CommandError("not-found", "Project not found");
   return projectCapabilities(
     systemManager ? "system-manager" : member?.role,

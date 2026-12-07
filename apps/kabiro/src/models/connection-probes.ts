@@ -107,7 +107,7 @@ async function admitRoleProbe(
   let reasoningEffort: PlanningReasoning = "medium";
   const replayed = await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
     await requireSystemManager(sql, userID);
     const replay = await findRoleProbeReplayIn(db, userID, input);
     if (replay) return replay;
@@ -161,7 +161,7 @@ async function settleRoleProbe(params: {
   const { database, userID, input, reasoningEffort, result } = params;
   await database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-model-settings', 0))`;
     await lockConnection(sql, input.connectionID);
     await requireSystemManager(sql, userID);
     const [probe] = await db

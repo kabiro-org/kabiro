@@ -149,7 +149,7 @@ async function loadPreviewParentApps(
           z.object({
             name: z.string().min(1),
             kind: z.string(),
-            target: z.string().url(),
+            target: z.url(),
             healthPath: z.string().optional(),
           }),
         ),

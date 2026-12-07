@@ -179,9 +179,25 @@ export function createRuntimeAccess(
       throw cause;
     }
   }
+  const MAX_GRANTS = 4_096;
+  function pruneGrants() {
+    const currentTime = now();
+    for (const [token, existing] of grants) {
+      if (existing.expires <= currentTime) {
+        grants.delete(token);
+        validatedUntil.delete(token);
+      }
+    }
+    while (grants.size >= MAX_GRANTS) {
+      const oldest = grants.keys().next().value;
+      if (oldest === undefined) break;
+      revoke(oldest);
+    }
+  }
   return {
     async issue(grant: Grant) {
       if (!(await valid(grant))) throw new CommandError("forbidden", "Runtime access required");
+      pruneGrants();
       const token = crypto.randomUUID();
       grants.set(token, grant);
       return token;

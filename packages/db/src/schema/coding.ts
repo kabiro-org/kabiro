@@ -44,6 +44,9 @@ export const agentTurn = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("agent_turn_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
+    index("agent_turn_conversation_id_idx").using("btree", table.conversationId.asc().nullsLast()),
+    index("agent_turn_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
     uniqueIndex("agent_turn_active_boundary_uidx")
       .using(
         "btree",

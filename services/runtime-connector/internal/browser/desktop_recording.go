@@ -66,7 +66,13 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 	grabArgs, encodeArgs := desktopX11CaptureArgs(r.display)
 	encodeArgs[len(encodeArgs)-1] = r.output
 	grab := exec.CommandContext(ctx, "/usr/bin/ffmpeg", grabArgs...)
+	if err := prepareNativeBrowserProcess(grab); err != nil {
+		return err
+	}
 	encode := exec.CommandContext(ctx, "/usr/local/bin/kabiro-recording-encoder", encodeArgs...)
+	if err := prepareNativeBrowserProcess(encode); err != nil {
+		return err
+	}
 	grab.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "DISPLAY=" + r.display}
 	encode.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp"}
 
@@ -100,7 +106,11 @@ func (r *desktopX11Recorder) Start(ctx context.Context) error {
 func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 	r.mu.Lock()
 	grab := r.grabber
+	encode := r.encoder
 	done := r.done
+	r.grabber = nil
+	r.encoder = nil
+	r.done = nil
 	r.mu.Unlock()
 	if grab == nil {
 		return nil
@@ -115,10 +125,19 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 		if grab.Process != nil {
 			_ = grab.Process.Kill()
 		}
+		if encode != nil && encode.Process != nil {
+			_ = encode.Process.Kill()
+		}
 		return <-done
 	case <-ctx.Done():
 		if grab.Process != nil {
 			_ = grab.Process.Kill()
+		}
+		if encode != nil && encode.Process != nil {
+			_ = encode.Process.Kill()
+		}
+		if waitErr := <-done; waitErr != nil && ctx.Err() == nil {
+			return waitErr
 		}
 		return ctx.Err()
 	}

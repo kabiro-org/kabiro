@@ -237,9 +237,6 @@ export const zeroServerMutators = defineMutators({
     update: defineMutator(updateTicketValidator, async ({ tx, ctx, args }) => {
       const db = drizzleTransaction(tx);
       await requireProjectAccess(db, ctx.userId, args.projectId);
-      if (args.description !== undefined)
-        await db.execute(sql`SELECT kabiro.bind_attachment_references(
-          ${args.projectId}::uuid,${ctx.userId}::uuid,'ticket',${args.ticketId}::uuid,${args.description},true)`);
       const current = await db.query.ticket.findFirst({
         where: (row, { eq }) => eq(row.id, args.ticketId),
       });
@@ -253,6 +250,9 @@ export const zeroServerMutators = defineMutators({
       ) {
         throw new Error("Ticket version conflict");
       }
+      if (args.description !== undefined)
+        await db.execute(sql`SELECT kabiro.bind_attachment_references(
+          ${args.projectId}::uuid,${ctx.userId}::uuid,'ticket',${args.ticketId}::uuid,${args.description},true)`);
       const changed = await db
         .update(ticket)
         .set({

@@ -101,7 +101,12 @@ async function handleCollaborationRequest(
     return json(await collaboration.participants(workspaceID, userID));
   if (request.method !== "POST") return new Response(null, { status: 405 });
   const bytes = await boundedSourceBody(request, request.signal);
-  const input: unknown = JSON.parse(new TextDecoder().decode(bytes));
+  let input: unknown;
+  try {
+    input = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new CommandError("invalid", "Invalid JSON request body");
+  }
   if (action === "read") {
     return json(
       await collaboration.read(

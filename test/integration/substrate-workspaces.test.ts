@@ -685,7 +685,7 @@ test("initial Source seed admission refuses missing history after any Runtime At
         SET state=${state}::kabiro.runtime_attempt_state WHERE id=${f.attemptID}`;
       await expect(
         f.database.client.begin(async (sql) => {
-          await sql`SELECT pg_advisory_xact_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
+          await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
           const grant = await substrateWorkspaceGrantIn(
             f.database,
             sql,
@@ -1573,7 +1573,7 @@ test("first Source access admits a personal Source owner without creating native
     const resume = f.database.coordination();
     let admission: ReturnType<typeof admitInitialSource> | undefined;
     try {
-      await resume`SELECT pg_advisory_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
+      await resume`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       admission = admitInitialSource(f.database, f.userID, { projectID: f.projectID });
       expect(
         await Promise.race([
@@ -1584,7 +1584,7 @@ test("first Source access admits a personal Source owner without creating native
         ]),
       ).toBe(f.workspaceID);
     } finally {
-      await resume`SELECT pg_advisory_unlock(hashtext(${`runtime:${f.workspaceID}`}))`;
+      await resume`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       await resume.end({ timeout: 1 });
       await admission;
     }

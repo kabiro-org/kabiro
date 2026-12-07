@@ -70,7 +70,7 @@ export function observedNativeSkillIds(
   promptId: string,
   admitted: readonly string[],
 ) {
-  const header = z.object({ id: z.string(), type: z.string() }).passthrough();
+  const header = z.object({ id: z.string(), type: z.string() }).loose();
   const parsed = messages.map((message) => header.parse(message));
   const boundary = parsed.findIndex(
     (message) => message.id === promptId && message.type === "user",

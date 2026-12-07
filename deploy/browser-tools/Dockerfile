@@ -3,9 +3,9 @@ WORKDIR /src/services/runtime-connector
 COPY services/runtime-connector/go.mod services/runtime-connector/go.sum ./
 RUN go mod download
 COPY services/runtime-connector ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-browser-worker ./cmd/kabiro-browser-worker
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-native-browser ./cmd/kabiro-native-browser
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /kabiro-recording-encoder ./cmd/kabiro-recording-encoder
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-browser-worker ./cmd/kabiro-browser-worker
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-native-browser ./cmd/kabiro-native-browser
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /kabiro-recording-encoder ./cmd/kabiro-recording-encoder
 
 FROM docker.io/library/node:26.14.0-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS mcp
 WORKDIR /opt/kabiro/browser-mcp

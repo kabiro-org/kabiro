@@ -18,8 +18,8 @@ export function guardWriterCoordination(create: () => Sql) {
         apply(target, thisArg, args) {
           const [parts, key] = args;
           const statement = Array.isArray(parts) ? parts.join("?").trim() : "";
-          const lock = statement === "SELECT pg_advisory_lock(hashtext(?))";
-          const unlock = statement === "SELECT pg_advisory_unlock(hashtext(?))";
+          const lock = statement === "SELECT pg_advisory_lock(hashtextextended(?, 0))";
+          const unlock = statement === "SELECT pg_advisory_unlock(hashtextextended(?, 0))";
           if ((!lock && !unlock) || typeof key !== "string")
             return Reflect.apply(target, thisArg, args);
           if (lock && held.has(key)) throw new Error("Reentrant writer coordination lock");

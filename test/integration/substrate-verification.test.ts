@@ -506,7 +506,7 @@ test("native Verification continues initial capacity rejection on its exact-job 
     ]);
     expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_HANDLE).toBe("owned-exact-job");
     expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_CONFIG).toContain(
-      "url: https://git.native.test",
+      'url: "https://git.native.test"',
     );
     const [persisted] = await f.database
       .client`SELECT intent,resources->'template'->'value' AS template FROM kabiro.substrate_provision WHERE owner_id=${verificationID} AND kind='verification'`;

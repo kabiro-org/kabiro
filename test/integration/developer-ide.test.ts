@@ -940,13 +940,14 @@ test("an editor ensure waiting at admission cannot recreate the epoch stopped in
       (view) => view.state === "ready",
       "The original editor never became ready",
     );
-    await lock`SELECT pg_advisory_lock(hashtext(${key}))`;
+    await lock`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
     late = editor.ensure(projectID, developerID);
     await eventually(
       () => database.client<{ waiting: boolean }[]>`
         SELECT EXISTS(SELECT 1 FROM pg_locks
           WHERE locktype='advisory' AND NOT granted
-          AND objid=(hashtext(${key})::bigint & 4294967295)::oid
+          AND classid=((hashtextextended(${key}, 0) >> 32) & 4294967295)::oid
+          AND objid=(hashtextextended(${key}, 0) & 4294967295)::oid
           AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS waiting`,
       (rows) => rows[0]?.waiting === true,
       "The retained ensure never reached the admission gate",
@@ -957,7 +958,7 @@ test("an editor ensure waiting at admission cannot recreate the epoch stopped in
       (view) => view.state === "stopped",
       "The owner Stop never completed",
     );
-    await lock`SELECT pg_advisory_unlock(hashtext(${key}))`;
+    await lock`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
     expect(await late).toMatchObject({ epoch: first.epoch, state: "stopped" });
     expect(await editor.get(developerID)).toMatchObject({
       epoch: first.epoch,

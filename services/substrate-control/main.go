@@ -297,9 +297,12 @@ func readLines(ctx context.Context, in io.Reader) <-chan scanLine {
 }
 
 func serve(ctx context.Context, in io.Reader, out io.Writer) error {
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	defer cancelServe()
 	pool := newConnPool()
 	defer pool.closeAll()
 	var writeMu sync.Mutex
+	var writeErr error
 	writeResponse := func(resp serveResponse) {
 		b, err := json.Marshal(resp)
 		if err != nil {
@@ -309,18 +312,21 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			})
 		}
 		writeMu.Lock()
-		_, _ = out.Write(append(b, '\n'))
+		if _, err := out.Write(append(b, '\n')); err != nil && writeErr == nil {
+			writeErr = err
+			cancelServe()
+		}
 		writeMu.Unlock()
 	}
 
-	lines := readLines(ctx, in)
+	lines := readLines(serveCtx, in)
 	sem := make(chan struct{}, maxServeConcurrency)
 	var wg sync.WaitGroup
 	var scanErr error
 loop:
 	for {
 		select {
-		case <-ctx.Done():
+		case <-serveCtx.Done():
 			break loop
 		case item := <-lines:
 			if item.eof {
@@ -348,13 +354,13 @@ loop:
 			}
 			select {
 			case sem <- struct{}{}:
-			case <-ctx.Done():
+			case <-serveCtx.Done():
 				break loop
 			}
 			wg.Add(1)
 			go func(req command) {
 				defer func() { <-sem; wg.Done() }()
-				reqCtx, cancel := commandContext(ctx, req.Method)
+				reqCtx, cancel := commandContext(serveCtx, req.Method)
 				defer cancel()
 				result, err := callWithPool(reqCtx, req, pool)
 				if err != nil {
@@ -377,6 +383,9 @@ loop:
 		}
 	}
 	wg.Wait()
+	if writeErr != nil {
+		return writeErr
+	}
 	return scanErr
 }
 

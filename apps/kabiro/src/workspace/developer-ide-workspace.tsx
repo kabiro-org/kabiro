@@ -101,8 +101,9 @@ export function DeveloperIDEWorkspace(props: {
 
   createEffect(
     () => props.active,
-    () => {
-      if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    (active) => {
+      if (!active || typeof document === "undefined" || typeof MutationObserver === "undefined")
+        return;
       const bgHost =
         container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
       const observer = new MutationObserver(() => setSurfaceVersion((value) => value + 1));

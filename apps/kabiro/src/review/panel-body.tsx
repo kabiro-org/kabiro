@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, Match, onCleanup, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  lazy,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+} from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -12,7 +21,10 @@ import { RecordingScenarioSummary } from "./recording-scenarios";
 import { RecordingStage, type RecordingStageHandle } from "./recording-stage";
 import { defaultReviewStageTab, resolveReviewStagePresentation } from "./stage-mode";
 import { TerminalReplayStage } from "./terminal-replay-stage";
-import { VncStage } from "./vnc-stage";
+
+const VncStage = lazy(async () => ({
+  default: (await import("./vnc-stage")).VncStage,
+}));
 
 export type ReviewPanelBodyState = {
   loadState: machine.ReviewLoadState;

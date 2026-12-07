@@ -1096,11 +1096,12 @@ const verificationTable = {
       type: "string",
       optional: false,
       customType: null as unknown as
+        | "cancelled"
         | "failed"
-        | "passed"
         | "pending"
         | "runner-starting"
-        | "running",
+        | "running"
+        | "succeeded",
     },
     summary: {
       type: "string",
@@ -1478,4 +1479,4 @@ export const schema = {
  */
 export type Schema = typeof schema;
 
-export const zeroSchemaVersion = "7edeaae8ed116a96";
+export const zeroSchemaVersion = "838762316c055974";

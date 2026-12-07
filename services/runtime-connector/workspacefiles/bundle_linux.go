@@ -47,20 +47,31 @@ func bundleLink(name, target string) bool {
 		bundlePath(path.Clean(path.Join(path.Dir(name), target)))
 }
 
+var (
+	errSourceOwnershipMode = errors.New("unsupported Source ownership or mode")
+	errSourceEntry         = errors.New("unsupported Source entry")
+	errSourceEntryType     = errors.New("unsupported Source entry type")
+	errExternalGit         = errors.New("external Git directory is unsupported")
+	errXattrEnumeration    = errors.New("Source xattrs could not be enumerated")
+	errXattrNamespace      = errors.New("unsupported Source xattr namespace")
+	errXattrValue          = errors.New("Source xattr is unavailable")
+	errExternalHardlink    = errors.New("Source hardlink leaves the checkout")
+)
+
 // Only development UID/GID 1000 is qualified for this Source slice. Other
 // mappings, privileged modes, device nodes and non-user xattrs are refused,
 // never silently flattened. Docker/volumes are outside this checkout boundary.
 func bundleHeader(name string, info os.FileInfo) (*tar.Header, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Mode&07000 != 0 {
-		return nil, errors.New("unsupported Source ownership or mode")
+		return nil, errSourceOwnershipMode
 	}
 	h, err := tar.FileInfoHeader(info, "")
 	if err != nil {
-		return nil, errors.New("unsupported Source entry")
+		return nil, errSourceEntry
 	}
 	if stat.Uid != 1000 || stat.Gid != 1000 {
-		return nil, errors.New("unsupported Source ownership or mode")
+		return nil, errSourceOwnershipMode
 	}
 	h.Name, h.Uid, h.Gid, h.Uname, h.Gname = name, int(stat.Uid), int(stat.Gid), "", ""
 	h.Format = tar.FormatPAX
@@ -73,7 +84,7 @@ func bundleHeader(name string, info os.FileInfo) (*tar.Header, error) {
 func sourceXattrs(filename string) (map[string]string, error) {
 	n, err := unix.Llistxattr(filename, nil)
 	if err != nil {
-		return nil, errors.New("Source xattrs could not be enumerated")
+		return nil, errXattrEnumeration
 	}
 	if n > 1<<20 {
 		return nil, ErrTooLarge
@@ -88,11 +99,11 @@ func sourceXattrs(filename string) (map[string]string, error) {
 			continue
 		}
 		if !strings.HasPrefix(key, "user.") {
-			return nil, errors.New("unsupported Source xattr namespace")
+			return nil, errXattrNamespace
 		}
 		size, err := unix.Lgetxattr(filename, key, nil)
 		if err != nil || size > 1<<20 {
-			return nil, errors.New("Source xattr is unavailable")
+			return nil, errXattrValue
 		}
 		value := make([]byte, size)
 		if _, err := unix.Lgetxattr(filename, key, value); err != nil {
@@ -259,10 +270,10 @@ func (source *Source) collectExportEntries(immutableAtime bool) ([]exportEntry, 
 			return err
 		}
 		if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir && h.Typeflag != tar.TypeSymlink {
-			return errors.New("unsupported Source entry type")
+			return errSourceEntryType
 		}
 		if name == ".git" && h.Typeflag != tar.TypeDir {
-			return errors.New("external Git directory is unsupported")
+			return errExternalGit
 		}
 		if h.Typeflag == tar.TypeSymlink {
 			h.Linkname, err = os.Readlink(filename)
@@ -299,7 +310,7 @@ func (source *Source) collectExportEntries(immutableAtime bool) ([]exportEntry, 
 	for _, indices := range links {
 		first := entries[indices[0]]
 		if uint64(len(indices)) != uint64(first.stat.Nlink) {
-			return nil, errors.New("Source hardlink leaves the checkout")
+			return nil, errExternalHardlink
 		}
 		for _, index := range indices[1:] {
 			entries[index].h.Typeflag = tar.TypeLink

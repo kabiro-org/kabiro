@@ -126,10 +126,7 @@ const providerRules: readonly (readonly [RegExp, string])[] = [
     /econnreset|econnrefused|etimedout|enotfound|socket hang up|fetch failed|network error|request timed out|connection timed out/i,
     reasonMessages["provider-network"],
   ],
-  [
-    /^(?:Kabiro|Kabiro) Coding allowance paused subsequent inference\./,
-    reasonMessages["coding-allowance"],
-  ],
+  [/^Kabiro Coding allowance paused subsequent inference\./, reasonMessages["coding-allowance"]],
 ];
 
 // Messages written for the server's own bookkeeping. Each rule names the situation in words a

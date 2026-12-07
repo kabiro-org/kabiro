@@ -110,6 +110,33 @@ export interface ForgeTransport {
   deleteOptional(path: string): Promise<void>;
 }
 
+export async function readBoundedResponseBytes(
+  response: Response,
+  maxBytes: number,
+  label: string,
+  options?: { readonly allowEmpty?: boolean },
+): Promise<Buffer> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    if (options?.allowEmpty) return Buffer.alloc(0);
+    throw new Error(`${label} is unavailable`);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      size += next.value.byteLength;
+      if (size > maxBytes) throw new Error(`${label} exceeds its bound`);
+      chunks.push(next.value);
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {
   const request = options.fetch ?? fetch;
   const baseURL = new URL(options.apiURL.endsWith("/") ? options.apiURL : `${options.apiURL}/`);
@@ -138,7 +165,10 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
 
   async function response(path: string, init: RequestInit = {}) {
     const result = await send(path, init);
-    if (!result.ok) throw new ForgeHttpError(result.status);
+    if (!result.ok) {
+      await result.body?.cancel().catch(() => {});
+      throw new ForgeHttpError(result.status);
+    }
     return result;
   }
 

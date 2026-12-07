@@ -1,31 +1,19 @@
 import { z } from "zod";
 import type { createIdentityConfiguration } from "../access/api";
 import { CommandError } from "../command-error";
-import { json } from "../http";
+import { json, readBoundedRequestBody } from "../http";
 import type { createWorkspaceContainerFiles } from "./container-files";
 
 const TRANSFER_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
-async function readBoundedTransferChunk(body: ReadableStream<Uint8Array> | null) {
-  const reader = body?.getReader();
-  if (!reader) throw new CommandError("invalid", "Upload chunk body is required");
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      length += chunk.value.length;
-      if (length > 256 << 10) {
-        await reader.cancel();
-        throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
+async function readBoundedTransferChunk(request: Request) {
+  const result = await readBoundedRequestBody(request, { maxBytes: 256 << 10 });
+  if (!result.ok) {
+    if (result.reason === "too-large")
+      throw new CommandError("invalid", "Upload chunk exceeds 256 KiB");
+    throw new CommandError("invalid", "Upload chunk body is required");
   }
-  return Buffer.concat(chunks, length);
+  return Buffer.from(result.bytes);
 }
 
 async function handleTransferDownload(
@@ -102,7 +90,7 @@ export function createWorkspaceTransferRoutes(options: {
         .max(128 << 20)
         .parse(url.searchParams.get("offset") ?? 0);
       if (request.method === "PUT") {
-        const chunk = await readBoundedTransferChunk(request.body);
+        const chunk = await readBoundedTransferChunk(request);
         return json(
           await options.files.upload(actor.userID, id, offset, chunk),
           200,

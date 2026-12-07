@@ -90,7 +90,7 @@ export async function freezeRuntimeEnvironment(
       ),
     );
   if (!attempt) throw new Error("Runtime Environment selection requires active create intent");
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${`project-environment:${attempt.projectID}:${attempt.environment}`}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`project-environment:${attempt.projectID}:${attempt.environment}`}, 0))`;
   const [current] = attempt.publication
     ? []
     : await db

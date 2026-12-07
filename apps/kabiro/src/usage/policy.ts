@@ -38,7 +38,7 @@ function fingerprint(value: unknown) {
 type SQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
 const usageAdmissionLock = "kabiro-usage-admission";
 export async function lockUsageIn(sql: SQL) {
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${usageAdmissionLock}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${usageAdmissionLock}, 0))`;
 }
 export async function policyIn(sql: SQL, projectID: string | null) {
   const rows = await drizzleTransaction(sql)

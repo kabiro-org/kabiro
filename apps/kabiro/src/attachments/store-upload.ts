@@ -75,7 +75,7 @@ export async function beginAttachmentUpload(
     throw new CommandError("conflict", "Use a plain file name without path separators.");
   return database.client.begin(async (sql) => {
     await projectAuthorityIn(sql, userID, input.projectId);
-    await sql`SELECT pg_advisory_xact_lock(hashtext(${`attachment:${input.id}`}))`;
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`attachment:${input.id}`}, 0))`;
     const db = drizzleTransaction(sql);
     const [previous] = await db
       .select({ id: attachment.id })

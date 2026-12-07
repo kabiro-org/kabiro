@@ -2,16 +2,23 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  findAdvisoryLock32BitViolations,
   findBrowserGatewayRootExecViolations,
+  findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
+  findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findNonApiAuthorizeViolations,
   findSignalPropBagViolations,
+  findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  findUnboundedFormDataViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
+  findUnsafeTokenCompareViolations,
+  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -24,16 +31,23 @@ import {
 import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
 export {
+  findAdvisoryLock32BitViolations,
   findBrowserGatewayRootExecViolations,
+  findDeprecatedZodV3Violations,
   findEmptyCatchViolations,
   findFreshWriteAuthViolations,
+  findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findNonApiAuthorizeViolations,
   findSignalPropBagViolations,
+  findSolidErroredAccessorViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  findUnboundedFormDataViolations,
   findUnpooledCoordinationViolations,
   findUnsafeShellRunnerViolations,
+  findUnsafeTokenCompareViolations,
+  findZeroProjectionEnumDriftViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -63,6 +77,7 @@ const allowedBrowserIntervalFiles = new Set([
 // Go files inside services/runtime-connector/internal/browser/ that run inside the UID 0
 // gateway process and therefore must drop privileges on every exec.Command.
 const browserGatewayRootExecFiles = new Set([
+  "services/runtime-connector/internal/browser/browser_recording.go",
   "services/runtime-connector/internal/browser/native_browser_gateway.go",
   "services/runtime-connector/internal/browser/native_browser_worker.go",
   "services/runtime-connector/internal/browser/desktop_driver.go",
@@ -325,6 +340,9 @@ async function checkTSProductHygiene(violations: string[]) {
       }
       violations.push(...findEmptyCatchViolations(file, source));
       violations.push(...findSuppressionViolations(file, source));
+      violations.push(...findDeprecatedZodV3Violations(file, source));
+      violations.push(...findZeroProjectionEnumDriftViolations(file, source));
+      violations.push(...findAdvisoryLock32BitViolations(file, source));
 
       if (!file.includes("i18n/locales/")) {
         const lineCount = source.split("\n").length;
@@ -336,6 +354,9 @@ async function checkTSProductHygiene(violations: string[]) {
       if (file.startsWith("apps/kabiro/src/")) {
         violations.push(...findUnpooledCoordinationViolations(file, source));
         violations.push(...findLegacyTooltipViolations(file, source));
+        violations.push(...findSolidErroredAccessorViolations(file, source));
+        violations.push(...findUnboundedFormDataViolations(file, source));
+        violations.push(...findUnsafeTokenCompareViolations(file, source));
         if (file.startsWith("apps/kabiro/src/deploy-targets/")) {
           violations.push(...findUnsafeShellRunnerViolations(file, source));
         }
@@ -426,6 +447,7 @@ async function checkGoHygiene(violations: string[]) {
     if (browserGatewayRootExecFiles.has(file)) {
       violations.push(...findBrowserGatewayRootExecViolations(file, source));
     }
+    violations.push(...findGoPrivilegeHardeningViolations(file, source));
   }
 }
 

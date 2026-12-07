@@ -7,7 +7,7 @@ export const bootstrapSchema = z.object({
   uiPreference: uiPreferenceSchema,
   zeroCacheURL: z.string(),
   planningCacheScope: z.string().regex(/^[a-f0-9]{64}$/),
-  forgeOrigins: z.object({ browser: z.string().url(), transport: z.string().url() }).optional(),
+  forgeOrigins: z.object({ browser: z.url(), transport: z.url() }).optional(),
   modelRelayConfigured: z.boolean(),
   identity: z
     .object({ companySignIn: z.boolean(), sessionDays: z.number() })

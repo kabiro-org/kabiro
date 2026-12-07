@@ -84,7 +84,7 @@ function fakeCoordinationDatabase(options: { tryLockAcquired?: boolean } = {}) {
 }
 
 test.each([
-  { hash: undefined, expectedFn: "pg_advisory_lock(hashtext(?))" },
+  { hash: undefined, expectedFn: "pg_advisory_lock(hashtextextended(?, 0))" },
   { hash: "32" as const, expectedFn: "pg_advisory_lock(hashtext(?))" },
   { hash: "64" as const, expectedFn: "pg_advisory_lock(hashtextextended(?, 0))" },
 ])(
@@ -126,7 +126,11 @@ test.each([
 );
 
 test.each([
-  { hash: undefined, acquired: true, expectedFn: "pg_try_advisory_lock(hashtext(?))" },
+  {
+    hash: undefined,
+    acquired: true,
+    expectedFn: "pg_try_advisory_lock(hashtextextended(?, 0))",
+  },
   {
     hash: "64" as const,
     acquired: true,

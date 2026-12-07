@@ -12,7 +12,7 @@ import {
 const actionRunResponse = z
   .object({
     id: z.number().int().positive(),
-    html_url: z.string().url(),
+    html_url: z.url(),
     commit_sha: sha,
     workflow_id: z.string().min(1),
     event: z.string().min(1),
@@ -24,14 +24,14 @@ const actionRunsResponse = z.object({ workflow_runs: z.array(actionRunResponse) 
 
 const runnerRegistrationResponse = z.object({
   id: z.number().int().positive(),
-  uuid: z.string().uuid(),
+  uuid: z.uuid(),
   token: z.string().min(20),
 });
 
 const runnerResponse = z
   .object({
     id: z.number().int().positive(),
-    uuid: z.string().uuid(),
+    uuid: z.uuid(),
     name: z.string().min(1),
     ephemeral: z.boolean(),
     status: z.string(),

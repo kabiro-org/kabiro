@@ -91,14 +91,12 @@ func PersonalGitCommand(ctx context.Context, workspace string, args ...string) (
 		"-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=never",
 		"--git-dir=" + metadata, "--work-tree=" + workspace, "-C", workspace}
 	command := procutil.OwnedCommand(ctx, "git", append(base, args...)...)
-	command.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
-		"GIT_REFLOG_ACTION=kabiro-personal-git"}
+	command.Env = HardenedGitEnvironment("PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/tmp", "GIT_REFLOG_ACTION=kabiro-personal-git")
 	if os.Geteuid() == 0 {
 		if command.SysProcAttr == nil {
 			command.SysProcAttr = &syscall.SysProcAttr{}
 		}
-		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000}
+		command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
 	}
 	var output gitOutputBuffer
 	command.Stdout, command.Stderr = &output, &output
@@ -363,7 +361,7 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 			}
 		}
 		if untracked {
-			if err := os.Remove(filepath.Join(assignment.WorkspaceFolder, input.Path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if _, err := git("clean", "-f", "--", input.Path); err != nil {
 				return "", errors.New("Could not remove untracked file")
 			}
 		} else {

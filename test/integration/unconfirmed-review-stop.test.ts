@@ -329,14 +329,14 @@ test.each([undefined, "incomplete"] as const)(
     const f = await waitingReview(true, failedReview);
     const native = f.connect(1);
     try {
-      await native.client`SELECT pg_advisory_lock(hashtext(${`runtime:${f.workspaceID}`}))`;
+      await native.client`SELECT pg_advisory_lock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       const before = await f.session();
       expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(false);
       await expect(beginInstallationMaintenance(f.database)).rejects.toThrow(
         "Finish or explicitly stop",
       );
       expect(await f.session()).toEqual(before);
-      await native.client`SELECT pg_advisory_unlock(hashtext(${`runtime:${f.workspaceID}`}))`;
+      await native.client`SELECT pg_advisory_unlock(hashtextextended(${`runtime:${f.workspaceID}`}, 0))`;
       expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(true);
       expect((await f.session()).pending).toBe(false);
       expect(f.requests()).toBe(0);

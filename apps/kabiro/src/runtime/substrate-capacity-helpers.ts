@@ -55,7 +55,7 @@ export type WorkerCapacityResult = {
 };
 
 export const NODE_LIST_SCHEMA = z.object({
-  items: z.array(z.object({ metadata: z.object({ uid: z.string() }).passthrough() }).passthrough()),
+  items: z.array(z.object({ metadata: z.object({ uid: z.string() }).loose() }).loose()),
 });
 
 export function pushReadySlots(

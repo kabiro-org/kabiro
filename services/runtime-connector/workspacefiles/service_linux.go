@@ -78,6 +78,7 @@ func (service *Service) Revoke() {
 	if service.checkpointFile != nil {
 		name := service.checkpointFile.Name()
 		service.checkpointFile.Close()
+		service.checkpointFile = nil
 		os.Remove(name)
 	}
 }
@@ -288,20 +289,20 @@ func checkpointFailureReason(err error) string {
 	if errors.As(err, &errno) {
 		return "io-" + strconv.Itoa(int(errno))
 	}
-	switch err.Error() {
-	case "unsupported Source ownership or mode":
+	switch {
+	case errors.Is(err, errSourceOwnershipMode):
 		return "ownership-mode"
-	case "unsupported Source entry", "unsupported Source entry type":
+	case errors.Is(err, errSourceEntry), errors.Is(err, errSourceEntryType):
 		return "entry-type"
-	case "external Git directory is unsupported":
+	case errors.Is(err, errExternalGit):
 		return "external-git"
-	case "Source xattrs could not be enumerated":
+	case errors.Is(err, errXattrEnumeration):
 		return "xattr-enumeration"
-	case "unsupported Source xattr namespace":
+	case errors.Is(err, errXattrNamespace):
 		return "xattr-namespace"
-	case "Source xattr is unavailable":
+	case errors.Is(err, errXattrValue):
 		return "xattr-value"
-	case "Source hardlink leaves the checkout":
+	case errors.Is(err, errExternalHardlink):
 		return "external-hardlink"
 	default:
 		return "unconfirmed"

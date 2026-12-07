@@ -1,4 +1,4 @@
-import { json } from "../http";
+import { json, readBoundedRequestBody } from "../http";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
 const MAX_VOICE_SECONDS = 180;
@@ -78,23 +78,39 @@ type ParsedVoiceUpload = {
   readonly prompt?: string | undefined;
 };
 
+const MAX_VOICE_MULTIPART_BYTES = MAX_VOICE_BYTES + 64 * 1024;
+
 async function parseVoiceUploadRequest(
   request: Request,
 ): Promise<{ ok: true; upload: ParsedVoiceUpload } | { ok: false; response: Response }> {
-  const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > MAX_VOICE_BYTES + 64 * 1024) {
+  const bodyResult = await readBoundedRequestBody(request, {
+    maxBytes: MAX_VOICE_MULTIPART_BYTES,
+  });
+  if (!bodyResult.ok) {
+    if (bodyResult.reason === "too-large") {
+      return {
+        ok: false,
+        response: json(
+          { code: "voice.clip_too_large", error: "Audio clip exceeds the 10 MiB limit." },
+          413,
+        ),
+      };
+    }
     return {
       ok: false,
-      response: json(
-        { code: "voice.clip_too_large", error: "Audio clip exceeds the 10 MiB limit." },
-        413,
-      ),
+      response: json({ code: "voice.invalid_audio", error: "Invalid audio upload." }, 400),
     };
   }
+  const contentType = request.headers.get("content-type");
+  const boundedRequest = new Request(request.url, {
+    method: "POST",
+    headers: contentType ? { "content-type": contentType } : {},
+    body: bodyResult.bytes,
+  });
 
   let form: FormData;
   try {
-    form = await request.formData();
+    form = await boundedRequest.formData();
   } catch {
     return {
       ok: false,

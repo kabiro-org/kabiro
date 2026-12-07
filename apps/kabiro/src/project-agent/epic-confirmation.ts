@@ -114,7 +114,7 @@ async function loadAndValidateProposalEntry(params: {
   const boundary = entry.ticketID
     ? `agent-turn:${projectID}:ticket:${entry.ticketID}`
     : `agent-turn:${projectID}:draft:${entry.createdBy}`;
-  await sql`SELECT pg_advisory_xact_lock(hashtext(${boundary}))`;
+  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${boundary}, 0))`;
   await lockConversation(sql, entry.conversationID);
   const [active] = await db
     .select({ id: agentTurn.id })
@@ -161,7 +161,8 @@ async function lockAndValidateReusedTickets(params: {
     member.existingTicketId ? [member.existingTicketId] : [],
   );
   const ticketIDs = [...new Set([...reused, ...(originTicketID ? [originTicketID] : [])])].sort();
-  for (const id of ticketIDs) await sql`SELECT pg_advisory_xact_lock(hashtext(${`ticket:${id}`}))`;
+  for (const id of ticketIDs)
+    await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket:${id}`}, 0))`;
   const tickets = await db
     .select({
       id: ticket.id,
@@ -356,7 +357,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
       await projectAuthorityIn(sql, userID, projectID);
       // Same order as dependency admission and Ticket decisions. Serialize before row locks.
       await sql`SELECT pg_advisory_xact_lock(hashtextextended('ticket-dependencies:' || ${projectID},0))`;
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`epic-confirmation:${entryID}`}))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`epic-confirmation:${entryID}`}, 0))`;
       const db = drizzleTransaction(sql);
       const dedupeKey = `tickets.epic_confirmation:${entryID}`;
       const replayed = await checkEpicConfirmationReplay({

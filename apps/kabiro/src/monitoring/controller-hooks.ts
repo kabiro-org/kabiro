@@ -55,7 +55,7 @@ async function replayCommandIn(
 ) {
   const db = drizzleTransaction(sql);
   await db.execute(
-    query`SELECT pg_advisory_xact_lock(hashtext(${`monitoring-command:${commandId}`}))`,
+    query`SELECT pg_advisory_xact_lock(hashtextextended(${`monitoring-command:${commandId}`}, 0))`,
   );
   const [old] = await db
     .select({

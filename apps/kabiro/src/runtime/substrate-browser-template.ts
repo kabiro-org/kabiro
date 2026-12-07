@@ -21,7 +21,7 @@ const browserInput = z.strictObject({
       z.strictObject({
         name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
         kind: z.literal("app"),
-        target: z.string().url(),
+        target: z.url(),
         healthPath: z.string().optional(),
       }),
     )

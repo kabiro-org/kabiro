@@ -112,8 +112,10 @@ export function createForgejoAccess(options: {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    if (!response.ok && response.status !== 404)
+    if (!response.ok && response.status !== 404) {
+      await response.body?.cancel().catch(() => {});
       throw new Error(`Forge access operation failed with HTTP ${response.status}`);
+    }
     return response;
   }
   const segment = (value: string) => encodeURIComponent(value);

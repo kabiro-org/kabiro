@@ -203,7 +203,7 @@ export function createReviewAdmission(
   const turns = createAgentTurnStore(database);
   return async (changeID: string, reviewID: string, userID: string) =>
     database.client.begin(async (sql) => {
-      await sql`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${reviewID}`}))`;
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agent-command:${reviewID}`}, 0))`;
       const locked = await lockChangeWriterIn(sql, changeID);
       const db = drizzleTransaction(sql);
       await projectAuthorityIn(sql, userID, locked.projectID);

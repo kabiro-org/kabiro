@@ -335,7 +335,8 @@ test("each live answer snapshot validates account access once through its durabl
   let pending: Promise<unknown> | undefined;
   owned.database.client.options.debug = (_connection, query, parameters) => {
     if (query.includes('from "auth"."user"')) {
-      expect(query).toBe('select "id" from "auth"."user" where "auth"."user"."id" = $1 for share');
+      expect(query).toContain('from "auth"."user" inner join "kabiro"."account_access"');
+      expect(query).toContain('where "auth"."user"."id" = $1 for share');
       expect(parameters).toEqual([owned.userID]);
       accountReads++;
     }

@@ -7,7 +7,7 @@ export async function runMigrations() {
   let locked = false;
   try {
     await waitForDatabase(client);
-    await client`SELECT pg_advisory_lock(hashtext('kabiro-schema-migration'))`;
+    await client`SELECT pg_advisory_lock(hashtextextended('kabiro-schema-migration', 0))`;
     locked = true;
     const files = await shippedMigrations();
     const baseline = files[0];
@@ -70,7 +70,10 @@ export async function runMigrations() {
     await client`ROLLBACK`.catch(() => undefined);
     throw cause;
   } finally {
-    if (locked) await client`SELECT pg_advisory_unlock(hashtext('kabiro-schema-migration'))`;
+    if (locked)
+      await client`SELECT pg_advisory_unlock(hashtextextended('kabiro-schema-migration', 0))`.catch(
+        () => undefined,
+      );
     await client.end();
   }
 }
