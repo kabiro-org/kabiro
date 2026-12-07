@@ -40,12 +40,12 @@ updates:
       - dependencies
       - go
 
-  - package-ecosystem: npm
+  - package-ecosystem: bun
     directory: /
     schedule:
       interval: weekly
     groups:
-      npm-minor-patch:
+      bun-minor-patch:
         update-types:
           - minor
           - patch
