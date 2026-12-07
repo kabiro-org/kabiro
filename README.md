@@ -145,7 +145,7 @@ Factory owns product authority, approvals, and execution intent; pinned official
 | Path | Responsibility |
 | --- | --- |
 | `apps/kabiro/` | Solid 2 + TanStack Start web application, authenticated server functions, Zero planning sync, Mastra orchestration, OpenCode V2 client, and feature controllers (`tickets`, `change`, `workspace`, `agent`, `delivery`, `knowledge`, `learning`, `environments`, `skills`, `mcp`, `releases`, `monitoring`, `inbox`). |
-| `packages/` | Pure domain modules (`change-domain`, `ticket-domain`, `workspace-domain`, `runtime-domain`, `project-domain`, `knowledge-domain`, `identity-domain`, `requirement-domain`, `conversation-domain`, `interface-domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Zero schema & Solid bindings (`zero-schema`, `zero-solid`), Better Auth (`auth`), Forgejo adapter (`forge`), Kubernetes/Substrate profile (`runtime-kubernetes`), and `system-contract`. |
+| `packages/` | Consolidated pure domain module (`domain`), Drizzle PostgreSQL schema & sealed baseline (`db`), Zero schema & Solid bindings (`zero-schema`, `zero-solid`), Better Auth (`auth`), Forgejo adapter (`forge`), and Kubernetes/Substrate profile (`runtime-kubernetes`). |
 | `services/` | Go runtime services: `runtime-connector` (in-Actor connector) and `substrate-control` (Substrate API/router bridge). |
 | `deploy/` | Production [Helm chart](deploy/helm/kabiro/README.md), [Substrate operator profile](deploy/substrate/README.md), and container images (`factory`, `theia-ide`, `runtime-host`, `browser-tools`, `language-tools`, `opencode-server`). |
 | `test/` | Playwright browser journeys (`test/browser/`), controller/database/native integration suites (`test/integration/`), and shared fixtures (`test/fixtures/`, `test/support/`). |

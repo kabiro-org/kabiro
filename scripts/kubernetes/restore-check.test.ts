@@ -143,6 +143,12 @@ test("a backup set is complete only with every part and the completion marker", 
     ).toEqual(["openbao.snap"]);
     await writeFile(join(set, "openbao.skipped"), "");
     expect((await checkSet(set, pgRestore)).every((result) => result.ok)).toBe(true);
+    await rm(join(set, "postgres.dump"));
+    expect(
+      (await checkSet(set, pgRestore)).filter((result) => !result.ok).map((result) => result.name),
+    ).toEqual(["postgres.dump"]);
+    await writeFile(join(set, "postgres.skipped"), "");
+    expect((await checkSet(set, pgRestore)).every((result) => result.ok)).toBe(true);
     await tar(set, "forgejo.tar.gz", { "other.txt": "x" });
     expect(
       (await checkSet(set, pgRestore)).filter((result) => !result.ok).map((result) => result.name),

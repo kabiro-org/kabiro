@@ -26,6 +26,13 @@ PostgreSQL and Forgejo commands run in their existing Pods; only the runner writ
 {{- fail "backup.remote.path must name a remote from the rclone.conf in the Secret, for example backup:bucket/kabiro" }}
 {{- end }}
 {{- $objects := include "kabiro.objectsSecret" . }}
+{{- $postgresEnabled := include "kabiro.postgresEnabled" . }}
+{{- $objectStorageEnabled := include "kabiro.objectStorageEnabled" . }}
+{{- $execPods := list }}
+{{- if $postgresEnabled }}
+{{- $execPods = append $execPods (printf "%s-postgres-0" $name) }}
+{{- end }}
+{{- $execPods = append $execPods (printf "%s-forgejo-0" $name) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -116,11 +123,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    resourceNames: [{{ $name }}-postgres-0, {{ $name }}-forgejo-0]
+    resourceNames: {{ toJson $execPods }}
     verbs: [get]
   - apiGroups: [""]
     resources: [pods/exec]
-    resourceNames: [{{ $name }}-postgres-0, {{ $name }}-forgejo-0]
+    resourceNames: {{ toJson $execPods }}
     verbs: [get, create]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -233,12 +240,22 @@ spec:
                 - name: BACKUP_POD_UID
                   valueFrom:
                     fieldRef: {fieldPath: metadata.uid}
+                {{- if $postgresEnabled }}
                 - {name: POSTGRES_POD, value: "{{ $name }}-postgres-0"}
+                {{- end }}
                 - {name: FORGEJO_POD, value: "{{ $name }}-forgejo-0"}
                 - {name: RCLONE_CONFIG_OBJECTS_TYPE, value: s3}
                 - {name: RCLONE_CONFIG_OBJECTS_PROVIDER, value: Other}
+                {{- if $objectStorageEnabled }}
+                - {name: OBJECTS_BUCKET, value: "kabiro"}
                 - {name: RCLONE_CONFIG_OBJECTS_ENDPOINT, value: "http://{{ $name }}-objects.{{ .Release.Namespace }}.svc:3900"}
                 - {name: RCLONE_CONFIG_OBJECTS_REGION, value: garage}
+                {{- else }}
+                {{- $extOS := default (dict) .Values.externalObjectStorage }}
+                - {name: OBJECTS_BUCKET, value: {{ required "Set externalObjectStorage.bucket when objectStorage.enabled is false" $extOS.bucket | quote }}}
+                - {name: RCLONE_CONFIG_OBJECTS_ENDPOINT, value: {{ required "Set externalObjectStorage.endpoint when objectStorage.enabled is false" $extOS.endpoint | quote }}}
+                - {name: RCLONE_CONFIG_OBJECTS_REGION, value: {{ default "us-east-1" $extOS.region | quote }}}
+                {{- end }}
                 - {name: RCLONE_CONFIG_OBJECTS_FORCE_PATH_STYLE, value: "true"}
                 - name: RCLONE_CONFIG_OBJECTS_ACCESS_KEY_ID
                   valueFrom:

@@ -1,10 +1,5 @@
 # Shared by .github/workflows/images.yaml. Source it; it defines functions only.
-# Tags are immutable by default. The owner-authorized beta.1 correction can
-# replace tags through explicit manual dispatch; earlier digest references remain intact.
-
-release_overwrite() {
-  [[ "${RELEASE_OVERWRITE:-false}" == true && "${RELEASE:-}" == 0.1.0-beta.1 ]]
-}
+# Release tags are immutable; resuming an interrupted release reuses images built from the same commit.
 
 release_exists() {
   docker buildx imagetools inspect "$1" > /dev/null 2>&1
@@ -48,7 +43,7 @@ release_sign() {
 release_combine() {
   local combined="$1" missing
   shift
-  if release_exists "$combined" && ! release_overwrite; then
+  if release_exists "$combined"; then
     missing="$(comm -23 \
       <(for source in "$@"; do release_children "$source"; done | sort -u) \
       <(release_children "$combined" | sort -u))"

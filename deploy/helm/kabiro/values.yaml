@@ -172,7 +172,8 @@ resources:
     cpu: "2"
     memory: 2Gi
 
-# Normal upgrades use zero-downtime RollingUpdate without locking users out.
+# Normal upgrades replace the Pod cleanly with Recreate (required by the RWO state claim)
+# without locking users out via the maintenance fence.
 # Set fenceOnUpgrade=true to run the strict pre-upgrade maintenance fence before replacing Pods.
 maintenance:
   fenceOnUpgrade: false
@@ -224,3 +225,9 @@ ssh:
   host: ""
   # Optional Service type for the dedicated SSH Service (ClusterIP, NodePort, or LoadBalancer).
   serviceType: ClusterIP
+  # Optional CIDR allowlist (e.g. ["203.0.113.0/24"]) for SSH NetworkPolicy ingress rules.
+  # When serviceType is LoadBalancer or NodePort and neither allowedCIDRs nor networkPolicyFrom
+  # is set, external TCP traffic is allowed from 0.0.0.0/0 and ::/0.
+  allowedCIDRs: []
+  # Optional explicit NetworkPolicyPeer entries appended to the SSH ingress `from` list.
+  networkPolicyFrom: []

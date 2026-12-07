@@ -14,6 +14,7 @@ if [ "$failed" -ne 0 ]; then
 fi
 : > "$DIR/COMPLETE"
 echo "Backup set $SET is complete"
+if [ -f "$DIR/postgres.skipped" ]; then echo "WARNING: set $SET has no PostgreSQL dump (external PostgreSQL)" >&2; fi
 if [ -f "$DIR/openbao.skipped" ]; then echo "WARNING: set $SET has no OpenBao snapshot" >&2; fi
 
 # Keep the newest BACKUP_RETENTION complete sets. Incomplete sets from earlier runs and the object

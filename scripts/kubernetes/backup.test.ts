@@ -912,3 +912,27 @@ tar -b 1 -cf "$archive" -C "$temporary" forgejo-db.sql
   },
   15_000,
 );
+
+test("external PostgreSQL skips the pod dump cleanly and external object storage honors OBJECTS_BUCKET", async () => {
+  const f = await fixture();
+  try {
+    const [code, , stderr] = await f.start("first", {
+      POSTGRES_POD: "",
+      OBJECTS_BUCKET: "kabiro-prod",
+    }).result;
+    expect(code).toBe(0);
+    expect(stderr).toContain("PostgreSQL is managed externally");
+    expect(await f.exists(`${firstSet}/postgres.skipped`)).toBe(true);
+    expect(await f.exists(`${firstSet}/postgres.dump`)).toBe(false);
+    expect(await f.exists(`${firstSet}/forgejo.tar.gz`)).toBe(true);
+    expect(await f.exists(`${firstSet}/state.tar.gz`)).toBe(true);
+    expect(await f.exists(`${firstSet}/COMPLETE`)).toBe(true);
+    const kubectlCalls = await readFile(`${f.root}/kubectl.calls`, "utf8");
+    expect(kubectlCalls).not.toContain("pg_dump");
+    const rcloneCalls = await readFile(`${f.root}/rclone.calls`, "utf8");
+    expect(rcloneCalls).toContain(`sync objects:kabiro-prod ${f.backup}/objects`);
+    expect(rcloneCalls).toContain(`check objects:kabiro-prod ${f.backup}/objects`);
+  } finally {
+    await f.close();
+  }
+});

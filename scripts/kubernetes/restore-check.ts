@@ -120,8 +120,17 @@ export async function checkSet(
   signal?: AbortSignal,
 ): Promise<Result[]> {
   signal?.throwIfAborted();
+  const dump = join(directory, "postgres.dump");
   const results = [
-    await checkDump(join(directory, "postgres.dump"), pgRestore, signal),
+    (await exists(dump))
+      ? await checkDump(dump, pgRestore, signal)
+      : (await present(join(directory, "postgres.skipped")))
+        ? {
+            name: "postgres.dump",
+            ok: true,
+            detail: "absent; PostgreSQL is managed externally (postgres.enabled=false)",
+          }
+        : await checkDump(dump, pgRestore, signal),
     await checkArchive(
       join(directory, "forgejo.tar.gz"),
       /^(\.\/)?forgejo\.sqlite3$/,

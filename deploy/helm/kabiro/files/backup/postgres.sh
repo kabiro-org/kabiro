@@ -2,6 +2,12 @@
 . /scripts/common.sh
 load_set
 
+if [ -z "${POSTGRES_POD:-}" ]; then
+  echo "WARNING: PostgreSQL is managed externally (postgres.enabled=false); skipping chart PostgreSQL dump." >&2
+  : > "$DIR/postgres.skipped"
+  exit 0
+fi
+
 # Use the existing pinned PostgreSQL Pod's tools, password and local socket. The runner needs
 # no database password or PostgreSQL binaries. Only the archive streams onto the backup PVC.
 dump() {

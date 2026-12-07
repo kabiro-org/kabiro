@@ -8,18 +8,12 @@ on:
         description: Existing release tag to publish or resume
         required: true
         type: string
-      overwrite_existing:
-        description: Replace existing beta.1 image tags after the owner approves the correction
-        required: false
-        default: false
-        type: boolean
 permissions:
   contents: read
 concurrency:
   group: distribution-${{ github.event.release.tag_name || inputs.release_tag }}
   cancel-in-progress: false
 env:
-  RELEASE_OVERWRITE: ${{ inputs.overwrite_existing || 'false' }}
   BUILDKIT_IMAGE: moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
   SBOM_GENERATOR: docker/buildkit-syft-scanner:1.12.1@sha256:873a7458c3c8ac8e32c7b796c10e1600b07b963d2aa000a72a2d97aaaa2d6315
   COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v2.5.3@sha256:f1946d0f30fc8e3777b02f2201e02efdba9fe38f4918162f937052fac98e083f
@@ -42,9 +36,6 @@ jobs:
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9.-]+)?$ ]]
-          if [[ "$RELEASE_OVERWRITE" == true ]]; then
-            test "$RELEASE_TAG" = v0.1.0-beta.1
-          fi
           test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
@@ -94,7 +85,8 @@ jobs:
           chmod 0555 "$directory/cosign"
           "$directory/cosign" version --json | jq -e '.gitVersion == "v2.5.3"'
           printf '%s\n' "$directory" >> "$GITHUB_PATH"
-      - name: Build native runtime roles
+      - name: Build and prove native runtime roles
+        id: build
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -104,7 +96,7 @@ jobs:
           IMAGE_ROOT="${IMAGE_ROOT,,}"
           REVISION="$(git rev-parse HEAD)"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE" && ! release_overwrite; then
+          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE"; then
             echo 'This distribution version is already published. Choose a new version.'
             exit 1
           fi
@@ -113,15 +105,8 @@ jobs:
             image="$IMAGE_ROOT/$role:$RELEASE-$ARCH"
             reuse=false
             if release_exists "$image"; then
-              if ! release_overwrite; then
-                release_require_revision "$image" "$REVISION"
-                reuse=true
-              elif [[ "$(release_revision "$image")" == "$REVISION" ]] &&
-                cosign verify --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
-                  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-                  "$IMAGE_ROOT/$role@$(release_digest "$image")" > /dev/null 2>&1; then
-                reuse=true
-              fi
+              release_require_revision "$image" "$REVISION"
+              reuse=true
             fi
             if [[ "$reuse" == true ]]; then
               release_require_revision "$image" "$REVISION"
@@ -153,51 +138,187 @@ jobs:
                 --label "org.opencontainers.image.version=$RELEASE"
                 --file "$dockerfile" "${target[@]}" "${build_args[@]}" --tag "$image")
               attest=(--provenance=mode=max "--sbom=generator=$SBOM_GENERATOR")
-              if [[ "$role" == runtime-host || "$role" == developer-ide || "$role" == substrate-runtime || "$role" == starter-work || "$role" == starter-postgres ]]; then
-                "${build[@]}" --provenance=false --sbom=false --load \
-                  --metadata-file "$RUNNER_TEMP/$role-proven.json" .
-                image_id="$(docker image inspect --format '{{.Id}}' "$image")"
-                # Export metadata can omit the config digest. Hash the actual config
-                # of the loaded image that the native proofs will execute instead.
-                proof_archive="$RUNNER_TEMP/$role-proven.tar"
-                docker image save --output "$proof_archive" "$image_id"
-                config_file="$(tar -xOf "$proof_archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("unexpected proof image count") end')"
-                proven_config="sha256:$(tar -xOf "$proof_archive" -- "$config_file" | sha256sum | awk '{print $1}')"
-                rm -- "$proof_archive"
-                [[ "$proven_config" =~ ^sha256:[a-f0-9]{64}$ ]]
-                if [[ "$role" == runtime-host ]]; then
-                  bash scripts/runtime/substrate-image-proof.sh "$image_id"
-                elif [[ "$role" == developer-ide ]]; then
-                  docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-                    --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
-                      const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
-                      assert.equal(process.getuid(), 1000);
-                      assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
-                      for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
-                        fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
-                    '
-                elif [[ "$role" == substrate-runtime ]]; then
-                  bash scripts/runtime/substrate-image-proof.sh "$image_id"
-                else
-                  bash scripts/runtime/starter-image-proof.sh "$image_id" "$role"
-                fi
-                test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
-                # The proven layers come from the build cache. Publish them with attestations
-                # and refuse any result whose image configuration is not the proven one.
-                "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .
-                # Attestations wrap the native image in an index. Resolve its native
-                # child and compare the real OCI config descriptor, not optional metadata.
-                native_child="$(docker buildx imagetools inspect "$image" --raw | jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else error("unexpected published platform count") end')"
-                published_config="$(docker buildx imagetools inspect "$image@$native_child" --raw | jq -er '.config.digest')"
-                printf 'role=%s proven-config=%s published-config=%s\n' "$role" "$proven_config" "$published_config"
-                test "$published_config" = "$proven_config"
+              "${build[@]}" --provenance=false --sbom=false --load \
+                --metadata-file "$RUNNER_TEMP/$role-proven.json" .
+              image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+              # Export metadata can omit the config digest. Hash the actual config
+              # of the loaded image that the native proofs will execute instead.
+              proof_archive="$RUNNER_TEMP/$role-proven.tar"
+              docker image save --output "$proof_archive" "$image_id"
+              config_file="$(tar -xOf "$proof_archive" manifest.json | jq -er 'if length == 1 then .[0].Config else error("unexpected proof image count") end')"
+              proven_config="sha256:$(tar -xOf "$proof_archive" -- "$config_file" | sha256sum | awk '{print $1}')"
+              rm -- "$proof_archive"
+              [[ "$proven_config" =~ ^sha256:[a-f0-9]{64}$ ]]
+              if [[ "$role" == runtime-host || "$role" == substrate-runtime ]]; then
+                bash scripts/runtime/substrate-image-proof.sh "$image_id"
+              elif [[ "$role" == developer-ide ]]; then
+                docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                  --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
+                    const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
+                    assert.equal(process.getuid(), 1000);
+                    assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
+                    for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
+                      fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
+                  '
+              elif [[ "$role" == browser-tools ]]; then
+                expected_mcp="$(jq -er '.chromeDevToolsMcp.version' upstream.json)"
+                docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
+                  --security-opt=no-new-privileges --tmpfs /tmp --env HOME=/tmp --cpus=1 --memory=512m \
+                  --env "EXPECTED_MCP_VERSION=$expected_mcp" --entrypoint /bin/sh "$image_id" -ec '
+                    test "$(id -u)" = 1000
+                    for bin in /usr/local/bin/kabiro-native-browser \
+                      /usr/local/bin/kabiro-browser-worker \
+                      /usr/local/bin/kabiro-recording-encoder \
+                      /usr/local/bin/agent-desktop \
+                      /usr/local/bin/agent-desktop-linux-clipboard-owner \
+                      /opt/kabiro/chromium \
+                      /usr/local/bin/ffmpeg; do
+                      test -x "$bin"
+                    done
+                    test "$(node /opt/kabiro/browser-mcp/entrypoint.js --version)" = "$EXPECTED_MCP_VERSION"
+                    /usr/local/bin/agent-desktop --version
+                    /opt/kabiro/chromium --version
+                    /usr/local/bin/ffmpeg -version | head -n 1
+                    command -v Xvnc openbox xdotool > /dev/null
+                  '
+              elif [[ "$role" == starter-work || "$role" == starter-postgres ]]; then
+                bash scripts/runtime/starter-image-proof.sh "$image_id" "$role"
               else
-                "${build[@]}" "${attest[@]}" --push .
+                echo "Unsupported runtime role: $role" >&2
+                exit 1
               fi
+              test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image_id"
+              # The proven layers come from the build cache. Publish them with attestations
+              # and refuse any result whose image configuration is not the proven one.
+              "${build[@]}" "${attest[@]}" --push --metadata-file "$RUNNER_TEMP/$role.json" .
+              # Attestations wrap the native image in an index. Resolve its native
+              # child and compare the real OCI config descriptor, not optional metadata.
+              native_child="$(docker buildx imagetools inspect "$image" --raw | jq -er --arg arch "$ARCH" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else error("unexpected published platform count") end')"
+              published_config="$(docker buildx imagetools inspect "$image@$native_child" --raw | jq -er '.config.digest')"
+              printf 'role=%s proven-config=%s published-config=%s\n' "$role" "$proven_config" "$published_config"
+              test "$published_config" = "$proven_config"
             fi
             digest="$(release_digest "$image")"
-            release_sign "$IMAGE_ROOT/$role@$digest"
+            printf '%s=%s@%s\n' "${role//-/_}" "$IMAGE_ROOT/$role" "$digest" >> "$GITHUB_OUTPUT"
           done
+      - name: Scan runtime-host image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.runtime_host }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/runtime-host-security-scan.json
+      - name: Scan developer-ide image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.developer_ide }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/developer-ide-security-scan.json
+      - name: Scan browser-tools image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.browser_tools }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/browser-tools-security-scan.json
+      - name: Scan substrate-runtime image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.substrate_runtime }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/substrate-runtime-security-scan.json
+      - name: Scan starter-work image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.starter_work }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/starter-work-security-scan.json
+      - name: Scan starter-postgres image for fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          TRIVY_PLATFORM: linux/${{ matrix.arch }}
+          TRIVY_SHOW_SUPPRESSED: "true"
+        with:
+          image-ref: ${{ steps.build.outputs.starter_postgres }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: json
+          output: ${{ runner.temp }}/starter-postgres-security-scan.json
+      - name: Retain role image security scan evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: roles-security-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/runtime-host-security-scan.json
+            ${{ runner.temp }}/developer-ide-security-scan.json
+            ${{ runner.temp }}/browser-tools-security-scan.json
+            ${{ runner.temp }}/substrate-runtime-security-scan.json
+            ${{ runner.temp }}/starter-work-security-scan.json
+            ${{ runner.temp }}/starter-postgres-security-scan.json
+          if-no-files-found: error
+      - name: Sign native runtime role images
+        env:
+          REFS: |
+            ${{ steps.build.outputs.runtime_host }}
+            ${{ steps.build.outputs.developer_ide }}
+            ${{ steps.build.outputs.browser_tools }}
+            ${{ steps.build.outputs.substrate_runtime }}
+            ${{ steps.build.outputs.starter_work }}
+            ${{ steps.build.outputs.starter_postgres }}
+        run: |
+          set -euo pipefail
+          source scripts/kabiro/release-lib.sh
+          while IFS= read -r ref; do
+            [[ -n "$ref" ]] || continue
+            release_sign "$ref"
+          done <<< "$REFS"
   manifests:
     needs: [release, roles]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.roles.result == 'success' }}
@@ -275,26 +396,14 @@ jobs:
           REVISION="$(git rev-parse HEAD)"
           image="$IMAGE_ROOT/kabiro:$RELEASE-$ARCH"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE" && ! release_overwrite; then
+          if release_exists "$IMAGE_ROOT/kabiro:$RELEASE"; then
             echo 'This distribution version is already published. Choose a new release version.'
             exit 1
           fi
           reuse=false
           if release_exists "$image"; then
-            if ! release_overwrite; then
-              release_require_revision "$image" "$REVISION"
-              reuse=true
-            elif [[ "$(release_revision "$image")" == "$REVISION" ]] &&
-              cosign verify --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/" \
-                --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-                "$IMAGE_ROOT/kabiro@$(release_digest "$image")" > /dev/null 2>&1; then
-              if docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-                --security-opt=no-new-privileges --tmpfs /tmp --workdir /opt/kabiro --entrypoint bun \
-                --env "EXPECTED_RUNTIME_ARTIFACTS=$KABIRO_RUNTIME_ARTIFACTS" "$image" -e \
-                'const ordered=(v)=>JSON.stringify(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)));if(ordered(await Bun.file("runtime-artifacts.json").json())!==ordered(JSON.parse(process.env.EXPECTED_RUNTIME_ARTIFACTS)))throw new Error("Runtime references changed");'; then
-                reuse=true
-              fi
-            fi
+            release_require_revision "$image" "$REVISION"
+            reuse=true
           fi
           if [[ "$reuse" == true ]]; then
             release_require_revision "$image" "$REVISION"

@@ -18,11 +18,11 @@ metadata:
 spec:
   replicas: 1
   progressDeadlineSeconds: 1200
+  # The state claim is ReadWriteOnce: Recreate terminates the old Pod and releases
+  # the volume before starting the replacement, preventing Multi-Attach deadlocks
+  # on multi-node clusters.
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 1
-      maxUnavailable: 0
+    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name | quote }}

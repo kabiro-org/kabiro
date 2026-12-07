@@ -36,8 +36,24 @@ their labels. The backup steps retry their connections for that reason.
 {{- if .Values.voice.enabled }}
 {{- $rules = append $rules (dict "component" "voice" "port" .Values.voice.port "from" (list (get $peers "kabiro"))) }}
 {{- end }}
-{{- if (default (dict) .Values.ssh).enabled }}
-{{- $rules = append $rules (dict "component" "kabiro-ssh" "targetComponent" "kabiro" "port" (default 2222 .Values.ssh.port) "from" (list) "controller" true) }}
+{{- $ssh := default (dict) .Values.ssh }}
+{{- if $ssh.enabled }}
+{{- $sshServiceType := default "ClusterIP" $ssh.serviceType }}
+{{- $sshFrom := list }}
+{{- range $peer := (default (list) $ssh.networkPolicyFrom) }}
+{{- $sshFrom = append $sshFrom $peer }}
+{{- end }}
+{{- range $cidr := (default (list) $ssh.allowedCIDRs) }}
+{{- $sshFrom = append $sshFrom (dict "ipBlock" (dict "cidr" $cidr)) }}
+{{- end }}
+{{- $sshExternal := has $sshServiceType (list "LoadBalancer" "NodePort") }}
+{{- if and $sshExternal (eq (len $sshFrom) 0) }}
+{{- $sshFrom = list (dict "ipBlock" (dict "cidr" "0.0.0.0/0")) (dict "ipBlock" (dict "cidr" "::/0")) }}
+{{- end }}
+{{- $sshController := not $sshExternal }}
+{{- if or (gt (len $sshFrom) 0) (and $sshController .Values.ingress.enabled) }}
+{{- $rules = append $rules (dict "component" "kabiro-ssh" "targetComponent" "kabiro" "port" (default 2222 $ssh.port) "from" $sshFrom "controller" $sshController) }}
+{{- end }}
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -51,6 +67,11 @@ spec:
       app.kubernetes.io/instance: {{ $instance | quote }}
   policyTypes: [Ingress]
 {{- range $rule := $rules }}
+{{- $from := $rule.from }}
+{{- if and $rule.controller $.Values.ingress.enabled }}
+{{- $from = append $from $controller }}
+{{- end }}
+{{- if gt (len $from) 0 }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -66,14 +87,10 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- if gt (len $rule.from) 0 }}
-        {{- toYaml $rule.from | nindent 8 }}
-        {{- end }}
-        {{- if and $rule.controller $.Values.ingress.enabled }}
-        {{- toYaml (list $controller) | nindent 8 }}
-        {{- end }}
+        {{- toYaml $from | nindent 8 }}
       ports:
         - {protocol: TCP, port: {{ $rule.port }}}
+{{- end }}
 {{- end }}
 {{- /*
 Backends have no reason to start connections beyond DNS. OpenBao also dials its own Service

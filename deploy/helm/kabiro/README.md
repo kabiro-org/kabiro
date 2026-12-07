@@ -58,7 +58,7 @@ For daily local Kubernetes iteration, use the root `package.json` commands:
 
 ```sh
 mise exec -- bun run status   # Live Helm revision, pods, /health/ready, DB/Zero & metrics
-mise exec -- bun run deploy   # BuildKit cached build + zero-downtime RollingUpdate (~10–15s)
+mise exec -- bun run deploy   # BuildKit cached build + fast Recreate deploy (~10–15s)
 mise exec -- bun run upgrade  # Build + helm upgrade --reset-then-reuse-values + helm test
 mise exec -- bun run reset    # Fresh Greenfield PVC reset (keeps voice cache & TLS/Substrate Secrets)
 mise exec -- bun run connect  # Loopback port-forwards for Ingress-less local Helm installs
@@ -66,7 +66,7 @@ mise exec -- bun run connect  # Loopback port-forwards for Ingress-less local He
 
 ## Upgrades & Observability
 
-- **Zero-downtime rolling upgrades**: `deploy/kabiro` uses `RollingUpdate` (`maxSurge: 1`, `maxUnavailable: 0`) with a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 3`) so routine deploys drop zero requests.
+- **RWO-safe upgrades**: `deploy/kabiro` uses `Recreate` with a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 3`) so the old Pod releases the ReadWriteOnce `kabiro-state` claim before the replacement attaches it, avoiding multi-node Multi-Attach deadlocks.
 - **Forward database migrations**: Fresh databases initialize from `packages/db/migrations/0001_baseline.sql`. Existing installations automatically apply sequential forward migrations (`0002_*.sql` ff.) transactionally under a PostgreSQL advisory lock with SHA-256 verification. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Ingress).
 

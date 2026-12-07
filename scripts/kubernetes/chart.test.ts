@@ -406,7 +406,7 @@ test.concurrent("the repository chart is a Kubernetes installation, not a host D
   const application = all.find((resource) => resource.kind === "Deployment");
   const pod = application?.spec?.template?.spec;
   expect(pod?.serviceAccountName).toBe("portable");
-  expect(application?.spec?.strategy?.type).toBe("RollingUpdate");
+  expect(application?.spec?.strategy).toEqual({ type: "Recreate" });
   expect(pod?.containers[0]?.command).toEqual(["bun", "scripts/kubernetes/start.ts"]);
   for (const resource of all.filter((value) => value.spec?.template)) {
     const definition = JSON.stringify(resource.spec);
@@ -989,7 +989,10 @@ type Container = {
   env?: Array<{
     name: string;
     value?: string;
-    valueFrom?: { secretKeyRef?: { name: string }; fieldRef?: { fieldPath: string } };
+    valueFrom?: {
+      secretKeyRef?: { name: string; key?: string };
+      fieldRef?: { fieldPath: string };
+    };
   }>;
   livenessProbe?: {
     tcpSocket?: { port: number };
@@ -1036,11 +1039,12 @@ type Policy = {
     };
     policyTypes: string[];
     ingress?: Array<{
-      from?: Array<{
+      from?: ReadonlyArray<{
         podSelector?: { matchLabels: Record<string, string> };
         namespaceSelector?: { matchLabels?: Record<string, string> };
+        ipBlock?: { cidr: string };
       }>;
-      ports?: Array<{ port: number }>;
+      ports?: Array<{ port: number; protocol?: string }>;
     }>;
     egress?: Array<{ to?: unknown[]; ports?: Array<{ port: number; protocol: string }> }>;
   };
@@ -1114,6 +1118,42 @@ test.each([
       "backup.remote.path=offsite:bucket/kabiro",
       "--set",
       "backup.openbao.tokenSecret=bao-snapshot",
+    ],
+  ],
+  [
+    "external PostgreSQL and external S3 with backups enabled",
+    [
+      "--set",
+      "postgres.enabled=false",
+      "--set-string",
+      "externalDatabase.existingSecret=ext-pg",
+      "--set",
+      "objectStorage.enabled=false",
+      "--set-string",
+      "externalObjectStorage.endpoint=https://s3.example.com",
+      "--set-string",
+      "externalObjectStorage.bucket=kabiro-prod",
+      "--set-string",
+      "externalObjectStorage.existingSecret=ext-s3",
+    ],
+  ],
+  [
+    "SSH gateway over LoadBalancer with Ingress enabled",
+    [
+      "--set",
+      "development=false",
+      "--set",
+      "developmentZeroURL=",
+      "--set",
+      "publicURL=https://kabiro.example.com",
+      "--set",
+      "forgejoPublicURL=https://git.example.com",
+      "--set",
+      "ingress.enabled=true",
+      "--set",
+      "ssh.enabled=true",
+      "--set",
+      "ssh.serviceType=LoadBalancer",
     ],
   ],
 ])(
@@ -1841,3 +1881,215 @@ test.concurrent("no PodDisruptionBudget is rendered because every service is a s
     if (workload.kind === "Deployment" || workload.kind === "StatefulSet")
       expect((workload.spec as unknown as { replicas: number }).replicas).toBe(1);
 });
+
+test.each([
+  {
+    name: "ssh disabled without ingress",
+    sshEnabled: false,
+    ingressEnabled: false,
+    serviceType: "ClusterIP",
+    extra: [] as string[],
+    expectedFrom: undefined,
+  },
+  {
+    name: "ssh disabled with ingress",
+    sshEnabled: false,
+    ingressEnabled: true,
+    serviceType: "ClusterIP",
+    extra: [] as string[],
+    expectedFrom: undefined,
+  },
+  {
+    name: "ssh ClusterIP without ingress emits no wide-open policy",
+    sshEnabled: true,
+    ingressEnabled: false,
+    serviceType: "ClusterIP",
+    extra: [] as string[],
+    expectedFrom: undefined,
+  },
+  {
+    name: "ssh ClusterIP without ingress honors explicit allowedCIDRs",
+    sshEnabled: true,
+    ingressEnabled: false,
+    serviceType: "ClusterIP",
+    extra: ["--set", "ssh.allowedCIDRs[0]=10.20.0.0/16"],
+    expectedFrom: [{ ipBlock: { cidr: "10.20.0.0/16" } }],
+  },
+  {
+    name: "ssh ClusterIP without ingress honors explicit networkPolicyFrom",
+    sshEnabled: true,
+    ingressEnabled: false,
+    serviceType: "ClusterIP",
+    extra: ["--set", "ssh.networkPolicyFrom[0].namespaceSelector.matchLabels.role=bastion"],
+    expectedFrom: [{ namespaceSelector: { matchLabels: { role: "bastion" } } }],
+  },
+  {
+    name: "ssh ClusterIP with ingress allows ingress controller",
+    sshEnabled: true,
+    ingressEnabled: true,
+    serviceType: "ClusterIP",
+    extra: [],
+    expectedFrom: [{ namespaceSelector: { matchLabels: { team: "edge" } } }],
+  },
+  {
+    name: "ssh LoadBalancer without ingress allows external TCP traffic",
+    sshEnabled: true,
+    ingressEnabled: false,
+    serviceType: "LoadBalancer",
+    extra: [],
+    expectedFrom: [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }],
+  },
+  {
+    name: "ssh LoadBalancer with ingress is not restricted to ingress controller",
+    sshEnabled: true,
+    ingressEnabled: true,
+    serviceType: "LoadBalancer",
+    extra: [],
+    expectedFrom: [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }],
+  },
+  {
+    name: "ssh LoadBalancer with explicit allowedCIDRs restricts to those CIDRs",
+    sshEnabled: true,
+    ingressEnabled: true,
+    serviceType: "LoadBalancer",
+    extra: ["--set", "ssh.allowedCIDRs[0]=203.0.113.0/24"],
+    expectedFrom: [{ ipBlock: { cidr: "203.0.113.0/24" } }],
+  },
+  {
+    name: "ssh NodePort without ingress allows external TCP traffic",
+    sshEnabled: true,
+    ingressEnabled: false,
+    serviceType: "NodePort",
+    extra: [],
+    expectedFrom: [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }],
+  },
+  {
+    name: "ssh NodePort with ingress is not restricted to ingress controller",
+    sshEnabled: true,
+    ingressEnabled: true,
+    serviceType: "NodePort",
+    extra: [],
+    expectedFrom: [{ ipBlock: { cidr: "0.0.0.0/0" } }, { ipBlock: { cidr: "::/0" } }],
+  },
+])(
+  "SSH NetworkPolicy handles $name",
+  async ({ sshEnabled, ingressEnabled, serviceType, extra, expectedFrom }) => {
+    const args = [
+      ...(ingressEnabled
+        ? [
+            "--set",
+            "development=false",
+            "--set",
+            "developmentZeroURL=",
+            "--set",
+            "publicURL=https://kabiro.example.com",
+            "--set",
+            "forgejoPublicURL=https://git.example.com",
+            "--set",
+            "ingress.enabled=true",
+            "--set",
+            "networkPolicy.ingressControllerNamespaceSelector.matchLabels.team=edge",
+          ]
+        : ["--set", "ingress.enabled=false"]),
+      "--set",
+      `ssh.enabled=${sshEnabled}`,
+      "--set",
+      `ssh.serviceType=${serviceType}`,
+      ...extra,
+    ];
+    const { all } = await renderAll(args);
+    const allPolicies = policies(all);
+    for (const policy of allPolicies) {
+      for (const rule of policy.spec.ingress ?? []) {
+        expect(Array.isArray(rule.from)).toBe(true);
+        expect(rule.from?.length ?? 0).toBeGreaterThan(0);
+      }
+    }
+    const sshPolicy = allPolicies.find((p) => p.metadata.name === "portable-allow-kabiro-ssh");
+    if (expectedFrom === undefined) {
+      expect(sshPolicy).toBeUndefined();
+    } else {
+      expect(sshPolicy?.spec.podSelector.matchLabels).toEqual({
+        "app.kubernetes.io/instance": "portable",
+        "app.kubernetes.io/component": "kabiro",
+      });
+      expect(sshPolicy?.spec.ingress).toEqual([
+        { from: expectedFrom, ports: [{ protocol: "TCP", port: 2222 }] },
+      ]);
+    }
+  },
+);
+
+test.each([
+  { postgresEnabled: true, objectStorageEnabled: true },
+  { postgresEnabled: false, objectStorageEnabled: true },
+  { postgresEnabled: true, objectStorageEnabled: false },
+  { postgresEnabled: false, objectStorageEnabled: false },
+])(
+  "backup RBAC and environment adapt cleanly for postgres=$postgresEnabled objectStorage=$objectStorageEnabled",
+  async ({ postgresEnabled, objectStorageEnabled }) => {
+    const args: string[] = [
+      "--set",
+      `postgres.enabled=${postgresEnabled}`,
+      "--set",
+      `objectStorage.enabled=${objectStorageEnabled}`,
+    ];
+    if (!postgresEnabled) {
+      args.push("--set-string", "externalDatabase.existingSecret=ext-pg");
+    }
+    if (!objectStorageEnabled) {
+      args.push(
+        "--set-string",
+        "externalObjectStorage.endpoint=https://s3.example.com",
+        "--set-string",
+        "externalObjectStorage.bucket=kabiro-prod",
+        "--set-string",
+        "externalObjectStorage.region=eu-central-1",
+        "--set-string",
+        "externalObjectStorage.existingSecret=ext-s3",
+      );
+    }
+    const { all } = await renderAll(args);
+    const role = all.find(
+      (item) => item.kind === "Role" && item.metadata.name === "portable-backup",
+    );
+    const expectedPods = postgresEnabled
+      ? ["portable-postgres-0", "portable-forgejo-0"]
+      : ["portable-forgejo-0"];
+    expect(role?.rules as unknown).toEqual([
+      { apiGroups: [""], resources: ["pods"], resourceNames: expectedPods, verbs: ["get"] },
+      {
+        apiGroups: [""],
+        resources: ["pods/exec"],
+        resourceNames: expectedPods,
+        verbs: ["get", "create"],
+      },
+    ]);
+    const pod = workloads(all).find((item) => item.kind === "CronJob")?.spec.template.spec;
+    const env = pod?.containers[0]?.env ?? [];
+    if (postgresEnabled) {
+      expect(env).toContainEqual({ name: "POSTGRES_POD", value: "portable-postgres-0" });
+    } else {
+      expect(env.some((entry) => entry.name === "POSTGRES_POD")).toBe(false);
+    }
+    if (objectStorageEnabled) {
+      expect(env).toContainEqual({ name: "OBJECTS_BUCKET", value: "kabiro" });
+      expect(env).toContainEqual({
+        name: "RCLONE_CONFIG_OBJECTS_ENDPOINT",
+        value: "http://portable-objects.default.svc:3900",
+      });
+      expect(env).toContainEqual({ name: "RCLONE_CONFIG_OBJECTS_REGION", value: "garage" });
+    } else {
+      expect(env).toContainEqual({ name: "OBJECTS_BUCKET", value: "kabiro-prod" });
+      expect(env).toContainEqual({
+        name: "RCLONE_CONFIG_OBJECTS_ENDPOINT",
+        value: "https://s3.example.com",
+      });
+      expect(env).toContainEqual({ name: "RCLONE_CONFIG_OBJECTS_REGION", value: "eu-central-1" });
+      expect(env).toContainEqual({
+        name: "RCLONE_CONFIG_OBJECTS_ACCESS_KEY_ID",
+        valueFrom: { secretKeyRef: { name: "ext-s3", key: "access-key-id" } },
+      });
+    }
+  },
+);
