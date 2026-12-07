@@ -20,8 +20,8 @@ import {
   type SplitPaneSlot,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { DocumentWindowPanels } from "./document-window-panels";
-import type { KabiroViewModels } from "./kabiro-view-models";
 import { ProjectBoard } from "./project-board";
 import { TiledDesktopSplit } from "./tiled-desktop-split";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
@@ -47,9 +47,8 @@ function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "l
   return event.clientX < mid ? "left" : "right";
 }
 
-export function DesktopStage(props: { models: KabiroViewModels }) {
-  const doc = untrack(() => props.models.documentWindowModel);
-  const assistant = untrack(() => props.models.assistantPanelModel);
+export function DesktopStage() {
+  const { documentWindowModel: doc } = useDesktopWorkspace();
   const headerMenu = createContextMenu();
 
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
@@ -518,7 +517,7 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
             />
           </Show>
           <PaneBoundary>
-            <ProjectBoard model={props.models.projectBoardModel} visible={paneVisible("board")} />
+            <ProjectBoard visible={paneVisible("board")} />
           </PaneBoundary>
         </div>
 
@@ -560,7 +559,7 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
           />
 
           <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-            <DocumentWindowPanels model={doc} />
+            <DocumentWindowPanels />
             <For
               each={doc.workspaceTabs().filter((tab) => tab.view === "settings")}
               keyed={(tab) => tab.id}
@@ -609,7 +608,6 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
 
         {/* Unified IDE & Preview Panes (background-mounted for zero reload) */}
         <DesktopRuntimePanes
-          model={doc}
           slotFor={slotFor}
           paneVisible={paneVisible}
           isSplit={() => canSwapSplit()}
@@ -631,7 +629,6 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
           <Show when={paneVisible("chat") || space() === "chat" || space() === "ticket"}>
             <PaneBoundary>
               <AssistantPanel
-                model={assistant}
                 split={layout().split && !doc.narrowViewport()}
                 onToggleExpand={() => {
                   if (layout().split) {

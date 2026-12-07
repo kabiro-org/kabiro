@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createRoot } from "solid-js";
 import {
   clampSplitRatio,
   planSplitDrop,
@@ -7,6 +8,8 @@ import {
   resolveTimelineItemChapter,
   shouldSwapForLeftSlot,
 } from "./desktop-space-state";
+import { DesktopWorkspaceProvider, useDesktopWorkspace } from "./desktop-workspace-context";
+import type { KabiroViewModels } from "./kabiro-view-models";
 
 describe("desktop-space-state", () => {
   test("maps workspace visibility and tabs to the 6 core spaces", () => {
@@ -257,5 +260,43 @@ describe("desktop-space-state", () => {
     });
     expect(shouldSwapForLeftSlot(unswappedWikiBoard, "document")).toBe(false);
     expect(shouldSwapForLeftSlot(unswappedWikiBoard, "board")).toBe(true);
+  });
+
+  test("DesktopWorkspaceProvider provides all 4 view models and throws clearly outside provider", () => {
+    expect(() =>
+      createRoot((dispose) => {
+        try {
+          useDesktopWorkspace();
+        } finally {
+          dispose();
+        }
+      }),
+    ).toThrow("useDesktopWorkspace must be used within a DesktopWorkspaceProvider");
+
+    const viewModels = {
+      documentWindowModel: { tag: "doc" },
+      assistantPanelModel: { tag: "assistant" },
+      projectBoardModel: { tag: "board" },
+      topDockModel: { tag: "dock" },
+    } as unknown as KabiroViewModels;
+
+    let observed: KabiroViewModels | undefined;
+    createRoot((dispose) => {
+      const provided = DesktopWorkspaceProvider({
+        value: viewModels,
+        get children() {
+          observed = useDesktopWorkspace();
+          return null;
+        },
+      });
+      if (typeof provided === "function") (provided as () => unknown)();
+      dispose();
+    });
+
+    expect(observed).toBe(viewModels);
+    expect(observed?.documentWindowModel).toBe(viewModels.documentWindowModel);
+    expect(observed?.assistantPanelModel).toBe(viewModels.assistantPanelModel);
+    expect(observed?.projectBoardModel).toBe(viewModels.projectBoardModel);
+    expect(observed?.topDockModel).toBe(viewModels.topDockModel);
   });
 });

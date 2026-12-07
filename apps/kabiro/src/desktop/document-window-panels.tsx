@@ -1,4 +1,4 @@
-import { Loading, lazy, Match, Show, Switch, untrack } from "solid-js";
+import { Loading, lazy, Match, Show, Switch } from "solid-js";
 import { zeroMutators } from "#zero-schema";
 import type { Ticket } from "../change/contracts";
 import { readPersonalTicketDraft } from "../change/drafts";
@@ -16,6 +16,7 @@ import { TrashWorkspace } from "../tickets/trash-workspace";
 import { PaneBoundary } from "../ui/feedback";
 import { deriveWorkspaceID, openLocalConnect } from "../workspace/client";
 import { loadRuntimeWorkspace } from "../workspace-chunks";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import type { DocumentWindowModel } from "./kabiro-view-models";
 
 const RuntimeWorkspaceTabs = lazy(async () => ({
@@ -92,8 +93,8 @@ async function updateKnowledgePageIcon(
   );
 }
 
-export function DocumentWindowPanels(props: { model: DocumentWindowModel }) {
-  const model = untrack(() => props.model);
+export function DocumentWindowPanels() {
+  const { documentWindowModel: model } = useDesktopWorkspace();
   const optimisticTicket = () => {
     if (model.workspaceView() !== "ticket" || model.detail()) return undefined;
     const id = model.activeWorkspaceTab()?.ticketID;

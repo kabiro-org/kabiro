@@ -17,6 +17,7 @@ import { createBoardProjection } from "./desktop/board-projection";
 import { createDesktopCommandState } from "./desktop/command-state";
 import type { KabiroDesktopProps } from "./desktop/contracts";
 import { createConversationState } from "./desktop/conversation-state";
+import { DesktopWorkspaceProvider } from "./desktop/desktop-workspace-context";
 import { createKabiroAgentState } from "./desktop/kabiro-agent-state";
 import {
   appendCompletedReceipt,
@@ -360,27 +361,28 @@ function KabiroWorkspace(props: KabiroDesktopProps) {
   });
 
   return (
-    <KabiroDesktopShell
-      selectedProjectID={state.selectedProjectID}
-      assistantTicketID={state.assistantTicketID}
-      attachmentScopeKey={() =>
-        `${contextKey()}:${conversationSelection.key()}:${controllers.knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`
-      }
-      windowState={windowState}
-      navigation={navigation}
-      urlSync={controllers.urlSync}
-      planning={planning}
-      workspaces={workspaces}
-      knowledge={controllers.knowledge}
-      trashTickets={trashTickets}
-      error={error}
-      syncError={state.syncError}
-      refreshServerState={controllers.reads.refreshServerState}
-      projectSetup={projectSetup}
-      setupVisible={setupVisible}
-      openSettings={controllers.workspaceActions.openSettings}
-      selectProject={controllers.workspaceActions.selectProject}
-      models={viewModels}
-    />
+    <DesktopWorkspaceProvider value={viewModels}>
+      <KabiroDesktopShell
+        selectedProjectID={state.selectedProjectID}
+        assistantTicketID={state.assistantTicketID}
+        attachmentScopeKey={() =>
+          `${contextKey()}:${conversationSelection.key()}:${controllers.knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`
+        }
+        windowState={windowState}
+        navigation={navigation}
+        urlSync={controllers.urlSync}
+        planning={planning}
+        workspaces={workspaces}
+        knowledge={controllers.knowledge}
+        trashTickets={trashTickets}
+        error={error}
+        syncError={state.syncError}
+        refreshServerState={controllers.reads.refreshServerState}
+        projectSetup={projectSetup}
+        setupVisible={setupVisible}
+        openSettings={controllers.workspaceActions.openSettings}
+        selectProject={controllers.workspaceActions.selectProject}
+      />
+    </DesktopWorkspaceProvider>
   );
 }

@@ -292,5 +292,4 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
 export type KabiroViewModels = ReturnType<typeof createKabiroViewModels>;
 export type DocumentWindowModel = KabiroViewModels["documentWindowModel"];
 export type AssistantPanelModel = KabiroViewModels["assistantPanelModel"];
-export type ProjectBoardModel = KabiroViewModels["projectBoardModel"];
 export type TopDockModel = KabiroViewModels["topDockModel"];

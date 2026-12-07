@@ -22,9 +22,10 @@ import type { createWorkspaceState } from "../workspace/state";
 import { CommandPalette } from "./command-palette";
 import { ProjectSetupDialog } from "./desktop-modals";
 import { DesktopStage } from "./desktop-stage";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { DesktopMenuBackdrop, DesktopNotices } from "./kabiro-modals";
 import type { createKabiroUrlSync } from "./kabiro-url-sync";
-import type { DocumentWindowModel, KabiroViewModels } from "./kabiro-view-models";
+import type { DocumentWindowModel } from "./kabiro-view-models";
 import type { createKabiroWindowState } from "./kabiro-window-state";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts";
 import { SkipToBoard } from "./skip-to-board";
@@ -48,13 +49,12 @@ export interface KabiroDesktopShellProps {
   setupVisible: () => boolean;
   openSettings: () => void;
   selectProject: (projectID: string, fromInbox?: boolean, publish?: boolean) => void;
-  models: KabiroViewModels;
 }
 
 export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
   const shell = untrack(() => props);
-  const { windowState, urlSync, planning, workspaces, knowledge, models } = shell;
-  const { topDockModel, projectBoardModel } = models;
+  const { windowState, urlSync, planning, workspaces, knowledge } = shell;
+  const { documentWindowModel, projectBoardModel, topDockModel } = useDesktopWorkspace();
 
   const syncQueries = () => {
     const knowledgeOpen = workspaces.tabs().some((tab) => tab.view === "knowledge");
@@ -87,7 +87,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
 
   async function resolveCurrentLocalContext() {
     const projectID = shell.selectedProjectID();
-    const doc = models.documentWindowModel;
+    const doc = documentWindowModel;
     const detail = doc.detail();
     const activeTicket = doc.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
     const activeChange = activeTicket ? doc.selectedChange() : undefined;
@@ -298,9 +298,9 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
           onRetrySync={shell.refreshServerState}
         />
 
-        <TopDock model={topDockModel} onOpenShortcuts={() => setShortcutsOpen(true)} />
+        <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
 
-        <DesktopStage models={models} />
+        <DesktopStage />
 
         <CommandPalette
           open={commandPaletteOpen}

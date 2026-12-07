@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, lazy, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, lazy, Show } from "solid-js";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -15,7 +15,7 @@ import {
 import { workspaceTabRuntimeURL } from "../workspace-tabs";
 import { browserWarmupEnvironment, scheduleWarmup } from "../workspace-warmup";
 import type { SplitPaneSlot } from "./desktop-space-state";
-import type { DocumentWindowModel } from "./kabiro-view-models";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { setActiveIDEContext, setActiveIDEFile } from "./ide-coding-bridge";
 import { type RuntimeContextOption, RuntimeContextPicker } from "./runtime-context-picker";
 import { WindowHeader } from "./window-header";
@@ -36,7 +36,6 @@ function splitChannelLabel(label: string): { channel?: string; title: string } {
 }
 
 export function DesktopRuntimePanes(props: {
-  model: DocumentWindowModel;
   slotFor: (pane: SplitPaneSlot) => "primary" | "secondary" | undefined;
   paneVisible: (pane: SplitPaneSlot) => boolean;
   isSplit: () => boolean;
@@ -47,7 +46,7 @@ export function DesktopRuntimePanes(props: {
   onClosePane: (slot: SplitPaneSlot) => void;
   onHeaderContextMenu: (event: MouseEvent, slot: SplitPaneSlot) => void;
 }) {
-  const doc = untrack(() => props.model);
+  const { documentWindowModel: doc } = useDesktopWorkspace();
   const space = () => doc.desktopSpace();
 
   const [pinnedIDETargetID, setPinnedIDETargetID] = createSignal<string | undefined>();

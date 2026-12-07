@@ -1,4 +1,4 @@
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { WriterView } from "../agent/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -6,12 +6,11 @@ import { ticketReference } from "../projects/ticket-content";
 import { ChangeWriterStatus } from "../workspace/writer-status";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { activeIDEContext } from "./ide-coding-bridge";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
+import type { InterviewReplyTarget } from "./kabiro-view-models";
 import { OrchestratorThreadSwitcher } from "./orchestrator-chrome";
 import { PersonalCodingPanel } from "./personal-coding-panel";
-
-export type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 
 /**
  * Radical 3-Zone DeepSeek Super-agent Chat Panel:
@@ -20,7 +19,6 @@ export type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-mo
  * 3. ONE pure bottom composer (zero duplicate inputs, single contextual strip above)
  */
 export function AssistantPanel(props: {
-  model: AssistantPanelModel;
   surface?: "full" | "ticket" | undefined;
   split?: boolean | undefined;
   onToggleExpand?: (() => void) | undefined;
@@ -28,7 +26,7 @@ export function AssistantPanel(props: {
   onCloseWindow?: () => void;
   onHeaderContextMenu?: (event: MouseEvent) => void;
 }) {
-  const model = untrack(() => props.model);
+  const { assistantPanelModel: model } = useDesktopWorkspace();
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>(undefined);
   const [preferOrchestrator, setPreferOrchestrator] = createSignal(false);

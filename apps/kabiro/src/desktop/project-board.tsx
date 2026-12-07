@@ -1,4 +1,4 @@
-import { createEffect, createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
@@ -6,16 +6,14 @@ import { ticketReference } from "../projects/ticket-content";
 import { TicketBoardContents } from "../tickets/ticket-board";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/context-menu";
 import { DesktopEmpty } from "../workspace-chrome";
+import { useDesktopWorkspace } from "./desktop-workspace-context";
 import { HomeBrainDump } from "./home-brain-dump";
-import type { ProjectBoardModel } from "./kabiro-view-models";
 import { writeDockDragPayload } from "./top-dock";
 import { WallpaperPickerPopover } from "./wallpaper-picker-popover";
 
-export type { ProjectBoardModel };
-
-export function ProjectBoard(props: { model: ProjectBoardModel; visible?: boolean }) {
+export function ProjectBoard(props: { visible?: boolean }) {
   // The model identity is stable; its accessors retain live state.
-  const model = untrack(() => props.model);
+  const { projectBoardModel: model } = useDesktopWorkspace();
   const contextMenu = createContextMenu();
   const [copyFeedback, setCopyFeedback] = createSignal<
     { id: number; message: string; kind: "accent" | "danger" } | undefined
