@@ -594,6 +594,29 @@ async function checkAppRootBoundary(violations: string[]) {
   }
 }
 
+const MAX_NATIVE_SQL_LINES = 1_880;
+
+async function checkDatabaseHygiene(violations: string[]) {
+  let nativeLines = 0;
+  for await (const file of new Bun.Glob("packages/db/native/*.sql").scan({ cwd: root })) {
+    const source = await readFile(resolve(root, file), "utf8");
+    nativeLines += source.trimEnd().split("\n").length;
+    if (/pg_advisory_xact_lock\([^)]*read-version:/i.test(source)) {
+      violations.push(
+        `project-wide read-version commit lock forbidden (use lock-free pg_notify): ${file}`,
+      );
+    }
+    if (/\bkabiro\.(?:read_version|knowledge_page_outline)\b/.test(source)) {
+      violations.push(`retired projection shadow table referenced in native SQL: ${file}`);
+    }
+  }
+  if (nativeLines > MAX_NATIVE_SQL_LINES) {
+    violations.push(
+      `packages/db/native/*.sql total LOC exceeds ratchet ${MAX_NATIVE_SQL_LINES} (${nativeLines})`,
+    );
+  }
+}
+
 export async function checkHygiene() {
   const violations: string[] = [];
   await Promise.all([
@@ -610,6 +633,7 @@ export async function checkHygiene() {
     checkBiomeComplexityRatchet(violations),
     checkAgentsStudioBoundaries(violations),
     checkAppRootBoundary(violations),
+    checkDatabaseHygiene(violations),
   ]);
   return violations;
 }

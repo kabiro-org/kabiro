@@ -3,6 +3,7 @@ import {
   bigint,
   check,
   foreignKey,
+  index,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -26,6 +27,8 @@ export const mcpLibrary = kabiroSchema.table(
     coverUpdatedBy: uuid("cover_updated_by"),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("mcp_library_project_idx").using("btree", table.projectId.asc().nullsLast()),
+    index("mcp_library_owner_idx").using("btree", table.ownerId.asc().nullsLast()),
     foreignKey({
       columns: [table.ownerId],
       foreignColumns: [authUser.id],
@@ -76,6 +79,7 @@ export const mcpRevision = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("mcp_revision_library_idx").using("btree", table.libraryId.asc().nullsLast()),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],

@@ -5,6 +5,7 @@ import { Icon } from "../icon";
 import type { KnowledgeGeneration } from "./contracts";
 import { wikiGenerationProgress } from "./wiki-progress";
 
+const MAX_GENERATION_START_TIMES = 64;
 const generationStartTimes = new Map<string, number>();
 
 export function WorkspaceGenerationBanner(props: {
@@ -28,6 +29,10 @@ export function WorkspaceGenerationBanner(props: {
       }
       let started = generationStartTimes.get(id);
       if (started === undefined) {
+        if (generationStartTimes.size >= MAX_GENERATION_START_TIMES) {
+          const oldest = generationStartTimes.keys().next().value;
+          if (oldest !== undefined) generationStartTimes.delete(oldest);
+        }
         started = Date.now();
         generationStartTimes.set(id, started);
       }

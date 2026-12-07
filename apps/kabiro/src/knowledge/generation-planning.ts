@@ -53,11 +53,22 @@ export type FailureRecorder = {
 };
 
 // One pause per endpoint and model, so every generation on a rate-limited deployment backs off.
+const MAX_PROVIDER_PAUSES = 128;
 const providerPauses = new Map<string, RateLimitState>();
 
 export function rateLimitStateFor(connection: ResolvedModelConnection, modelId: string) {
   const pauseKey = `${connection.provider ?? "openai"}|${connection.baseURL ?? ""}|${modelId}`;
-  const rateLimit = providerPauses.get(pauseKey) ?? { until: 0 };
+  const existing = providerPauses.get(pauseKey);
+  if (existing) {
+    providerPauses.delete(pauseKey);
+    providerPauses.set(pauseKey, existing);
+    return existing;
+  }
+  if (providerPauses.size >= MAX_PROVIDER_PAUSES) {
+    const oldest = providerPauses.keys().next().value;
+    if (oldest !== undefined) providerPauses.delete(oldest);
+  }
+  const rateLimit: RateLimitState = { until: 0 };
   providerPauses.set(pauseKey, rateLimit);
   return rateLimit;
 }

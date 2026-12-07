@@ -3687,6 +3687,9 @@ CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
 CREATE INDEX "learning_policy_project_idx" ON "kabiro"."learning_policy" USING btree ("project_id");
 CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
+CREATE INDEX "mcp_library_project_idx" ON "kabiro"."mcp_library" USING btree ("project_id");
+CREATE INDEX "mcp_library_owner_idx" ON "kabiro"."mcp_library" USING btree ("owner_id");
+CREATE INDEX "mcp_revision_library_idx" ON "kabiro"."mcp_revision" USING btree ("library_id");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'implementing'::text]));
 CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" USING btree ("ticket_id") WHERE ("kabiro"."monitoring_incident"."ticket_id" IS NOT NULL);
 CREATE INDEX "oauthAccessToken_authorizationCodeId_idx" ON "auth"."oauthAccessToken" USING btree ("authorizationCodeId");
@@ -3740,6 +3743,9 @@ CREATE INDEX "scimSubject_profileSourceId_idx" ON "auth"."scimSubject" USING btr
 CREATE INDEX "scimUser_connectionId_idx" ON "auth"."scimUser" USING btree ("connectionId");
 CREATE INDEX "scimUser_provisioningDomainId_idx" ON "auth"."scimUser" USING btree ("provisioningDomainId");
 CREATE INDEX "scimUser_userId_idx" ON "auth"."scimUser" USING btree ("userId");
+CREATE INDEX "skill_library_project_idx" ON "kabiro"."skill_library" USING btree ("project_id");
+CREATE INDEX "skill_library_owner_idx" ON "kabiro"."skill_library" USING btree ("owner_id");
+CREATE INDEX "skill_revision_library_idx" ON "kabiro"."skill_revision" USING btree ("library_id");
 CREATE INDEX "staging_promotion_change_ordinal_idx" ON "kabiro"."staging_promotion" USING btree ("change_id","ordinal" DESC NULLS FIRST);
 CREATE INDEX "staging_promotion_project_idx" ON "kabiro"."staging_promotion" USING btree ("project_id");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" USING btree ("project_id","epic_id");
@@ -4083,5 +4089,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload)
 VALUES('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f5b4bfda99f0a1af00c6123a6dedd8d46bffac3581951cde245f237ddf82eef2');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'acc01a4b66ca6c0090f58a53ad440b1b5fadac1de80ed1314c1ffb8160ec0f85');
 COMMIT;

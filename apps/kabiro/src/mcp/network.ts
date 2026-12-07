@@ -3,6 +3,7 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { mcpEndpoint, publicMCPAddress } from "#domain/conversation/mcp-library";
+import { readBoundedRequestBody } from "../http";
 
 export { publicMCPAddress };
 
@@ -18,8 +19,16 @@ export const secureMCPFetch: FetchLike = async (input, init) => {
     throw new Error("MCP endpoints cannot access private, local or reserved networks");
   const pinned = addresses.find((address) => address.family === 4) ?? addresses[0];
   if (!pinned) throw new Error("MCP endpoint has no public address");
-  const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined;
-  if (body && body.length > 262144) throw new Error("MCP request is too large");
+  let body: Buffer | undefined;
+  if (request.body) {
+    const bounded = await readBoundedRequestBody(request, { maxBytes: 262_144, timeoutMs: 30_000 });
+    if (!bounded.ok) {
+      if (bounded.reason === "too-large") throw new Error("MCP request is too large");
+      if (bounded.reason === "timeout") throw new Error("MCP request body timed out");
+    } else {
+      body = Buffer.from(bounded.bytes);
+    }
+  }
   return new Promise<Response>((resolve, reject) => {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]);
     const outgoing = httpsRequest(

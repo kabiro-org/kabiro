@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   foreignKey,
+  index,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -28,6 +29,8 @@ export const skillLibrary = kabiroSchema.table(
     coverUpdatedBy: uuid("cover_updated_by"),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("skill_library_project_idx").using("btree", table.projectId.asc().nullsLast()),
+    index("skill_library_owner_idx").using("btree", table.ownerId.asc().nullsLast()),
     foreignKey({
       columns: [table.ownerId],
       foreignColumns: [authUser.id],
@@ -84,6 +87,7 @@ export const skillRevision = kabiroSchema.table(
     publishedUpdatedAt: timestamp("published_updated_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("skill_revision_library_idx").using("btree", table.libraryId.asc().nullsLast()),
     foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],

@@ -62,13 +62,23 @@ export type RestoredPendingCommand =
 
 // Navigation state only. Preserve a draft and playhead when the Ticket view
 // unmounts to show another Kabiro tab; it never admits work or changes provenance.
+const MAX_RETAINED_REVIEW_VIEWS = 64;
 const retainedReviewViews = new Map<string, RetainedReviewView>();
 
 export function getRetainedReviewView(key: string): RetainedReviewView | undefined {
-  return retainedReviewViews.get(key);
+  const hit = retainedReviewViews.get(key);
+  if (!hit) return undefined;
+  retainedReviewViews.delete(key);
+  retainedReviewViews.set(key, hit);
+  return hit;
 }
 
 export function saveRetainedReviewView(key: string, value: RetainedReviewView): void {
+  if (retainedReviewViews.has(key)) retainedReviewViews.delete(key);
+  else if (retainedReviewViews.size >= MAX_RETAINED_REVIEW_VIEWS) {
+    const oldest = retainedReviewViews.keys().next().value;
+    if (oldest !== undefined) retainedReviewViews.delete(oldest);
+  }
   retainedReviewViews.set(key, value);
 }
 
