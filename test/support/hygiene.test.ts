@@ -7,6 +7,7 @@ import {
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
+  findLifecycleTimerSprawlViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -485,6 +486,23 @@ describe("Kabiro hygiene checks", () => {
   ])("$name", ({ source, expected }) => {
     expect(
       findOversizedClassAttributeViolations("apps/kabiro/src/demo/view.tsx", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags lifecycle timer sprawl (>6 timers)",
+      source: Array.from({ length: 7 }, (_, i) => `jobs.every("f${i}", fn, 5000);`).join("\n"),
+      expected: 1,
+    },
+    {
+      name: "allows consolidated lifecycle lanes (<=6 timers)",
+      source: Array.from({ length: 4 }, () => `jobs.lane(5000, [], true);`).join("\n"),
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findLifecycleTimerSprawlViolations("apps/kabiro/src/server/lifecycle.ts", source),
     ).toHaveLength(expected);
   });
 });

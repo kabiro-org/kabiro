@@ -9,6 +9,7 @@ import {
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
+  findLifecycleTimerSprawlViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -39,6 +40,7 @@ export {
   findFreshWriteAuthViolations,
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
+  findLifecycleTimerSprawlViolations,
   findNonApiAuthorizeViolations,
   findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
@@ -363,6 +365,7 @@ async function checkTSProductHygiene(violations: string[]) {
         violations.push(...findUnboundedFormDataViolations(file, source));
         violations.push(...findUnsafeTokenCompareViolations(file, source));
         violations.push(...findOversizedClassAttributeViolations(file, source));
+        violations.push(...findLifecycleTimerSprawlViolations(file, source));
         if (file.startsWith("apps/kabiro/src/deploy-targets/")) {
           violations.push(...findUnsafeShellRunnerViolations(file, source));
         }

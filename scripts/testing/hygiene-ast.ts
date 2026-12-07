@@ -5,6 +5,7 @@ export const MAX_TS_FILE_LINES = 900;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
 export const MAX_INLINE_CLASS_CHARS = 1400;
+export const MAX_LIFECYCLE_TIMERS = 6;
 
 export function stripComments(source: string) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
@@ -356,6 +357,18 @@ export function findAdvisoryLock32BitViolations(file: string, source: string): s
   ) {
     return [
       `32-bit hashtext() advisory lock forbidden (use 64-bit hashtextextended(key, 0)): ${file}`,
+    ];
+  }
+  return [];
+}
+
+export function findLifecycleTimerSprawlViolations(file: string, source: string): string[] {
+  if (file !== "apps/kabiro/src/server/lifecycle.ts") return [];
+  const clean = stripComments(source);
+  const count = clean.match(/\bjobs\.(?:every|lane)\s*\(/g)?.length ?? 0;
+  if (count > MAX_LIFECYCLE_TIMERS) {
+    return [
+      `lifecycle timer sprawl (${count} > ${MAX_LIFECYCLE_TIMERS} timers) in ${file}: register periodic tasks into an existing jobs.lane() instead of adding standalone intervals`,
     ];
   }
   return [];

@@ -60,3 +60,51 @@ test("a failed observation logs its redacted cause and does not prevent the next
     log.mockRestore();
   }
 });
+
+test("lane executes tasks sequentially with isolated error handling and per-task cadence", async () => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  const jobs = createBackgroundJobs();
+  const order: string[] = [];
+  let slowRuns = 0;
+  let fastRuns = 0;
+  const done = Promise.withResolvers<void>();
+  try {
+    jobs.lane(
+      5,
+      [
+        {
+          failure: "task-a failed",
+          run: async () => {
+            order.push("a");
+            throw new Error("boom");
+          },
+        },
+        {
+          failure: "task-b failed",
+          run: async () => {
+            fastRuns++;
+            order.push("b");
+            if (fastRuns >= 3) done.resolve();
+          },
+        },
+        {
+          failure: "task-slow failed",
+          everyMs: 60_000,
+          run: async () => {
+            slowRuns++;
+            order.push("slow");
+          },
+        },
+      ],
+      true,
+    );
+    await done.promise;
+    await jobs.close();
+    expect(slowRuns).toBe(1);
+    expect(fastRuns).toBeGreaterThanOrEqual(3);
+    expect(order.slice(0, 3)).toEqual(["a", "b", "slow"]);
+  } finally {
+    await jobs.close();
+    log.mockRestore();
+  }
+});

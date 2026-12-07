@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { t } from "../i18n/client";
-import { documentationLanguage } from "../knowledge/client";
+import { documentationLanguage } from "#domain/knowledge/language";
 import { createClipboardFeedback, setCopyButtonState } from "../ui/client";
 import { markdownHTML } from "./markdown";
 

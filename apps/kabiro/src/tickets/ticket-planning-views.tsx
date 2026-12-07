@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
 import { t } from "../i18n/client";
-import { documentationLanguage } from "../knowledge/client";
+import { documentationLanguage } from "#domain/knowledge/language";
 import { createClipboardFeedback, setCopyButtonState } from "../ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { formatTechnicalDesignHTML } from "./ticket-planning-markdown";

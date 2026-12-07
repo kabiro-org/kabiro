@@ -20,7 +20,7 @@ import {
   sourceScope,
 } from "./generation-planning";
 import { createPackagesStep } from "./generation-topic-runner";
-import { documentationLanguage } from "./language";
+import { documentationLanguage } from "#domain/knowledge/language";
 import { repositoryMap } from "./repository-map";
 
 export {

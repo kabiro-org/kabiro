@@ -1367,7 +1367,7 @@ CREATE FUNCTION kabiro.invalidate_kabiro_reads() RETURNS trigger
     AS $$
 <<projection>>
 DECLARE
-  record jsonb := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+  record jsonb;
   project uuid;
   ticket uuid;
   change uuid;
@@ -1379,11 +1379,16 @@ BEGIN
     IF TG_TABLE_NAME='agent_turn' THEN
       IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
     ELSIF TG_TABLE_NAME='conversation_context' THEN
-      IF (to_jsonb(OLD)-ARRAY['transcript','archived_session']) = (to_jsonb(NEW)-ARRAY['transcript','archived_session']) THEN RETURN NULL; END IF;
+      -- Compare lightweight metadata directly instead of serializing multi-MB transcript/archived_session JSONB.
+      IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original)
+        IS NOT DISTINCT FROM
+         (NEW.conversation_id,NEW.kind,NEW.mode,NEW.ordinal,NEW.title,NEW.change_id,NEW.native_session_id,NEW.previous_context_id,NEW.original)
+        THEN RETURN NULL; END IF;
     ELSIF (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token']) =
           (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token']) THEN RETURN NULL;
     END IF;
   END IF;
+  record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
 
   IF TG_TABLE_NAME IN ('account_access','administrator') THEN
     person := (record->>'user_id')::uuid;
@@ -1503,29 +1508,31 @@ CREATE FUNCTION kabiro.invalidate_settings_reads() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 DECLARE
-  record jsonb := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+  record jsonb;
   project uuid;
   library uuid;
   library_scope text;
   target_scope text;
 BEGIN
-  IF TG_OP='UPDATE' AND
-    (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count']) =
-    (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count'])
-    THEN RETURN NULL;
-  END IF;
   IF TG_TABLE_NAME='project_membership' THEN
     IF TG_OP='UPDATE' AND (OLD.role,OLD.manage_project) IS NOT DISTINCT FROM (NEW.role,NEW.manage_project)
       THEN RETURN NULL;
     END IF;
-    project := (record->>'project_id')::uuid;
+    project := CASE WHEN TG_OP='DELETE' THEN OLD.project_id ELSE NEW.project_id END;
     -- Cached Settings capabilities must follow current Project authority even
     -- when the member remains authorized to read the same version rows.
     FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases','system','agents'] LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
     END LOOP;
     RETURN NULL;
-  ELSIF TG_TABLE_NAME IN ('monitoring_hook','monitoring_incident') THEN
+  END IF;
+  IF TG_OP='UPDATE' AND
+    (to_jsonb(OLD)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count']) =
+    (to_jsonb(NEW)-ARRAY['updated_at','owner_expires_at','owner_token','received_window','received_count'])
+    THEN RETURN NULL;
+  END IF;
+  record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
+  IF TG_TABLE_NAME IN ('monitoring_hook','monitoring_incident') THEN
     project := (record->>'project_id')::uuid;
     PERFORM kabiro.touch_read_version(project,'inputs',project);
     PERFORM kabiro.touch_read_version(project,'system',project);
@@ -3797,7 +3804,9 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('inbox.receipt','delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','review.scenario','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.responsibility','tickets.implementation_order','tickets.follow','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+
+CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('inbox.receipt','delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','review.scenario','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.responsibility','tickets.implementation_order','tickets.follow','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
@@ -3833,7 +3842,9 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.access','releases.attempt','deploy.target','deploy.promotion','system.otel_topology','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
+CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.access','releases.attempt','deploy.target','deploy.promotion','system.otel_topology','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
@@ -3921,5 +3932,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'6342a46a4ecb32005f9c49b424255a8a26e12a13121465061e11d9d8295755cc');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ecaae0e5df57171527ce9258bef9bd0d0bf584e2f157be7dff60532c6e59bf95');
 COMMIT;

@@ -5,6 +5,13 @@ export type BackgroundJobHandle = {
   wake(): void;
 };
 
+export type LaneTask = {
+  readonly failure: string;
+  readonly run: () => Promise<unknown>;
+  /** Optional minimum interval in ms between runs of this task within the lane. */
+  readonly everyMs?: number;
+};
+
 // One process owns these observations. Skipped ticks are not queued or replayed.
 export function createBackgroundJobs(ready: () => Promise<boolean> = async () => true) {
   const timers = new Set<ReturnType<typeof setInterval>>();
@@ -72,6 +79,31 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
     };
   }
 
+  function lane(delay: number, tasks: readonly LaneTask[], immediate = false): BackgroundJobHandle {
+    const lastRunAt = new WeakMap<LaneTask, number>();
+    return every(
+      "Background job lane failed",
+      async () => {
+        const now = Date.now();
+        for (const task of tasks) {
+          if (stopping) return;
+          if (task.everyMs !== undefined) {
+            const previous = lastRunAt.get(task);
+            if (previous !== undefined && now - previous < task.everyMs) continue;
+            lastRunAt.set(task, now);
+          }
+          try {
+            await task.run();
+          } catch (cause) {
+            logFailure(task.failure, cause);
+          }
+        }
+      },
+      delay,
+      immediate,
+    );
+  }
+
   // While waiting for initial startup readiness, poll every 1s and immediately
   // trigger all immediate jobs the moment readiness flips true, then stop.
   const readyProbe = setInterval(() => {
@@ -100,5 +132,5 @@ export function createBackgroundJobs(ready: () => Promise<boolean> = async () =>
     return closing;
   }
 
-  return { every, close };
+  return { every, lane, close };
 }

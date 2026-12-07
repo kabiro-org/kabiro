@@ -79,99 +79,136 @@ export function startKabiroLifecycle(
     }
     return true;
   });
-  jobs.every(
-    "Native worker capacity admission is unavailable",
-    () => runtimeController.admitNativeCapacity(),
-    30_000,
-  );
-  jobs.every(
-    "Recorded runtime Stop cleanup is unavailable",
-    () => runtimeController.reconcileStops(),
-    15_000,
-  );
-  jobs.every("Delivery observation failed", () => deliveryController.sweep(), 5_000, true);
-  jobs.every("Input observation failed", () => monitoringWorker.sweep(), 10_000, true);
-  jobs.every("Release observation is unavailable", () => releaseController.recover(), 15_000);
-  jobs.every(
-    "Deploy promotion observation is unavailable",
-    async () => application.deployTargetsController?.recover(),
+  // Consolidate periodic work into 4 non-overlapping lanes instead of spawning
+  // dozens of independent timers competing for the PostgreSQL pool.
+  jobs.lane(
     5_000,
+    [
+      { failure: "Delivery observation failed", run: () => deliveryController.sweep() },
+      {
+        failure: "Deploy promotion observation is unavailable",
+        run: async () => application.deployTargetsController?.recover(),
+      },
+      {
+        failure: "Retained Build admission failed",
+        run: async () => agentController?.dispatchReadyPending(),
+      },
+      {
+        failure: "Retained Stop settlement is unavailable",
+        run: async () => agentController?.recoverRetainedStops(),
+      },
+      {
+        failure: "Implementation order observation failed",
+        run: () => implementationOrders.reconcile(),
+      },
+    ],
+    true,
   );
-  jobs.every("Runtime access refresh failed", () => runtimeAccess.sweep(), 60_000);
-  jobs.every(
-    "Environment secret store renewal failed",
-    async () => environmentSecrets.renew?.(),
-    60 * 60_000,
-  );
-  jobs.every(
-    "Environment save recovery failed",
-    () => environmentController.recover(),
-    60 * 60_000,
-  );
-  jobs.every("Editor access refresh failed", () => developerIDEEdge.sweep(), 30_000);
-  jobs.every(
-    "Editor recovery observation is unavailable",
-    async () => application.developerEditors?.recover(),
-    30_000,
-  );
-  // Observe admitted creates. Never repeat an unconfirmed external repository write.
-  jobs.every("Project setup observation is unavailable", () => projectSetup.recover(), 15_000);
-  jobs.every(
-    "Project preparation recovery is unavailable",
-    async () => application.setupReadiness.recover?.(),
-    30_000,
-  );
-  jobs.every(
-    "Retained Build admission failed",
-    async () => agentController?.dispatchReadyPending(),
-    5_000,
-  );
-  jobs.every(
-    "Retained Stop settlement is unavailable",
-    async () => agentController?.recoverRetainedStops(),
-    5_000,
-  );
-  jobs.every(
-    "Browser cleanup observation is unavailable",
-    () => buildBrowserController.reconcileCleanup(),
+  jobs.lane(
     10_000,
+    [
+      { failure: "Input observation failed", run: () => monitoringWorker.sweep() },
+      {
+        failure: "Browser cleanup observation is unavailable",
+        run: () => buildBrowserController.reconcileCleanup(),
+      },
+      { failure: "Wiki event admission failed", run: () => wikiSourceUpdates.drain() },
+      {
+        failure: "Recorded runtime Stop cleanup is unavailable",
+        run: () => runtimeController.reconcileStops(),
+        everyMs: 15_000,
+      },
+      {
+        failure: "Release observation is unavailable",
+        run: () => releaseController.recover(),
+        everyMs: 15_000,
+      },
+      // Observe admitted creates. Never repeat an unconfirmed external repository write.
+      {
+        failure: "Project setup observation is unavailable",
+        run: () => projectSetup.recover(),
+        everyMs: 15_000,
+      },
+      {
+        failure: "Shared submission observation is unavailable",
+        run: () => application.workspaceSubmission.recover(),
+        everyMs: 15_000,
+      },
+    ],
     true,
   );
-  jobs.every(
-    "Wiki reconciliation failed",
-    () => knowledgeController.reconcile(),
+  jobs.lane(
+    30_000,
+    [
+      {
+        failure: "Native worker capacity admission is unavailable",
+        run: () => runtimeController.admitNativeCapacity(),
+      },
+      { failure: "Editor access refresh failed", run: () => developerIDEEdge.sweep() },
+      {
+        failure: "Editor recovery observation is unavailable",
+        run: async () => application.developerEditors?.recover(),
+      },
+      {
+        failure: "Project preparation recovery is unavailable",
+        run: async () => application.setupReadiness.recover?.(),
+      },
+      {
+        failure: "MCP credential recovery is unavailable",
+        run: () => mcpConnections.recover(),
+      },
+      {
+        failure: "Runtime access refresh failed",
+        run: () => runtimeAccess.sweep(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Work review is unavailable",
+        run: () => learningWorker.sweep(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Review media retention is unavailable",
+        run: () => reviewMedia.sweep(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Attachment cleanup is unavailable",
+        run: () => attachmentStore.sweep(),
+        everyMs: 60_000,
+      },
+      {
+        failure: "Worker watchdog check failed",
+        run: async () => {
+          await agentController?.sweepWatchdog?.();
+        },
+        everyMs: 2 * 60_000,
+      },
+    ],
+    true,
+  );
+  jobs.lane(
     15 * 60_000,
+    [
+      { failure: "Wiki reconciliation failed", run: () => knowledgeController.reconcile() },
+      { failure: "Wiki hook reconciliation failed", run: () => wikiSourceUpdates.repair() },
+      {
+        failure: "Environment secret store renewal failed",
+        run: async () => environmentSecrets.renew?.(),
+        everyMs: 60 * 60_000,
+      },
+      {
+        failure: "Environment save recovery failed",
+        run: () => environmentController.recover(),
+        everyMs: 60 * 60_000,
+      },
+      {
+        failure: "Mastra storage retention failed",
+        run: () => pruneMastraStorage(),
+        everyMs: 6 * 60 * 60_000,
+      },
+    ],
     true,
-  );
-  jobs.every("Work review is unavailable", () => learningWorker.sweep(), 60_000, true);
-  jobs.every(
-    "Worker watchdog check failed",
-    async () => {
-      await agentController?.sweepWatchdog();
-    },
-    2 * 60_000,
-    true,
-  );
-  jobs.every("Review media retention is unavailable", () => reviewMedia.sweep(), 60_000, true);
-  jobs.every("Attachment cleanup is unavailable", () => attachmentStore.sweep(), 60_000, true);
-  jobs.every("Mastra storage retention failed", () => pruneMastraStorage(), 6 * 60 * 60_000, true);
-  jobs.every(
-    "Wiki hook reconciliation failed",
-    () => wikiSourceUpdates.repair(),
-    15 * 60_000,
-    true,
-  );
-  jobs.every("Wiki event admission failed", () => wikiSourceUpdates.drain(), 10_000);
-  jobs.every("MCP credential recovery is unavailable", () => mcpConnections.recover(), 30_000);
-  jobs.every(
-    "Shared submission observation is unavailable",
-    () => application.workspaceSubmission.recover(),
-    15_000,
-  );
-  jobs.every(
-    "Implementation order observation failed",
-    () => implementationOrders.reconcile(),
-    5_000,
   );
   let closing: Promise<void> | undefined;
   return () => {
