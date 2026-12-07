@@ -1,6 +1,6 @@
-import { and, eq, sql as expression, gt, ne } from "drizzle-orm";
+import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { mcpConnection, operation } from "#db/schema";
+import { mcpLibrary, operation } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   advisoryLock,
@@ -50,11 +50,11 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       .for("update");
     if (current?.state !== "intended") return current?.state === "committed";
     const [actor] = await db
-      .select({ id: mcpConnection.authorizedBy })
-      .from(mcpConnection)
-      .where(eq(mcpConnection.id, write.connectionId));
+      .select({ id: mcpLibrary.authorizedBy })
+      .from(mcpLibrary)
+      .where(and(eq(mcpLibrary.id, write.connectionId), isNotNull(mcpLibrary.connectionState)));
     try {
-      if (!actor) throw new CommandError("not-found", "MCP connection not found");
+      if (!actor?.id) throw new CommandError("not-found", "MCP connection not found");
       await ctx.library.authorizeIn(sql, write.connectionId, actor.id);
     } catch (cause) {
       if (!(cause instanceof CommandError) || !["forbidden", "not-found"].includes(cause.code))
@@ -63,17 +63,18 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       return false;
     }
     const updated = await db
-      .update(mcpConnection)
-      .set({ secretKey: write.secretKey, updatedAt: expression<Date>`now()` })
+      .update(mcpLibrary)
+      .set({ secretKey: write.secretKey, connectionUpdatedAt: expression<Date>`now()` })
       .where(
         and(
-          eq(mcpConnection.id, write.connectionId),
-          expression<boolean>`${mcpConnection.secretKey} IS NOT DISTINCT FROM ${write.baseKey}`,
-          eq(mcpConnection.credentialEpoch, write.credentialEpoch),
-          ne(mcpConnection.state, "revoked"),
+          eq(mcpLibrary.id, write.connectionId),
+          expression<boolean>`${mcpLibrary.secretKey} IS NOT DISTINCT FROM ${write.baseKey}`,
+          eq(mcpLibrary.credentialEpoch, write.credentialEpoch),
+          isNotNull(mcpLibrary.connectionState),
+          ne(mcpLibrary.connectionState, "revoked"),
         ),
       )
-      .returning({ id: mcpConnection.id });
+      .returning({ id: mcpLibrary.id });
     await completeOperation(db, writeWhere, updated.length ? "committed" : "superseded", {
       clearActiveKey: true,
     });
@@ -92,14 +93,14 @@ async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) 
       );
       if (renewed.length)
         await db
-          .update(mcpConnection)
-          .set({ state: "ready" })
+          .update(mcpLibrary)
+          .set({ connectionState: "ready" })
           .where(
             and(
-              eq(mcpConnection.id, write.connectionId),
-              eq(mcpConnection.credentialEpoch, write.credentialEpoch),
-              eq(mcpConnection.state, "reconnect"),
-              gt(expression<number>`jsonb_array_length(${mcpConnection.allowedTools})`, 0),
+              eq(mcpLibrary.id, write.connectionId),
+              eq(mcpLibrary.credentialEpoch, write.credentialEpoch),
+              eq(mcpLibrary.connectionState, "reconnect"),
+              gt(expression<number>`jsonb_array_length(${mcpLibrary.allowedTools})`, 0),
             ),
           );
     }

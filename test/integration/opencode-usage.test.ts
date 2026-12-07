@@ -587,8 +587,9 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     if (!turn) throw new Error("Owned native turn missing");
     await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
       VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
-    await database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
-      VALUES(${turn.id},'paused','finish-reserve-used')`;
+    await database.client`UPDATE kabiro.agent_turn
+      SET coding_pause = ${JSON.stringify({ state: "paused", reason: "finish-reserve-used", resumedByTurnId: null, completedAt: null })}::jsonb
+      WHERE id=${turn.id}`;
     await native.control("/deny", "POST");
     await native.control("/release", "POST");
     await observe(

@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt } from "drizzle-orm";
-import { mcpConnectInput } from "#domain/conversation/mcp-library";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpConnection, operation } from "#db/schema";
+import { mcpLibrary, operation } from "#db/schema";
+import { mcpConnectInput } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
 import {
   advisoryLock,
@@ -88,10 +88,13 @@ async function validateConnectRevisionIn(
   if (revision.libraryId !== id)
     throw new CommandError("conflict", "MCP revision belongs to another entry");
   const [existing] = await db
-    .select({ version: mcpConnection.version })
-    .from(mcpConnection)
-    .where(eq(mcpConnection.id, id));
-  if ((existing?.version ?? 0) !== input.expectedVersion)
+    .select({
+      state: mcpLibrary.connectionState,
+      version: mcpLibrary.connectionVersion,
+    })
+    .from(mcpLibrary)
+    .where(eq(mcpLibrary.id, id));
+  if ((existing?.state ? existing.version : 0) !== input.expectedVersion)
     throw new CommandError("conflict", "The MCP connection changed. Reload before connecting");
   if (revision.content.authentication === "bearer" && !input.token)
     throw new CommandError("conflict", "Enter the read-only access token");
@@ -115,28 +118,19 @@ async function admitConnection(
     if (replay) return replay;
     const revision = await validateConnectRevisionIn(sql, db, ctx, id, input);
     await db
-      .insert(mcpConnection)
-      .values({
-        id,
-        revisionId: input.revisionId,
-        state: "authorizing",
+      .update(mcpLibrary)
+      .set({
+        connectionRevisionId: input.revisionId,
+        connectionState: "authorizing",
+        connectionVersion: expression<number>`CASE WHEN ${mcpLibrary.connectionState} IS NULL THEN 0 ELSE ${mcpLibrary.connectionVersion}+1 END`,
+        secretKey: null,
+        tools: [],
+        allowedTools: [],
         authorizedBy: userId,
         credentialEpoch: input.commandId,
+        connectionUpdatedAt: expression<Date>`now()`,
       })
-      .onConflictDoUpdate({
-        target: mcpConnection.id,
-        set: {
-          revisionId: input.revisionId,
-          state: "authorizing",
-          version: expression<number>`${mcpConnection.version}+1`,
-          secretKey: null,
-          tools: [],
-          allowedTools: [],
-          authorizedBy: userId,
-          credentialEpoch: input.commandId,
-          updatedAt: expression<Date>`now()`,
-        },
-      });
+      .where(eq(mcpLibrary.id, id));
     await finishConnectionOperations(db, id, "mcp.secret_write", ["intended"], "superseded", true);
     await finishConnectionOperations(
       db,

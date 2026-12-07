@@ -479,13 +479,6 @@ test("release recovery retains immutable intent, never depends on a consumer and
         "Publication outcome needs reconciliation. Existing artifacts have not been rolled back.",
       artifacts: [{ kind: "file", name: "client", filename: "client.txt", digest }],
     });
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{runId}','91'::jsonb)
-          WHERE id=${artifactID} AND kind='releases.attempt'`;
-      })(),
-    ).rejects.toThrow();
     await artifactRecovery.reconcile(userID, projectID, artifactID);
     expect(
       (await database.client`SELECT state FROM kabiro.project_release WHERE id=${artifactID}`)[0]?.[

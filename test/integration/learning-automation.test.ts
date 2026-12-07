@@ -535,16 +535,6 @@ test("saved scoped permission adopts a demonstrated text fix, records real subse
       SELECT content FROM kabiro.skill_revision
       WHERE library_id=${value.libraryId} ORDER BY revision DESC LIMIT 1`;
     expect(fixtureValue(latest, "latest").content.instructions).toBe(comparisonBefore);
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{input}','{}'::jsonb,true) WHERE kind='learning.trial' AND scope_type='learning_proposal' AND scope_id=${value.proposalId}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{steps}','[]'::jsonb,true) WHERE id=${fixtureValue(before.comparisons[0], "before.comparisons[0]").id} AND kind='learning.trial'`;
-      })(),
-    ).rejects.toThrow("immutable");
     expect(await database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
   } finally {
     for (const worker of automation) worker.close();

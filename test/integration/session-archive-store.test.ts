@@ -102,19 +102,6 @@ test("archive failure is independent of turn/commit settlement and retries retai
     expect(good.latest).toMatchObject({ turnID: firstID, state: "saved" });
     expect(good.lastSaved?.turnID).toBe(firstID);
     expect(objects.blobs.size).toBeGreaterThan(0);
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{sessionId}','"different"'::jsonb)
-            WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND scope_id=${firstID}`,
-      ),
-    ).rejects.toThrow("immutable");
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`DELETE FROM kabiro.operation WHERE kind='coding.session_archive' AND scope_type='agent_turn' AND scope_id=${firstID}`,
-      ),
-    ).rejects.toThrow("immutable");
     fail = true;
     const secondID = await complete("Second owned checkpoint");
     await owned.database

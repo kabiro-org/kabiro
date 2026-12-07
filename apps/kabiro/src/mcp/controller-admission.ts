@@ -1,5 +1,13 @@
-import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull } from "drizzle-orm";
 import { z } from "zod";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  agentTurn,
+  auditEvent,
+  type MCPProjectGrantRecord,
+  mcpLibrary,
+  operation,
+} from "#db/schema";
 import {
   type MCPAssignment,
   type MCPRole,
@@ -8,14 +16,6 @@ import {
   resolveMCPChoice,
   validateMCPSelection,
 } from "#domain/conversation/mcp-library";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurnMcp,
-  auditEvent,
-  type MCPProjectGrantRecord,
-  mcpConnection,
-  operation,
-} from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { viewMCPLibraryIn } from "./controller-library";
@@ -67,14 +67,14 @@ export async function reviewMCPConnection(
       },
     });
     await db
-      .update(mcpConnection)
+      .update(mcpLibrary)
       .set({
-        state: "ready",
+        connectionState: "ready",
         allowedTools: selected,
-        version: expression<number>`${mcpConnection.version}+1`,
-        updatedAt: expression<Date>`now()`,
+        connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+        connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(eq(mcpConnection.id, id));
+      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
   });
   return { saved: true };
 }
@@ -98,14 +98,15 @@ export async function grantMCPConnection(
     await projectAuthorityIn(sql, userId, projectId, true);
     const [connection] = await db
       .select({
-        state: mcpConnection.state,
-        version: mcpConnection.version,
-        credentialEpoch: mcpConnection.credentialEpoch,
+        state: mcpLibrary.connectionState,
+        version: mcpLibrary.connectionVersion,
+        credentialEpoch: mcpLibrary.credentialEpoch,
       })
-      .from(mcpConnection)
-      .where(eq(mcpConnection.id, id))
+      .from(mcpLibrary)
+      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)))
       .for("update");
-    if (!connection) throw new CommandError("not-found", "MCP connection not found");
+    if (!connection?.state || !connection.credentialEpoch)
+      throw new CommandError("not-found", "MCP connection not found");
     if (enabled && (connection.state !== "ready" || connection.version !== expectedVersion))
       throw new CommandError(
         "conflict",
@@ -118,22 +119,22 @@ export async function grantMCPConnection(
         grantedAt: new Date().toISOString(),
       };
       await db
-        .update(mcpConnection)
+        .update(mcpLibrary)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
-          >`jsonb_set(${mcpConnection.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
+          >`jsonb_set(${mcpLibrary.projectGrants}, ARRAY[${projectId}::text], ${JSON.stringify(grantPayload)}::jsonb, true)`,
         })
-        .where(eq(mcpConnection.id, id));
+        .where(eq(mcpLibrary.id, id));
     } else {
       await db
-        .update(mcpConnection)
+        .update(mcpLibrary)
         .set({
           projectGrants: expression<
             Record<string, MCPProjectGrantRecord>
-          >`${mcpConnection.projectGrants} - ${projectId}::text`,
+          >`${mcpLibrary.projectGrants} - ${projectId}::text`,
         })
-        .where(eq(mcpConnection.id, id));
+        .where(eq(mcpLibrary.id, id));
     }
     await recordAccessDecisionIn(sql, {
       connectionId: id,
@@ -151,15 +152,15 @@ export async function disconnectMCPConnection(database: MCPDatabase, id: string,
     const db = drizzleTransaction(sql);
     await authorizeIn(sql, id, userId);
     await db
-      .update(mcpConnection)
+      .update(mcpLibrary)
       .set({
-        state: "revoked",
+        connectionState: "revoked",
         secretKey: null,
         allowedTools: [],
-        version: expression<number>`${mcpConnection.version}+1`,
-        updatedAt: expression<Date>`now()`,
+        connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+        connectionUpdatedAt: expression<Date>`now()`,
       })
-      .where(eq(mcpConnection.id, id));
+      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
     await db
       .update(operation)
       .set({
@@ -176,10 +177,10 @@ export async function disconnectMCPConnection(database: MCPDatabase, id: string,
         ),
       );
     const [connection] = await db
-      .select({ epoch: mcpConnection.credentialEpoch })
-      .from(mcpConnection)
-      .where(eq(mcpConnection.id, id));
-    if (connection)
+      .select({ epoch: mcpLibrary.credentialEpoch })
+      .from(mcpLibrary)
+      .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)));
+    if (connection?.epoch)
       await recordAccessDecisionIn(sql, {
         connectionId: id,
         actorId: userId,
@@ -218,22 +219,23 @@ export async function admitMCPTurnIn(
     }
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
+    const payload = {
+      turnId,
+      connectionId: full.id,
+      credentialEpoch: full.credentialEpoch,
+      revisionId: full.revisionId,
+      policyVersion: full.version,
+      tools: selectApprovedTools(full.tools, full.allowedTools),
+      required: choice.state === "required",
+    };
     await drizzleTransaction(sql)
-      .insert(agentTurnMcp)
-      .values({
-        turnId,
-        connectionId: full.id,
-        payload: {
-          turnId,
-          connectionId: full.id,
-          credentialEpoch: full.credentialEpoch,
-          revisionId: full.revisionId,
-          policyVersion: full.version,
-          tools: selectApprovedTools(full.tools, full.allowedTools),
-          required: choice.state === "required",
-        },
+      .update(agentTurn)
+      .set({
+        admittedMcp: expression<
+          Record<string, Record<string, unknown>>
+        >`CASE WHEN ${agentTurn.admittedMcp} ? ${full.id} THEN ${agentTurn.admittedMcp} ELSE jsonb_set(${agentTurn.admittedMcp}, ARRAY[${full.id}::text], ${JSON.stringify(payload)}::jsonb, true) END`,
       })
-      .onConflictDoNothing({ target: [agentTurnMcp.turnId, agentTurnMcp.connectionId] });
+      .where(eq(agentTurn.id, turnId));
   }
 }
 
@@ -241,16 +243,18 @@ export async function listMCPTurnAssignments(
   database: MCPDatabase,
   turnId: string,
 ): Promise<MCPAssignment[]> {
-  return database.db
-    .select({
-      connectionId: agentTurnMcp.connectionId,
-      credentialEpoch: expression<string>`${agentTurnMcp.payload}->>'credentialEpoch'`,
-      revisionId: expression<string>`${agentTurnMcp.payload}->>'revisionId'`,
-      policyVersion: expression<number>`(${agentTurnMcp.payload}->>'policyVersion')::bigint::float8`,
-      tools: expression<MCPTool[]>`${agentTurnMcp.payload}->'tools'`,
-      required: expression<boolean>`(${agentTurnMcp.payload}->>'required')::boolean`,
-    })
-    .from(agentTurnMcp)
-    .where(eq(agentTurnMcp.turnId, turnId))
-    .orderBy(asc(agentTurnMcp.connectionId));
+  const [row] = await database.db
+    .select({ admittedMcp: agentTurn.admittedMcp })
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turnId));
+  return Object.entries(row?.admittedMcp ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([connectionId, payload]) => ({
+      connectionId,
+      credentialEpoch: String(payload["credentialEpoch"] ?? ""),
+      revisionId: String(payload["revisionId"] ?? ""),
+      policyVersion: Number(payload["policyVersion"] ?? 0),
+      tools: Array.isArray(payload["tools"]) ? (payload["tools"] as MCPTool[]) : [],
+      required: Boolean(payload["required"]),
+    }));
 }

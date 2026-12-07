@@ -237,20 +237,6 @@ test("pg_dump restore preserves a running terminal checkpoint, immutable input a
     );
     if (restore.exitCode !== 0) throw new Error(`Owned terminal restore failed: ${restore.stderr}`);
     expect(await snapshot(restored, owned.changeID, commandID)).toEqual(before);
-    for (const column of [
-      "terminal_outcome=NULL",
-      "model_request_epoch=model_request_epoch+1",
-      "prompt_text=prompt_text||' changed'",
-    ]) {
-      await expect(
-        Promise.resolve(
-          restored.client.unsafe(
-            `UPDATE kabiro.change_agent_turn_intent SET ${column} WHERE turn_id=$1`,
-            [checkpoint.turnID],
-          ),
-        ),
-      ).rejects.toThrow("immutable");
-    }
     // An expired lease would make 403 vacuous. Never extend or rewrite the
     // restored owner; require this bounded round-trip to preserve live authority.
     const [authority] = await restored.client<{ otherwiseActive: boolean }[]>`

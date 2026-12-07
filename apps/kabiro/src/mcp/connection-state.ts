@@ -4,10 +4,10 @@ import type {
   StoredOAuthClientInformation,
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
-import { and, eq, sql as expression, inArray, ne, type SQL } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, ne, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { mcpConnection, operation } from "#db/schema";
+import { mcpLibrary, operation } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { createMCPLibrary } from "./controller";
 import type { MCPSecrets } from "./secrets";
@@ -86,13 +86,15 @@ export async function markConnectionReconnect(
   onlyState?: "authorizing",
 ) {
   await db
-    .update(mcpConnection)
-    .set({ state: "reconnect" })
+    .update(mcpLibrary)
+    .set({ connectionState: "reconnect" })
     .where(
       and(
-        eq(mcpConnection.id, id),
-        eq(mcpConnection.credentialEpoch, epoch),
-        onlyState ? eq(mcpConnection.state, onlyState) : ne(mcpConnection.state, "revoked"),
+        eq(mcpLibrary.id, id),
+        eq(mcpLibrary.credentialEpoch, epoch),
+        onlyState
+          ? eq(mcpLibrary.connectionState, onlyState)
+          : and(isNotNull(mcpLibrary.connectionState), ne(mcpLibrary.connectionState, "revoked")),
       ),
     );
 }
@@ -101,24 +103,24 @@ export async function markConnectionReview(
   db: MCPQueryDB,
   id: string,
   epoch: string,
-  tools: typeof mcpConnection.$inferInsert.tools,
+  tools: typeof mcpLibrary.$inferInsert.tools,
   currentState: "authorizing" | "ready",
   options?: { clearAllowed?: boolean; touchUpdatedAt?: boolean },
 ) {
   await db
-    .update(mcpConnection)
+    .update(mcpLibrary)
     .set({
-      state: "review",
+      connectionState: "review",
       tools,
       ...(options?.clearAllowed ? { allowedTools: [] } : {}),
-      version: expression<number>`${mcpConnection.version}+1`,
-      ...(options?.touchUpdatedAt ? { updatedAt: expression<Date>`now()` } : {}),
+      connectionVersion: expression<number>`${mcpLibrary.connectionVersion}+1`,
+      ...(options?.touchUpdatedAt ? { connectionUpdatedAt: expression<Date>`now()` } : {}),
     })
     .where(
       and(
-        eq(mcpConnection.id, id),
-        eq(mcpConnection.state, currentState),
-        eq(mcpConnection.credentialEpoch, epoch),
+        eq(mcpLibrary.id, id),
+        eq(mcpLibrary.connectionState, currentState),
+        eq(mcpLibrary.credentialEpoch, epoch),
       ),
     );
 }

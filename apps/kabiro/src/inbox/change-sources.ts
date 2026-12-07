@@ -1,8 +1,7 @@
-import { and, eq, inArray, isNull, notExists, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notExists, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   agentTurn,
-  agentTurnCodingPause,
   authUser,
   change,
   changeEditingRequest,
@@ -52,23 +51,22 @@ export async function collectChangeSources(context: InboxQueryContext): Promise<
   const newerTurn = alias(agentTurn, "newer_turn");
   const pauses = await db
     .select({
-      id: sql<string>`'pause:'||${agentTurnCodingPause.turnId}::text`,
-      eventId: agentTurnCodingPause.turnId,
+      id: sql<string>`'pause:'||${agentTurn.id}::text`,
+      eventId: agentTurn.id,
       projectId: change.projectId,
       ticketId: change.ticketId,
       title: sql<string>`'Coding is paused'`,
-      preview: agentTurnCodingPause.reason,
+      preview: sql<string>`${agentTurn.codingPause}->>'reason'`,
       createdAt: agentTurn.updatedAt,
       target: sql<AttentionSource["target"]>`'ticket'`,
       capability: sql<AttentionCapability>`'contribute'`,
     })
-    .from(agentTurnCodingPause)
-    .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
+    .from(agentTurn)
     .innerJoin(change, eq(change.id, agentTurn.changeId))
     .where(
       and(
-        eq(agentTurnCodingPause.state, "paused"),
-        isNull(agentTurnCodingPause.resumedByTurnId),
+        sql<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+        sql<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
         inArray(change.projectId, projectIDs),
         notInArray(change.state, ["cancelled", "delivered"]),
         notExists(

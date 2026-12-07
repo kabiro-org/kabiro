@@ -798,9 +798,11 @@ test("technical-design and failed Coding attention follows current revisions, pa
       contextId: context,
       needsAction: true,
     });
-    const history = await database.client`SELECT * FROM kabiro.agent_turn WHERE id=${failure.id}`;
-    await database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
-      VALUES(${failure.id},'paused','coding-budget-used')`;
+    const [history] =
+      await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
+    await database.client`UPDATE kabiro.agent_turn
+      SET coding_pause = ${JSON.stringify({ state: "paused", reason: "coding-budget-used", resumedByTurnId: null, completedAt: null })}::jsonb
+      WHERE id=${failure.id}`;
     const paused = await service.list(owned.userID);
     expect(paused.items.some((item) => item.id === `turn:${failure.id}`)).toBe(false);
     expect(paused.items.find((item) => item.id === `pause:${failure.id}`)).toMatchObject({
@@ -829,15 +831,12 @@ test("technical-design and failed Coding attention follows current revisions, pa
         (item) => item.id === `pause:${failure.id}` || item.id === `turn:${failure.id}`,
       ),
     ).toBe(false);
-    await database.client`UPDATE kabiro.agent_turn_coding_pause
-      SET state='resumed',
-        resumed_by_turn_id=${replacement.id},
-        updated_at=now(),
-        completed_at=now()
-      WHERE turn_id=${failure.id}`;
-    expect(await database.client`SELECT * FROM kabiro.agent_turn WHERE id=${failure.id}`).toEqual(
-      history,
-    );
+    await database.client`UPDATE kabiro.agent_turn
+      SET coding_pause = coding_pause || jsonb_build_object('state','resumed','resumedByTurnId',${replacement.id}::text,'completedAt',to_jsonb(now()))
+      WHERE id=${failure.id}`;
+    const [after] =
+      await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
+    expect(after).toEqual(history);
   } finally {
     await database.client.end();
     await host.dispose();

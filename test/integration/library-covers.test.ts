@@ -89,13 +89,16 @@ test("library covers persist separately, enforce owning-scope authority and neve
       owner,
       project,
     );
-    await database.client`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,authorized_by)
-      VALUES (${libraryId},${mcpSave.revisionId},'ready',2,${crypto.randomUUID()},${owner})`;
+    await database.client`UPDATE kabiro.mcp_library
+      SET connection_revision_id=${mcpSave.revisionId},connection_state='ready',connection_version=2,
+          credential_epoch=${crypto.randomUUID()},authorized_by=${owner}
+      WHERE id=${libraryId}`;
     const [connection] =
-      await database.client`SELECT * FROM kabiro.mcp_connection WHERE id=${libraryId}`;
+      await database.client`SELECT connection_revision_id,connection_state,connection_version,secret_key,credential_epoch,tools,allowed_tools,project_grants,authorized_by,connection_updated_at
+        FROM kabiro.mcp_library WHERE id=${libraryId}`;
     if (!connection) throw new Error("Owned MCP connection was not retained");
     const choices = [
-      ...(await database.client`SELECT * FROM kabiro.skill_choice WHERE library_id=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId}`),
     ];
     const first = fixtureValue(
       libraryCoverCatalog.find((cover) => cover.key !== defaultLibraryCover(libraryId)),
@@ -132,10 +135,11 @@ test("library covers persist separately, enforce owning-scope authority and neve
     expect((await skillEntry()).revisions).toEqual(skillRevision);
     expect((await mcpEntry()).revisions).toEqual(mcpRevision);
     expect([
-      ...(await database.client`SELECT * FROM kabiro.mcp_connection WHERE id=${libraryId}`),
+      ...(await database.client`SELECT connection_revision_id,connection_state,connection_version,secret_key,credential_epoch,tools,allowed_tools,project_grants,authorized_by,connection_updated_at
+        FROM kabiro.mcp_library WHERE id=${libraryId}`),
     ]).toEqual([connection]);
     expect([
-      ...(await database.client`SELECT * FROM kabiro.skill_choice WHERE library_id=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.library_choice WHERE kind='skill' AND library_id=${libraryId}`),
     ]).toEqual(choices);
     const skillCover = (await skillEntry()).cover,
       mcpCover = (await mcpEntry()).cover;

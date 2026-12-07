@@ -560,20 +560,18 @@ test.each(["agent", "integration"] as const)(
         const id = fixtureValue(ids[index], "Owned lineage Turn");
         const file = fixtureValue(files[index === 3 ? 2 : index], "Owned lineage attachment");
         const authority = { ...f.initial.authority, ...(index === 3 ? { review } : {}) };
-        await f.database.client`INSERT INTO kabiro.agent_turn(
-          id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,created_at)
-          VALUES(${id},${crypto.randomUUID()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},
-            ${JSON.stringify({ kind: index === 3 ? "change-review" : "change-prompt" })}::jsonb,
-            ${"a".repeat(64)},${JSON.stringify(authority)}::jsonb,'stopped',
-            ${`2100-01-01T00:00:00.000${microseconds}Z`}::timestamptz)`;
         const content = JSON.stringify({
           sources: [
             { label: `Implementation reference ${index}`, content: attachmentMarkdown(file) },
           ],
         });
-        await f.database.client`INSERT INTO kabiro.agent_turn_attachment_context(
-          turn_id,source,content)
-          VALUES(${id},'admission',${content})`;
+        await f.database.client`INSERT INTO kabiro.agent_turn(
+          id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority,state,attachment_contexts,created_at)
+          VALUES(${id},${crypto.randomUUID()},${f.projectID},${f.ticketID},${f.changeID},${f.userID},
+            ${JSON.stringify({ kind: index === 3 ? "change-review" : "change-prompt" })}::jsonb,
+            ${"a".repeat(64)},${JSON.stringify(authority)}::jsonb,'stopped',
+            ${JSON.stringify({ admission: content })}::jsonb,
+            ${`2100-01-01T00:00:00.000${microseconds}Z`}::timestamptz)`;
       }
       const producerID =
         source === "agent" ? fixtureValue(ids[0], "Exact producer") : crypto.randomUUID();

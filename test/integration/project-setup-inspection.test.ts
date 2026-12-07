@@ -746,8 +746,20 @@ test("actual Forgejo atomically applies only confirmed missing setup files and r
       connection: async () => ({ apiKey: "not-a-production-key" }),
       ready: async () => {
         ready++;
-        await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
-          VALUES(${crypto.randomUUID()},${projectID},'configuration','ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${manager},now()) ON CONFLICT(project_id,task) DO NOTHING`;
+        const now = new Date().toISOString();
+        await database.client`UPDATE kabiro.project
+          SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+            id: crypto.randomUUID(),
+            state: "ready",
+            payload: { task: "configuration", commandId: crypto.randomUUID() },
+            result: null,
+            error: null,
+            createdBy: manager,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: now,
+          })}::jsonb)
+          WHERE id=${projectID} AND (setup_readiness->'configuration') IS NULL`;
       },
       generate: async (input) => {
         generations++;

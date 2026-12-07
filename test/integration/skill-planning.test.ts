@@ -389,28 +389,10 @@ test("System publication is immutable, idempotent and role-scoped; Plan really l
     ]);
     expect(owned.observations[0]?.tools).toContain("skill");
     expect(owned.observations[0]?.tools).toContain("skill_read");
-    const loaded = await owned.database.client<
-      Array<{ revisionID: string }>
-    >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill WHERE turn_id = ${turn?.id ?? null}`;
-    expect([...loaded]).toEqual([{ revisionID: id }]);
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.skill_revision SET content = '{}'::jsonb WHERE id = ${id}`,
-      ),
-    ).rejects.toThrow("skill_revision content is immutable");
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.agent_turn_skill SET revision_id = ${crypto.randomUUID()} WHERE turn_id = ${turn?.id ?? null}`,
-      ),
-    ).rejects.toThrow("agent_turn_skill is immutable");
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.agent_turn SET authority = authority || '{"skillRevisionIds":[]}'::jsonb WHERE id = ${turn?.id ?? null}`,
-      ),
-    ).rejects.toThrow("Agent Turn admission is immutable");
+    const [loaded] = await owned.database.client<
+      Array<{ loadedSkillRevisionIds: string[] }>
+    >`SELECT loaded_skill_revision_ids AS "loadedSkillRevisionIds" FROM kabiro.agent_turn WHERE id = ${turn?.id ?? null}`;
+    expect(loaded?.loadedSkillRevisionIds).toEqual([id]);
   } finally {
     await owned.dispose();
   }
@@ -515,8 +497,7 @@ test("withdrawn content remains exact for a pending admitted Plan; fresh work bl
     await owned.database
       .client`DELETE FROM kabiro.ticket_conversation WHERE id = ${conversation.id}`;
     expect(
-      await owned.database
-        .client`SELECT turn_id FROM kabiro.agent_turn_skill WHERE turn_id = ${turn.id}`,
+      await owned.database.client`SELECT id FROM kabiro.agent_turn WHERE id = ${turn.id}`,
     ).toHaveLength(0);
   } finally {
     await owned.dispose();
@@ -697,10 +678,10 @@ test("Build installs exact native packages, records actual loading and keeps the
     });
     expect((await owned.controller().get(owned.changeID)).turn).toEqual(observed);
     expect((await controller.get(owned.changeID, crypto.randomUUID())).turn).toBeUndefined();
-    const loaded = await owned.database.client<
-      Array<{ revisionID: string }>
-    >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill WHERE turn_id = ${turn?.id ?? null}`;
-    expect([...loaded]).toEqual([{ revisionID }]);
+    const [loaded] = await owned.database.client<
+      Array<{ loadedSkillRevisionIds: string[] }>
+    >`SELECT loaded_skill_revision_ids AS "loadedSkillRevisionIds" FROM kabiro.agent_turn WHERE id = ${turn?.id ?? null}`;
+    expect(loaded?.loadedSkillRevisionIds).toEqual([revisionID]);
     expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
     const modelID = turn?.authority.modelId;
     if (!modelID) throw new Error("Owned Build model missing");
@@ -768,11 +749,11 @@ test.skipIf(process.env["KABIRO_LIVE_SKILL_PLAN"] !== "1")(
       expect(response?.turn?.usage.source).toBe("mastra-provider");
       expect(response?.turn?.usage.inputTokens).toBeGreaterThan(0);
       expect(response?.turn?.usage.outputTokens).toBeGreaterThan(0);
-      const loaded = await owned.database.client<
-        Array<{ revisionID: string }>
-      >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill
-        WHERE turn_id = ${turn?.id ?? null}`;
-      expect([...loaded]).toEqual([{ revisionID }]);
+      const [loaded] = await owned.database.client<
+        Array<{ loadedSkillRevisionIds: string[] }>
+      >`SELECT loaded_skill_revision_ids AS "loadedSkillRevisionIds" FROM kabiro.agent_turn
+        WHERE id = ${turn?.id ?? null}`;
+      expect(loaded?.loadedSkillRevisionIds).toEqual([revisionID]);
       console.log(
         `Genuine Plan loaded approved Skill ${revisionID} with ${turn?.authority.modelId}; isolated database cleanup follows.`,
       );

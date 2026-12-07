@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm";
-import { sampleLearningCase } from "#domain/conversation/learning";
+import { and, eq, inArray } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurnSkill, learningSourceArtifact, skillLibrary, skillRevision } from "#db/schema";
+import { agentTurn, skillLibrary, skillRevision } from "#db/schema";
+import { sampleLearningCase } from "#domain/conversation/learning";
 import { learningEnabledIn } from "./authority";
 
 export type LearningSourceArtifact = { reference: string; body: string; truncated: boolean };
@@ -12,24 +12,33 @@ export async function retainLearningArtifactsIn(
 ) {
   if (!sampleLearningCase(`turn:${turn.id}`, "completed") || !artifacts.length) return;
   const db = drizzleTransaction(sql);
-  const [personal] = await db
-    .select({ turnId: agentTurnSkill.turnId })
-    .from(agentTurnSkill)
-    .innerJoin(skillRevision, eq(skillRevision.id, agentTurnSkill.revisionId))
-    .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(and(eq(agentTurnSkill.turnId, turn.id), eq(skillLibrary.scope, "personal")))
-    .limit(1);
+  const [turnRow] = await db
+    .select({ loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds })
+    .from(agentTurn)
+    .where(eq(agentTurn.id, turn.id));
+  const loadedIds = turnRow?.loadedSkillRevisionIds ?? [];
+  const [personal] = loadedIds.length
+    ? await db
+        .select({ id: skillRevision.id })
+        .from(skillRevision)
+        .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
+        .where(and(inArray(skillRevision.id, loadedIds), eq(skillLibrary.scope, "personal")))
+        .limit(1)
+    : [];
   const ownerId = turn.command.ticketId && !personal ? null : turn.command.createdBy;
   if (!(await learningEnabledIn(sql, turn.command.projectId, ownerId))) return;
-  for (const [ordinal, artifact] of artifacts
+  const retained = artifacts
     .filter((item) => item.body.trim())
     .slice(0, 3)
-    .entries())
-    await db.insert(learningSourceArtifact).values({
-      turnId: turn.id,
+    .map((artifact, ordinal) => ({
       ordinal,
       reference: artifact.reference.slice(0, 400),
       body: artifact.body.slice(0, 2_000),
       truncated: artifact.truncated || artifact.body.length > 2_000,
-    });
+    }));
+  if (retained.length)
+    await db
+      .update(agentTurn)
+      .set({ learningArtifacts: retained })
+      .where(eq(agentTurn.id, turn.id));
 }

@@ -1,6 +1,7 @@
+import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { agentTurnSkill, auditEvent } from "#db/schema";
+import { agentTurn, auditEvent } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation/attachments";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -107,12 +108,13 @@ async function recordLoadedSkills(
   const owned = await deps.turns.validateExecution(ownerID, token, async (tx) => {
     for (const revisionID of revisionIDs) {
       await drizzleTransaction(tx)
-        .insert(agentTurnSkill)
-        .values({
-          turnId: ownerID,
-          revisionId: revisionID,
+        .update(agentTurn)
+        .set({
+          loadedSkillRevisionIds: expression<
+            string[]
+          >`CASE WHEN ${agentTurn.loadedSkillRevisionIds} ? ${revisionID} THEN ${agentTurn.loadedSkillRevisionIds} ELSE ${agentTurn.loadedSkillRevisionIds} || to_jsonb(${revisionID}::text) END`,
         })
-        .onConflictDoNothing({ target: [agentTurnSkill.turnId, agentTurnSkill.revisionId] });
+        .where(eq(agentTurn.id, ownerID));
     }
   });
   if (!owned) throw new CommandError("conflict", "The Agent no longer owns this Skill load");

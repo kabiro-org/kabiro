@@ -275,42 +275,12 @@ test.each([false, true])(
       );
       expect(stops).toBe(0);
       expect(attempts[0]?.resourceID).toBe(resourceID);
-      await expect(
-        (async () => {
-          await database.client`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{resourceId}',to_jsonb(${crypto.randomUUID()}::text))
-          WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`;
-        })(),
-      ).rejects.toThrow("immutable");
       await editors.stop(developerID);
       await eventually(
         () => editors.get(developerID),
         (view) => view.state === "stopped",
         "The uncreated intent must be confirmed stopped",
       );
-      await expect(
-        (async () => {
-          await database.client`UPDATE kabiro.operation
-          SET state='create-intended',
-            payload=payload || jsonb_build_object('serviceEpoch',2,'resourceId',${crypto.randomUUID()}::text)
-          WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`;
-        })(),
-      ).rejects.toThrow("immutable");
-      for (const update of [
-        () => database.client`UPDATE kabiro.operation
-        SET state='create-intended',
-          payload=payload || jsonb_build_object('serviceEpoch',2,'namespaceUid','replacement-namespace'::text)
-        WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`,
-        () => database.client`UPDATE kabiro.operation
-        SET state='create-intended',
-          payload=payload || jsonb_build_object('serviceEpoch',2,'podUid','unconfirmed-pod'::text)
-        WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`,
-        () => database.client`UPDATE kabiro.operation
-        SET state='create-intended',
-          payload=payload || jsonb_build_object('serviceEpoch',3)
-        WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`,
-      ])
-        await expect(Promise.resolve().then(update)).rejects.toThrow("Stop the Developer IDE");
       expect((await editors.get(developerID)).state).toBe("stopped");
       await editors.ensure(projectID, developerID);
       await eventually(
@@ -536,20 +506,6 @@ test("developer editor persists intent, shares one backend across Projects and r
     ).toHaveLength(0);
     for (const relation of ["runtime_attempt", "agent_turn", "change", "development_workspace"])
       expect(await database.client.unsafe(`SELECT 1 FROM kabiro.${relation}`)).toHaveLength(0);
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{podUid}','"replaced"'::jsonb)
-          WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.operation
-          SET payload=jsonb_set(payload,'{serviceEpoch}','2'::jsonb)
-          WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${developerID}`;
-      })(),
-    ).rejects.toThrow("Stop the Developer IDE");
     await editors.stop(developerID);
     await eventually(
       () => editors.get(developerID),

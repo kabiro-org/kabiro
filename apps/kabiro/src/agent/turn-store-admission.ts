@@ -1,5 +1,7 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
 import type { z } from "zod";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { agentTurn } from "#db/schema";
 import {
   type AgentTurnCommand,
   agentTurnAuthorityInput,
@@ -7,8 +9,6 @@ import {
   agentTurnCommandInput,
   assertAgentTurnAuthority,
 } from "#domain/conversation/agent-turn";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, agentTurnMcp } from "#db/schema";
 import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
@@ -35,7 +35,7 @@ async function bindAdmittedTurnMcpIn(
   const [initial] =
     authority.mode === "build" && "changeId" in command
       ? await db
-          .select({ id: agentTurn.id })
+          .select({ id: agentTurn.id, admittedMcp: agentTurn.admittedMcp })
           .from(agentTurn)
           .where(
             and(
@@ -48,21 +48,13 @@ async function bindAdmittedTurnMcpIn(
           .limit(1)
       : [];
   if (initial) {
-    await db.insert(agentTurnMcp).select(
-      db
-        .select({
-          turnId: expression<string>`${record.id}::uuid`.as("turn_id"),
-          connectionId: agentTurnMcp.connectionId,
-          payload: expression<
-            Record<string, unknown>
-          >`jsonb_set(${agentTurnMcp.payload}, '{turnId}', to_jsonb(${record.id}::text))`.as(
-            "payload",
-          ),
-          createdAt: expression<Date>`now()`.as("created_at"),
-        })
-        .from(agentTurnMcp)
-        .where(eq(agentTurnMcp.turnId, initial.id)),
-    );
+    const copied: Record<string, Record<string, unknown>> = {};
+    for (const [connectionId, payload] of Object.entries(initial.admittedMcp)) {
+      copied[connectionId] = { ...payload, turnId: record.id };
+    }
+    if (Object.keys(copied).length) {
+      await db.update(agentTurn).set({ admittedMcp: copied }).where(eq(agentTurn.id, record.id));
+    }
     return;
   }
   const inputSources =
@@ -76,11 +68,10 @@ async function bindAdmittedTurnMcpIn(
           command.createdBy,
         )
       : []);
-  for (const source of inputSources) {
-    await db.insert(agentTurnMcp).values({
-      turnId: record.id,
-      connectionId: source.connectionId,
-      payload: {
+  if (inputSources.length) {
+    const admitted: Record<string, Record<string, unknown>> = {};
+    for (const source of inputSources) {
+      admitted[source.connectionId] = {
         turnId: record.id,
         connectionId: source.connectionId,
         credentialEpoch: source.credentialEpoch,
@@ -88,8 +79,16 @@ async function bindAdmittedTurnMcpIn(
         policyVersion: source.policyVersion,
         tools: source.tools,
         required: true,
-      },
-    });
+      };
+    }
+    await db
+      .update(agentTurn)
+      .set({
+        admittedMcp: expression<
+          Record<string, Record<string, unknown>>
+        >`${agentTurn.admittedMcp} || ${JSON.stringify(admitted)}::jsonb`,
+      })
+      .where(eq(agentTurn.id, record.id));
   }
   await createMCPLibrary(database).admitIn(
     transaction,

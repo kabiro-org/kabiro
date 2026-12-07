@@ -3,7 +3,6 @@ import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  agentTurnCodingPause,
   change,
   changeAgentSession,
   changeAgentTurnIntent,
@@ -74,29 +73,29 @@ export async function recordAdmissionSideEffectsIn(params: {
       reason !== "finish-reserve-used"
     )
       throw new Error("Coding allowance denial has no valid pause reason");
-    await db.insert(agentTurnCodingPause).values({
-      turnId: record.id,
-      state: "paused",
-      reason,
-      resumedByTurnId: null,
-    });
+    await db
+      .update(agentTurn)
+      .set({
+        codingPause: {
+          state: "paused",
+          reason,
+          resumedByTurnId: null,
+          completedAt: null,
+        },
+      })
+      .where(eq(agentTurn.id, record.id));
   }
   if (input.kind === "change-prompt" && input.resume === true)
     await db
-      .update(agentTurnCodingPause)
+      .update(agentTurn)
       .set({
-        state: "resumed",
-        resumedByTurnId: record.id,
-        updatedAt: query`now()`,
-        completedAt: query`now()`,
+        codingPause: query`${agentTurn.codingPause} || jsonb_build_object('state', 'resumed', 'resumedByTurnId', ${record.id}::text, 'completedAt', to_jsonb(now()))`,
       })
-      .from(agentTurn)
       .where(
         and(
-          eq(agentTurnCodingPause.turnId, agentTurn.id),
           eq(agentTurn.changeId, changeID),
-          eq(agentTurnCodingPause.state, "paused"),
-          isNull(agentTurnCodingPause.resumedByTurnId),
+          query<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+          query<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
         ),
       );
   const userPrompt =

@@ -19,7 +19,6 @@ import {
   developmentWorkspace,
   project,
   projectMembership,
-  projectSetupReadiness,
   runtimeAttempt,
   ticket,
   workspaceShare,
@@ -108,18 +107,7 @@ export function createProjectAppPreviews(
           eq(project.id, projectID),
           or(
             query<boolean>`(${project.stagingPreview}->>'runtimeAttemptId') IS NOT NULL`,
-            exists(
-              db
-                .select({ id: projectSetupReadiness.id })
-                .from(projectSetupReadiness)
-                .where(
-                  and(
-                    eq(projectSetupReadiness.projectId, projectID),
-                    eq(projectSetupReadiness.task, "configuration"),
-                    eq(projectSetupReadiness.state, "ready"),
-                  ),
-                ),
-            ),
+            query<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
           ),
         ),
       );

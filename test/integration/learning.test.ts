@@ -176,8 +176,9 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
         VALUES(${id},${command},${owned.projectID},${owned.ticketID},${owned.changeID},${owned.userID},
           ${JSON.stringify(input)}::jsonb,${"b".repeat(64)},${JSON.stringify(authority)}::jsonb,'running',${crypto.randomUUID()},now()+interval '1 minute')`;
       if (personal)
-        await database.client`INSERT INTO kabiro.agent_turn_skill(turn_id,revision_id)
-          VALUES(${id},${skill})`;
+        await database.client`UPDATE kabiro.agent_turn
+          SET loaded_skill_revision_ids = loaded_skill_revision_ids || to_jsonb(${skill}::text)
+          WHERE id=${id}`;
       await database.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,
         outcome_summary=${personal ? null : "Owned completed Build summary"},updated_at=now() WHERE id=${id}`;
       await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,settled_at,outcome)
@@ -301,8 +302,9 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
           ${index === 5 ? owned.userID : null},${index === 5 ? null : owned.projectID})`;
       await database.client`INSERT INTO kabiro.skill_revision(id,skill_key,revision,content,content_digest,created_by,library_id)
         VALUES(${skill.id},${`owned-guidance-${index}`},1,${JSON.stringify(skill.content)}::jsonb,${"a".repeat(64)},${owned.userID},${skill.library})`;
-      await database.client`INSERT INTO kabiro.agent_turn_skill(turn_id,revision_id)
-        VALUES(${turn},${skill.id})`;
+      await database.client`UPDATE kabiro.agent_turn
+        SET loaded_skill_revision_ids = loaded_skill_revision_ids || to_jsonb(${skill.id}::text)
+        WHERE id=${turn}`;
     }
     await database.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, [
@@ -585,19 +587,15 @@ test("source collection retains real personal scope and never treats an unsuppor
         throw new Error("Owned retention rollback");
       }),
     ).rejects.toThrow("Owned retention rollback");
-    expect(
-      await database.client`SELECT ordinal FROM kabiro.learning_source_artifact
-        WHERE turn_id=${turn}`,
-    ).toHaveLength(0);
+    const [rolledBack] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(rolledBack?.learning_artifacts).toEqual([]);
     await database.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, artifacts),
     );
-    expect([
-      ...(await database.client`SELECT ordinal,reference,body,truncated
-          FROM kabiro.learning_source_artifact
-          WHERE turn_id=${turn}
-          ORDER BY ordinal`),
-    ]).toEqual(
+    const [retained] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(retained?.learning_artifacts).toEqual(
       artifacts.slice(1, 4).map((artifact, ordinal) => ({
         ordinal,
         reference: artifact.reference.slice(0, 400),
@@ -641,10 +639,9 @@ test("source collection retains real personal scope and never treats an unsuppor
         { reference: "knowledge:paused:v1", body: "Must not be retained.", truncated: false },
       ]),
     );
-    expect(
-      await database.client`SELECT ordinal FROM kabiro.learning_source_artifact
-        WHERE turn_id=${turn}`,
-    ).toHaveLength(3);
+    const [paused] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(paused?.learning_artifacts).toHaveLength(3);
     await policy.set(owned.userID, {
       commandId: crypto.randomUUID(),
       projectId: owned.projectID,

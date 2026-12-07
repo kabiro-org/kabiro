@@ -126,10 +126,11 @@ export const skillRevision = kabiroSchema.table(
   ],
 );
 
-export const skillChoice = kabiroSchema.table(
-  "skill_choice",
+export const libraryChoice = kabiroSchema.table(
+  "library_choice",
   {
     id: uuid("id").primaryKey().defaultRandom().notNull(),
+    kind: text("kind").$type<"mcp" | "skill">().notNull(),
     libraryId: uuid("library_id").notNull(),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     contextId: uuid("context_id").notNull(),
@@ -143,30 +144,26 @@ export const skillChoice = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("skill_choice_library_idx").using("btree", table.libraryId.asc().nullsLast()),
-    index("skill_choice_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
-    index("skill_choice_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
-    index("skill_choice_scope_context_idx").using(
+    index("library_choice_kind_library_idx").using(
       "btree",
+      table.kind.asc().nullsLast(),
+      table.libraryId.asc().nullsLast(),
+    ),
+    index("library_choice_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
+    index("library_choice_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
+    index("library_choice_kind_scope_context_idx").using(
+      "btree",
+      table.kind.asc().nullsLast(),
       table.scope.asc().nullsLast(),
       table.contextId.asc().nullsLast(),
     ),
     foreignKey({
-      columns: [table.libraryId],
-      foreignColumns: [skillLibrary.id],
-      name: "skill_choice_library_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [skillRevision.id],
-      name: "skill_choice_revision_id_fkey",
-    }),
-    foreignKey({
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
-      name: "skill_choice_created_by_fkey",
+      name: "library_choice_created_by_fkey",
     }).onDelete("set null"),
-    unique("skill_choice_library_scope_context_user_role_key").on(
+    unique("library_choice_kind_library_scope_context_user_role_key").on(
+      table.kind,
       table.libraryId,
       table.scope,
       table.contextId,
@@ -174,25 +171,30 @@ export const skillChoice = kabiroSchema.table(
       table.role,
     ),
     check(
-      "skill_choice_scope_check",
+      "library_choice_kind_check",
+      sql`${table.kind} = ANY (ARRAY['mcp'::text, 'skill'::text])`,
+    ),
+    check(
+      "library_choice_scope_check",
       sql`${table.scope} = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])`,
     ),
     check(
-      "skill_choice_role_check",
+      "library_choice_role_check",
       sql`${table.role} = ANY (ARRAY['planning'::text, 'build'::text])`,
     ),
     check(
-      "skill_choice_state_check",
+      "library_choice_state_check",
       sql`${table.state} = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])`,
     ),
-    check("skill_choice_version_check", sql`${table.version} > 0`),
+    check("library_choice_version_check", sql`${table.version} > 0`),
   ],
 );
 
-export const skillShareProposal = kabiroSchema.table(
-  "skill_share_proposal",
+export const libraryShareProposal = kabiroSchema.table(
+  "library_share_proposal",
   {
     id: uuid("id").primaryKey().defaultRandom().notNull(),
+    kind: text("kind").$type<"mcp" | "skill">().notNull(),
     revisionId: uuid("revision_id").notNull(),
     target: text("target").$type<"project" | "system">().notNull(),
     projectId: uuid("project_id"),
@@ -206,55 +208,53 @@ export const skillShareProposal = kabiroSchema.table(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("skill_share_proposal_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
-    index("skill_share_proposal_project_idx").using("btree", table.projectId.asc().nullsLast()),
-    index("skill_share_proposal_proposed_by_idx").using(
+    index("library_share_proposal_kind_revision_idx").using(
+      "btree",
+      table.kind.asc().nullsLast(),
+      table.revisionId.asc().nullsLast(),
+    ),
+    index("library_share_proposal_project_idx").using("btree", table.projectId.asc().nullsLast()),
+    index("library_share_proposal_proposed_by_idx").using(
       "btree",
       table.proposedBy.asc().nullsLast(),
     ),
-    index("skill_share_proposal_accepted_library_idx").using(
+    index("library_share_proposal_accepted_library_idx").using(
       "btree",
       table.acceptedLibraryId.asc().nullsLast(),
     ),
-    index("skill_share_proposal_accepted_by_idx").using(
+    index("library_share_proposal_accepted_by_idx").using(
       "btree",
       table.acceptedBy.asc().nullsLast(),
     ),
     foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [skillRevision.id],
-      name: "skill_share_proposal_revision_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],
-      name: "skill_share_proposal_project_id_fkey",
+      name: "library_share_proposal_project_id_fkey",
     }).onDelete("cascade"),
     foreignKey({
       columns: [table.proposedBy],
       foreignColumns: [authUser.id],
-      name: "skill_share_proposal_proposed_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.acceptedLibraryId],
-      foreignColumns: [skillLibrary.id],
-      name: "skill_share_proposal_accepted_library_id_fkey",
+      name: "library_share_proposal_proposed_by_fkey",
     }),
     foreignKey({
       columns: [table.acceptedBy],
       foreignColumns: [authUser.id],
-      name: "skill_share_proposal_accepted_by_fkey",
+      name: "library_share_proposal_accepted_by_fkey",
     }).onDelete("set null"),
     check(
-      "skill_share_proposal_target_check",
+      "library_share_proposal_kind_check",
+      sql`${table.kind} = ANY (ARRAY['mcp'::text, 'skill'::text])`,
+    ),
+    check(
+      "library_share_proposal_target_check",
       sql`${table.target} = ANY (ARRAY['project'::text, 'system'::text])`,
     ),
     check(
-      "skill_share_proposal_state_check",
+      "library_share_proposal_state_check",
       sql`${table.state} = ANY (ARRAY['proposed'::text, 'accepted'::text])`,
     ),
     check(
-      "skill_share_proposal_target_project_check",
+      "library_share_proposal_target_project_check",
       sql`((${table.target} = 'project'::text) AND (${table.projectId} IS NOT NULL)) OR ((${table.target} = 'system'::text) AND (${table.projectId} IS NULL))`,
     ),
   ],

@@ -1,7 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurnAttachmentContext, attachment, attachmentReference } from "#db/schema";
+import { agentTurn, attachment, attachmentReference } from "#db/schema";
 import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -129,16 +129,31 @@ export async function recordTurnContextIn(
   content: string,
   ignoreConflict: boolean,
 ) {
-  const query = db.insert(agentTurnAttachmentContext).values({
-    turnId,
-    source,
-    content,
-  });
-  await (ignoreConflict
-    ? query.onConflictDoNothing({
-        target: [agentTurnAttachmentContext.turnId, agentTurnAttachmentContext.source],
+  const entry = JSON.stringify({ [source]: content });
+  if (ignoreConflict) {
+    await db
+      .update(agentTurn)
+      .set({
+        attachmentContexts: expression<
+          Record<string, string>
+        >`CASE WHEN ${agentTurn.attachmentContexts} ? ${source} THEN ${agentTurn.attachmentContexts} ELSE ${agentTurn.attachmentContexts} || ${entry}::jsonb END`,
       })
-    : query);
+      .where(eq(agentTurn.id, turnId));
+    return;
+  }
+  const updated = await db
+    .update(agentTurn)
+    .set({
+      attachmentContexts: expression<
+        Record<string, string>
+      >`${agentTurn.attachmentContexts} || ${entry}::jsonb`,
+    })
+    .where(
+      and(eq(agentTurn.id, turnId), expression`NOT (${agentTurn.attachmentContexts} ? ${source})`),
+    )
+    .returning({ id: agentTurn.id });
+  if (updated.length !== 1)
+    throw new CommandError("conflict", "Turn attachment context already recorded");
 }
 
 export async function readVerifiedAttachmentBytes(

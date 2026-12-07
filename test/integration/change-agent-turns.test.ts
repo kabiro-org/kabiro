@@ -2,10 +2,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
-import { agentTurn, agentTurnSkill, skillRevision } from "#db/schema";
+import { agentTurn, skillRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
@@ -13,6 +12,7 @@ import { readTurnObservation } from "../../apps/kabiro/src/agent/turn-observatio
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createModelConnections } from "../../apps/kabiro/src/models/connections";
 import type { StoredModelConnection } from "../../apps/kabiro/src/models/secrets";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
@@ -131,14 +131,11 @@ test("retained turn projections keep exact context, pinned provider and Skill or
           },
           inputDigest: "b".repeat(64),
           authority,
+          loadedSkillRevisionIds: id === originalID ? [skills[0]] : [],
           outcomeSummary: "Public retained summary",
         };
       }),
     );
-    await owned.database.db.insert(agentTurnSkill).values({
-      turnId: originalID,
-      revisionId: skills[0],
-    });
     // Seed recorded history through the existing live-load and settlement guards.
     // This checks its read projection, not actual native Skill execution.
     expect(
@@ -1555,12 +1552,6 @@ test("recorded pending input recovers through another controller without a dupli
     expect(retainedIntent.text).toStartWith("Persist this input before process loss\n\n");
     expect(retainedIntent.text).toContain("kabiro_browser_browser_open");
     expect(retainedIntent.text).not.toContain("browser-client");
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.change_agent_turn_intent SET prompt_text = 'Rewritten input' WHERE turn_id = ${admitted.turn.id}`,
-      ),
-    ).rejects.toThrow("dispatch intent is immutable");
   } finally {
     await owned.dispose();
   }

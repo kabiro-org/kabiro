@@ -12,7 +12,6 @@ import {
   installationSetting,
   operation,
   projectMembership,
-  projectSetupReadiness,
   project as projectTable,
 } from "#db/schema";
 import { type createForgejoAccess, forgeUsername } from "#forge/access";
@@ -61,13 +60,12 @@ export function createForgeAccessReconciliation(options: {
               eq(operation.state, "committed"),
               notExists(
                 db
-                  .select({ id: projectSetupReadiness.id })
-                  .from(projectSetupReadiness)
+                  .select({ id: projectTable.id })
+                  .from(projectTable)
                   .where(
                     and(
-                      eq(projectSetupReadiness.projectId, projectID),
-                      eq(projectSetupReadiness.task, "configuration"),
-                      eq(projectSetupReadiness.state, "ready"),
+                      eq(projectTable.id, projectID),
+                      typedSQL`${projectTable.setupReadiness}->'configuration'->>'state' = 'ready'`,
                     ),
                   ),
               ),

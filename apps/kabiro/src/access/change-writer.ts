@@ -116,11 +116,9 @@ export async function claimAgentWriterIn(
     throw new CommandError("conflict", "Wait for editing takeover before starting the Agent");
   if (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== turnID) {
     const [settled] = await sql<{ requiresFence: boolean | null }[]>`SELECT previous.id,
-        ((session.state='failed' AND previous.state='failed' AND NOT EXISTS(
-          SELECT 1 FROM kabiro.agent_turn_coding_pause pause
-          WHERE pause.turn_id=previous.id
-            AND pause.state='paused'
-            AND pause.resumed_by_turn_id IS NULL))
+        ((session.state='failed' AND previous.state='failed' AND NOT COALESCE(
+          previous.coding_pause->>'state'='paused'
+            AND previous.coding_pause->>'resumedByTurnId' IS NULL, false))
           OR (session.change_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
             AND previous.state IN ('failed','stopped'))
           OR (session.state='waiting' AND previous.state='completed')) AS "requiresFence"

@@ -4,10 +4,10 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   agentTurn,
-  skillChoice,
+  libraryChoice,
+  libraryShareProposal,
   skillLibrary,
   skillRevision,
-  skillShareProposal,
 } from "#db/schema";
 import { skillScopeInput } from "#domain/conversation/skill-library";
 import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
@@ -115,9 +115,9 @@ export function proposalManagerVisibility(
   projectId: string | undefined,
 ) {
   return or(
-    and(eq(skillShareProposal.target, "system"), expression`${access.canManageSystem}`),
+    and(eq(libraryShareProposal.target, "system"), expression`${access.canManageSystem}`),
     and(
-      eq(skillShareProposal.projectId, projectId ?? NIL_UUID),
+      eq(libraryShareProposal.projectId, projectId ?? NIL_UUID),
       expression`${access.canManageProject}`,
     ),
   );
@@ -210,8 +210,9 @@ export async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: stri
     );
     if (starter.enabled)
       for (const role of starter.content.roles)
-        await db.insert(skillChoice).values({
+        await db.insert(libraryChoice).values({
           id: crypto.randomUUID(),
+          kind: "skill",
           libraryId: library.id,
           scope: "system",
           contextId: NIL_UUID,

@@ -120,8 +120,19 @@ test("account reconciliation preserves initial import setup's workflow ownership
       FROM kabiro.project WHERE id=${owned.projectID}`;
     await forge.reconcile(owned.userID);
     expect(protections.at(-1)?.protectedFiles).toBeUndefined();
-    await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
-      VALUES(${crypto.randomUUID()},${owned.projectID},'configuration','ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${owned.userID},now())`;
+    await database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+        id: crypto.randomUUID(),
+        state: "ready",
+        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        result: null,
+        error: null,
+        createdBy: owned.userID,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+      })}::jsonb)
+      WHERE id=${owned.projectID}`;
     await forge.reconcile(owned.userID);
     expect(protections.at(-1)?.protectedFiles).toBe(".forgejo/workflows/kabiro-verification.yml");
   } finally {

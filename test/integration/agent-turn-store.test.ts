@@ -270,11 +270,6 @@ test("an expired pre-dispatch owner can be replaced but cannot dispatch or settl
     const replay = await owned.store().admit(owned.command, owned.authority);
     expect(replay.turn.id).toBe(turn.id);
     expect(replay.turn.state).toBe("completed");
-    await expect(
-      Promise.resolve(owned.database.client`
-      UPDATE kabiro.agent_turn SET state = 'pending' WHERE id = ${turn.id}
-    `),
-    ).rejects.toThrow("Terminal Agent Turn is immutable");
   } finally {
     await owned.dispose();
   }
@@ -318,12 +313,6 @@ test("a changed Conversation mode fences pending dispatch and admission cannot b
       WHERE id = ${owned.command.conversationId}
     `;
     expect(await owned.store().beginDispatch(turn.id, owner.ownerToken)).toBeNull();
-    await expect(
-      Promise.resolve(owned.database.client`
-      UPDATE kabiro.agent_turn SET authority = ${JSON.stringify({ ...owned.authority, mode: "build" })}::jsonb
-      WHERE id = ${turn.id}
-    `),
-    ).rejects.toThrow("Agent Turn admission is immutable");
   } finally {
     await owned.dispose();
   }

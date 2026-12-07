@@ -1,8 +1,7 @@
-import { and, eq, isNull, notInArray, sql as query } from "drizzle-orm";
+import { and, eq, notInArray, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  agentTurnCodingPause,
   changeCommitOperation,
   conversationContext,
   modelConnectionVersion,
@@ -62,13 +61,12 @@ async function assertCodingNotPausedIn(
   isResumePrompt: boolean,
 ) {
   const paused = await db
-    .select({ turnID: agentTurnCodingPause.turnId })
-    .from(agentTurnCodingPause)
-    .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
+    .select({ turnID: agentTurn.id })
+    .from(agentTurn)
     .where(
       and(
-        eq(agentTurnCodingPause.state, "paused"),
-        isNull(agentTurnCodingPause.resumedByTurnId),
+        query<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+        query<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
         eq(agentTurn.changeId, changeID),
         query`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${contextID}`,
       ),

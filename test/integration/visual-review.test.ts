@@ -430,34 +430,33 @@ test("compact chapters and saved frame context use presentation time, not wall d
       INSERT INTO kabiro.review_media(id,change_id,review_id,browser_session_id,kind,commit_sha,state)
       VALUES(${recordingID},${f.changeID},${f.reviewID},${grant.sessionID},'recording',${f.commit},'intended')`;
     await media.publish(recordingID, new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), 1500);
-    for (const [index, item] of [
+    const scenarios = [
       { id: "first-app", kind: "app", position: 0 },
       { id: "source-check", kind: "source", position: null },
       { id: "second-app", kind: "app", position: 750 },
-    ].entries()) {
+    ].map((item, index) => {
       const startedAt = new Date(Date.UTC(2000 + index * 10, 0, 1)).toISOString();
       const endedAt = new Date(Date.UTC(2000 + index * 10, 0, 1, 0, 0, 1)).toISOString();
-      await f.database.client`
-        INSERT INTO kabiro.review_scenario(
-          id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at,completed_at)
-        VALUES(${crypto.randomUUID()},${f.reviewID},${item.id},1,'normal','completed','passed',${item.kind},
-          ${JSON.stringify({
-            reviewId: f.reviewID,
-            id: item.id,
-            title: item.id,
-            category: "normal",
-            observationKind: item.kind,
-            criterion: 1,
-            expected: "Expected",
-            observed: "Observed",
-            status: "passed",
-            startedAt,
-            endedAt,
-            mediaStartedMs: item.position,
-            mediaSessionId: item.kind === "app" ? grant.sessionID : null,
-          })}::jsonb,
-          ${startedAt}::timestamptz,${endedAt}::timestamptz,${endedAt}::timestamptz)`;
-    }
+      return {
+        reviewId: f.reviewID,
+        id: item.id,
+        title: item.id,
+        category: "normal",
+        observationKind: item.kind,
+        criterion: 1,
+        expected: "Expected",
+        observed: "Observed",
+        state: "completed",
+        status: "passed",
+        startedAt,
+        endedAt,
+        mediaStartedMs: item.position,
+        mediaSessionId: item.kind === "app" ? grant.sessionID : null,
+      };
+    });
+    await f.database.client`UPDATE kabiro.candidate_review
+      SET scenarios=${JSON.stringify(scenarios)}::jsonb
+      WHERE id=${f.reviewID}`;
     await f.database.client`UPDATE kabiro.candidate_review SET evidence=${JSON.stringify([
       {
         kind: "browser",

@@ -28,11 +28,11 @@ export async function disableStarterSkillsIn(
   for (const choice of view.choices.filter(
     (item) => item.scope === "system" && item.state === "enable",
   ))
-    await sql`INSERT INTO kabiro.skill_choice(
-        id,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
-      VALUES(${crypto.randomUUID()},${choice.libraryId},'project',${projectID},
+    await sql`INSERT INTO kabiro.library_choice(
+        id,kind,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
+      VALUES(${crypto.randomUUID()},'skill',${choice.libraryId},'project',${projectID},
         '00000000-0000-0000-0000-000000000000',${choice.role},'disable',${choice.revisionId},1,${userID})
-      ON CONFLICT (library_id, scope, context_id, user_id, role) DO NOTHING`;
+      ON CONFLICT (kind, library_id, scope, context_id, user_id, role) DO NOTHING`;
 }
 
 // Actual controller, published OpenCode client and PostgreSQL. External acceptance is injected.
@@ -568,12 +568,9 @@ export async function fixture(
             WHERE kind='usage.policy_command' AND scope_type='execution_policy'
               AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
           await sql`DELETE FROM kabiro.change_editing_request WHERE change_id=${changeID}`;
-          await sql`DELETE FROM kabiro.agent_turn_coding_pause WHERE turn_id IN (SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind='tickets.implementation_order' AND payload->>'projectId'=${projectID}`;
           await sql`DELETE FROM kabiro.project_environment WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.review_scenario
-            WHERE review_id IN (SELECT id FROM kabiro.candidate_review WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${changeID}`;
           await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
@@ -621,16 +618,12 @@ export async function fixture(
             WHERE kind IN ('mcp.secret_write','mcp.token_refresh','mcp.connect','mcp.oauth_flow')
               AND scope_type='connection' AND scope_id IN
                 (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.mcp_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
-          await sql`DELETE FROM kabiro.mcp_choice WHERE context_id=${projectID} OR created_by=${userID}`;
-          await sql`DELETE FROM kabiro.skill_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
-          await sql`DELETE FROM kabiro.skill_choice WHERE context_id=${projectID} OR created_by=${userID}`;
-          await sql`DELETE FROM kabiro.mcp_connection WHERE id IN
-            (SELECT id FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
+          await sql`DELETE FROM kabiro.library_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
+          await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
           await sql`DELETE FROM kabiro.mcp_revision WHERE library_id IN
             (SELECT id FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
           await sql`DELETE FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID}`;
-          await sql`UPDATE kabiro.mcp_connection SET project_grants = project_grants - ${projectID}::text WHERE project_grants ? ${projectID}::text`;
+          await sql`UPDATE kabiro.mcp_library SET project_grants = project_grants - ${projectID}::text WHERE project_grants ? ${projectID}::text`;
           await sql`SET LOCAL session_replication_role = origin`;
           await sql`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
           await sql`SET LOCAL session_replication_role = replica`;

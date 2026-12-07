@@ -213,9 +213,19 @@ test("native template Start needs no setup confirmation; lost replies keep the s
   const revision = (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
   await f.database
     .client`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
-  await f.database
-    .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
-    VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+  await f.database.client`UPDATE kabiro.project
+    SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+      id: crypto.randomUUID(),
+      state: "pending",
+      payload: { task: "configuration", commandId: crypto.randomUUID() },
+      result: null,
+      error: null,
+      createdBy: f.userID,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      completedAt: null,
+    })}::jsonb)
+    WHERE id=${f.projectID}`;
   const objects = new Map<string, Record<string, unknown>>();
   let extraAttemptID: string | undefined;
   const creates = new Map<string, number>();
@@ -306,8 +316,9 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       "Confirm this Project's configuration",
     );
     expect(creates.size).toBe(0);
-    await f.database
-      .client`UPDATE kabiro.project_setup_readiness SET state='ready',completed_at=now(),updated_at=now() WHERE project_id=${f.projectID}`;
+    await f.database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', (setup_readiness->'configuration') || jsonb_build_object('state', 'ready', 'completedAt', now()::text, 'updatedAt', now()::text))
+      WHERE id=${f.projectID}`;
     await expect(c.ensureStaging(f.projectID, f.userID)).rejects.toThrow(
       ".kabiro/system.json is required for Staging",
     );
@@ -315,8 +326,9 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       await f.database.client`SELECT id FROM kabiro.project WHERE staging_preview IS NOT NULL`,
     ).toHaveLength(0);
     expect(creates.size).toBe(0);
-    await f.database
-      .client`UPDATE kabiro.project_setup_readiness SET state='pending',completed_at=NULL,updated_at=now() WHERE project_id=${f.projectID}`;
+    await f.database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', (setup_readiness->'configuration') || jsonb_build_object('state', 'pending', 'completedAt', NULL, 'updatedAt', now()::text))
+      WHERE id=${f.projectID}`;
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost provisioning reply");
     lose = "CreateAtespaceAccessPolicy";
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost provisioning reply");
@@ -826,9 +838,19 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
   try {
     await f.database
       .client`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
-    await f.database
-      .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+    await f.database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+        id: crypto.randomUUID(),
+        state: "pending",
+        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        result: null,
+        error: null,
+        createdBy: f.userID,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+      })}::jsonb)
+      WHERE id=${f.projectID}`;
     await f.database
       .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID}`;
     await expect(runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(

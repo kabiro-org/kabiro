@@ -1,5 +1,4 @@
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -11,7 +10,6 @@ import {
   reviewFeedback,
   reviewMedia,
   reviewMessage,
-  reviewScenario,
   runtimeAttempt,
 } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
@@ -390,6 +388,74 @@ async function updateFeedbackInTx(params: {
   return { feedbackId: input.feedbackId };
 }
 
+function compareScenarios(left: Record<string, unknown>, right: Record<string, unknown>) {
+  const leftTime = String(left["startedAt"] ?? "");
+  const rightTime = String(right["startedAt"] ?? "");
+  const leftMs = Date.parse(leftTime);
+  const rightMs = Date.parse(rightTime);
+  if (!Number.isNaN(leftMs) && !Number.isNaN(rightMs) && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  if (leftTime !== rightTime) return leftTime < rightTime ? -1 : 1;
+  const leftID = String(left["id"] ?? "");
+  const rightID = String(right["id"] ?? "");
+  return leftID < rightID ? -1 : leftID > rightID ? 1 : 0;
+}
+
+function projectVisualReviewScenarios(
+  raw: Array<Record<string, unknown>> | undefined,
+  recording: { durationMs: number | null; browserSessionId: string | null } | undefined,
+  hasReview: boolean,
+) {
+  if (!recording && !hasReview) return [];
+  const ordered = Array.isArray(raw) ? [...raw].sort(compareScenarios) : [];
+  if (!recording) {
+    return ordered.map((item) => ({
+      id: String(item["id"] ?? ""),
+      title: String(item["title"] ?? ""),
+      category: item["category"],
+      observationKind: item["observationKind"] ?? null,
+      expected: String(item["expected"] ?? ""),
+      observed: typeof item["observed"] === "string" ? item["observed"] : null,
+      startedMs: 0,
+      endedMs: null,
+      status: item["status"] ?? null,
+    }));
+  }
+  const durationMs = recording.durationMs ?? 0;
+  const recordingSessionId = recording.browserSessionId ?? null;
+  return ordered.map((item, index) => {
+    const mediaStartedMs =
+      typeof item["mediaStartedMs"] === "number" ? item["mediaStartedMs"] : null;
+    const mediaSessionId =
+      typeof item["mediaSessionId"] === "string" ? item["mediaSessionId"] : null;
+    const hasRecordingPosition = mediaStartedMs !== null && mediaSessionId === recordingSessionId;
+    const nextCase = ordered
+      .slice(index + 1)
+      .find(
+        (following) =>
+          following["observationKind"] !== "source" &&
+          typeof following["mediaStartedMs"] === "number" &&
+          (typeof following["mediaSessionId"] === "string" ? following["mediaSessionId"] : null) ===
+            recordingSessionId,
+      );
+    const nextMs =
+      typeof nextCase?.["mediaStartedMs"] === "number" ? nextCase["mediaStartedMs"] : null;
+    return {
+      id: String(item["id"] ?? ""),
+      title: String(item["title"] ?? ""),
+      category: item["category"],
+      observationKind: item["observationKind"] ?? null,
+      expected: String(item["expected"] ?? ""),
+      observed: typeof item["observed"] === "string" ? item["observed"] : null,
+      startedMs: Math.min(durationMs, mediaStartedMs ?? 0),
+      endedMs: Math.min(durationMs, Math.max(mediaStartedMs ?? 0, nextMs ?? durationMs)),
+      hasRecordingPosition,
+      status: item["status"] ?? null,
+    };
+  });
+}
+
 export function createVisualReviewController(
   database: Database,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
@@ -509,65 +575,18 @@ export function createVisualReviewController(
             ),
           )
           .limit(1);
-        const scenario = alias(reviewScenario, "scenario");
-        const following = alias(reviewScenario, "following");
-        const nextCase = db
-          .select({
-            nextMs: query<number | null>`(${following.payload}->>'mediaStartedMs')::bigint`.as(
-              "next_ms",
-            ),
-          })
-          .from(following)
-          .where(
-            and(
-              eq(following.reviewId, scenario.reviewId),
-              query`(${following.createdAt},${following.scenarioKey})>(${scenario.createdAt},${scenario.scenarioKey})`,
-              query`${following.observationKind} IS DISTINCT FROM 'source'`,
-              query`(${following.payload}->>'mediaStartedMs') IS NOT NULL`,
-              query`(${following.payload}->>'mediaSessionId')::uuid IS NOT DISTINCT FROM ${reviewMedia.browserSessionId}`,
-            ),
-          )
-          .orderBy(following.createdAt, following.scenarioKey)
-          .limit(1)
-          .as("next_case");
-        const scenarios = recording
+        const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
+        const [scenarioSource] = scenarioReviewId
           ? await db
-              .select({
-                id: scenario.scenarioKey,
-                title: query<string>`${scenario.payload}->>'title'`,
-                category: scenario.category,
-                observationKind: scenario.observationKind,
-                expected: query<string>`${scenario.payload}->>'expected'`,
-                observed: query<string | null>`${scenario.payload}->>'observed'`,
-                startedMs: query<number>`LEAST(COALESCE(${reviewMedia.durationMs},0),COALESCE((${scenario.payload}->>'mediaStartedMs')::bigint,0))::float8`,
-                endedMs: query<number>`LEAST(COALESCE(${reviewMedia.durationMs},0),GREATEST(COALESCE((${scenario.payload}->>'mediaStartedMs')::bigint,0),
-                COALESCE(${nextCase.nextMs},${reviewMedia.durationMs},0)))::float8`,
-                hasRecordingPosition: query<boolean>`((${scenario.payload}->>'mediaStartedMs') IS NOT NULL
-                AND (${scenario.payload}->>'mediaSessionId')::uuid IS NOT DISTINCT FROM ${reviewMedia.browserSessionId})`,
-                status: scenario.status,
-              })
-              .from(scenario)
-              .innerJoin(reviewMedia, eq(scenario.reviewId, reviewMedia.reviewId))
-              .leftJoinLateral(nextCase, query`true`)
-              .where(eq(reviewMedia.id, recording.id))
-              .orderBy(scenario.createdAt, scenario.scenarioKey)
-          : review
-            ? await db
-                .select({
-                  id: scenario.scenarioKey,
-                  title: query<string>`${scenario.payload}->>'title'`,
-                  category: scenario.category,
-                  observationKind: scenario.observationKind,
-                  expected: query<string>`${scenario.payload}->>'expected'`,
-                  observed: query<string | null>`${scenario.payload}->>'observed'`,
-                  startedMs: query<number>`0::float8`,
-                  endedMs: query<null>`NULL::float8`,
-                  status: scenario.status,
-                })
-                .from(scenario)
-                .where(eq(scenario.reviewId, review.id))
-                .orderBy(scenario.createdAt, scenario.scenarioKey)
-            : [];
+              .select({ scenarios: candidateReview.scenarios })
+              .from(candidateReview)
+              .where(eq(candidateReview.id, scenarioReviewId))
+          : [];
+        const scenarios = projectVisualReviewScenarios(
+          scenarioSource?.scenarios,
+          recording,
+          Boolean(review),
+        );
         const formattedRecording = recording
           ? {
               id: recording.id,

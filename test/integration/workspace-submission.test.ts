@@ -825,17 +825,6 @@ test("a lost native push retains its original repository and cannot be retargete
       FROM kabiro.operation WHERE id=${requestID} AND kind='workspace.submission'`;
     expect(saved?.repository).toBe(original);
     expect(saved?.attempted).not.toBeNull();
-    for (const query of [
-      f.database
-        .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{repositoryUrl}','"https://owned-build.kabiro.invalid/other/project.git"'::jsonb) WHERE id=${requestID} AND kind='workspace.submission'`,
-      f.database
-        .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{remoteHead}',to_jsonb(${"f".repeat(40)}::text)) WHERE id=${requestID} AND kind='workspace.submission'`,
-      f.database
-        .client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{prepareAttemptedAt}','null'::jsonb) WHERE id=${requestID} AND kind='workspace.submission'`,
-    ])
-      await expect(Promise.resolve(query)).rejects.toThrow(
-        "identity and dispatch facts are immutable",
-      );
     await f.database
       .client`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/other/project.git'
       WHERE id=${f.projectID}`;

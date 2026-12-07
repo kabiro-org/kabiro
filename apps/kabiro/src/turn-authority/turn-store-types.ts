@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql as expression, gt, inArray, isNull, lte, or, type SQL } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, agentTurnCodingPause } from "#db/schema";
+import { agentTurn } from "#db/schema";
 import {
   type AgentTurnAuthority,
   type AgentTurnCommand,
@@ -152,8 +152,8 @@ export function turnLeasePredicate(
 
 export function unresumedCodingPauseWhere(turnID: string) {
   return and(
-    eq(agentTurnCodingPause.turnId, turnID),
-    eq(agentTurnCodingPause.state, "paused"),
-    isNull(agentTurnCodingPause.resumedByTurnId),
+    eq(agentTurn.id, turnID),
+    expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+    expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
   );
 }

@@ -65,9 +65,12 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       digest: "b".repeat(64),
       readOnlyHint: true,
     };
-    await database.client`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,tools,allowed_tools,authorized_by)
-      VALUES(${connection},${revision},'ready',2,${crypto.randomUUID()},${JSON.stringify([tool])}::jsonb,
-        ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${manager})`;
+    await database.client`UPDATE kabiro.mcp_library
+      SET connection_revision_id=${revision},connection_state='ready',connection_version=2,
+          credential_epoch=${crypto.randomUUID()},tools=${JSON.stringify([tool])}::jsonb,
+          allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
+          authorized_by=${manager}
+      WHERE id=${connection}`;
     const input = {
       id: hook,
       commandId: crypto.randomUUID(),
@@ -161,7 +164,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       (await controller.view(project, manager)).incidents[0],
       "(await controller.view(project, manager)).incidents[0]",
     );
-    await database.client`UPDATE kabiro.mcp_connection SET state='revoked' WHERE id=${connection}`;
+    await database.client`UPDATE kabiro.mcp_library SET connection_state='revoked' WHERE id=${connection}`;
     await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
     expect(await controller.view(project, contributor)).toMatchObject({
       canManage: true,

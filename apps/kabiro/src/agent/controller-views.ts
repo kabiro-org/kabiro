@@ -14,7 +14,6 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  agentTurnCodingPause,
   changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
@@ -379,15 +378,14 @@ export function createAgentViews(deps: AgentViewsDeps) {
   async function readActiveCodingPause(changeID: string) {
     const [pause] = await database.db
       .select({
-        reason: agentTurnCodingPause.reason,
-        turnID: agentTurnCodingPause.turnId,
+        reason: expression<string>`${agentTurn.codingPause}->>'reason'`,
+        turnID: agentTurn.id,
       })
-      .from(agentTurnCodingPause)
-      .innerJoin(agentTurn, eq(agentTurn.id, agentTurnCodingPause.turnId))
+      .from(agentTurn)
       .where(
         and(
-          eq(agentTurnCodingPause.state, "paused"),
-          isNull(agentTurnCodingPause.resumedByTurnId),
+          expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+          expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
           eq(agentTurn.changeId, changeID),
           inArray(agentTurn.state, ["pending", "dispatching", "running", "failed"]),
           notExists(
@@ -406,7 +404,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ),
         ),
       )
-      .orderBy(desc(agentTurnCodingPause.createdAt))
+      .orderBy(desc(agentTurn.updatedAt))
       .limit(1);
     return pause ?? null;
   }

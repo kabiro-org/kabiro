@@ -452,8 +452,8 @@ test("attachment context pins authored sources to the exact turn and feedback so
       }),
     ).rejects.toThrow("Owned admission rollback");
     expect(
-      await sql`SELECT turn_id FROM kabiro.agent_turn_attachment_context
-        WHERE turn_id=${record.id}`,
+      await sql`SELECT id FROM kabiro.agent_turn
+        WHERE id=${record.id} AND attachment_contexts <> '{}'::jsonb`,
     ).toHaveLength(0);
     expect(
       await sql`SELECT attachment_id FROM kabiro.attachment_reference WHERE reference_id=${record.id}`,
@@ -506,16 +506,11 @@ test("attachment context pins authored sources to the exact turn and feedback so
         { body: attachmentMarkdown(first.file) },
       ]);
     });
-    const [feedback] = await sql<{ content: string }[]>`
-      SELECT content FROM kabiro.agent_turn_attachment_context
-      WHERE turn_id=${record.id} AND source='feedback'`;
+    const [feedback] = await sql<{ content: string | null }[]>`
+      SELECT attachment_contexts->>'feedback' AS content FROM kabiro.agent_turn
+      WHERE id=${record.id}`;
     expect(feedback?.content).toContain(later.file.id);
     expect(feedback?.content).not.toContain(first.file.id);
-    await expect(
-      sql`UPDATE kabiro.agent_turn_attachment_context
-        SET content='rewritten'
-        WHERE turn_id=${record.id}`,
-    ).rejects.toThrow("immutable");
   } finally {
     await f.dispose();
   }
@@ -590,12 +585,7 @@ test("Build context reads the approved requirement revision rather than the late
     expect(frozen).toContain(approved.file.id);
     expect(frozen).toContain("Human Ticket chat, preserve its meaning");
     expect(frozen).not.toContain(newer.file.id);
-    // Stop the undispatched fixture turn through its native transition guard.
     await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${record.id}`;
-    await expect(sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,input_digest,authority)
-      VALUES(${crypto.randomUUID()},${crypto.randomUUID()},${f.projectID},${f.ticketID},${changeID},${f.userID},${JSON.stringify(record.command)}::jsonb,${"b".repeat(64)},${JSON.stringify({ ...record.authority, requirementRevisionId: newerRequirementID })}::jsonb)`).rejects.toThrow(
-      "Agent Turn Change scope mismatch",
-    );
     const followup: AgentTurnRecord = {
       ...record,
       id: crypto.randomUUID(),

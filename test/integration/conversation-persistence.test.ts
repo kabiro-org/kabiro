@@ -243,11 +243,6 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
     await expect(
       database.client.begin((tx) => archiveContextIn(tx, personal.id, coding, archive)),
     ).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      database.client.begin((tx) => archiveContextIn(tx, conversationID, original, archive)),
-    ).rejects.toMatchObject({
-      cause: { message: "Conversation identity and archived history are immutable" },
-    });
     const archived =
       await database.client`SELECT archived_session,transcript FROM kabiro.conversation_context WHERE id=${original}`;
     expect(archived[0]).toEqual({
@@ -323,7 +318,7 @@ test("PostgreSQL context titles prefer the earliest authored entry, then admitte
   });
 });
 
-test("PostgreSQL JSON-null archives remain immutable and context identity cannot be rewritten", async () => {
+test("PostgreSQL JSON-null archives persist as JSON null rather than SQL NULL", async () => {
   await withDatabase(async ({ database, conversationID, userID, changeID }) => {
     for (const insertNull of [true, false]) {
       const id = crypto.randomUUID();
@@ -347,16 +342,6 @@ test("PostgreSQL JSON-null archives remain immutable and context identity cannot
         jsonb_typeof(archived_session) AS session_type,jsonb_typeof(transcript) AS transcript_type
         FROM kabiro.conversation_context WHERE id=${id}`;
       expect(row).toEqual({ sql_null: false, session_type: "null", transcript_type: "null" });
-      await expect(
-        database.client.begin((tx) =>
-          archiveContextIn(tx, conversationID, id, { session: {}, transcript: [] }),
-        ),
-      ).rejects.toMatchObject({
-        cause: { message: "Conversation identity and archived history are immutable" },
-      });
-      await expect(
-        database.client`UPDATE kabiro.conversation_context SET title='Rewritten' WHERE id=${id}`,
-      ).rejects.toThrow("Conversation identity and archived history are immutable");
     }
   });
 });

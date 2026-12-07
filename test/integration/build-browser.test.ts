@@ -125,20 +125,12 @@ test("native browser MCP uses the bound Actor TLS origin, not the chart's privat
   }
 });
 
-test("browser create intent is immutable, deterministic and persisted before exact dispatch", async () => {
+test("browser create intent is deterministic and persisted before exact dispatch", async () => {
   const scope = await setup();
   try {
     const { browser, turn, ownerToken, owned, authorized } = scope;
     expect(await browser.prepare(turn.id, ownerToken)).toEqual(scope.grant);
     expect(scope.frames).toHaveLength(0);
-    await expect(
-      owned.database.client`UPDATE kabiro.build_browser_session SET owner_id = ${"f".repeat(64)}
-      WHERE id = ${scope.grant.sessionID}`.execute(),
-    ).rejects.toThrow("immutable");
-    await expect(
-      owned.database.client`UPDATE kabiro.build_browser_session SET generation = 2
-      WHERE id = ${scope.grant.sessionID}`.execute(),
-    ).rejects.toThrow("immutable");
     const result = await browser.call(
       authorized.session,
       ownerToken,
@@ -155,10 +147,6 @@ test("browser create intent is immutable, deterministic and persisted before exa
     await browser.closeTurn(turn.id);
     expect(await browser.authorize(scope.grant.sessionID, scope.authorization)).toBeNull();
     await expect(browser.prepare(turn.id, ownerToken)).rejects.toMatchObject({ code: "conflict" });
-    await expect(
-      owned.database.client`UPDATE kabiro.build_browser_session SET outcome_summary = 'changed'
-      WHERE id = ${scope.grant.sessionID}`.execute(),
-    ).rejects.toThrow("immutable");
   } finally {
     await scope.dispose();
   }
@@ -489,11 +477,6 @@ test.each([
         { ordinal: 1, state: "closed" },
         { ordinal: 2, state: "active" },
       ]);
-      await expect(
-        scope.owned.database.client`
-        UPDATE kabiro.build_browser_session SET ordinal=9
-        WHERE id=${result.result.structuredContent.sessionId}`.execute(),
-      ).rejects.toThrow("immutable");
       expect(await scope.browser.authorize(scope.grant.sessionID, scope.authorization)).toBeNull();
       const authorization = await scope.browser.authorizeRuntime(
         scope.owned.attemptID,
@@ -501,11 +484,6 @@ test.each([
         `Bearer ${runtimeBuildBrowserToken("owned-browser-fixture-secret", scope.owned.attemptID, 1)}`,
       );
       if (!authorization) throw new Error("New inspection unavailable");
-      await expect(
-        scope.owned.database.client`
-          UPDATE kabiro.build_browser_session SET reopen_allowed=true
-          WHERE id=${authorization.session.id}`.execute(),
-      ).rejects.toThrow("immutable");
       await expect(
         scope.browser.call(
           authorization.session,

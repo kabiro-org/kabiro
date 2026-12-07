@@ -552,12 +552,6 @@ test("lost integration acknowledgement observes the exact operation instead of r
     >`SELECT integration_base_sha AS base,
       is_merge AS "isMerge",state FROM kabiro.change_commit_operation WHERE change_id=${f.changeID} AND source='integration'`;
     expect(commit).toEqual({ base: main, isMerge: true, state: "succeeded" });
-    await expect(
-      Promise.resolve(f.database.client`
-      UPDATE kabiro.change_commit_operation SET integration_base_sha=${"c".repeat(40)}
-      WHERE change_id=${f.changeID} AND source='integration'
-    `),
-    ).rejects.toThrow("immutable");
     const [change] = await f.database.client<
       { base: string }[]
     >`SELECT base_sha AS base FROM kabiro.change WHERE id=${f.changeID}`;

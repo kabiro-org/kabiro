@@ -719,17 +719,32 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`baseline-${projectID}`},'Owned native baseline',
           'https://example.invalid/baseline.git','main','.kabiro/actor-template.json',${actorID})`;
-      for (const task of [
-        "configuration",
-        "development-secrets",
-        "preview-secrets",
-        "protection",
-        "hook",
-        "wiki",
-        "main-preview",
-      ])
-        await tx`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
-          VALUES(${crypto.randomUUID()},${projectID},${task},'pending',${tx.json({ task, commandId: crypto.randomUUID() })},${actorID})`;
+      const now = new Date().toISOString();
+      const readiness = Object.fromEntries(
+        [
+          "configuration",
+          "development-secrets",
+          "preview-secrets",
+          "protection",
+          "hook",
+          "wiki",
+          "main-preview",
+        ].map((task) => [
+          task,
+          {
+            id: crypto.randomUUID(),
+            state: "pending",
+            payload: { task, commandId: crypto.randomUUID() },
+            result: null,
+            error: null,
+            createdBy: actorID,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+          },
+        ]),
+      );
+      await tx`UPDATE kabiro.project SET setup_readiness = ${tx.json(readiness)} WHERE id=${projectID}`;
       await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
         VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${"a".repeat(40)},${actorID})`;
       await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${workspaceID},'workspace','{}')`;
@@ -753,7 +768,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     });
     const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
       UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
-      UNION ALL SELECT 'readiness',to_jsonb(r) FROM kabiro.project_setup_readiness r
       UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
       UNION ALL SELECT 'provision',to_jsonb(p) FROM kabiro.substrate_provision p
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a

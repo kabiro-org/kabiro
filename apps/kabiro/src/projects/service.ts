@@ -11,13 +11,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  operation,
-  project,
-  projectMembership,
-  projectSetupReadiness,
-} from "#db/schema";
+import { accountAccess, operation, project, projectMembership } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -58,16 +52,9 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
       const projects = await db
         .select({ id: project.id, userID: project.createdBy })
         .from(project)
-        .innerJoin(
-          projectSetupReadiness,
-          and(
-            eq(projectSetupReadiness.projectId, project.id),
-            eq(projectSetupReadiness.task, "configuration"),
-          ),
-        )
         .where(
           and(
-            eq(projectSetupReadiness.state, "pending"),
+            sql`${project.setupReadiness}->'configuration'->>'state' = 'pending'`,
             notExists(
               db
                 .select({ id: repoIntent.id })
@@ -183,14 +170,25 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
             manageProject: true,
             updatedBy: userID,
           });
-          await db.insert(projectSetupReadiness).values({
-            id: crypto.randomUUID(),
-            projectId: id,
-            task: "configuration",
-            state: "pending",
-            payload: { task: "configuration", commandId: crypto.randomUUID() },
-            createdBy: userID,
-          });
+          const now = new Date().toISOString();
+          await db
+            .update(project)
+            .set({
+              setupReadiness: {
+                configuration: {
+                  id: crypto.randomUUID(),
+                  state: "pending",
+                  payload: { task: "configuration", commandId: crypto.randomUUID() },
+                  result: null,
+                  error: null,
+                  createdBy: userID,
+                  createdAt: now,
+                  updatedAt: now,
+                  completedAt: null,
+                },
+              },
+            })
+            .where(eq(project.id, id));
           return created;
         });
         const registered = rows[0];

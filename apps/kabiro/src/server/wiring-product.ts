@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { operation, projectSetupReadiness, project as projectTable } from "#db/schema";
+import { operation, project as projectTable } from "#db/schema";
 import { createAgentController } from "../agent/controller";
 import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
 import { createChangeController } from "../change/controller";
@@ -337,26 +337,37 @@ export async function wireProduct({
         ? modelConnections.resolve(reference.connectionID, reference.connectionVersion)
         : installationPlanningConnection(),
     ready: async (projectID, userID) => {
+      const now = new Date().toISOString();
+      const freshEntry = {
+        id: crypto.randomUUID(),
+        state: "ready",
+        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        result: null,
+        error: null,
+        createdBy: userID,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: now,
+      };
       await database.db
-        .insert(projectSetupReadiness)
-        .values({
-          id: crypto.randomUUID(),
-          projectId: projectID,
-          task: "configuration",
-          state: "ready",
-          payload: { task: "configuration", commandId: crypto.randomUUID() },
-          createdBy: userID,
-          completedAt: sql`now()`,
+        .update(projectTable)
+        .set({
+          setupReadiness: sql`jsonb_set(
+            ${projectTable.setupReadiness},
+            '{configuration}',
+            CASE
+              WHEN (${projectTable.setupReadiness}->'configuration') IS NOT NULL
+              THEN (${projectTable.setupReadiness}->'configuration') || jsonb_build_object(
+                'state', 'ready',
+                'error', NULL,
+                'completedAt', COALESCE(${projectTable.setupReadiness}->'configuration'->>'completedAt', now()::text),
+                'updatedAt', now()::text
+              )
+              ELSE ${JSON.stringify(freshEntry)}::jsonb
+            END
+          )`,
         })
-        .onConflictDoUpdate({
-          target: [projectSetupReadiness.projectId, projectSetupReadiness.task],
-          set: {
-            state: "ready",
-            error: null,
-            completedAt: sql`COALESCE(${projectSetupReadiness.completedAt}, now())`,
-            updatedAt: sql`now()`,
-          },
-        });
+        .where(eq(projectTable.id, projectID));
       void setupReadiness
         .start(projectID, userID, false)
         .catch(reportFailure("Confirmed Project preparation needs attention"));

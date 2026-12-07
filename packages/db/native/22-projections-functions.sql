@@ -15,7 +15,7 @@ DECLARE
 BEGIN
   IF TG_OP='UPDATE' THEN
     IF TG_TABLE_NAME='agent_turn' THEN
-      IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
+      IF (OLD.state,OLD.outcome_summary,OLD.coding_pause) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary,NEW.coding_pause) THEN RETURN NULL; END IF;
     ELSIF TG_TABLE_NAME='conversation_context' THEN
       -- Compare lightweight metadata directly instead of serializing multi-MB transcript/archived_session JSONB.
       IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original)
@@ -52,9 +52,6 @@ BEGIN
   IF TG_TABLE_NAME='review_message' THEN
     SELECT change_id INTO change FROM kabiro.review_feedback WHERE id=(record->>'feedback_id')::uuid;
   END IF;
-  IF TG_TABLE_NAME='review_scenario' THEN
-    SELECT change_id INTO change FROM kabiro.candidate_review WHERE id=(record->>'review_id')::uuid;
-  END IF;
   IF TG_TABLE_NAME='ticket_follower' THEN
     ticket := (record->>'ticket_id')::uuid;
     audience := record->>'user_id';
@@ -83,9 +80,6 @@ BEGIN
   IF TG_TABLE_NAME='change_editing_request' THEN
     change := (record->>'change_id')::uuid;
     audience := record->>'owner_id';
-  END IF;
-  IF TG_TABLE_NAME='agent_turn_coding_pause' THEN
-    SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'turn_id')::uuid;
   END IF;
   IF TG_TABLE_NAME='operation' THEN
     IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
@@ -132,9 +126,9 @@ BEGIN
     PERFORM kabiro.touch_read_version(project,'review',change,audience);
   END IF;
   IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
-    'change_agent_session','change_writer','agent_turn_coding_pause',
+    'change_agent_session','change_writer',
     'delivery_approval','staging_promotion',
-    'review_feedback','review_media','review_message','review_scenario')
+    'review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
     OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','tickets.implementation_order')) THEN
@@ -144,9 +138,10 @@ BEGIN
     IF TG_OP='UPDATE' AND OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN
       PERFORM kabiro.touch_read_version(project,'system',project);
     END IF;
-    IF (TG_OP='INSERT' AND (NEW.delivery_queue_change_id IS NOT NULL OR NEW.staging_preview IS NOT NULL))
+    IF (TG_OP='INSERT' AND (NEW.delivery_queue_change_id IS NOT NULL OR NEW.staging_preview IS NOT NULL OR NEW.setup_readiness <> '{}'::jsonb))
       OR (TG_OP='UPDATE' AND (OLD.delivery_queue_change_id IS DISTINCT FROM NEW.delivery_queue_change_id
-        OR OLD.staging_preview IS DISTINCT FROM NEW.staging_preview)) THEN
+        OR OLD.staging_preview IS DISTINCT FROM NEW.staging_preview
+        OR OLD.setup_readiness IS DISTINCT FROM NEW.setup_readiness)) THEN
       PERFORM kabiro.touch_read_version(project,'lifecycle',project);
     END IF;
   END IF;
@@ -216,14 +211,11 @@ BEGIN
     project := (record->>'project_id')::uuid;
     PERFORM kabiro.touch_read_version(project,'system',project);
     RETURN NULL;
-  ELSIF TG_TABLE_NAME='project_setup_readiness' THEN
-    project := (record->>'project_id')::uuid;
-    target_scope := 'lifecycle';
   ELSIF TG_TABLE_NAME='release_access_grant' THEN
     project := (record->>'project_id')::uuid;
     target_scope := 'releases';
-  ELSIF TG_TABLE_NAME='mcp_choice' THEN
-    IF record->>'scope'='personal' THEN RETURN NULL; END IF;
+  ELSIF TG_TABLE_NAME='library_choice' THEN
+    IF record->>'kind'<>'mcp' OR record->>'scope'='personal' THEN RETURN NULL; END IF;
     IF record->>'scope'='project' THEN project := (record->>'context_id')::uuid; END IF;
     target_scope := 'sources';
   ELSIF TG_TABLE_NAME='operation' THEN
@@ -242,22 +234,22 @@ BEGIN
     IF TG_TABLE_NAME='mcp_library' THEN
       project := (record->>'project_id')::uuid;
       library_scope := record->>'scope';
+      IF library_scope='personal' THEN
+        FOR project IN
+          SELECT DISTINCT key::uuid FROM (
+            SELECT jsonb_object_keys(COALESCE(CASE WHEN TG_OP IN ('UPDATE','DELETE') THEN OLD.project_grants END,'{}'::jsonb)) AS key
+            UNION
+            SELECT jsonb_object_keys(COALESCE(CASE WHEN TG_OP IN ('INSERT','UPDATE') THEN NEW.project_grants END,'{}'::jsonb)) AS key
+          ) keys
+          WHERE key ~ '^[0-9a-f-]{36}$'
+          ORDER BY 1
+        LOOP
+          PERFORM kabiro.touch_read_version(project,'sources',project);
+        END LOOP;
+        RETURN NULL;
+      END IF;
     ELSE
       SELECT scope,project_id INTO library_scope,project FROM kabiro.mcp_library WHERE id=library;
-    END IF;
-    IF TG_TABLE_NAME='mcp_connection' AND library_scope='personal' THEN
-      FOR project IN
-        SELECT DISTINCT key::uuid FROM (
-          SELECT jsonb_object_keys(COALESCE(CASE WHEN TG_OP IN ('UPDATE','DELETE') THEN OLD.project_grants END,'{}'::jsonb)) AS key
-          UNION
-          SELECT jsonb_object_keys(COALESCE(CASE WHEN TG_OP IN ('INSERT','UPDATE') THEN NEW.project_grants END,'{}'::jsonb)) AS key
-        ) keys
-        WHERE key ~ '^[0-9a-f-]{36}$'
-        ORDER BY 1
-      LOOP
-        PERFORM kabiro.touch_read_version(project,'sources',project);
-      END LOOP;
-      RETURN NULL;
     END IF;
     IF library_scope IS NULL OR library_scope='personal' THEN RETURN NULL; END IF;
     target_scope := 'sources';

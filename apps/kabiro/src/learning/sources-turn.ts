@@ -12,12 +12,10 @@ import {
 } from "drizzle-orm";
 import {
   agentTurn,
-  agentTurnSkill,
   candidateReview,
   changeAgentTurnIntent,
   changeCommitOperation,
   conversationEntry,
-  learningSourceArtifact,
   skillLibrary,
   skillRevision,
   technicalDesignRevision,
@@ -102,9 +100,10 @@ async function collectTurnConversationEvidence(
 
 async function collectTurnSkills(
   db: LearningDrizzle,
-  turnId: string,
+  loadedSkillRevisionIds: readonly string[],
   collector: EvidenceCollector,
 ): Promise<boolean> {
+  if (!loadedSkillRevisionIds.length) return false;
   const skills = await db
     .select({
       id: skillRevision.id,
@@ -119,10 +118,9 @@ async function collectTurnSkills(
         'instructions',${skillRevision.content}->'instructions',
         'omitted','Bundled references and executable resources are not copied into this review.')`,
     })
-    .from(agentTurnSkill)
-    .innerJoin(skillRevision, eq(skillRevision.id, agentTurnSkill.revisionId))
+    .from(skillRevision)
     .leftJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(eq(agentTurnSkill.turnId, turnId))
+    .where(inArray(skillRevision.id, [...loadedSkillRevisionIds]))
     .orderBy(asc(skillRevision.id))
     .limit(6);
   let personal = false;
@@ -158,6 +156,8 @@ export async function collectTurnEvidence(
       id: agentTurn.id,
       input: typedSQL<Record<string, unknown>>`${agentTurn.input}`,
       authority: typedSQL<Record<string, unknown>>`${agentTurn.authority}`,
+      loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds,
+      learningArtifacts: agentTurn.learningArtifacts,
       ticketId: agentTurn.ticketId,
       conversationId: agentTurn.conversationId,
       createdBy: agentTurn.createdBy,
@@ -212,16 +212,7 @@ export async function collectTurnEvidence(
   );
   collector.add(`turn:${turn.id}:summary`, "outcome", turn.summary);
 
-  const artifacts = await db
-    .select({
-      ordinal: learningSourceArtifact.ordinal,
-      reference: learningSourceArtifact.reference,
-      body: learningSourceArtifact.body,
-      truncated: learningSourceArtifact.truncated,
-    })
-    .from(learningSourceArtifact)
-    .where(eq(learningSourceArtifact.turnId, turn.id))
-    .orderBy(asc(learningSourceArtifact.ordinal));
+  const artifacts = [...turn.learningArtifacts].sort((a, b) => a.ordinal - b.ordinal);
 
   if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
 
@@ -281,7 +272,7 @@ export async function collectTurnEvidence(
   for (const review of reviews)
     collector.add(`candidate-review:${review.id}`, "artifact", review, 6_000);
 
-  if (await collectTurnSkills(db, turn.id, collector)) ownerId = turn.createdBy;
+  if (await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector)) ownerId = turn.createdBy;
 
   // Raw source excerpts are supplementary, not a reason to drop the task,
   // exact Verification or loaded guidance when the item ceiling is reached.

@@ -8,7 +8,6 @@ import {
   integer,
   jsonb,
   type PgTableExtraConfigValue,
-  primaryKey,
   text,
   timestamp,
   unique,
@@ -22,7 +21,6 @@ import { agentTurnState, changeAgentState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
-import { skillRevision } from "./skills";
 import { ticket } from "./tickets";
 
 export const agentTurn = kabiroSchema.table(
@@ -42,6 +40,28 @@ export const agentTurn = kabiroSchema.table(
     ownerToken: uuid("owner_token"),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }),
     outcomeSummary: text("outcome_summary"),
+    loadedSkillRevisionIds: jsonb("loaded_skill_revision_ids")
+      .$type<string[]>()
+      .default([])
+      .notNull(),
+    admittedMcp: jsonb("admitted_mcp")
+      .$type<Record<string, Record<string, unknown>>>()
+      .default({})
+      .notNull(),
+    attachmentContexts: jsonb("attachment_contexts")
+      .$type<Record<string, string>>()
+      .default({})
+      .notNull(),
+    codingPause: jsonb("coding_pause").$type<{
+      state: "paused" | "resumed";
+      reason: "accounting-incomplete" | "coding-budget-used" | "finish-reserve-used";
+      resumedByTurnId: string | null;
+      completedAt: string | null;
+    } | null>(),
+    learningArtifacts: jsonb("learning_artifacts")
+      .$type<Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>>()
+      .default([])
+      .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -357,126 +377,6 @@ export const changeAgentSession = kabiroSchema.table(
     check(
       "change_agent_stop_pending_state",
       sql`(NOT ${table.stopPending}) OR (${table.state} = 'stopped'::change_agent_state)`,
-    ),
-  ],
-);
-
-export const agentTurnSkill = kabiroSchema.table(
-  "agent_turn_skill",
-  {
-    turnId: uuid("turn_id").notNull(),
-    revisionId: uuid("revision_id").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.turnId, table.revisionId],
-      name: "agent_turn_skill_pkey",
-    }),
-    index("agent_turn_skill_revision_id_idx").using("btree", table.revisionId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "agent_turn_skill_turn_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [skillRevision.id],
-      name: "agent_turn_skill_revision_id_fkey",
-    }),
-  ],
-);
-
-export const agentTurnMcp = kabiroSchema.table(
-  "agent_turn_mcp",
-  {
-    turnId: uuid("turn_id").notNull(),
-    connectionId: uuid("connection_id").notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.turnId, table.connectionId],
-      name: "agent_turn_mcp_pkey",
-    }),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "agent_turn_mcp_turn_id_fkey",
-    }).onDelete("cascade"),
-    check("agent_turn_mcp_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
-  ],
-);
-
-export const agentTurnAttachmentContext = kabiroSchema.table(
-  "agent_turn_attachment_context",
-  {
-    turnId: uuid("turn_id").notNull(),
-    source: text("source").$type<"admission" | "feedback">().notNull(),
-    content: text("content").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.turnId, table.source],
-      name: "agent_turn_attachment_context_pkey",
-    }),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "agent_turn_attachment_context_turn_id_fkey",
-    }).onDelete("cascade"),
-    check(
-      "agent_turn_attachment_context_source_check",
-      sql`${table.source} = ANY (ARRAY['admission'::text, 'feedback'::text])`,
-    ),
-  ],
-);
-
-export const agentTurnCodingPause = kabiroSchema.table(
-  "agent_turn_coding_pause",
-  {
-    turnId: uuid("turn_id").primaryKey().notNull(),
-    state: text("state").$type<"paused" | "resumed">().default("paused").notNull(),
-    reason: text("reason")
-      .$type<"accounting-incomplete" | "coding-budget-used" | "finish-reserve-used">()
-      .notNull(),
-    resumedByTurnId: uuid("resumed_by_turn_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("agent_turn_coding_pause_resumed_by_turn_id_idx").using(
-      "btree",
-      table.resumedByTurnId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "agent_turn_coding_pause_turn_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.resumedByTurnId],
-      foreignColumns: [agentTurn.id],
-      name: "agent_turn_coding_pause_resumed_by_turn_id_fkey",
-    }).onDelete("set null"),
-    check(
-      "agent_turn_coding_pause_state_check",
-      sql`${table.state} = ANY (ARRAY['paused'::text, 'resumed'::text])`,
-    ),
-    check(
-      "agent_turn_coding_pause_reason_check",
-      sql`${table.reason} = ANY (ARRAY['accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text])`,
-    ),
-    check(
-      "agent_turn_coding_pause_resumed_check",
-      sql`((${table.state} = 'paused'::text) AND (${table.resumedByTurnId} IS NULL)) OR ((${table.state} = 'resumed'::text) AND (${table.resumedByTurnId} IS NOT NULL))`,
-    ),
-    check(
-      "agent_turn_coding_pause_completed_check",
-      sql`(${table.state} = 'paused'::text) = (${table.completedAt} IS NULL)`,
     ),
   ],
 );

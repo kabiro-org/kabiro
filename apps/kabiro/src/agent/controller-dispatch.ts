@@ -1,5 +1,5 @@
 import { and, eq, isNotNull } from "drizzle-orm";
-import { agentTurn, agentTurnCodingPause, change as changeTable, runtimeAttempt } from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createChangeAgentTransport } from "./change-transport";
@@ -91,8 +91,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
 
   async function hasActiveCodingPause(turnID: string) {
     const rows = await database.db
-      .select({ turnId: agentTurnCodingPause.turnId })
-      .from(agentTurnCodingPause)
+      .select({ turnId: agentTurn.id })
+      .from(agentTurn)
       .where(activeCodingPausePredicate(turnID));
     return rows.length > 0;
   }

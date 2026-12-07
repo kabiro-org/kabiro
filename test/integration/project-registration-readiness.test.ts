@@ -21,8 +21,8 @@ test("local repository registration persists configuration intent before prepari
       onRegistered: async (projectID: string, userID: string, recovering: boolean) => {
         expect(userID).toBe(manager);
         const [configuration] = await database.client<{ state: string }[]>`
-          SELECT state FROM kabiro.project_setup_readiness
-          WHERE project_id=${projectID} AND task='configuration'`;
+          SELECT setup_readiness->'configuration'->>'state' AS state FROM kabiro.project
+          WHERE id=${projectID}`;
         expect(configuration?.state).toBe("pending");
         await expect(requireSetupReady(database.client, projectID)).rejects.toThrow("Confirm");
         calls.push("inspect-configuration");
@@ -51,8 +51,9 @@ test("local repository registration persists configuration intent before prepari
     ).toHaveLength(0);
     await service.recover();
     expect(recoveringCalls).toEqual([false, true]);
-    await database.client`UPDATE kabiro.project_setup_readiness SET state='ready',completed_at=now()
-      WHERE project_id=${project.id} AND task='configuration'`;
+    await database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', (setup_readiness->'configuration') || jsonb_build_object('state', 'ready', 'completedAt', now()::text))
+      WHERE id=${project.id}`;
     await requireSetupReady(database.client, project.id);
     await service.recover();
     expect(recoveringCalls).toEqual([false, true]);

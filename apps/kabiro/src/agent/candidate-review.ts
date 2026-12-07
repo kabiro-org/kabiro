@@ -60,10 +60,12 @@ export function createCandidateReviewController(
         review.focus_review_id AS "focusReviewID",attempt.id AS "attemptID",
         source.result AS proposal,focus.commit_sha AS "previousSHA",
         (COALESCE(focus.result->>'ui'='unverified',false) OR EXISTS(
-          SELECT 1 FROM kabiro.review_scenario scenario
-          WHERE scenario.review_id=COALESCE(focus.finding_source_id,focus.id)
-            AND scenario.observation_kind='app'
-            AND scenario.status IN ('failed','unverified')
+          SELECT 1
+          FROM kabiro.candidate_review focus_source,
+               LATERAL jsonb_array_elements(focus_source.scenarios) AS scenario
+          WHERE focus_source.id=COALESCE(focus.finding_source_id,focus.id)
+            AND scenario->>'observationKind'='app'
+            AND scenario->>'status' IN ('failed','unverified')
         )) AS "focusNeedsApp",
         jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
       FROM kabiro.candidate_review review

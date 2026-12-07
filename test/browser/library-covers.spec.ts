@@ -185,7 +185,7 @@ test("owned Kabiro saves thirty-choice covers across reloads without changing co
       } else {
         const [row] = await database.client`SELECT l.cover_version::float8 AS version,
           (SELECT count(*)::int FROM kabiro.mcp_revision r WHERE r.library_id=l.id) AS revisions,
-          (SELECT count(*)::int FROM kabiro.mcp_connection c WHERE c.id=l.id) AS connections
+          CASE WHEN l.connection_state IS NULL THEN 0 ELSE 1 END AS connections
           FROM kabiro.mcp_library l
           WHERE l.cover_key IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.mcp_revision r WHERE r.library_id=l.id AND r.content->>'name'=${name})`;
         expect(row).toMatchObject({ version: 2, revisions: 1, connections: 0 });

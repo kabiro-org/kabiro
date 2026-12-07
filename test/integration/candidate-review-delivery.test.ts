@@ -243,7 +243,7 @@ test("Autofix records delegated Delivery provenance and merges only the exact in
     });
     expect(
       await f.database
-        .client`SELECT turn_id FROM kabiro.agent_turn_mcp WHERE turn_id=${review?.id ?? null}`,
+        .client`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND admitted_mcp <> '{}'::jsonb`,
     ).toHaveLength(0);
     await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
     await observe(
@@ -966,8 +966,9 @@ test.each(["failed", "stopped"] as const)(
     );
     try {
       const turn = await f.activeReview();
-      await f.database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
-        VALUES(${turn.id},'paused','finish-reserve-used')`;
+      await f.database.client`UPDATE kabiro.agent_turn
+        SET coding_pause = ${JSON.stringify({ state: "paused", reason: "finish-reserve-used", resumedByTurnId: null, completedAt: null })}::jsonb
+        WHERE id=${turn.id}`;
       if (state === "failed") {
         await f.turns.settle(
           turn.id,
@@ -983,8 +984,8 @@ test.each(["failed", "stopped"] as const)(
       ).rejects.toMatchObject({ code: "conflict" });
       await f.controller.retryReview(f.changeID, f.userID, crypto.randomUUID(), f.reviewID);
       const [pause] = await f.database.client<
-        { resumed: string }[]
-      >`SELECT resumed_by_turn_id AS resumed FROM kabiro.agent_turn_coding_pause WHERE turn_id=${turn.id}`;
+        { resumed: string | null }[]
+      >`SELECT coding_pause->>'resumedByTurnId' AS resumed FROM kabiro.agent_turn WHERE id=${turn.id}`;
       expect(pause?.resumed).toBe(f.reviews[0]);
       const fresh = await f.turns.get(fixtureValue(f.reviews[0], "f.reviews[0]"));
       expect(fresh?.command.kind).toBe("change-review");

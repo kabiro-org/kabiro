@@ -3,7 +3,6 @@ import { and, desc, eq, sql as expression, gt, inArray, isNull, not } from "driz
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  agentTurnCodingPause,
   change,
   changeAgentSession,
   changeAgentTurnIntent,
@@ -285,24 +284,17 @@ async function recordCodingPauseIn(
   )
     throw new Error("Coding allowance denial has no valid pause reason");
   await db
-    .insert(agentTurnCodingPause)
-    .values({
-      turnId: turnID,
-      state: "paused",
-      reason,
-      resumedByTurnId: null,
-    })
-    .onConflictDoUpdate({
-      target: agentTurnCodingPause.turnId,
-      set: {
+    .update(agentTurn)
+    .set({
+      codingPause: {
         state: "paused",
         reason,
         resumedByTurnId: null,
-        createdAt: expression`now()`,
-        updatedAt: expression`now()`,
         completedAt: null,
       },
-    });
+      updatedAt: expression`now()`,
+    })
+    .where(eq(agentTurn.id, turnID));
 }
 
 async function dispatchAdmittedBuildRequest(params: {
@@ -349,13 +341,13 @@ async function dispatchAdmittedBuildRequest(params: {
       if (!current) return;
       const budget = await codingBudgetIn(sql, params.active.projectID, true);
       const hold = await db
-        .select({ turnId: agentTurnCodingPause.turnId })
-        .from(agentTurnCodingPause)
+        .select({ turnId: agentTurn.id })
+        .from(agentTurn)
         .where(
           and(
-            eq(agentTurnCodingPause.turnId, params.active.id),
-            eq(agentTurnCodingPause.state, "paused"),
-            isNull(agentTurnCodingPause.resumedByTurnId),
+            eq(agentTurn.id, params.active.id),
+            expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
+            expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
           ),
         );
       if (!budget.allowed || hold.length) {

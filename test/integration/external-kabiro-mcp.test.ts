@@ -420,9 +420,19 @@ test("MCP explicit Project Start initializes a fresh personal native Workspace w
     expect(mcpValue(existing).id).toBe(f.attemptID);
     expect(probe.creates.get("Actor")).toBe(1);
     // Observing a dispatched request is not a new Start and needs no fresh setup.
-    await f.database
-      .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+    await f.database.client`UPDATE kabiro.project
+      SET setup_readiness = jsonb_set(setup_readiness, '{configuration}', ${JSON.stringify({
+        id: crypto.randomUUID(),
+        state: "pending",
+        payload: { task: "configuration", commandId: crypto.randomUUID() },
+        result: null,
+        error: null,
+        createdBy: f.userID,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        completedAt: null,
+      })}::jsonb)
+      WHERE id=${f.projectID}`;
     const beforeBlockedReplay = probe.calls.length;
     expect(
       mcpValue(

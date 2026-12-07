@@ -1,15 +1,14 @@
 import { createHash } from "node:crypto";
-import { eq, sql as expression, isNotNull, and } from "drizzle-orm";
-import { type MCPTool, mcpRevision } from "#domain/conversation/mcp-library";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   auditEvent,
   type MCPProjectGrantRecord,
-  mcpConnection,
   mcpLibrary,
   mcpRevision as mcpRevisionTable,
-  accountAccess,
 } from "#db/schema";
+import { type MCPTool, mcpRevision } from "#domain/conversation/mcp-library";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
@@ -131,26 +130,37 @@ export async function authorizeIn(sql: DatabaseTransaction, id: string, userId: 
 export async function connectionIn(sql: DatabaseTransaction, id: string): Promise<MCPConnection> {
   const [connection] = await drizzleTransaction(sql)
     .select({
-      id: mcpConnection.id,
-      revisionId: mcpConnection.revisionId,
-      state: mcpConnection.state,
-      version: mcpConnection.version,
-      secretKey: mcpConnection.secretKey,
-      credentialEpoch: mcpConnection.credentialEpoch,
-      tools: mcpConnection.tools,
-      allowedTools: mcpConnection.allowedTools,
-      authorizedBy: mcpConnection.authorizedBy,
-      projectGrants: mcpConnection.projectGrants,
+      id: mcpLibrary.id,
+      revisionId: mcpLibrary.connectionRevisionId,
+      state: mcpLibrary.connectionState,
+      version: mcpLibrary.connectionVersion,
+      secretKey: mcpLibrary.secretKey,
+      credentialEpoch: mcpLibrary.credentialEpoch,
+      tools: mcpLibrary.tools,
+      allowedTools: mcpLibrary.allowedTools,
+      authorizedBy: mcpLibrary.authorizedBy,
+      projectGrants: mcpLibrary.projectGrants,
     })
-    .from(mcpConnection)
-    .where(eq(mcpConnection.id, id))
+    .from(mcpLibrary)
+    .where(and(eq(mcpLibrary.id, id), isNotNull(mcpLibrary.connectionState)))
     .for("share");
-  if (!connection) throw new CommandError("not-found", "MCP connection not found");
+  if (
+    !connection?.state ||
+    !connection.revisionId ||
+    !connection.credentialEpoch ||
+    !connection.authorizedBy
+  )
+    throw new CommandError("not-found", "MCP connection not found");
   return {
-    ...connection,
-    state: connection.state as MCPConnection["state"],
+    id: connection.id,
+    revisionId: connection.revisionId,
+    state: connection.state,
+    version: connection.version,
+    secretKey: connection.secretKey,
+    credentialEpoch: connection.credentialEpoch,
     tools: connection.tools as MCPTool[],
     allowedTools: connection.allowedTools as MCPConnection["allowedTools"],
+    authorizedBy: connection.authorizedBy,
     projectGrants: (connection.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,
   };
 }

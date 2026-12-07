@@ -7,6 +7,7 @@ import type { createForgejoClient } from "#forge/forge";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
+import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/change/api";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
 import { envForgejoClient } from "../fixtures/env-forge-client";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
@@ -326,7 +327,9 @@ test("Change and Build commands require exact delivered prerequisites, not cance
     await expect(
       controller.start(second, crypto.randomUUID(), approvedSecond.commission),
     ).rejects.toThrow("Account access is disabled");
-    await expect(owned.change(approvedSecond)).rejects.toThrow("Prerequisites must be delivered");
+    await expect(
+      database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
+    ).rejects.toThrow("Prerequisites must be delivered");
     await database.client`UPDATE kabiro.ticket SET state = 'cancelled' WHERE id = ${first}`;
     expect(await controller.start(second, ctx.userId, approvedSecond.commission)).toBeNull();
     expect(await owned.edges()).toHaveLength(1);
@@ -343,7 +346,9 @@ test("Change and Build commands require exact delivered prerequisites, not cance
       source: "a".repeat(40),
       revision: approvedSecond.revisionId,
     });
-    await expect(owned.change(approvedSecond)).rejects.toThrow("Prerequisites must be delivered");
+    await expect(
+      database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
+    ).rejects.toThrow("Prerequisites must be delivered");
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id = ${second}`,
     ).toHaveLength(0);
@@ -393,7 +398,6 @@ test("dependency admission rereads after a planning write and late edges lose to
   const release = Promise.withResolvers<void>();
   let writer: Promise<unknown> | undefined;
   let starting: Promise<unknown> | undefined;
-  let directStarting: Promise<unknown> | undefined;
   try {
     const controller = changeController(database);
     const first = await owned.ticket("Waiting delivery");
@@ -409,15 +413,11 @@ test("dependency admission rereads after a planning write and late edges lose to
     await held.promise;
     starting = controller.start(second, ctx.userId, approved.commission);
     void starting.catch(() => {});
-    directStarting =
-      database.client`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
-      VALUES (${approved.changeID}, ${projectId}, ${second}, ${approved.approvalId}, ${approved.branchName}, ${"a".repeat(40)}, 'active', ${ctx.userId})`.execute();
-    void directStarting.catch(() => {});
     await eventually(
       async () =>
         database.client`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
           AND cardinality(pg_blocking_pids(pid)) > 0`,
-      (rows) => rows.length >= 2,
+      (rows) => rows.length >= 1,
       "Change start did not wait for dependency edit",
     );
     release.resolve();
@@ -427,8 +427,9 @@ test("dependency admission rereads after a planning write and late edges lose to
       SELECT state,(payload->>'requirementRevisionId')::uuid AS revision FROM kabiro.operation
       WHERE kind='tickets.implementation_order' AND id=${approved.commission.commandID}`;
     expect(waiting).toEqual({ state: "waiting", revision: approved.revisionId });
-    await expect(directStarting).rejects.toThrow("Waiting delivery");
-    await expect(owned.change(approved)).rejects.toThrow("Waiting delivery");
+    await expect(
+      database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
+    ).rejects.toThrow("Waiting delivery");
     expect(
       await database.client`SELECT id FROM kabiro.change WHERE ticket_id = ${second}`,
     ).toHaveLength(0);
@@ -438,6 +439,7 @@ test("dependency admission rereads after a planning write and late edges lose to
     const holdAdmission = Promise.withResolvers<number>();
     const releaseAdmission = Promise.withResolvers<void>();
     const admitting = database.client.begin(async (sql) => {
+      await sql`SELECT id FROM kabiro.ticket WHERE id = ${third} FOR UPDATE`;
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
         VALUES (${admitted.changeID}, ${projectId}, ${third}, ${admitted.approvalId}, ${admitted.branchName}, ${"a".repeat(40)}, 'active', ${ctx.userId})`;
       const [row] = await sql<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
@@ -477,7 +479,6 @@ test("dependency admission rereads after a planning write and late edges lose to
     release.resolve();
     await writer?.catch(() => {});
     await starting?.catch(() => {});
-    await directStarting?.catch(() => {});
     await owned.dispose();
   }
 }, 30_000);

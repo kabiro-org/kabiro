@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
-import { and, asc, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
+import { and, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
-import { operation, project, projectSetupReadiness, runtimeAttempt } from "#db/schema";
+import { operation, type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
@@ -37,55 +37,62 @@ export function createSetupReadiness(input: {
     const generation = alias(operation, "generation");
     await Promise.all([
       db
-        .update(projectSetupReadiness)
+        .update(project)
         .set({
-          state: expression`CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END`,
-          error: expression`CASE WHEN ${generation.state}='failed' THEN 'Wiki generation needs retry.' ELSE NULL END`,
-          completedAt: expression`CASE WHEN ${generation.state} IN ('succeeded','failed') THEN COALESCE(${projectSetupReadiness.completedAt}, now()) ELSE NULL END`,
-          updatedAt: expression`now()`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', (${project.setupReadiness}->'wiki') || jsonb_build_object(
+            'state', CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END,
+            'error', CASE WHEN ${generation.state} = 'failed' THEN 'Wiki generation needs retry.' ELSE NULL END,
+            'completedAt', CASE WHEN ${generation.state} IN ('succeeded','failed') THEN COALESCE(${project.setupReadiness}->'wiki'->>'completedAt', now()::text) ELSE NULL END,
+            'updatedAt', now()::text
+          ))`,
         })
         .from(generation)
         .where(
           and(
-            eq(projectSetupReadiness.projectId, projectID),
-            eq(projectSetupReadiness.task, "wiki"),
-            eq(projectSetupReadiness.state, "running"),
+            eq(project.id, projectID),
+            expression`${project.setupReadiness}->'wiki'->>'state' = 'running'`,
             eq(generation.kind, "knowledge.generation"),
             eq(generation.scopeType, "project"),
             eq(generation.scopeId, projectID),
-            expression`${generation.id}::text = ${projectSetupReadiness.result}->>'operationId'`,
+            expression`${generation.id}::text = ${project.setupReadiness}->'wiki'->'result'->>'operationId'`,
           ),
         ),
       db
-        .update(projectSetupReadiness)
+        .update(project)
         .set({
-          state: expression`CASE ${runtimeAttempt.state} WHEN 'ready' THEN 'ready' WHEN 'failed' THEN 'failed' WHEN 'cleanup-failed' THEN 'failed' WHEN 'stopped' THEN 'failed' ELSE 'running' END`,
-          error: expression`CASE WHEN ${runtimeAttempt.state} IN ('failed','cleanup-failed','stopped') THEN 'Main-Preview startup needs retry.' ELSE NULL END`,
-          completedAt: expression`CASE WHEN ${runtimeAttempt.state} IN ('ready','failed','cleanup-failed','stopped') THEN COALESCE(${projectSetupReadiness.completedAt}, now()) ELSE NULL END`,
-          updatedAt: expression`now()`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{main-preview}', (${project.setupReadiness}->'main-preview') || jsonb_build_object(
+            'state', CASE ${runtimeAttempt.state} WHEN 'ready' THEN 'ready' WHEN 'failed' THEN 'failed' WHEN 'cleanup-failed' THEN 'failed' WHEN 'stopped' THEN 'failed' ELSE 'running' END,
+            'error', CASE WHEN ${runtimeAttempt.state} IN ('failed','cleanup-failed','stopped') THEN 'Main-Preview startup needs retry.' ELSE NULL END,
+            'completedAt', CASE WHEN ${runtimeAttempt.state} IN ('ready','failed','cleanup-failed','stopped') THEN COALESCE(${project.setupReadiness}->'main-preview'->>'completedAt', now()::text) ELSE NULL END,
+            'updatedAt', now()::text
+          ))`,
         })
         .from(runtimeAttempt)
         .where(
           and(
-            eq(projectSetupReadiness.projectId, projectID),
-            eq(projectSetupReadiness.task, "main-preview"),
-            eq(projectSetupReadiness.state, "running"),
+            eq(project.id, projectID),
+            expression`${project.setupReadiness}->'main-preview'->>'state' = 'running'`,
             eq(runtimeAttempt.projectId, projectID),
-            expression`${runtimeAttempt.id}::text = ${projectSetupReadiness.result}->>'operationId'`,
+            expression`${runtimeAttempt.id}::text = ${project.setupReadiness}->'main-preview'->'result'->>'operationId'`,
           ),
         ),
     ]);
-    return db
-      .select({
-        task: projectSetupReadiness.task,
-        state: projectSetupReadiness.state,
-        commandID: expression<string>`${projectSetupReadiness.payload}->>'commandId'`,
-        operationID: expression<string | null>`${projectSetupReadiness.result}->>'operationId'`,
-        failure: projectSetupReadiness.error,
-      })
-      .from(projectSetupReadiness)
-      .where(eq(projectSetupReadiness.projectId, projectID))
-      .orderBy(asc(projectSetupReadiness.task));
+    const [row] = await db
+      .select({ setupReadiness: project.setupReadiness })
+      .from(project)
+      .where(eq(project.id, projectID));
+    const readiness = row?.setupReadiness ?? {};
+    return Object.entries(readiness)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([taskName, entry]) => ({
+        task: taskName as SetupTask,
+        state: entry.state,
+        commandID:
+          typeof entry.payload?.["commandId"] === "string" ? entry.payload["commandId"] : "",
+        operationID:
+          typeof entry.result?.["operationId"] === "string" ? entry.result["operationId"] : null,
+        failure: entry.error ?? null,
+      }));
   }
 
   async function observeWikiRetry(projectID: string, userID: string, generationID: string) {
@@ -97,27 +104,29 @@ export function createSetupReadiness(input: {
       // Only the authenticated retry's returned operation can replace a failed
       // setup observation. Ordinary reads and newer background work cannot.
       await tx
-        .update(projectSetupReadiness)
+        .update(project)
         .set({
-          result: expression`jsonb_build_object('operationId', ${generation.id}::text)`,
-          state: expression`CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END`,
-          error: expression`CASE WHEN ${generation.state}='failed' THEN 'Wiki generation needs retry.' ELSE NULL END`,
-          completedAt: expression`CASE WHEN ${generation.state} IN ('succeeded','failed') THEN now() ELSE NULL END`,
-          updatedAt: expression`now()`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, '{wiki}', (${project.setupReadiness}->'wiki') || jsonb_build_object(
+            'result', jsonb_build_object('operationId', ${generation.id}::text),
+            'state', CASE ${generation.state} WHEN 'succeeded' THEN 'ready' WHEN 'failed' THEN 'failed' ELSE 'running' END,
+            'error', CASE WHEN ${generation.state} = 'failed' THEN 'Wiki generation needs retry.' ELSE NULL END,
+            'completedAt', CASE WHEN ${generation.state} IN ('succeeded','failed') THEN now()::text ELSE NULL END,
+            'updatedAt', now()::text
+          ))`,
         })
         .from(generation)
         .where(
           and(
-            eq(projectSetupReadiness.projectId, projectID),
-            eq(projectSetupReadiness.task, "wiki"),
+            eq(project.id, projectID),
+            expression`(${project.setupReadiness}->'wiki') IS NOT NULL`,
             eq(generation.kind, "knowledge.generation"),
             eq(generation.scopeType, "project"),
             eq(generation.scopeId, projectID),
             eq(generation.id, generationID),
             or(
-              eq(projectSetupReadiness.state, "failed"),
+              expression`${project.setupReadiness}->'wiki'->>'state' = 'failed'`,
               and(
-                eq(projectSetupReadiness.state, "running"),
+                expression`${project.setupReadiness}->'wiki'->>'state' = 'running'`,
                 exists(
                   tx
                     .select({ id: previous.id })
@@ -127,7 +136,7 @@ export function createSetupReadiness(input: {
                         eq(previous.kind, "knowledge.generation"),
                         eq(previous.scopeType, "project"),
                         eq(previous.scopeId, projectID),
-                        expression`${previous.id}::text = ${projectSetupReadiness.result}->>'operationId'`,
+                        expression`${previous.id}::text = ${project.setupReadiness}->'wiki'->'result'->>'operationId'`,
                         eq(previous.state, "failed"),
                       ),
                     ),
@@ -141,21 +150,35 @@ export function createSetupReadiness(input: {
 
   async function seed(projectID: string, userID: string) {
     await access.requireProject(userID, projectID, true);
-    await db
-      .insert(projectSetupReadiness)
-      .values(
-        setupTask.options.map((name) => ({
+    const now = new Date().toISOString();
+    const defaults: Record<string, ProjectSetupReadinessEntry> = Object.fromEntries(
+      setupTask.options.map((name) => [
+        name,
+        {
           id: crypto.randomUUID(),
-          projectId: projectID,
-          task: name,
           state: "pending" as const,
           payload: { task: name, commandId: crypto.randomUUID() },
+          result: null,
+          error: null,
           createdBy: userID,
-        })),
-      )
-      .onConflictDoNothing({
-        target: [projectSetupReadiness.projectId, projectSetupReadiness.task],
-      });
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+        },
+      ]),
+    );
+    const serialized = JSON.stringify(defaults);
+    await db
+      .update(project)
+      .set({
+        setupReadiness: expression`${serialized}::jsonb || ${project.setupReadiness}`,
+      })
+      .where(
+        and(
+          eq(project.id, projectID),
+          expression`(${serialized}::jsonb || ${project.setupReadiness}) IS DISTINCT FROM ${project.setupReadiness}`,
+        ),
+      );
   }
 
   async function task(
@@ -167,57 +190,62 @@ export function createSetupReadiness(input: {
   ) {
     await access.requireProject(userID, projectID, true);
     const [claim] = await db
-      .update(projectSetupReadiness)
+      .update(project)
       .set({
-        state: "running",
-        error: null,
-        result: null,
-        completedAt: null,
-        updatedAt: expression`now()`,
+        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
+          'state', 'running',
+          'error', NULL,
+          'result', NULL,
+          'completedAt', NULL,
+          'updatedAt', now()::text
+        ))`,
       })
       .where(
         and(
-          eq(projectSetupReadiness.projectId, projectID),
-          eq(projectSetupReadiness.task, name),
-          eq(projectSetupReadiness.state, "pending"),
+          eq(project.id, projectID),
+          expression`${project.setupReadiness}->${name}::text->>'state' = 'pending'`,
         ),
       )
-      .returning({ commandID: expression<string>`${projectSetupReadiness.payload}->>'commandId'` });
+      .returning({
+        commandID: expression<string>`${project.setupReadiness}->${name}::text->'payload'->>'commandId'`,
+      });
     if (!claim) return;
     try {
       const operationID = await work(claim.commandID);
       await db
-        .update(projectSetupReadiness)
+        .update(project)
         .set({
-          state: operationID ? "running" : "ready",
-          result: operationID ? { operationId: operationID } : null,
-          error: null,
-          completedAt: operationID ? null : expression`now()`,
-          updatedAt: expression`now()`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
+            'state', ${operationID ? "running" : "ready"}::text,
+            'result', ${operationID ? JSON.stringify({ operationId: operationID }) : null}::jsonb,
+            'error', NULL,
+            'completedAt', ${operationID ? expression`NULL` : expression`now()::text`},
+            'updatedAt', now()::text
+          ))`,
         })
         .where(
           and(
-            eq(projectSetupReadiness.projectId, projectID),
-            eq(projectSetupReadiness.task, name),
-            expression`${projectSetupReadiness.payload}->>'commandId' = ${claim.commandID}`,
-            eq(projectSetupReadiness.state, "running"),
+            eq(project.id, projectID),
+            expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
+            expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
           ),
         );
     } catch {
       await db
-        .update(projectSetupReadiness)
+        .update(project)
         .set({
-          state: "failed",
-          error: failure,
-          completedAt: expression`now()`,
-          updatedAt: expression`now()`,
+          setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
+            'state', 'failed',
+            'error', ${failure}::text,
+            'completedAt', now()::text,
+            'updatedAt', now()::text
+          ))`,
         })
         .where(
           and(
-            eq(projectSetupReadiness.projectId, projectID),
-            eq(projectSetupReadiness.task, name),
-            expression`${projectSetupReadiness.payload}->>'commandId' = ${claim.commandID}`,
-            eq(projectSetupReadiness.state, "running"),
+            eq(project.id, projectID),
+            expression`${project.setupReadiness}->${name}::text->'payload'->>'commandId' = ${claim.commandID}`,
+            expression`${project.setupReadiness}->${name}::text->>'state' = 'running'`,
           ),
         );
     }
@@ -306,18 +334,32 @@ export function createSetupReadiness(input: {
       // Missing acknowledgements never authorize another paid generation.
       if (recovering)
         await db
-          .update(projectSetupReadiness)
+          .update(project)
           .set({
-            state: "failed",
-            error: "Setup was interrupted. Check and retry this step.",
-            completedAt: expression`now()`,
-            updatedAt: expression`now()`,
+            setupReadiness: expression`COALESCE((
+              SELECT jsonb_object_agg(
+                entry.key,
+                CASE
+                  WHEN entry.value->>'state' = 'running' AND entry.value->'result'->>'operationId' IS NULL
+                  THEN entry.value || jsonb_build_object(
+                    'state', 'failed',
+                    'error', 'Setup was interrupted. Check and retry this step.',
+                    'completedAt', now()::text,
+                    'updatedAt', now()::text
+                  )
+                  ELSE entry.value
+                END
+              )
+              FROM jsonb_each(${project.setupReadiness}) AS entry(key, value)
+            ), '{}'::jsonb)`,
           })
           .where(
             and(
-              eq(projectSetupReadiness.projectId, projectID),
-              eq(projectSetupReadiness.state, "running"),
-              expression`${projectSetupReadiness.result}->>'operationId' IS NULL`,
+              eq(project.id, projectID),
+              expression`EXISTS (
+                SELECT 1 FROM jsonb_each(${project.setupReadiness}) AS entry(key, value)
+                WHERE entry.value->>'state' = 'running' AND entry.value->'result'->>'operationId' IS NULL
+              )`,
             ),
           );
       if (starter) await task(projectID, userID, "configuration", async () => undefined);
@@ -397,19 +439,20 @@ export function createSetupReadiness(input: {
     await access.requireProject(userID, projectID, true);
     await status(projectID, userID);
     await db
-      .update(projectSetupReadiness)
+      .update(project)
       .set({
-        state: "pending",
-        error: null,
-        result: null,
-        completedAt: null,
-        updatedAt: expression`now()`,
+        setupReadiness: expression`jsonb_set(${project.setupReadiness}, ARRAY[${name}::text], (${project.setupReadiness}->${name}::text) || jsonb_build_object(
+          'state', 'pending',
+          'error', NULL,
+          'result', NULL,
+          'completedAt', NULL,
+          'updatedAt', now()::text
+        ))`,
       })
       .where(
         and(
-          eq(projectSetupReadiness.projectId, projectID),
-          eq(projectSetupReadiness.task, name),
-          eq(projectSetupReadiness.state, "failed"),
+          eq(project.id, projectID),
+          expression`${project.setupReadiness}->${name}::text->>'state' = 'failed'`,
         ),
       );
     await start(projectID, userID, starter, false, name === "wiki");
@@ -438,15 +481,7 @@ export function createSetupReadiness(input: {
       .where(
         or(
           eq(repoIntent.state, "committed"),
-          and(
-            isNull(repoIntent.id),
-            exists(
-              db
-                .select({ id: projectSetupReadiness.id })
-                .from(projectSetupReadiness)
-                .where(eq(projectSetupReadiness.projectId, project.id)),
-            ),
-          ),
+          and(isNull(repoIntent.id), expression`${project.setupReadiness} <> '{}'::jsonb`),
         ),
       );
     for (const project of projects)

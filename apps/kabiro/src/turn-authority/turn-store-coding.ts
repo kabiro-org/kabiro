@@ -1,13 +1,6 @@
-import { and, eq, sql as expression, notExists } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  agentTurnCodingPause,
-  change,
-  changeWriter,
-  ticket,
-  ticketConversation,
-} from "#db/schema";
+import { agentTurn, change, changeWriter, ticket, ticketConversation } from "#db/schema";
 import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
 import { lockChangeWriterIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
@@ -214,27 +207,18 @@ export async function pauseCodingTurnIn(
   reason: CodingPauseReason,
 ): Promise<Extract<CodingPauseState, { kind: "paused" }>> {
   await db
-    .insert(agentTurnCodingPause)
-    .values({
-      turnId: turnID,
-      state: "paused",
-      reason,
-      resumedByTurnId: null,
-    })
-    .onConflictDoUpdate({
-      target: agentTurnCodingPause.turnId,
-      set: {
+    .update(agentTurn)
+    .set({
+      codingPause: {
         state: "paused",
         reason,
         resumedByTurnId: null,
-        createdAt: expression`now()`,
-        updatedAt: expression`now()`,
         completedAt: null,
       },
-    });
-  await db
-    .update(agentTurn)
-    .set({ ownerToken: null, ownerExpiresAt: null, updatedAt: expression`now()` })
+      ownerToken: null,
+      ownerExpiresAt: null,
+      updatedAt: expression`now()`,
+    })
     .where(eq(agentTurn.id, turnID));
   return { kind: "paused", turnId: turnID, reason, resumedByTurnId: null };
 }
@@ -244,22 +228,15 @@ export async function resumeCodingTurnIn(
   turnID: string,
 ): Promise<Extract<CodingPauseState, { kind: "resumed" }>> {
   await db
-    .update(agentTurnCodingPause)
+    .update(agentTurn)
     .set({
-      state: "resumed",
-      resumedByTurnId: turnID,
+      codingPause: expression`${agentTurn.codingPause} || jsonb_build_object('state', 'resumed', 'resumedByTurnId', ${turnID}::text, 'completedAt', to_jsonb(now()))`,
       updatedAt: expression`now()`,
-      completedAt: expression`now()`,
     })
     .where(unresumedCodingPauseWhere(turnID));
   return { kind: "resumed", turnId: turnID, resumedByTurnId: turnID };
 }
 
-export function notPausedCodingTurn(database: Database, turnID: string) {
-  return notExists(
-    database.db
-      .select({ turnId: agentTurnCodingPause.turnId })
-      .from(agentTurnCodingPause)
-      .where(unresumedCodingPauseWhere(turnID)),
-  );
+export function notPausedCodingTurn(_database: Database, _turnID: string) {
+  return expression<boolean>`NOT COALESCE(${agentTurn.codingPause}->>'state' = 'paused' AND ${agentTurn.codingPause}->>'resumedByTurnId' IS NULL, false)`;
 }

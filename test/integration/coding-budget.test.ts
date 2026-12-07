@@ -162,7 +162,7 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
     expect(calls).toBe(1);
     expect(
       (
-        await database.client`SELECT reason FROM kabiro.agent_turn_coding_pause WHERE turn_id=${actor.id}`
+        await database.client`SELECT coding_pause->>'reason' AS reason FROM kabiro.agent_turn WHERE id=${actor.id}`
       )[0]?.["reason"],
     ).toBe("finish-reserve-used");
     // A separately admitted pending turn waits without losing input or silently restarting.
@@ -220,8 +220,9 @@ test("controller resume preserves pending identity, replays one command and reje
     await database.client`UPDATE kabiro.runtime_attempt SET state='create-intended' WHERE id=${owned.attemptID}`;
     await database.client`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity'
       WHERE id=${owned.attemptID}`;
-    await database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
-      VALUES(${accepted.turn.id},'paused','finish-reserve-used')`;
+    await database.client`UPDATE kabiro.agent_turn
+      SET coding_pause = ${JSON.stringify({ state: "paused", reason: "finish-reserve-used", resumedByTurnId: null, completedAt: null })}::jsonb
+      WHERE id=${accepted.turn.id}`;
     await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
       VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
     controller = owned.controller();
@@ -275,7 +276,7 @@ test("automatic repair at an exhausted reserve retains one paused input for expl
     expect((await admission.admit(owned.changeID, owned.userID, input)).turn.id).toBe(work.turn.id);
     expect(await createAgentTurnStore(database).claimPending(work.turn.id)).toBeNull();
     expect(
-      await database.client`SELECT reason FROM kabiro.agent_turn_coding_pause WHERE turn_id=${work.turn.id}`,
+      await database.client`SELECT coding_pause->>'reason' AS reason FROM kabiro.agent_turn WHERE id=${work.turn.id} AND coding_pause IS NOT NULL`,
     ).toHaveLength(1);
   } finally {
     await database.client.end();

@@ -148,8 +148,10 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     ];
     // Only provider discovery is seeded. Human approvals, grants, CAS and
     // execution eligibility below all run through the real controllers.
-    await database.client`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,tools,authorized_by)
-      VALUES(${sharedID},${sharedRevision},'review',1,${epoch},${JSON.stringify(tools)}::jsonb,${manager})`;
+    await database.client`UPDATE kabiro.mcp_library
+      SET connection_revision_id=${sharedRevision},connection_state='review',connection_version=1,
+          credential_epoch=${epoch},tools=${JSON.stringify(tools)}::jsonb,authorized_by=${manager}
+      WHERE id=${sharedID}`;
     const review = {
       expectedVersion: 1,
       confirmReadOnlyAccess: true,

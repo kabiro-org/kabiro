@@ -52,9 +52,12 @@ export async function seedMonitoringDelegation(
   await sql`INSERT INTO kabiro.mcp_library(id,scope,project_id) VALUES(${connectionID},'project',${context.projectID})`;
   await sql`INSERT INTO kabiro.mcp_revision(id,library_id,revision,content,digest,created_by)
     VALUES(${revisionID},${connectionID},1,${JSON.stringify(content)}::jsonb,${mcpDigest(content)},${context.userID})`;
-  await sql`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,tools,allowed_tools,authorized_by)
-    VALUES(${connectionID},${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
-      ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
+  await sql`UPDATE kabiro.mcp_library
+    SET connection_revision_id=${revisionID},connection_state='ready',connection_version=1,
+        credential_epoch=${epoch},tools=${JSON.stringify([tool])}::jsonb,
+        allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
+        authorized_by=${context.userID}
+    WHERE id=${connectionID}`;
   const delegation = context.delegation ?? "application-fix-and-delivery";
   const policySnapshot = {
     delegatedBy: context.userID,

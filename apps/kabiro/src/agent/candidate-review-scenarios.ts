@@ -1,6 +1,6 @@
-import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { candidateReview, reviewScenario } from "#db/schema";
+import { candidateReview } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   actualAppObservation,
@@ -13,14 +13,15 @@ import {
 type ScenarioStartArgs = Extract<ReviewCall, { name: "review_scenario" }>["arguments"];
 type ScenarioResultArgs = Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"];
 
-async function assertReviewMutableForScenarioIn(
+async function loadMutableReviewScenariosIn(
   db: ReturnType<typeof drizzleTransaction>,
   reviewID: string,
-) {
+): Promise<Array<Record<string, unknown>>> {
   const [review] = await db
     .select({
       state: candidateReview.state,
       result: candidateReview.result,
+      scenarios: candidateReview.scenarios,
     })
     .from(candidateReview)
     .where(eq(candidateReview.id, reviewID))
@@ -31,33 +32,38 @@ async function assertReviewMutableForScenarioIn(
       "Review scenario intent and completed outcome are immutable",
     );
   }
+  return Array.isArray(review.scenarios) ? review.scenarios : [];
 }
 
 export async function readActiveReviewScenarioIn(
   db: ReturnType<typeof drizzleTransaction>,
   reviewID: string,
 ) {
-  const [scenario] = await db
-    .select({ id: reviewScenario.scenarioKey })
-    .from(reviewScenario)
-    .where(and(eq(reviewScenario.reviewId, reviewID), isNull(reviewScenario.completedAt)));
-  return scenario;
+  const [review] = await db
+    .select({ scenarios: candidateReview.scenarios })
+    .from(candidateReview)
+    .where(eq(candidateReview.id, reviewID));
+  const scenarios = Array.isArray(review?.scenarios) ? review.scenarios : [];
+  const active = scenarios.find((item) => item["endedAt"] == null);
+  return active ? { id: String(active["id"]) } : undefined;
 }
 
 export async function readReviewScenariosIn(
   db: ReturnType<typeof drizzleTransaction>,
   reviewID: string,
 ): Promise<ReviewScenarioRow[]> {
-  return db
-    .select({
-      id: reviewScenario.scenarioKey,
-      criterion: reviewScenario.criterion,
-      category: reviewScenario.category,
-      status: reviewScenario.status,
-      observationKind: reviewScenario.observationKind,
-    })
-    .from(reviewScenario)
-    .where(eq(reviewScenario.reviewId, reviewID));
+  const [review] = await db
+    .select({ scenarios: candidateReview.scenarios })
+    .from(candidateReview)
+    .where(eq(candidateReview.id, reviewID));
+  const scenarios = Array.isArray(review?.scenarios) ? review.scenarios : [];
+  return scenarios.map((item) => ({
+    id: String(item["id"]),
+    criterion: Number(item["criterion"]),
+    category: item["category"] as ReviewScenarioRow["category"],
+    status: (item["status"] ?? null) as ReviewScenarioRow["status"],
+    observationKind: (item["observationKind"] ?? null) as ReviewScenarioRow["observationKind"],
+  }));
 }
 
 export async function startReviewScenarioIn(
@@ -66,40 +72,39 @@ export async function startReviewScenarioIn(
   args: ScenarioStartArgs,
 ) {
   const db = drizzleTransaction(sql);
-  await assertReviewMutableForScenarioIn(db, current.id);
-  const active = await readActiveReviewScenarioIn(db, current.id);
-  const [count] = await db
-    .select({ count: query<number>`count(*)::int` })
-    .from(reviewScenario)
-    .where(eq(reviewScenario.reviewId, current.id));
-  if (active || (count?.count ?? 0) >= 64 || args.criterion > current.criteria) {
+  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
+  const active = scenarios.some((item) => item["endedAt"] == null);
+  if (active || scenarios.length >= 64 || args.criterion > current.criteria) {
     throw new CommandError(
       "conflict",
       "Finish the current case; use an approved criterion and at most 64 cases",
     );
   }
-  await sql`WITH ts AS (SELECT clock_timestamp() AS started)
-    INSERT INTO kabiro.review_scenario(
-      id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at)
-    SELECT ${crypto.randomUUID()},${current.id},${args.id},${args.criterion},${args.category},
-      'active',NULL,${args.observationKind},
-      jsonb_build_object(
-        'reviewId',${current.id}::text,
-        'id',${args.id}::text,
-        'title',${args.title}::text,
-        'category',${args.category}::text,
-        'criterion',${args.criterion}::integer,
-        'expected',${args.expected}::text,
-        'startedAt',ts.started::text,
-        'endedAt',NULL,
-        'observed',NULL,
-        'mediaStartedMs',NULL,
-        'mediaSessionId',NULL,
-        'status',NULL,
-        'observationKind',${args.observationKind}::text
-      ),
-      ts.started,ts.started
-    FROM ts`;
+  if (scenarios.some((item) => item["id"] === args.id)) {
+    throw new CommandError("conflict", "Case ID is already used in this review");
+  }
+  const [ts] = await sql<{ started: string }[]>`SELECT clock_timestamp()::text AS started`;
+  const startedAt = ts?.started ?? new Date().toISOString();
+  const entry: Record<string, unknown> = {
+    reviewId: current.id,
+    id: args.id,
+    title: args.title,
+    category: args.category,
+    criterion: args.criterion,
+    expected: args.expected,
+    state: "active",
+    startedAt,
+    endedAt: null,
+    observed: null,
+    mediaStartedMs: null,
+    mediaSessionId: null,
+    status: null,
+    observationKind: args.observationKind,
+  };
+  await db
+    .update(candidateReview)
+    .set({ scenarios: [...scenarios, entry] })
+    .where(eq(candidateReview.id, current.id));
 }
 
 function extractScenarioMediaWindow(
@@ -140,21 +145,13 @@ export async function completeReviewScenarioIn(
   args: ScenarioResultArgs,
 ) {
   const db = drizzleTransaction(sql);
-  await assertReviewMutableForScenarioIn(db, current.id);
-  const [scenario] = await db
-    .select({
-      id: reviewScenario.id,
-      observationKind: reviewScenario.observationKind,
-      completedAt: reviewScenario.completedAt,
-      state: reviewScenario.state,
-    })
-    .from(reviewScenario)
-    .where(and(eq(reviewScenario.reviewId, current.id), eq(reviewScenario.scenarioKey, args.id)))
-    .for("update");
-  if (!scenario || scenario.completedAt !== null || scenario.state !== "active") {
+  const scenarios = await loadMutableReviewScenariosIn(db, current.id);
+  const index = scenarios.findIndex((item) => item["id"] === args.id);
+  const scenario = index === -1 ? undefined : scenarios[index];
+  if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active") {
     throw new CommandError("conflict", "Case is not currently active");
   }
-  const kind = scenario.observationKind ?? "app";
+  const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
   if (args.status !== "unverified" && !hasCaseObservation(current.evidence, args.id, kind)) {
     throw new CommandError(
       "conflict",
@@ -168,22 +165,23 @@ export async function completeReviewScenarioIn(
     args.id,
     kind,
   );
-  const updated = await sql<{ id: string }[]>`WITH ts AS (SELECT clock_timestamp() AS ended)
-    UPDATE kabiro.review_scenario
-    SET state='completed',
-      status=${args.status},
-      completed_at=ts.ended,
-      updated_at=now(),
-      payload=payload || jsonb_build_object(
-        'endedAt',ts.ended::text,
-        'status',${args.status}::text,
-        'observed',${args.observed}::text,
-        'mediaStartedMs',${mediaStartedMs}::bigint,
-        'mediaSessionId',${mediaSessionId}::text
-      )
-    FROM ts
-    WHERE kabiro.review_scenario.id=${scenario.id}
-      AND kabiro.review_scenario.completed_at IS NULL
-    RETURNING kabiro.review_scenario.scenario_key AS id`;
-  if (!updated.length) throw new CommandError("conflict", "Case is not currently active");
+  const [ts] = await sql<{ ended: string }[]>`SELECT clock_timestamp()::text AS ended`;
+  const endedAt = ts?.ended ?? new Date().toISOString();
+  const nextScenarios = scenarios.map((item, position) =>
+    position === index
+      ? {
+          ...item,
+          state: "completed",
+          status: args.status,
+          endedAt,
+          observed: args.observed,
+          mediaStartedMs,
+          mediaSessionId,
+        }
+      : item,
+  );
+  await db
+    .update(candidateReview)
+    .set({ scenarios: nextScenarios })
+    .where(eq(candidateReview.id, current.id));
 }

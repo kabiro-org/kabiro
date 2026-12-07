@@ -2,19 +2,17 @@ import { and, eq, sql as expression, ne, not } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  agentTurnSkill,
   changeAgentSession,
   change as changeTable,
   runtimeAttempt,
   ticket,
 } from "#db/schema";
-import type { createChangeWriterController } from "../writer/api";
 import { CommandError } from "../command-error";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub } from "../runtime/api";
 import type { RuntimeAttemptView } from "../runtime/types";
 import { observedNativeSkillIds } from "../skills/api";
 import type { createRecordedOpenCodeUsage } from "../usage/record-opencode";
+import type { createChangeWriterController } from "../writer/api";
 import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
@@ -268,11 +266,12 @@ export async function recordNativeSkillLoads(
     await turns.validateExecution(turnID, ownerToken, async (sql) => {
       for (const id of loaded)
         await drizzleTransaction(sql)
-          .insert(agentTurnSkill)
-          .values({
-            turnId: turnID,
-            revisionId: id,
+          .update(agentTurn)
+          .set({
+            loadedSkillRevisionIds: expression<
+              string[]
+            >`CASE WHEN ${agentTurn.loadedSkillRevisionIds} ? ${id} THEN ${agentTurn.loadedSkillRevisionIds} ELSE ${agentTurn.loadedSkillRevisionIds} || to_jsonb(${id}::text) END`,
           })
-          .onConflictDoNothing({ target: [agentTurnSkill.turnId, agentTurnSkill.revisionId] });
+          .where(eq(agentTurn.id, turnID));
     });
 }

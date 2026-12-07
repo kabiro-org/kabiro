@@ -182,17 +182,16 @@ test("review projections keep native microsecond ordering, finding lineage and r
         startedAt: "2050-01-01 00:00:00.000001+00",
       },
     ])
-      await f.database.client`INSERT INTO kabiro.review_scenario(
-        id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at,completed_at)
-        VALUES(${crypto.randomUUID()},${item.reviewID},${item.id},1,${item.category},'completed','passed',
-          ${item.observationKind},
-          ${JSON.stringify({
+      await f.database.client`UPDATE kabiro.candidate_review
+        SET scenarios = scenarios || ${JSON.stringify([
+          {
             reviewId: item.reviewID,
             id: item.id,
             title: item.title,
             category: item.category,
             criterion: 1,
             expected: item.expected,
+            state: "completed",
             startedAt: item.startedAt,
             endedAt: item.startedAt,
             observed: null,
@@ -200,8 +199,9 @@ test("review projections keep native microsecond ordering, finding lineage and r
             mediaSessionId: null,
             status: "passed",
             observationKind: item.observationKind,
-          })}::jsonb,
-          ${item.startedAt}::timestamptz,${item.startedAt}::timestamptz,${item.startedAt}::timestamptz)`;
+          },
+        ])}::jsonb
+        WHERE id=${item.reviewID}`;
     const fallback = await review.get(f.changeID, f.userID);
     expect(fallback.scenarios.map((item) => item.id)).toEqual(["z-first", "source-case", "a-next"]);
     expect(fallback.scenarios.every((item) => item.startedMs === 0 && item.endedMs === null)).toBe(

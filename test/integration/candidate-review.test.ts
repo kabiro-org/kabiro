@@ -1079,11 +1079,11 @@ test("App scenarios retain compact recording positions independently of observat
     );
     const scenarios = await f.database.client<
       { id: string; position: number; session: string }[]
-    >`SELECT scenario_key AS id,(payload->>'mediaStartedMs')::float8 AS position,
-        payload->>'mediaSessionId' AS session
-      FROM kabiro.review_scenario
-      WHERE review_id=${f.reviewID}
-      ORDER BY created_at,scenario_key`;
+    >`SELECT scenario->>'id' AS id,(scenario->>'mediaStartedMs')::float8 AS position,
+        scenario->>'mediaSessionId' AS session
+      FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
+      WHERE id=${f.reviewID}
+      ORDER BY scenario->>'startedAt',scenario->>'id'`;
     expect([...scenarios]).toEqual([
       { id: "first-app", position: 0, session: grant.sessionID },
       { id: "second-app", position: 750, session: grant.sessionID },
@@ -1208,10 +1208,10 @@ test("a frontend review can cover protected checks with an observed source-only 
     ).rejects.toThrow("Case is not currently active");
     const [sourceCase] = await f.database.client<
       { kind: string; position: string | null; session: string | null }[]
-    >`SELECT observation_kind AS kind,payload->>'mediaStartedMs' AS position,
-        payload->>'mediaSessionId' AS session
-      FROM kabiro.review_scenario
-      WHERE review_id=${f.reviewID} AND scenario_key='protected-checks'`;
+    >`SELECT scenario->>'observationKind' AS kind,scenario->>'mediaStartedMs' AS position,
+        scenario->>'mediaSessionId' AS session
+      FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
+      WHERE id=${f.reviewID} AND scenario->>'id'='protected-checks'`;
     expect(sourceCase).toEqual({ kind: "source", position: null, session: null });
     await controller.call(
       turn.id,
@@ -1331,9 +1331,9 @@ test("an App case cannot be closed as passing before its own App observation", a
       ),
     ).rejects.toThrow("actual App observation");
     const [row] = await f.database.client<{ active: boolean; status: string | null }[]>`
-      SELECT completed_at IS NULL AS active,status
-      FROM kabiro.review_scenario
-      WHERE review_id=${f.reviewID} AND scenario_key='app-case'`;
+      SELECT (scenario->>'endedAt') IS NULL AS active,scenario->>'status' AS status
+      FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
+      WHERE id=${f.reviewID} AND scenario->>'id'='app-case'`;
     expect(row).toEqual({ active: true, status: null });
     await controller.observeBrowser(
       turn.id,
@@ -1369,9 +1369,9 @@ test("an App case cannot be closed as passing before its own App observation", a
       "observed-result",
     );
     const [completed] = await f.database.client<{ active: boolean; status: string }[]>`
-      SELECT completed_at IS NULL AS active,status
-      FROM kabiro.review_scenario
-      WHERE review_id=${f.reviewID} AND scenario_key='app-case'`;
+      SELECT (scenario->>'endedAt') IS NULL AS active,scenario->>'status' AS status
+      FROM kabiro.candidate_review, LATERAL jsonb_array_elements(scenarios) AS scenario
+      WHERE id=${f.reviewID} AND scenario->>'id'='app-case'`;
     expect(completed).toEqual({ active: false, status: "passed" });
   } finally {
     await f.dispose();

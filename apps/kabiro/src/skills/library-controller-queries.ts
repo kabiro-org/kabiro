@@ -1,6 +1,6 @@
 import { and, desc, eq, exists, sql as expression, inArray, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { skillChoice, skillLibrary, skillRevision, skillShareProposal } from "#db/schema";
+import { libraryChoice, libraryShareProposal, skillLibrary, skillRevision } from "#db/schema";
 import {
   type SkillLibraryView,
   skillChoiceView,
@@ -54,22 +54,25 @@ export async function viewSkillLibraryIn(
   const choices = (
     await db
       .select({
-        libraryId: skillChoice.libraryId,
-        scope: skillChoice.scope,
-        role: skillChoice.role,
-        state: skillChoice.state,
-        revisionId: skillChoice.revisionId,
-        version: skillChoice.version,
+        libraryId: libraryChoice.libraryId,
+        scope: libraryChoice.scope,
+        role: libraryChoice.role,
+        state: libraryChoice.state,
+        revisionId: libraryChoice.revisionId,
+        version: libraryChoice.version,
       })
-      .from(skillChoice)
+      .from(libraryChoice)
       .where(
-        or(
-          eq(skillChoice.scope, "system"),
-          and(
-            eq(skillChoice.contextId, projectId ?? NIL_UUID),
-            or(
-              eq(skillChoice.scope, "project"),
-              and(eq(skillChoice.scope, "personal"), eq(skillChoice.userId, userId)),
+        and(
+          eq(libraryChoice.kind, "skill"),
+          or(
+            eq(libraryChoice.scope, "system"),
+            and(
+              eq(libraryChoice.contextId, projectId ?? NIL_UUID),
+              or(
+                eq(libraryChoice.scope, "project"),
+                and(eq(libraryChoice.scope, "personal"), eq(libraryChoice.userId, userId)),
+              ),
             ),
           ),
         ),
@@ -78,19 +81,20 @@ export async function viewSkillLibraryIn(
   const proposals = skillLibraryView.shape.proposals.parse(
     await db
       .select({
-        id: skillShareProposal.id,
-        revisionId: skillShareProposal.revisionId,
-        target: skillShareProposal.target,
-        projectId: skillShareProposal.projectId,
+        id: libraryShareProposal.id,
+        revisionId: libraryShareProposal.revisionId,
+        target: libraryShareProposal.target,
+        projectId: libraryShareProposal.projectId,
         name: expression<string>`${skillRevision.content}->>'name'`,
       })
-      .from(skillShareProposal)
-      .innerJoin(skillRevision, eq(skillRevision.id, skillShareProposal.revisionId))
+      .from(libraryShareProposal)
+      .innerJoin(skillRevision, eq(skillRevision.id, libraryShareProposal.revisionId))
       .where(
         and(
-          eq(skillShareProposal.state, "proposed"),
+          eq(libraryShareProposal.kind, "skill"),
+          eq(libraryShareProposal.state, "proposed"),
           or(
-            eq(skillShareProposal.proposedBy, userId),
+            eq(libraryShareProposal.proposedBy, userId),
             proposalManagerVisibility(access, projectId),
           ),
         ),
@@ -151,11 +155,12 @@ export async function inspectSkillRevisionIn(
           sharedTurnSkillExists(db, projectId),
           exists(
             db
-              .select({ id: skillShareProposal.id })
-              .from(skillShareProposal)
+              .select({ id: libraryShareProposal.id })
+              .from(libraryShareProposal)
               .where(
                 and(
-                  eq(skillShareProposal.revisionId, skillRevision.id),
+                  eq(libraryShareProposal.kind, "skill"),
+                  eq(libraryShareProposal.revisionId, skillRevision.id),
                   proposalManagerVisibility(access, projectId),
                 ),
               ),

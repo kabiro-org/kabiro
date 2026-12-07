@@ -2,7 +2,6 @@ import { and, eq, gt, inArray, isNotNull, isNull, max, notExists, or, sql } from
 import { alias } from "drizzle-orm/pg-core";
 import {
   agentTurn,
-  agentTurnCodingPause,
   change,
   conversationEntry,
   requirementApproval,
@@ -163,18 +162,7 @@ export async function collectPlanningSources(
         inArray(agentTurn.projectId, projectIDs),
         inArray(agentTurn.state, ["failed", "uncertain"]),
         or(isNotNull(agentTurn.ticketId), eq(agentTurn.createdBy, userID)),
-        notExists(
-          db
-            .select({ turnId: agentTurnCodingPause.turnId })
-            .from(agentTurnCodingPause)
-            .where(
-              and(
-                eq(agentTurnCodingPause.turnId, agentTurn.id),
-                eq(agentTurnCodingPause.state, "paused"),
-                isNull(agentTurnCodingPause.resumedByTurnId),
-              ),
-            ),
-        ),
+        sql<boolean>`NOT COALESCE(${agentTurn.codingPause}->>'state' = 'paused' AND ${agentTurn.codingPause}->>'resumedByTurnId' IS NULL, false)`,
         notExists(
           db
             .select({ id: change.id })

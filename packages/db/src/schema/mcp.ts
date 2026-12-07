@@ -4,7 +4,6 @@ import {
   check,
   foreignKey,
   index,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -16,6 +15,12 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
+export type MCPProjectGrantRecord = {
+  credentialEpoch: string;
+  grantedBy: string;
+  grantedAt: string;
+};
+
 export const mcpLibrary = kabiroSchema.table(
   "mcp_library",
   {
@@ -26,6 +31,21 @@ export const mcpLibrary = kabiroSchema.table(
     coverKey: text("cover_key"),
     coverVersion: bigint("cover_version", { mode: "number" }),
     coverUpdatedBy: uuid("cover_updated_by"),
+    connectionRevisionId: uuid("connection_revision_id"),
+    connectionState: text("connection_state").$type<
+      "disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked"
+    >(),
+    connectionVersion: bigint("connection_version", { mode: "number" }).default(0).notNull(),
+    secretKey: text("secret_key"),
+    credentialEpoch: uuid("credential_epoch"),
+    tools: jsonb("tools").default([]).notNull(),
+    allowedTools: jsonb("allowed_tools").default([]).notNull(),
+    projectGrants: jsonb("project_grants")
+      .$type<Record<string, MCPProjectGrantRecord>>()
+      .default({})
+      .notNull(),
+    authorizedBy: uuid("authorized_by"),
+    connectionUpdatedAt: timestamp("connection_updated_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
     index("mcp_library_project_idx").using("btree", table.projectId.asc().nullsLast()),
@@ -44,6 +64,16 @@ export const mcpLibrary = kabiroSchema.table(
       columns: [table.coverUpdatedBy],
       foreignColumns: [authUser.id],
       name: "mcp_library_cover_updated_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.authorizedBy],
+      foreignColumns: [authUser.id],
+      name: "mcp_library_authorized_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.connectionRevisionId],
+      foreignColumns: [mcpRevision.id],
+      name: "mcp_library_connection_revision_id_fkey",
     }),
     check(
       "mcp_library_check",
@@ -64,6 +94,22 @@ export const mcpLibrary = kabiroSchema.table(
     check(
       "mcp_library_cover_version_check",
       sql`${table.coverVersion} IS NULL OR ${table.coverVersion} > 0`,
+    ),
+    check(
+      "mcp_library_connection_nulls_check",
+      sql`(${table.connectionState} IS NULL AND ${table.connectionRevisionId} IS NULL AND ${table.credentialEpoch} IS NULL AND ${table.authorizedBy} IS NULL AND ${table.secretKey} IS NULL) OR (${table.connectionState} IS NOT NULL AND ${table.connectionRevisionId} IS NOT NULL AND ${table.credentialEpoch} IS NOT NULL AND ${table.authorizedBy} IS NOT NULL)`,
+    ),
+    check(
+      "mcp_library_connection_state_check",
+      sql`${table.connectionState} IS NULL OR ${table.connectionState} = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
+    ),
+    check(
+      "mcp_library_tools_check",
+      sql`(jsonb_typeof(${table.tools}) = 'array'::text) AND (octet_length((${table.tools})::text) <= 1000000)`,
+    ),
+    check(
+      "mcp_library_project_grants_check",
+      sql`jsonb_typeof(${table.projectGrants}) = 'object'::text`,
     ),
   ],
 );
@@ -98,190 +144,5 @@ export const mcpRevision = kabiroSchema.table(
     ),
     check("mcp_revision_digest_check", sql`${table.digest} ~ '^[a-f0-9]{64}$'::text`),
     check("mcp_revision_revision_check", sql`${table.revision} > 0`),
-  ],
-);
-
-export type MCPProjectGrantRecord = {
-  credentialEpoch: string;
-  grantedBy: string;
-  grantedAt: string;
-};
-
-export const mcpConnection = kabiroSchema.table(
-  "mcp_connection",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    revisionId: uuid("revision_id").notNull(),
-    state: text("state")
-      .$type<"disconnected" | "authorizing" | "review" | "ready" | "reconnect" | "revoked">()
-      .notNull(),
-    version: bigint("version", { mode: "number" }).default(0).notNull(),
-    secretKey: text("secret_key"),
-    credentialEpoch: uuid("credential_epoch").notNull(),
-    tools: jsonb("tools").default([]).notNull(),
-    allowedTools: jsonb("allowed_tools").default([]).notNull(),
-    projectGrants: jsonb("project_grants")
-      .$type<Record<string, MCPProjectGrantRecord>>()
-      .default({})
-      .notNull(),
-    authorizedBy: uuid("authorized_by").notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.authorizedBy],
-      foreignColumns: [authUser.id],
-      name: "mcp_connection_authorized_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.id],
-      foreignColumns: [mcpLibrary.id],
-      name: "mcp_connection_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [mcpRevision.id],
-      name: "mcp_connection_revision_id_fkey",
-    }),
-    check(
-      "mcp_connection_state_check",
-      sql`${table.state} = ANY (ARRAY['disconnected'::text, 'authorizing'::text, 'review'::text, 'ready'::text, 'reconnect'::text, 'revoked'::text])`,
-    ),
-    check(
-      "mcp_connection_tools_check",
-      sql`(jsonb_typeof(${table.tools}) = 'array'::text) AND (octet_length((${table.tools})::text) <= 1000000)`,
-    ),
-    check(
-      "mcp_connection_project_grants_check",
-      sql`jsonb_typeof(${table.projectGrants}) = 'object'::text`,
-    ),
-  ],
-);
-
-export const mcpChoice = kabiroSchema.table(
-  "mcp_choice",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    libraryId: uuid("library_id").notNull(),
-    scope: text("scope").$type<"personal" | "project" | "system">().notNull(),
-    contextId: uuid("context_id").notNull(),
-    userId: uuid("user_id").notNull(),
-    role: text("role").$type<"planning" | "build">().notNull(),
-    state: text("state").$type<"inherit" | "enable" | "disable" | "required">().notNull(),
-    revisionId: uuid("revision_id").notNull(),
-    version: integer("version").default(1).notNull(),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("mcp_choice_library_idx").using("btree", table.libraryId.asc().nullsLast()),
-    index("mcp_choice_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
-    index("mcp_choice_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
-    index("mcp_choice_scope_context_idx").using(
-      "btree",
-      table.scope.asc().nullsLast(),
-      table.contextId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.libraryId],
-      foreignColumns: [mcpLibrary.id],
-      name: "mcp_choice_library_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [mcpRevision.id],
-      name: "mcp_choice_revision_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "mcp_choice_created_by_fkey",
-    }).onDelete("set null"),
-    unique("mcp_choice_library_scope_context_user_role_key").on(
-      table.libraryId,
-      table.scope,
-      table.contextId,
-      table.userId,
-      table.role,
-    ),
-    check(
-      "mcp_choice_scope_check",
-      sql`${table.scope} = ANY (ARRAY['personal'::text, 'project'::text, 'system'::text])`,
-    ),
-    check(
-      "mcp_choice_role_check",
-      sql`${table.role} = ANY (ARRAY['planning'::text, 'build'::text])`,
-    ),
-    check(
-      "mcp_choice_state_check",
-      sql`${table.state} = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])`,
-    ),
-    check("mcp_choice_version_check", sql`${table.version} > 0`),
-  ],
-);
-
-export const mcpShareProposal = kabiroSchema.table(
-  "mcp_share_proposal",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    revisionId: uuid("revision_id").notNull(),
-    target: text("target").$type<"project" | "system">().notNull(),
-    projectId: uuid("project_id"),
-    state: text("state").$type<"proposed" | "accepted">().default("proposed").notNull(),
-    proposedBy: uuid("proposed_by").notNull(),
-    acceptedLibraryId: uuid("accepted_library_id"),
-    acceptedBy: uuid("accepted_by"),
-    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("mcp_share_proposal_revision_idx").using("btree", table.revisionId.asc().nullsLast()),
-    index("mcp_share_proposal_project_idx").using("btree", table.projectId.asc().nullsLast()),
-    index("mcp_share_proposal_proposed_by_idx").using("btree", table.proposedBy.asc().nullsLast()),
-    index("mcp_share_proposal_accepted_library_idx").using(
-      "btree",
-      table.acceptedLibraryId.asc().nullsLast(),
-    ),
-    index("mcp_share_proposal_accepted_by_idx").using("btree", table.acceptedBy.asc().nullsLast()),
-    foreignKey({
-      columns: [table.revisionId],
-      foreignColumns: [mcpRevision.id],
-      name: "mcp_share_proposal_revision_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "mcp_share_proposal_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.proposedBy],
-      foreignColumns: [authUser.id],
-      name: "mcp_share_proposal_proposed_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.acceptedLibraryId],
-      foreignColumns: [mcpLibrary.id],
-      name: "mcp_share_proposal_accepted_library_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.acceptedBy],
-      foreignColumns: [authUser.id],
-      name: "mcp_share_proposal_accepted_by_fkey",
-    }).onDelete("set null"),
-    check(
-      "mcp_share_proposal_target_check",
-      sql`${table.target} = ANY (ARRAY['project'::text, 'system'::text])`,
-    ),
-    check(
-      "mcp_share_proposal_state_check",
-      sql`${table.state} = ANY (ARRAY['proposed'::text, 'accepted'::text])`,
-    ),
-    check(
-      "mcp_share_proposal_target_project_check",
-      sql`((${table.target} = 'project'::text) AND (${table.projectId} IS NOT NULL)) OR ((${table.target} = 'system'::text) AND (${table.projectId} IS NULL))`,
-    ),
   ],
 );

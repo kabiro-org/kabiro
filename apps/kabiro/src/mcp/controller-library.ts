@@ -1,12 +1,11 @@
 import { and, asc, desc, eq, max, or } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  libraryChoice,
+  libraryShareProposal,
   type MCPProjectGrantRecord,
-  mcpChoice,
-  mcpConnection,
   mcpLibrary,
   mcpRevision as mcpRevisionTable,
-  mcpShareProposal,
 } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
@@ -65,19 +64,19 @@ export async function viewMCPLibraryIn(
       .from(mcpRevisionTable)
       .where(eq(mcpRevisionTable.libraryId, entry.id))
       .orderBy(desc(mcpRevisionTable.revision));
-    const [connection] = await db
-      .select({
-        id: mcpConnection.id,
-        revisionId: mcpConnection.revisionId,
-        state: mcpConnection.state,
-        version: mcpConnection.version,
-        credentialEpoch: mcpConnection.credentialEpoch,
-        tools: mcpConnection.tools,
-        allowedTools: mcpConnection.allowedTools,
-        projectGrants: mcpConnection.projectGrants,
-      })
-      .from(mcpConnection)
-      .where(eq(mcpConnection.id, entry.id));
+    const connection =
+      entry.connectionState && entry.connectionRevisionId && entry.credentialEpoch
+        ? {
+            id: entry.id,
+            revisionId: entry.connectionRevisionId,
+            state: entry.connectionState,
+            version: entry.connectionVersion,
+            credentialEpoch: entry.credentialEpoch,
+            tools: entry.tools,
+            allowedTools: entry.allowedTools,
+            projectGrants: entry.projectGrants,
+          }
+        : null;
     const rawGrants = (connection?.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>;
     const grants = Object.entries(rawGrants)
       .filter(
@@ -92,7 +91,10 @@ export async function viewMCPLibraryIn(
       entry.projectId === projectId ||
       (projectId !== undefined && grants.includes(projectId));
     result.push({
-      ...entry,
+      id: entry.id,
+      scope: entry.scope,
+      ownerId: entry.ownerId,
+      projectId: entry.projectId,
       cover: covers.get(entry.id) ?? null,
       editable,
       revisions: revisions.map((revision) => mcpRevision.parse(revision)),
@@ -111,48 +113,52 @@ export async function viewMCPLibraryIn(
   }
   const choices = await db
     .select({
-      libraryId: mcpChoice.libraryId,
-      revisionId: mcpChoice.revisionId,
-      scope: mcpChoice.scope,
-      role: mcpChoice.role,
-      state: mcpChoice.state,
-      version: mcpChoice.version,
+      libraryId: libraryChoice.libraryId,
+      revisionId: libraryChoice.revisionId,
+      scope: libraryChoice.scope,
+      role: libraryChoice.role,
+      state: libraryChoice.state,
+      version: libraryChoice.version,
     })
-    .from(mcpChoice)
+    .from(libraryChoice)
     .where(
-      or(
-        eq(mcpChoice.scope, "system"),
-        and(
-          eq(mcpChoice.contextId, projectId ?? NIL_UUID),
-          or(
-            eq(mcpChoice.scope, "project"),
-            and(eq(mcpChoice.scope, "personal"), eq(mcpChoice.userId, userId)),
+      and(
+        eq(libraryChoice.kind, "mcp"),
+        or(
+          eq(libraryChoice.scope, "system"),
+          and(
+            eq(libraryChoice.contextId, projectId ?? NIL_UUID),
+            or(
+              eq(libraryChoice.scope, "project"),
+              and(eq(libraryChoice.scope, "personal"), eq(libraryChoice.userId, userId)),
+            ),
           ),
         ),
       ),
     );
   const proposals = await db
     .select({
-      id: mcpShareProposal.id,
-      target: mcpShareProposal.target,
-      projectId: mcpShareProposal.projectId,
+      id: libraryShareProposal.id,
+      target: libraryShareProposal.target,
+      projectId: libraryShareProposal.projectId,
       revision: mcpRevisionFields,
     })
-    .from(mcpShareProposal)
-    .innerJoin(mcpRevisionTable, eq(mcpRevisionTable.id, mcpShareProposal.revisionId))
+    .from(libraryShareProposal)
+    .innerJoin(mcpRevisionTable, eq(mcpRevisionTable.id, libraryShareProposal.revisionId))
     .where(
       and(
-        eq(mcpShareProposal.state, "proposed"),
+        eq(libraryShareProposal.kind, "mcp"),
+        eq(libraryShareProposal.state, "proposed"),
         or(
-          eq(mcpShareProposal.proposedBy, userId),
-          access.canManageSystem ? eq(mcpShareProposal.target, "system") : undefined,
+          eq(libraryShareProposal.proposedBy, userId),
+          access.canManageSystem ? eq(libraryShareProposal.target, "system") : undefined,
           projectId && access.canManageProject
-            ? eq(mcpShareProposal.projectId, projectId)
+            ? eq(libraryShareProposal.projectId, projectId)
             : undefined,
         ),
       ),
     )
-    .orderBy(asc(mcpShareProposal.id));
+    .orderBy(asc(libraryShareProposal.id));
   return mcpLibraryView.parse({
     ...access,
     entries: result,

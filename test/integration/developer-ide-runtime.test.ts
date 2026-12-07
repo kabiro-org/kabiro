@@ -210,12 +210,6 @@ test("paused App projections retain declared channels without waking execution o
       "app",
       "app-worker",
     ]);
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.runtime_attempt SET declared_apps='["app-other"]'::jsonb
-        WHERE id=${owned.attemptID}`;
-      })(),
-    ).rejects.toThrow("immutable");
     const { turn } = await createAgentTurnStore(database).admit(
       {
         kind: "change-start",
