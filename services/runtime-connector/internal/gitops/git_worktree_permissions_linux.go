@@ -25,7 +25,7 @@ func EnsureTrackedWorkspaceOwnership(ctx context.Context, workspace string) erro
 	if err != nil {
 		return err
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var root unix.Stat_t
 	if err := unix.Fstat(fd, &root); err != nil {
 		return err
@@ -93,7 +93,7 @@ func shareTrackedSourceOwner(root int, name string, owner unix.Stat_t) error {
 		}
 		return err
 	}
-	defer unix.Close(fd)
+	defer func() { _ = unix.Close(fd) }()
 	var info unix.Stat_t
 	if err := unix.Fstat(fd, &info); err != nil {
 		return err

@@ -48,7 +48,7 @@
     "zero:generate": "bun packages/zero-schema/src/generate.ts",
     "zero:check": "bun packages/zero-schema/src/generate.ts --check",
     "connector:check": "bun run connector:check:host && bun run connector:check:linux",
-    "connector:check:host": "cd services/runtime-connector && mise exec -- go test -p 2 -race ./... && mise exec -- go vet -p 2 ./... && mise exec -- golangci-lint run --config ../../.golangci.yml ./...",
+    "connector:check:host": "cd services/runtime-connector && mise exec -- go test -p 2 -race ./... && mise exec -- go vet -p 2 ./... && mise exec -- golangci-lint run --config ../../.golangci.yml ./... && GOOS=linux mise exec -- golangci-lint run --config ../../.golangci.yml ./...",
     "connector:check:linux": "bun scripts/testing/connector-linux.ts",
     "substrate:check": "cd services/substrate-control && mise exec -- go test -p 2 -race ./... && mise exec -- go vet -p 2 ./... && mise exec -- golangci-lint run --config ../../.golangci.yml ./...",
     "test:unit": "bun scripts/testing/lanes.ts unit",

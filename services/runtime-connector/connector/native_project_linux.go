@@ -47,7 +47,9 @@ func nativeProjectTrust() ([]byte, error) {
 // It creates no container, namespace, daemon or lifecycle supervisor.
 func RunSubstrateProject(ctx context.Context) error {
 	text := os.Getenv("KABIRO_NATIVE_PROJECT")
-	os.Unsetenv("KABIRO_NATIVE_PROJECT")
+	if err := os.Unsetenv("KABIRO_NATIVE_PROJECT"); err != nil {
+		return err
+	}
 	if os.Getpid() != 1 || os.Geteuid() == 0 || os.Getegid() == 0 {
 		return errors.New("native Project requires non-root container PID1")
 	}
@@ -112,7 +114,9 @@ func RunSubstrateProject(ctx context.Context) error {
 	for _, value := range os.Environ() {
 		name, _, _ := strings.Cut(value, "=")
 		if strings.HasPrefix(name, "KABIRO_") {
-			os.Unsetenv(name)
+			if err := os.Unsetenv(name); err != nil {
+				return err
+			}
 		}
 	}
 	for name, value := range values {

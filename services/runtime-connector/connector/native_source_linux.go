@@ -112,7 +112,7 @@ func startNativeSource(ctx context.Context, workspaceID string, generation, owne
 		request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
 		response, err := client.Do(request)
 		if err == nil {
-			io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+			_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				break
@@ -170,11 +170,12 @@ func nativeSourceProxy(socket string, access workspacefiles.Access) (*httputil.R
 	}
 	proxy := &httputil.ReverseProxy{
 		ErrorLog: log.New(io.Discard, "", 0),
-		Director: func(request *http.Request) {
-			request.URL.Scheme, request.URL.Host = "http", "source.internal"
-			request.Header.Set("Authorization", "Bearer "+access.Token)
-			request.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-			request.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme, pr.Out.URL.Host = "http", "source.internal"
+			pr.Out.Host = pr.In.Host
+			pr.Out.Header.Set("Authorization", "Bearer "+access.Token)
+			pr.Out.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+			pr.Out.Header.Set("X-Kabiro-Source-Epoch", fmt.Sprint(access.Epoch))
 		},
 		Transport:     transport,
 		FlushInterval: -1,
@@ -328,7 +329,7 @@ func runSourceService(ctx context.Context, descriptor bool) error {
 	if err != nil {
 		return errors.New("native canonical Source is unavailable")
 	}
-	defer source.Close()
+	defer func() { _ = source.Close() }()
 	service, err := workspacefiles.NewService(source, access)
 	if err != nil {
 		return err

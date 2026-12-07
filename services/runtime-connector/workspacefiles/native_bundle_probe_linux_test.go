@@ -64,7 +64,7 @@ func TestNativeBundleProbe(t *testing.T) {
 			for _, kind := range []string{"empty", "file", "directory", "symlink", "hardlink"} {
 				root, err := os.MkdirTemp("/probe", "case-")
 				if err != nil {
-					http.Error(w, "owned probe directory unavailable", 503)
+					http.Error(w, "owned probe directory unavailable", http.StatusServiceUnavailable)
 					return
 				}
 				stamp := time.Unix(1_790_000_000, 123456789)
@@ -82,7 +82,7 @@ func TestNativeBundleProbe(t *testing.T) {
 				}
 				if err != nil {
 					t.Error(err)
-					http.Error(w, "probe setup failed", 503)
+					http.Error(w, "probe setup failed", http.StatusServiceUnavailable)
 					return
 				}
 				for _, name := range []string{"file", "dir", "link", "hard", "."} {

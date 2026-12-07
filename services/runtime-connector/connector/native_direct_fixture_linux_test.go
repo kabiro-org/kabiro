@@ -202,7 +202,7 @@ func TestNativeDirectKabiroFixture(t *testing.T) {
 		} {
 			messages, err := call(ctx, request.role, request.message)
 			if err != nil {
-				http.Error(w, err.Error(), 503)
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
 			results = append(results, messages...)

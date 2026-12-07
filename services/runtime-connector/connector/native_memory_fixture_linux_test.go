@@ -398,7 +398,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 			Path: path, Headers: map[string]string{"content-type": r.Header.Get("Content-Type")},
 			Data: base64.StdEncoding.EncodeToString(body)})
 		if err != nil {
-			http.Error(w, err.Error(), 503)
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		for _, message := range messages {
@@ -610,7 +610,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 		case "/proof/tree":
 			data, err := sourceCall(ctx, "list", map[string]any{"path": ""})
 			if err != nil {
-				http.Error(w, err.Error(), 503)
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
 			mutex.Lock()
@@ -630,7 +630,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 				// A lost dispatch reply is observed through GET, never reissued.
 				file, err := os.OpenFile("/fixture-state/check-intent.json", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 				if err != nil {
-					http.Error(w, "owned check already dispatched; observe its original identity", 409)
+					http.Error(w, "owned check already dispatched; observe its original identity", http.StatusConflict)
 					return
 				}
 				_, written := file.Write(data)
@@ -639,7 +639,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 				}
 				closed := file.Close()
 				if written != nil || closed != nil {
-					http.Error(w, "owned check intent is unconfirmed", 503)
+					http.Error(w, "owned check intent is unconfirmed", http.StatusServiceUnavailable)
 					return
 				}
 			} else if r.Method == http.MethodGet {
@@ -652,7 +652,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 				OperationID: fmt.Sprintf("starter-check-%d", time.Now().UnixNano()), Action: action,
 				AttemptID: input.AttemptID, Generation: 1, Data: string(data)})
 			if err != nil || len(result) != 1 || result[0].Data == "" {
-				http.Error(w, "owned check operation unconfirmed", 503)
+				http.Error(w, "owned check operation unconfirmed", http.StatusServiceUnavailable)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -676,7 +676,7 @@ func TestNativeMemoryKabiroFixture(t *testing.T) {
 			_, err := call(ctx, "parent", Message{Type: "operation-request", OperationID: "skills-" + input.SeedID,
 				Action: "skills-install", Data: string(manifest)})
 			if err != nil {
-				http.Error(w, err.Error(), 503)
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{"confirmed": true, "skillID": "kabiro-" + input.SeedID})

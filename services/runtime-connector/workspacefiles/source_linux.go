@@ -331,7 +331,7 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	if err != nil {
 		return File{}, err
 	}
-	defer unix.Unlinkat(int(directory.Fd()), temporary, 0)
+	defer func() { _ = unix.Unlinkat(int(directory.Fd()), temporary, 0) }()
 	output := os.NewFile(uintptr(fd), temporary)
 	defer output.Close()
 	if _, err := output.Write(content); err != nil {

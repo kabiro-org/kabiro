@@ -283,7 +283,7 @@ func initialize(ctx context.Context, parent string, input Initialization, uid, g
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	defer unix.Flock(int(lock.Fd()), unix.LOCK_UN)
+	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
 	canonical := filepath.Join(parent, "project")
 	if info, err := os.Lstat(canonical); err == nil {
 		if !info.IsDir() || !preparedCheckout(ctx, canonical, input.ProjectID) {

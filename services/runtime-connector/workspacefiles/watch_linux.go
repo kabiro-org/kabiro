@@ -46,7 +46,7 @@ func (source *Source) Watch(ctx context.Context) (<-chan Change, error) {
 	}
 	watch := &sourceWatch{source: source, fd: fd, directories: make(map[int]string), changes: make(chan Change, watchQueue)}
 	if err := watch.addTree(ctx, ""); err != nil {
-		unix.Close(fd)
+		_ = unix.Close(fd)
 		source.watchers.Done()
 		return nil, err
 	}
@@ -133,7 +133,7 @@ func (watch *sourceWatch) emit(change Change) {
 
 func (watch *sourceWatch) reconcile(ctx context.Context) error {
 	for wd := range watch.directories {
-		unix.InotifyRmWatch(watch.fd, uint32(wd))
+		_, _ = unix.InotifyRmWatch(watch.fd, uint32(wd))
 	}
 	clear(watch.directories)
 	if err := watch.addTree(ctx, ""); err != nil {
@@ -146,14 +146,14 @@ func (watch *sourceWatch) reconcile(ctx context.Context) error {
 func (watch *sourceWatch) run(ctx context.Context) {
 	defer watch.source.watchers.Done()
 	defer close(watch.changes)
-	defer unix.Close(watch.fd)
+	defer func() { _ = unix.Close(watch.fd) }()
 	var wakePipe [2]int
 	hasWakePipe := unix.Pipe2(wakePipe[:], unix.O_CLOEXEC|unix.O_NONBLOCK) == nil
 	stopWake := make(chan struct{})
 	if hasWakePipe {
-		defer unix.Close(wakePipe[0])
+		defer func() { _ = unix.Close(wakePipe[0]) }()
 		go func() {
-			defer unix.Close(wakePipe[1])
+			defer func() { _ = unix.Close(wakePipe[1]) }()
 			select {
 			case <-ctx.Done():
 			case <-watch.source.closed:

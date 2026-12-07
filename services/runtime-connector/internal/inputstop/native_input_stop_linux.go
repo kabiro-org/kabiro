@@ -167,7 +167,7 @@ func inputStopLoopback() error {
 	if err != nil {
 		return err
 	}
-	defer unix.Close(socket)
+	defer func() { _ = unix.Close(socket) }()
 	request, err := unix.NewIfreq("lo")
 	if err != nil {
 		return err
@@ -218,7 +218,7 @@ func RunWorker() error {
 	if err != nil {
 		return errors.New("native input Stop metadata is unavailable")
 	}
-	defer unix.Close(metadata)
+	defer func() { _ = unix.Close(metadata) }()
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return errors.New("native input Stop private mount isolation is unavailable")
 	}

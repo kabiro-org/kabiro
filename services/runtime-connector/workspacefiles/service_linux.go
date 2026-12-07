@@ -153,7 +153,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 			return
 		}
 		response.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(response).Encode(bundle)
+		_ = json.NewEncoder(response).Encode(bundle)
 		return
 	}
 	if operation == "checkpoint" || operation == "chunk" {
@@ -190,7 +190,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 				service.checkpointID, service.checkpointFile, service.checkpointBundle = input.CheckpointID, file, bundle
 			}
 			response.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(response).Encode(service.checkpointBundle)
+			_ = json.NewEncoder(response).Encode(service.checkpointBundle)
 			return
 		}
 		if service.checkpointID != input.CheckpointID || service.writable || input.WriterEpoch != service.ownerEpoch || input.Chunk < 0 || input.Chunk >= len(service.checkpointBundle.Chunks) {
@@ -199,7 +199,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 		}
 		response.Header().Set("Content-Type", "application/octet-stream")
 		size := min(int64(SourceChunkBytes), service.checkpointBundle.Bytes-int64(input.Chunk)*SourceChunkBytes)
-		io.CopyN(response, io.NewSectionReader(service.checkpointFile, int64(input.Chunk)*SourceChunkBytes, size), size)
+		_, _ = io.CopyN(response, io.NewSectionReader(service.checkpointFile, int64(input.Chunk)*SourceChunkBytes, size), size)
 		return
 	}
 	mutation := operation == "write" || operation == "mkdir" || operation == "rename" || operation == "delete"
@@ -221,7 +221,7 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 			}
 			service.writerEpoch, service.writable = input.WriterEpoch, input.Writable
 			response.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(response).Encode(map[string]bool{"confirmed": true})
+			_ = json.NewEncoder(response).Encode(map[string]bool{"confirmed": true})
 			return
 		}
 		if service.writerEpoch != 0 || request.Header.Get("X-Kabiro-Writer-Epoch") != "" {
@@ -264,13 +264,13 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 		return
 	}
 	response.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(response).Encode(value)
+	_ = json.NewEncoder(response).Encode(value)
 }
 
 func sourceError(response http.ResponseWriter, status int, message string) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	json.NewEncoder(response).Encode(map[string]string{"error": message})
+	_ = json.NewEncoder(response).Encode(map[string]string{"error": message})
 }
 
 // Internal checkpoint diagnostics contain only fixed categories or errno. Never
@@ -340,7 +340,9 @@ func (service *Service) events(response http.ResponseWriter, request *http.Reque
 	}
 	response.Header().Set("Content-Type", "text/event-stream")
 	response.WriteHeader(http.StatusOK)
-	io.WriteString(response, "data: {\"kind\":\"resync\",\"path\":\"\"}\n\n")
+	if _, err := io.WriteString(response, "data: {\"kind\":\"resync\",\"path\":\"\"}\n\n"); err != nil {
+		return
+	}
 	flusher.Flush()
 	heartbeat := time.NewTicker(25 * time.Second)
 	defer heartbeat.Stop()

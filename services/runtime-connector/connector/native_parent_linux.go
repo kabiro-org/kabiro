@@ -64,7 +64,9 @@ func selectNativeBootstrapTrust(b bootstrap, prepare bool) (string, error) {
 
 func RunSubstrateParent(ctx context.Context) error {
 	text := os.Getenv("KABIRO_SUBSTRATE_BOOTSTRAP")
-	os.Unsetenv("KABIRO_SUBSTRATE_BOOTSTRAP")
+	if err := os.Unsetenv("KABIRO_SUBSTRATE_BOOTSTRAP"); err != nil {
+		return err
+	}
 	if err := ProtectProcess(); err != nil {
 		return err
 	}
@@ -85,7 +87,9 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err != nil || len(strings.TrimSpace(string(uid))) != 36 {
 		return errors.New("native Actor UID is unavailable")
 	}
-	os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", strings.TrimSpace(string(uid)))
+	if err := os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", strings.TrimSpace(string(uid))); err != nil {
+		return err
+	}
 	if err := workspacefiles.ValidateActorSourceIdentity("/var/lib/kabiro/source"); err != nil {
 		return err
 	}
@@ -110,10 +114,11 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	os.Setenv("SSL_CERT_FILE", ca)
-	os.Setenv("GIT_SSL_CAINFO", ca)
-	os.Setenv("NODE_EXTRA_CA_CERTS", ca)
-	os.Setenv("KABIRO_CONNECTOR_CA_FILE", ca)
+	for _, name := range []string{"SSL_CERT_FILE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "KABIRO_CONNECTOR_CA_FILE"} {
+		if err := os.Setenv(name, ca); err != nil {
+			return err
+		}
+	}
 	if err := publishNativeProjectTrust(ca); err != nil {
 		return err
 	}

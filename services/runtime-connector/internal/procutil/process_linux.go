@@ -19,12 +19,12 @@ func PrepareAssignedProcess(command *exec.Cmd) {
 
 func StopAssignedProcess(command *exec.Cmd) {
 	if command.Process != nil {
-		syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
 	}
 }
 
 func TerminateAssignedProcess(command *exec.Cmd) {
 	if command.Process != nil {
-		syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
+		_ = syscall.Kill(-command.Process.Pid, syscall.SIGTERM)
 	}
 }
