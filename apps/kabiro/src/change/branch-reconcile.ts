@@ -246,7 +246,7 @@ export function createBranchReconciler(options: {
         await recordBranchFailure(lock, db, operation, changeID, cause);
         return false;
       }
-      return persistBranchSuccess(lock, db, operation, changeID, branch.headSha);
+      return await persistBranchSuccess(lock, db, operation, changeID, branch.headSha);
     } finally {
       await lock`SELECT pg_advisory_unlock(hashtext(${`forge:${operation.owner}/${operation.repository}`}))`;
       lock.release();
