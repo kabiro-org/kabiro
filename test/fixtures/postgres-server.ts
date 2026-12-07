@@ -4,6 +4,7 @@ import { runCommand } from "#runtime-kubernetes/command";
 const image =
   "docker.io/library/postgres:16.14-bookworm@sha256:64154d0babcb1741988719e703419af0382b19953706149f9872fbd0f438efa8";
 const label = "kabiro.test-postgres";
+const orphanNetworkMinAgeMS = 30_000;
 export type PostgresIdentity = { owner: string; url: string };
 async function docker(args: string[]) {
   const result = await runCommand(["docker", ...args], undefined, {
@@ -12,6 +13,56 @@ async function docker(args: string[]) {
   });
   if (result.exitCode !== 0) throw new Error(`Owned test database ${args[0]} failed`);
   return result.stdout.trim();
+}
+async function isOrphanedTestPostgresNetwork(name: string, candidateOwner: string) {
+  const observed = JSON.parse(
+    await docker([
+      "network",
+      "inspect",
+      "--format",
+      `{"owner":{{json (index .Labels "${label}")}},"created":{{json .Created}},"containers":{{len .Containers}}}`,
+      name,
+    ]),
+  ) as { owner?: string; created?: string; containers?: number };
+  const createdMS = Date.parse(observed.created ?? "");
+  if (
+    observed.owner !== candidateOwner ||
+    observed.containers !== 0 ||
+    !Number.isFinite(createdMS) ||
+    Date.now() - createdMS < orphanNetworkMinAgeMS
+  ) {
+    return false;
+  }
+  const existing = await docker([
+    "ps",
+    "-a",
+    "--filter",
+    `name=^/${name}$`,
+    "--format",
+    "{{.Names}}",
+  ]);
+  return existing.length === 0;
+}
+async function sweepOrphanedTestPostgresNetworks() {
+  let output: string;
+  try {
+    output = await docker(["network", "ls", "--filter", `label=${label}`, "--format", "{{.Name}}"]);
+  } catch {
+    // Let network create surface real Docker failures; never block setup on sweep.
+    return;
+  }
+  for (const candidate of output.split("\n")) {
+    const name = candidate.trim();
+    const match = /^kabiro-test-postgres-([a-f0-9-]{36})$/.exec(name);
+    if (!match?.[1]) continue;
+    try {
+      if (await isOrphanedTestPostgresNetwork(name, match[1])) {
+        await docker(["network", "rm", name]);
+      }
+    } catch {
+      // Ignore transient inspect/remove races with parallel test runs.
+    }
+  }
 }
 async function verify(identity: PostgresIdentity) {
   if (
@@ -56,6 +107,8 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     "postgres",
     "-c",
     "wal_level=logical",
+    "-c",
+    "max_connections=300",
   ];
   try {
     await command(args);
@@ -83,6 +136,9 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
 export async function ownedPostgresServer() {
   const owner = crypto.randomUUID();
   const name = `kabiro-test-postgres-${owner}`;
+  // Reclaim empty orphaned bridge networks left behind by SIGKILLed runs before
+  // allocating a new subnet, while never touching any live or stopped container's network.
+  await sweepOrphanedTestPostgresNetworks();
   // A fixture owns its network too. Never depend on, repair or reset docker0.
   await docker(["network", "create", "--label", `${label}=${owner}`, name]);
   async function removeNetwork() {
@@ -129,8 +185,11 @@ export async function closeOwnedPostgresServer(identity: PostgresIdentity) {
     identity.owner
   )
     throw new Error("Test PostgreSQL network ownership mismatch");
-  await docker(["rm", "--force", name]);
-  await docker(["network", "rm", name]);
+  try {
+    await docker(["rm", "--force", name]);
+  } finally {
+    await docker(["network", "rm", name]);
+  }
 }
 export async function ownedTestDatabase(
   identity: PostgresIdentity,
@@ -149,7 +208,18 @@ export async function ownedTestDatabase(
         { name: string }[]
       >`SELECT datname AS name FROM pg_database WHERE datname=${name}`;
       if (!existing) throw new Error("Retained owned test database is missing");
-    } else await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`);
+    } else {
+      // Serialize template cloning across parallel controller workers sharing one server.
+      const lockKey = template === "kabiro" ? 90421001 : 90421002;
+      await admin`SELECT pg_advisory_lock(${lockKey})`;
+      try {
+        await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`);
+      } finally {
+        await admin`SELECT pg_advisory_unlock(${lockKey})`.catch(() => {
+          // Closing the single-connection admin client in outer finally releases the session lock.
+        });
+      }
+    }
   } finally {
     await admin.end();
   }

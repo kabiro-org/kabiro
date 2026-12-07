@@ -5,10 +5,13 @@ import { resolve } from "node:path";
 import playwright from "../../playwright.config";
 import {
   browserLane,
+  controllerBatchTimeoutMS,
   controllerNeedsDatabase,
   integrationLane,
   integrationNeedsApplicationBuild,
   laneSelections,
+  planControllerBatches,
+  resolveControllerWorkerCount,
 } from "./lanes";
 
 async function laneFixture(phase: string) {
@@ -457,4 +460,162 @@ test("structural naming conventions classify new integration proofs without list
   expect(controllerNeedsDatabase("test/integration/server-function-mcp-authority.test.ts")).toBe(
     true,
   );
+});
+
+test.each([
+  {
+    name: "scales 2 cores up to minimum 2 workers",
+    fileCount: 20,
+    env: {},
+    parallelism: 2,
+    expected: 2,
+  },
+  {
+    name: "scales 4 cores to 2 workers",
+    fileCount: 20,
+    env: {},
+    parallelism: 4,
+    expected: 2,
+  },
+  {
+    name: "scales 6 cores to 3 workers",
+    fileCount: 20,
+    env: {},
+    parallelism: 6,
+    expected: 3,
+  },
+  {
+    name: "caps default workers at 4 on high-core hosts",
+    fileCount: 165,
+    env: {},
+    parallelism: 16,
+    expected: 4,
+  },
+  {
+    name: "clamps default workers to available file count",
+    fileCount: 3,
+    env: {},
+    parallelism: 16,
+    expected: 3,
+  },
+  {
+    name: "returns 1 worker for a single file",
+    fileCount: 1,
+    env: { KABIRO_CONTROLLER_WORKERS: "4" },
+    parallelism: 16,
+    expected: 1,
+  },
+  {
+    name: "honors explicit KABIRO_CONTROLLER_WORKERS override",
+    fileCount: 20,
+    env: { KABIRO_CONTROLLER_WORKERS: "3" },
+    parallelism: 16,
+    expected: 3,
+  },
+  {
+    name: "allows KABIRO_CONTROLLER_WORKERS=1 for single-worker batched runs",
+    fileCount: 20,
+    env: { KABIRO_CONTROLLER_WORKERS: "1" },
+    parallelism: 16,
+    expected: 1,
+  },
+  {
+    name: "clamps KABIRO_CONTROLLER_WORKERS to file count",
+    fileCount: 5,
+    env: { KABIRO_CONTROLLER_WORKERS: "8" },
+    parallelism: 16,
+    expected: 5,
+  },
+])("resolveControllerWorkerCount: $name", ({ fileCount, env, parallelism, expected }) => {
+  expect(resolveControllerWorkerCount(fileCount, env, parallelism)).toBe(expected);
+});
+
+test.each([
+  { name: "zero", value: "0" },
+  { name: "negative", value: "-2" },
+  { name: "non-numeric", value: "four" },
+  { name: "decimal", value: "2.5" },
+])("resolveControllerWorkerCount rejects $name KABIRO_CONTROLLER_WORKERS", ({ value }) => {
+  expect(() => resolveControllerWorkerCount(20, { KABIRO_CONTROLLER_WORKERS: value }, 8)).toThrow(
+    "KABIRO_CONTROLLER_WORKERS must be a positive integer",
+  );
+});
+
+const controllerBatchCases: Array<{
+  name: string;
+  files: string[];
+  batchSize?: number;
+  expected: string[][];
+}> = [
+  {
+    name: "dispatches baseline and self-contained/substrate files solo ahead of regular batches",
+    files: [
+      "test/integration/epics.test.ts",
+      "test/integration/schema-baseline.test.ts",
+      "test/integration/attachments.test.ts",
+      "test/integration/substrate-workspaces.test.ts",
+      "test/integration/postgres-baseline.test.ts",
+      "test/integration/bootstrap.test.ts",
+      "test/integration/conversation-persistence.test.ts",
+      "test/integration/inbox.test.ts",
+      "test/integration/substrate-factory-e2e.test.ts",
+    ],
+    batchSize: 2,
+    expected: [
+      ["test/integration/postgres-baseline.test.ts"],
+      ["test/integration/schema-baseline.test.ts"],
+      ["test/integration/conversation-persistence.test.ts"],
+      ["test/integration/substrate-factory-e2e.test.ts"],
+      ["test/integration/substrate-workspaces.test.ts"],
+      ["test/integration/attachments.test.ts", "test/integration/bootstrap.test.ts"],
+      ["test/integration/epics.test.ts", "test/integration/inbox.test.ts"],
+    ],
+  },
+  {
+    name: "uses default batch size of 6 for regular controller files",
+    files: [
+      "test/integration/g.test.ts",
+      "test/integration/b.test.ts",
+      "test/integration/a.test.ts",
+      "test/integration/f.test.ts",
+      "test/integration/e.test.ts",
+      "test/integration/d.test.ts",
+      "test/integration/c.test.ts",
+    ],
+    expected: [
+      [
+        "test/integration/a.test.ts",
+        "test/integration/b.test.ts",
+        "test/integration/c.test.ts",
+        "test/integration/d.test.ts",
+        "test/integration/e.test.ts",
+        "test/integration/f.test.ts",
+      ],
+      ["test/integration/g.test.ts"],
+    ],
+  },
+];
+
+test.each(controllerBatchCases)(
+  "planControllerBatches: $name",
+  ({ files, batchSize, expected }) => {
+    expect(planControllerBatches(files, batchSize)).toEqual(expected);
+  },
+);
+
+test.each([0, -1, 1.5])("planControllerBatches rejects invalid batch size %p", (batchSize) => {
+  expect(() => planControllerBatches(["test/integration/a.test.ts"], batchSize)).toThrow(
+    "Controller batch size must be a positive integer",
+  );
+});
+
+test.each([
+  { name: "single solo file uses 180s floor", fileCount: 1, expectedMS: 180_000 },
+  { name: "four-file batch hits 180s floor", fileCount: 4, expectedMS: 180_000 },
+  { name: "five-file batch scales to 225s", fileCount: 5, expectedMS: 225_000 },
+  { name: "six-file batch scales to 270s", fileCount: 6, expectedMS: 270_000 },
+  { name: "eight-file batch scales to 360s", fileCount: 8, expectedMS: 360_000 },
+  { name: "non-positive input clamps to 180s floor", fileCount: 0, expectedMS: 180_000 },
+])("controllerBatchTimeoutMS: $name", ({ fileCount, expectedMS }) => {
+  expect(controllerBatchTimeoutMS(fileCount)).toBe(expectedMS);
 });

@@ -170,6 +170,267 @@ export function laneSelections(requested: string[]) {
   };
 }
 
+const CONTROLLER_BATCH_SIZE = 6;
+
+function isHeavyControllerFile(path: string) {
+  const name = basename(path);
+  return isSelfContainedIntegration(name) || name.startsWith("substrate-");
+}
+
+export function resolveControllerWorkerCount(
+  fileCount: number,
+  env: Record<string, string | undefined> = process.env,
+  parallelism = availableParallelism(),
+): number {
+  if (fileCount <= 1) return 1;
+  const configured = env["KABIRO_CONTROLLER_WORKERS"]?.trim();
+  if (configured) {
+    if (!/^[1-9]\d*$/.test(configured)) {
+      throw new Error("KABIRO_CONTROLLER_WORKERS must be a positive integer");
+    }
+    const parsed = Number(configured);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new Error("KABIRO_CONTROLLER_WORKERS must be a positive integer");
+    }
+    return Math.min(parsed, fileCount);
+  }
+  const defaultWorkers = Math.min(4, Math.max(2, Math.floor(parallelism / 2)));
+  return Math.min(defaultWorkers, fileCount);
+}
+
+export function planControllerBatches(
+  selected: readonly string[],
+  batchSize = CONTROLLER_BATCH_SIZE,
+): string[][] {
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new Error("Controller batch size must be a positive integer");
+  }
+  const baseline: string[] = [];
+  const heavy: string[] = [];
+  const regular: string[] = [];
+  for (const path of [...selected].sort()) {
+    const name = basename(path);
+    if (name.endsWith("-baseline.test.ts")) baseline.push(path);
+    else if (isHeavyControllerFile(path)) heavy.push(path);
+    else regular.push(path);
+  }
+  const batches: string[][] = [...baseline, ...heavy].map((file) => [file]);
+  for (let index = 0; index < regular.length; index += batchSize) {
+    batches.push(regular.slice(index, index + batchSize));
+  }
+  return batches;
+}
+
+export function controllerBatchTimeoutMS(fileCount: number): number {
+  const count = Math.max(1, Math.floor(fileCount));
+  return Math.max(180_000, count * 45_000);
+}
+
+function resolveBunExecutable(env: Record<string, string | undefined>): string {
+  const resolvedBun = Bun.spawnSync(["mise", "which", "bun"], { env });
+  const output = resolvedBun.stdout.toString().trim();
+  return resolvedBun.exitCode === 0 && output ? output : process.execPath;
+}
+
+async function runProcessWithTimeout(
+  command: string[],
+  options: {
+    env: Record<string, string | undefined>;
+    signal: AbortSignal;
+    output: "inherit" | "pipe";
+    timeoutMS: number;
+    label: string;
+  },
+): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean }> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => {
+    if (!controller.signal.aborted) controller.abort(options.signal.reason);
+  };
+  if (options.signal.aborted) onParentAbort();
+  else options.signal.addEventListener("abort", onParentAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    if (!controller.signal.aborted) {
+      controller.abort(new Error(`${options.label} timed out after ${options.timeoutMS}ms`));
+    }
+  }, options.timeoutMS);
+  try {
+    const result = await runProcess(command, {
+      env: options.env,
+      signal: controller.signal,
+      output: options.output,
+      allowFailure: true,
+    });
+    return { ...result, timedOut: false };
+  } catch (cause) {
+    if (timedOut && !options.signal.aborted) {
+      return {
+        stdout: "",
+        stderr: `${options.label} timed out after ${Math.round(options.timeoutMS / 1000)}s\n`,
+        code: 124,
+        timedOut: true,
+      };
+    }
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+    options.signal.removeEventListener("abort", onParentAbort);
+  }
+}
+
+async function runParallelUnitLane(
+  selected: string[],
+  env: Record<string, string | undefined>,
+  signal: AbortSignal,
+): Promise<number> {
+  const workerCount = Math.min(
+    4,
+    Math.max(2, Math.floor(availableParallelism() / 2)),
+    selected.length,
+  );
+  const bunExecutable = resolveBunExecutable(env);
+  // Dispatch the heaviest subprocess/helm test files individually first so no worker
+  // gets stuck behind two slow files, then pull fast batches dynamically.
+  const soloPaths: string[] = [];
+  const batchPaths: string[] = [];
+  for (const path of [...selected].sort()) {
+    if (heavyUnitFiles.has(path)) soloPaths.push(resolve(path));
+    else batchPaths.push(resolve(path));
+  }
+  const jobs: string[][] = soloPaths.map((file) => [file]);
+  const batchSize = 48;
+  for (let i = 0; i < batchPaths.length; i += batchSize) {
+    jobs.push(batchPaths.slice(i, i + batchSize));
+  }
+  const startedAt = performance.now();
+  let nextJob = 0;
+  const failures: Array<{ stdout: string; stderr: string; code: number }> = [];
+  const runWorker = async () => {
+    while (!signal.aborted) {
+      const files = jobs[nextJob++];
+      if (!files) return;
+      const res = await runProcess(
+        [bunExecutable, "--no-env-file", "test", ...files, "--timeout", "10000"],
+        { env, signal, output: "pipe", allowFailure: true },
+      );
+      if (res.code !== 0) failures.push(res);
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: workerCount }, runWorker));
+  signal.throwIfAborted();
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected?.status === "rejected") throw rejected.reason;
+  for (const res of failures) {
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+  }
+  const elapsed = ((performance.now() - startedAt) / 1000).toFixed(2);
+  console.log(
+    `[unit] ${selected.length} files across ${workerCount} parallel workers in ${elapsed}s (${failures.length === 0 ? "PASS" : `${failures.length} batch(es) failed`})`,
+  );
+  return failures.length === 0 ? 0 : (failures[0]?.code ?? 1);
+}
+
+async function runParallelControllerLane(
+  selected: string[],
+  env: Record<string, string | undefined>,
+  signal: AbortSignal,
+): Promise<number> {
+  const jobs = planControllerBatches(selected);
+  const workerCount = Math.min(resolveControllerWorkerCount(selected.length, env), jobs.length);
+  const bunExecutable = resolveBunExecutable(env);
+  const retries = env["KABIRO_CONTROLLER_RETRIES"];
+  const startedAt = performance.now();
+  let nextJob = 0;
+  let completed = 0;
+  const failures: Array<{
+    files: string[];
+    stdout: string;
+    stderr: string;
+    code: number;
+    timedOut: boolean;
+  }> = [];
+  const runWorker = async () => {
+    while (!signal.aborted) {
+      const files = jobs[nextJob++];
+      if (!files) return;
+      const batchStartedAt = performance.now();
+      const timeoutMS = controllerBatchTimeoutMS(files.length);
+      const batchNames = files.map((file) => basename(file)).join(", ");
+      const res = await runProcessWithTimeout(
+        [
+          bunExecutable,
+          "--no-env-file",
+          "test",
+          ...files.map((file) => resolve(file)),
+          "--timeout",
+          "60000",
+          ...(retries ? ["--retry", retries] : []),
+        ],
+        {
+          env,
+          signal,
+          output: "pipe",
+          timeoutMS,
+          label: `[controllers] batch (${batchNames})`,
+        },
+      );
+      completed += 1;
+      const batchElapsed = ((performance.now() - batchStartedAt) / 1000).toFixed(1);
+      const verdict = res.code === 0 ? "PASS" : res.timedOut ? "TIMEOUT" : "FAIL";
+      console.log(
+        `[controllers] ${completed}/${jobs.length} ${verdict} (${batchElapsed}s): ${batchNames}`,
+      );
+      if (res.code !== 0) failures.push({ files, ...res });
+    }
+  };
+  const settled = await Promise.allSettled(Array.from({ length: workerCount }, runWorker));
+  signal.throwIfAborted();
+  const rejected = settled.find((result) => result.status === "rejected");
+  if (rejected?.status === "rejected") throw rejected.reason;
+  for (const failure of failures) {
+    process.stderr.write(
+      `\n[controllers] FAILED batch (${failure.files.map((file) => basename(file)).join(", ")})\n`,
+    );
+    if (failure.stdout) process.stdout.write(failure.stdout);
+    if (failure.stderr) process.stderr.write(failure.stderr);
+  }
+  const elapsed = ((performance.now() - startedAt) / 1000).toFixed(2);
+  console.log(
+    `[controllers] ${selected.length} files across ${workerCount} parallel workers in ${elapsed}s (${failures.length === 0 ? "PASS" : `${failures.length} batch(es) failed`})`,
+  );
+  return failures.length === 0 ? 0 : (failures[0]?.code ?? 1);
+}
+
+async function runSerialLane(
+  lane: string,
+  selected: string[],
+  flags: string[],
+  env: Record<string, string | undefined>,
+  signal: AbortSignal,
+): Promise<number> {
+  const child = await runProcess(
+    [
+      "mise",
+      "exec",
+      "--",
+      "bun",
+      "--no-env-file",
+      "test",
+      ...selected.map((path) => resolve(path)),
+      "--timeout",
+      lane === "unit" ? "10000" : "60000",
+      ...flags,
+      ...(lane === "controllers" && env["KABIRO_CONTROLLER_RETRIES"]
+        ? ["--retry", env["KABIRO_CONTROLLER_RETRIES"]]
+        : []),
+    ],
+    { env, signal, output: "inherit", allowFailure: true },
+  );
+  return child.code;
+}
+
 if (import.meta.main) {
   const [lane = "unit", ...requested] = process.argv.slice(2);
   if (!["unit", "controllers", "native", "live"].includes(lane))
@@ -255,80 +516,12 @@ if (import.meta.main) {
       else delete env["KABIRO_TEST_POSTGRES"];
       // `bun run` can prepend a different installed Bun to PATH. Re-enter the
       // pinned tool environment rather than inheriting that launcher binary.
-      const shouldParallelizeUnit = lane === "unit" && flags.length === 0 && selected.length > 16;
-      if (shouldParallelizeUnit) {
-        const workerCount = Math.min(
-          4,
-          Math.max(2, Math.floor(availableParallelism() / 2)),
-          selected.length,
-        );
-        const resolvedBun = Bun.spawnSync(["mise", "which", "bun"], { env });
-        const bunExecutable =
-          resolvedBun.exitCode === 0 && resolvedBun.stdout.toString().trim()
-            ? resolvedBun.stdout.toString().trim()
-            : process.execPath;
-        // Dispatch the heaviest subprocess/helm test files individually first so no worker
-        // gets stuck behind two slow files, then pull fast batches dynamically.
-        const soloPaths: string[] = [];
-        const batchPaths: string[] = [];
-        for (const path of [...selected].sort()) {
-          if (heavyUnitFiles.has(path)) {
-            soloPaths.push(resolve(path));
-          } else {
-            batchPaths.push(resolve(path));
-          }
-        }
-        const jobs: string[][] = soloPaths.map((file) => [file]);
-        const batchSize = 48;
-        for (let i = 0; i < batchPaths.length; i += batchSize) {
-          jobs.push(batchPaths.slice(i, i + batchSize));
-        }
-        const startedAt = performance.now();
-        let nextJob = 0;
-        const failures: Array<{ stdout: string; stderr: string; code: number }> = [];
-        const runWorker = async () => {
-          while (!cancellation.signal.aborted) {
-            const files = jobs[nextJob++];
-            if (!files) return;
-            const res = await runProcess(
-              [bunExecutable, "--no-env-file", "test", ...files, "--timeout", "10000"],
-              { env, signal: cancellation.signal, output: "pipe", allowFailure: true },
-            );
-            if (res.code !== 0) {
-              failures.push(res);
-            }
-          }
-        };
-        await Promise.all(Array.from({ length: workerCount }, runWorker));
-        for (const res of failures) {
-          if (res.stdout) process.stdout.write(res.stdout);
-          if (res.stderr) process.stderr.write(res.stderr);
-        }
-        const elapsed = ((performance.now() - startedAt) / 1000).toFixed(2);
-        console.log(
-          `[unit] ${selected.length} files across ${workerCount} parallel workers in ${elapsed}s (${failures.length === 0 ? "PASS" : `${failures.length} batch(es) failed`})`,
-        );
-        process.exitCode = failures.length === 0 ? 0 : (failures[0]?.code ?? 1);
+      if (lane === "unit" && flags.length === 0 && selected.length > 16) {
+        process.exitCode = await runParallelUnitLane(selected, env, cancellation.signal);
+      } else if (lane === "controllers" && flags.length === 0 && selected.length > 8) {
+        process.exitCode = await runParallelControllerLane(selected, env, cancellation.signal);
       } else {
-        const child = await runProcess(
-          [
-            "mise",
-            "exec",
-            "--",
-            "bun",
-            "--no-env-file",
-            "test",
-            ...selected.map((path) => resolve(path)),
-            "--timeout",
-            lane === "unit" ? "10000" : "60000",
-            ...flags,
-            ...(lane === "controllers" && env["KABIRO_CONTROLLER_RETRIES"]
-              ? ["--retry", env["KABIRO_CONTROLLER_RETRIES"]]
-              : []),
-          ],
-          { env, signal: cancellation.signal, output: "inherit", allowFailure: true },
-        );
-        process.exitCode = child.code;
+        process.exitCode = await runSerialLane(lane, selected, flags, env, cancellation.signal);
       }
     } catch (cause) {
       if (!cancellation.signal.aborted || cause !== cancellation.signal.reason) throw cause;
