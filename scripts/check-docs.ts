@@ -126,7 +126,15 @@ for (const path of paths) {
     links += 1;
   }
 }
-const allowedRootDocs = new Set(["README.md", "AGENTS.md", "SECURITY.md"]);
+const allowedRootDocs = new Set([
+  "README.md",
+  "AGENTS.md",
+  "SECURITY.md",
+  "CHANGELOG.md",
+  "CODE_OF_CONDUCT.md",
+  "CONTRIBUTING.md",
+  "GOVERNANCE.md",
+]);
 for (const expected of allowedRootDocs)
   requireValid(paths.includes(resolve(root, expected)), `Missing ${expected}`);
 for (const path of paths) {
