@@ -82,7 +82,6 @@ func proxyChannel(clientNewChannel ssh.NewChannel, backend *ssh.Client) {
 		defer backendWG.Done()
 		defer allWG.Done()
 		_, _ = io.Copy(clientChan, backendChan)
-		_ = clientChan.CloseWrite()
 	}()
 
 	// Backend stderr -> client stderr.
@@ -93,6 +92,7 @@ func proxyChannel(clientNewChannel ssh.NewChannel, backend *ssh.Client) {
 	}()
 
 	backendWG.Wait()
+	_ = clientChan.CloseWrite()
 	_ = clientChan.Close()
 	_ = backendChan.Close()
 	allWG.Wait()

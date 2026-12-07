@@ -1,0 +1,399 @@
+/* Feature surface layouts & component-scoped descendant rules kept out of ui/controls.css and JSX class props. */
+@layer components {
+  .model-settings-note {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--leading-body);
+    color: var(--color-ink-muted);
+    overflow-wrap: anywhere;
+  }
+  .model-settings-error {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+    color: var(--color-danger);
+    overflow-wrap: anywhere;
+  }
+
+  /* Skill & MCP library canvas */
+  .skill-library {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+    gap: 0;
+    background: transparent;
+    padding: var(--space-6) var(--settings-canvas-inline, 28px);
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+    caret-color: var(--color-focus);
+  }
+  @media (max-width: 760px) {
+    .skill-library {
+      padding: var(--space-4);
+    }
+  }
+  .skill-library [hidden] {
+    /* biome-ignore lint/complexity/noImportantStyles: hidden views must stay collapsed */
+    display: none !important;
+  }
+  .skill-library ::selection,
+  .skill-library::selection {
+    background: var(--material-accent-strong);
+    color: var(--color-ink);
+  }
+  .skill-library :is(button, input, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 3px;
+  }
+  .skill-library :is(h2, h3, h4, p) {
+    margin: 0;
+  }
+  .skill-library h2 {
+    font-size: var(--text-xl);
+    font-weight: var(--weight-semibold);
+    letter-spacing: var(--tracking-tight);
+  }
+  .skill-library h3 {
+    font-size: var(--text-md);
+    font-weight: var(--weight-semibold);
+    letter-spacing: -0.01em;
+  }
+  .skill-library h4 {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
+  }
+  .skill-library label {
+    display: grid;
+    min-width: 0;
+    gap: var(--space-1);
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-body);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .skill-library :is(input, textarea) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .skill-library input:not([type="checkbox"]) {
+    min-height: 38px;
+  }
+  .skill-library button.quiet-button {
+    min-height: 34px;
+  }
+  .skill-library pre {
+    max-height: 28rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    border-radius: var(--radius-sm);
+    /* biome-ignore lint/complexity/noImportantStyles: keep code surface consistent inside glass panels */
+    background: var(--material-code) !important;
+    padding: var(--space-3);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: var(--leading-body);
+  }
+  @media (pointer: coarse) {
+    .skill-library :is(button.quiet-button, input:not([type="checkbox"])),
+    .skill-library .skill-action-menu > button {
+      min-height: var(--touch-target);
+    }
+  }
+}
+
+@layer utilities {
+  /* Settings workspace host layout */
+  .settings-content[data-skills="true"] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .settings-content[data-skills="true"] > .settings-configuration-host {
+    margin-inline: auto;
+    min-height: 0;
+    width: 100%;
+    max-width: calc(var(--settings-gallery-max) + 2 * var(--settings-canvas-inline));
+    flex: 1 1 0%;
+  }
+  .settings-content[data-skills="true"] .settings-configuration {
+    height: 100%;
+    min-height: 0;
+  }
+  .settings-content form > button[type="submit"] {
+    justify-self: end;
+  }
+  .settings-content
+    :is(
+      .work-settings,
+      .model-settings-body,
+      .usage-settings,
+      .release-settings,
+      .repository-mirrors,
+      .setup-settings
+    ) {
+    margin-inline: auto;
+    width: 100%;
+    max-width: calc(var(--settings-canvas-max) + 2 * var(--settings-canvas-inline));
+    padding: 1rem var(--settings-canvas-inline) 2rem;
+  }
+  .settings-content :is(.environment-settings, .input-settings) {
+    padding-top: 1.5rem;
+  }
+  .settings-content .environment-settings button.environment-variable-name {
+    min-height: 0;
+    max-width: 100%;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    text-align: left;
+    color: inherit;
+  }
+  .settings-content .environment-settings button.environment-variable-name:hover:not(:disabled) {
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .settings-content .settings-scope-description {
+    margin: 0.25rem 0 0;
+    padding-inline: var(--settings-canvas-inline);
+    font-size: var(--text-sm);
+    color: var(--color-ink-muted);
+  }
+  @media (pointer: coarse) {
+    .settings-content .environment-settings button.environment-variable-name {
+      min-height: var(--touch-target);
+    }
+  }
+  @media (max-width: 760px) {
+    .settings-content .input-wide-title {
+      display: none;
+    }
+    .settings-content .workspace-navigation-trigger {
+      display: inline-flex;
+    }
+    .settings-content .workspace-action-leading {
+      display: flex;
+    }
+    .settings-content:has(
+        > .settings-configuration-host:not([hidden]) .skill-library[data-monitoring="true"]
+      )
+      > .settings-content-heading,
+    .settings-content:has(
+        > .settings-configuration-host:not([hidden])
+          .skill-library
+          > .skill-library-heading:not([hidden])
+          .workspace-navigation-trigger
+      )
+      > .settings-content-heading,
+    .settings-content:has(> .settings-configuration-host:not([hidden]) .input-overview-heading)
+      > .settings-content-heading[data-inputs="true"],
+    .settings-content
+      .skill-library:not([data-monitoring="true"])
+      > .skill-library-heading
+      > .skill-library-title {
+      display: none;
+    }
+    .settings-content .skill-library-heading > .workspace-action-bar {
+      width: 100%;
+      flex: 1 0 100%;
+    }
+    .settings-content .input-overview-heading {
+      column-gap: 0.5rem;
+      row-gap: 0.25rem;
+    }
+    .settings-content
+      :is(
+        .work-settings,
+        .model-settings-body,
+        .usage-settings,
+        .release-settings,
+        .repository-mirrors,
+        .setup-settings
+      ) {
+      padding: 0.75rem 1rem 1.25rem;
+    }
+    .settings-content :is(.environment-settings, .input-settings) {
+      padding-top: 0.75rem;
+    }
+    .settings-content .skill-library-heading {
+      padding-inline: 1rem;
+      padding-top: 0.5rem;
+    }
+    .settings-content .settings-scope-description {
+      padding-inline: 1rem;
+    }
+  }
+
+  /* Ticket flow status badges and checks disclosure */
+  .ticket-flow-status:has(.ticket-checks[open]) {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+  }
+  .ticket-flow-status .ticket-checks {
+    margin: 0;
+    min-width: 0;
+    font-size: inherit;
+  }
+  .ticket-flow-status .ticket-checks[open] {
+    width: 100%;
+    flex: 1 0 100%;
+  }
+  .ticket-flow-status .ticket-checks > summary {
+    display: inline-flex;
+    min-height: 28px;
+    align-items: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--material-metadata);
+    padding: 0.25rem 0.5rem;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    color: var(--color-ink);
+    transition:
+      background var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
+  }
+  .ticket-flow-status .ticket-checks > summary:hover {
+    border-color: var(--border-default);
+    background: var(--material-card-hover);
+  }
+  .ticket-flow-status > .review-thread-count {
+    display: inline-flex;
+    min-height: 28px;
+    align-items: center;
+    border-radius: var(--radius-pill);
+    border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+    background: var(--color-warning-soft);
+    padding: 0.25rem 0.5rem;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-label);
+    color: var(--color-warning);
+  }
+  .ticket-flow-status > span:not(.ticket-meta-accent, .clarification-status, .review-thread-count) {
+    display: inline-flex;
+    min-height: 28px;
+    align-items: center;
+    white-space: nowrap;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--material-metadata);
+    padding: 0.25rem 0.5rem;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-label);
+    color: var(--color-ink-muted);
+  }
+  @media (pointer: coarse) {
+    .ticket-flow-status .ticket-checks > summary {
+      min-height: 44px;
+      padding-block: 0.5rem;
+    }
+  }
+
+  /* Home brain-dump attachment layout */
+  .home-brain-dump .attachment-insert {
+    display: grid;
+    width: 100%;
+    min-width: 0;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: 0.375rem;
+    row-gap: 0;
+    padding-block: 0;
+  }
+  .home-brain-dump[data-multiline="true"] .attachment-insert,
+  .home-brain-dump:has(.attachment-file) .attachment-insert {
+    align-items: end;
+  }
+  .home-brain-dump:has(.attachment-file) .attachment-insert {
+    row-gap: 0.375rem;
+  }
+  .home-brain-dump .attachment-files {
+    grid-column: 1 / -1;
+  }
+  .home-brain-dump .attachment-files:not(:has(.attachment-file)) {
+    display: none;
+  }
+  .home-brain-dump .attachment-toolbar {
+    grid-column-start: 1;
+    grid-row-start: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+  .home-brain-dump .attachment-add {
+    display: inline-grid;
+    width: 2rem;
+    height: 2rem;
+    min-height: 2rem;
+    min-width: 2rem;
+    flex: none;
+    place-items: center;
+    border-radius: 9999px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--color-ink-muted);
+    box-shadow: none;
+  }
+  .home-brain-dump .attachment-add:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--color-ink) 7%, transparent);
+    color: var(--color-ink);
+  }
+  .home-brain-dump .attachment-text-entry {
+    grid-column-start: 2;
+    grid-row-start: 2;
+    min-width: 0;
+  }
+
+  /* Conversation question card descendants */
+  .conversation-question > p {
+    margin: 0;
+    color: var(--color-ink-muted);
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+  }
+  .conversation-question > strong {
+    font-size: var(--text-md);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-body);
+  }
+  .conversation-question .attachment-file,
+  .conversation-question .attachment-help > summary {
+    border-radius: var(--radius-xs);
+  }
+  .conversation-question .attachment-add svg {
+    width: 14px;
+    height: 14px;
+  }
+  .conversation-question .attachment-add:hover:not(:disabled) {
+    background: var(--material-accent);
+  }
+  .conversation-question .attachment-insert-strip .attachment-add {
+    width: 2rem;
+    height: 2rem;
+    min-width: 2rem;
+    min-height: 2rem;
+    padding: 0;
+    border-radius: var(--radius-xs);
+    border-color: transparent;
+    background: transparent;
+  }
+  @media (max-width: 760px), (pointer: coarse) {
+    .conversation-question .attachment-help > summary {
+      width: 2.75rem;
+      height: 2.75rem;
+    }
+    .conversation-question .attachment-insert-strip .attachment-add {
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+    }
+  }
+}

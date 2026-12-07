@@ -8,6 +8,7 @@ import {
   findGoPrivilegeHardeningViolations,
   findLegacyTooltipViolations,
   findNonApiAuthorizeViolations,
+  findOversizedClassAttributeViolations,
   findSignalPropBagViolations,
   findSolidErroredAccessorViolations,
   findSuppressionViolations,
@@ -468,5 +469,22 @@ describe("Kabiro hygiene checks", () => {
     ].join("\n  ");
     const source = `export interface BigBag {\n  ${members}\n}`;
     expect(findSignalPropBagViolations("apps/kabiro/src/demo/bag.ts", source)).toHaveLength(1);
+  });
+
+  test.each([
+    {
+      name: "flags oversized inline JSX class attribute (>1400 chars)",
+      source: `export function V() { return <div class="${"a ".repeat(750)}" />; }`,
+      expected: 1,
+    },
+    {
+      name: "allows bounded inline JSX class attribute",
+      source: `export function V() { return <div class="flex items-center gap-2" />; }`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findOversizedClassAttributeViolations("apps/kabiro/src/demo/view.tsx", source),
+    ).toHaveLength(expected);
   });
 });

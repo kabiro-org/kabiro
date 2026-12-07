@@ -5,6 +5,7 @@
 @import "./ui/controls.css";
 @import "./prose.css";
 @import "./materials.css";
+@import "./surfaces.css";
 
 @source ".";
 @source "../../../test/fixtures";

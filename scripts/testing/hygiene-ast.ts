@@ -4,6 +4,7 @@ export const MAX_SIGNAL_PROP_BAG = 15;
 export const MAX_TS_FILE_LINES = 900;
 export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
+export const MAX_INLINE_CLASS_CHARS = 1400;
 
 export function stripComments(source: string) {
   return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
@@ -358,6 +359,30 @@ export function findAdvisoryLock32BitViolations(file: string, source: string): s
     ];
   }
   return [];
+}
+
+export function findOversizedClassAttributeViolations(file: string, source: string): string[] {
+  if (!file.endsWith(".tsx")) return [];
+  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found: string[] = [];
+  function visit(node: ts.Node) {
+    if (
+      ts.isJsxAttribute(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "class" &&
+      node.initializer &&
+      ts.isStringLiteral(node.initializer) &&
+      node.initializer.text.length > MAX_INLINE_CLASS_CHARS
+    ) {
+      const line = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1;
+      found.push(
+        `inline class attribute exceeds ${MAX_INLINE_CLASS_CHARS} chars (${node.initializer.text.length}) in ${file}:${line} (move descendant selector rules to @layer components CSS)`,
+      );
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(syntax);
+  return found;
 }
 
 export function findZeroProjectionEnumDriftViolations(file: string, source: string): string[] {
