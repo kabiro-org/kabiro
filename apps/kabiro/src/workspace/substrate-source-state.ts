@@ -22,17 +22,7 @@ export type SubstrateSourceLeaseRow = {
   seedConfirmedAt: Date | null;
 };
 
-export type SourceLeasePhase =
-  | "seed-pending"
-  | "seed-ready"
-  | "service-live"
-  | "service-freezing"
-  | "service-frozen"
-  | "actor-live"
-  | "actor-freezing"
-  | "actor-frozen";
-
-export type SeedPendingSourceLease = SubstrateSourceLeaseRow & {
+type SeedPendingSourceLease = SubstrateSourceLeaseRow & {
   phase: "seed-pending";
   owner: "service";
   writable: true;
@@ -41,7 +31,7 @@ export type SeedPendingSourceLease = SubstrateSourceLeaseRow & {
   seedConfirmedAt: null;
   checkpointID: null;
 };
-export type SeedReadySourceLease = SubstrateSourceLeaseRow & {
+type SeedReadySourceLease = SubstrateSourceLeaseRow & {
   phase: "seed-ready";
   owner: "service";
   writable: true;
@@ -50,7 +40,7 @@ export type SeedReadySourceLease = SubstrateSourceLeaseRow & {
   seedConfirmedAt: Date;
   checkpointID: null;
 };
-export type ServiceLiveSourceLease = SubstrateSourceLeaseRow & {
+type ServiceLiveSourceLease = SubstrateSourceLeaseRow & {
   phase: "service-live";
   owner: "service";
   writable: true;
@@ -72,7 +62,7 @@ export type ServiceFrozenSourceLease = SubstrateSourceLeaseRow & {
   checkpointID: string;
   checkpoint: SourceCheckpoint;
 };
-export type ActorLiveSourceLease = SubstrateSourceLeaseRow & {
+type ActorLiveSourceLease = SubstrateSourceLeaseRow & {
   phase: "actor-live";
   owner: "actor";
   writable: true;
@@ -102,10 +92,7 @@ export type ServiceSourceLease =
   | ServiceFreezingSourceLease
   | ServiceFrozenSourceLease;
 
-export type ActorSourceLease =
-  | ActorLiveSourceLease
-  | ActorFreezingSourceLease
-  | ActorFrozenSourceLease;
+type ActorSourceLease = ActorLiveSourceLease | ActorFreezingSourceLease | ActorFrozenSourceLease;
 
 export type LiveServiceSourceLease =
   | SeedPendingSourceLease

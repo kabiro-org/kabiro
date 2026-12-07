@@ -15,7 +15,7 @@ import { t } from "../i18n/client";
 import { invalidateSharedReads } from "../server-functions/shared-reads";
 import { createInvalidatedRead } from "./invalidated-read";
 
-export type ReadScope = {
+type ReadScope = {
   projectId: string;
   scope:
     | "lifecycle"
@@ -36,7 +36,7 @@ type ReadObserver = (
   read: (signal: AbortSignal) => Promise<void>,
   onError?: (cause: unknown) => void,
 ) => void;
-export const KabiroReads = createContext<{
+const KabiroReads = createContext<{
   observe: ReadObserver;
   errors: Accessor<readonly string[]>;
   retry(): void;

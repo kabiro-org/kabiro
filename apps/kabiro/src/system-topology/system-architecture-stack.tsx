@@ -7,7 +7,7 @@ import { Icon } from "../icon";
 import { Button } from "../ui/button";
 import { ArchitectureNodeCard, type CardConnectionChip } from "./topology-node-card";
 
-export type ArchitecturalTier = {
+type ArchitecturalTier = {
   id: string;
   label: string;
   nodes: SystemTopologyNode[];

@@ -7,7 +7,7 @@ import {
 } from "node:crypto";
 import type { DeployOidcKeyStore } from "./openbao";
 
-export type DeployOidcDiscoveryDocument = {
+type DeployOidcDiscoveryDocument = {
   issuer: string;
   jwks_uri: string;
   response_types_supported: string[];
@@ -16,7 +16,7 @@ export type DeployOidcDiscoveryDocument = {
   claims_supported: string[];
 };
 
-export type DeployOidcJwksDocument = {
+type DeployOidcJwksDocument = {
   keys: Array<Record<string, unknown>>;
 };
 

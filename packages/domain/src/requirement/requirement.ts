@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { type RequirementContent, requirementContentInput } from "./content";
 
-export { type RequirementContent, requirementContentInput } from "./content";
+export type { RequirementContent } from "./content";
 
 function unique(values: readonly string[], field: string) {
   if (new Set(values).size !== values.length)

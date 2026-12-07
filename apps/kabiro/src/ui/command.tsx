@@ -7,9 +7,6 @@ import {
   CommandItem as PrimitiveCommandItem,
   CommandItemIcon as PrimitiveCommandItemIcon,
   CommandList as PrimitiveCommandList,
-  CommandSeparator as PrimitiveCommandSeparator,
-  CommandShortcut as PrimitiveCommandShortcut,
-  createCommandController,
 } from "@ui-sdk/solid/command";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
@@ -21,9 +18,6 @@ export const CommandList = PrimitiveCommandList;
 export const CommandEmpty = PrimitiveCommandEmpty;
 export const CommandGroup = PrimitiveCommandGroup;
 export const CommandItemIcon = PrimitiveCommandItemIcon;
-export const CommandSeparator = PrimitiveCommandSeparator;
-export const CommandShortcut = PrimitiveCommandShortcut;
-export { createCommandController };
 
 export function CommandGroupLabel(props: ComponentProps<typeof PrimitiveCommandGroupLabel>) {
   return (

@@ -23,7 +23,7 @@ type PreviewBridgeAction =
   | { kind: "ready"; status: number | undefined }
   | undefined;
 
-export function parsePreviewBridgeMessage(
+function parsePreviewBridgeMessage(
   event: MessageEvent,
   origin: string,
   frameWindow: Window | null | undefined,
@@ -56,7 +56,7 @@ export function parsePreviewBridgeMessage(
   return undefined;
 }
 
-export function isAccessRejectedDocument(doc: Document | null): boolean {
+function isAccessRejectedDocument(doc: Document | null): boolean {
   return (
     doc?.contentType === "application/json" && new URL(doc.URL).pathname === "/api/runtime-access"
   );

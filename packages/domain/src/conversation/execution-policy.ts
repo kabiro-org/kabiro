@@ -1,11 +1,11 @@
 import { z } from "zod";
 
-export const computeTier = z.enum(["small", "medium", "large"]);
+const computeTier = z.enum(["small", "medium", "large"]);
 export type ComputeTier = z.infer<typeof computeTier>;
 export type ComputeWorkloadKind = "workspace" | "browser" | "preview";
 export type ComputeSize = { readonly cpuMilli: number; readonly memoryMiB: number };
 
-export const COMPUTE_TIER_RESOURCES: Readonly<
+const COMPUTE_TIER_RESOURCES: Readonly<
   Record<ComputeTier, Readonly<Record<ComputeWorkloadKind, ComputeSize>>>
 > = {
   small: {

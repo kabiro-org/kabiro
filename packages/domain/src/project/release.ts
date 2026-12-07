@@ -6,7 +6,7 @@ export const releaseVersion = z
     /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/,
     "Use a stable version such as 1.4.0",
   );
-export const releaseSHA = z.string().regex(/^[a-f0-9]{40}$/);
+const releaseSHA = z.string().regex(/^[a-f0-9]{40}$/);
 const packageName = z
   .string()
   .regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)*$/)
@@ -55,7 +55,7 @@ export const releaseArtifact = z
   })
   .strict();
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
-export const releaseState = z.enum([
+const releaseState = z.enum([
   "pending",
   "dispatching",
   "running",
@@ -65,7 +65,7 @@ export const releaseState = z.enum([
   "failed",
   "uncertain",
 ]);
-export const releaseView = z
+const releaseView = z
   .object({
     id: z.uuid(),
     version: releaseVersion,

@@ -1,9 +1,8 @@
 import { z } from "zod";
 
-export const projectAgentVoiceModeSchema = z.enum(["off", "composite", "realtime"]);
-export type ProjectAgentVoiceMode = z.infer<typeof projectAgentVoiceModeSchema>;
+const projectAgentVoiceModeSchema = z.enum(["off", "composite", "realtime"]);
 
-export const projectAgentVoiceConfigSchema = z.object({
+const projectAgentVoiceConfigSchema = z.object({
   mode: projectAgentVoiceModeSchema.default("off"),
   /** Realtime provider id (e.g. "google-gemini-live", "openai-realtime") when mode === "realtime". */
   provider: z.string().trim().max(80).optional(),
@@ -17,38 +16,30 @@ export const projectAgentVoiceConfigSchema = z.object({
 });
 export type ProjectAgentVoiceConfig = z.infer<typeof projectAgentVoiceConfigSchema>;
 
-export const projectAgentChannelKindSchema = z.enum([
-  "web",
-  "voice-ws",
-  "slack",
-  "teams",
-  "discord",
-]);
+const projectAgentChannelKindSchema = z.enum(["web", "voice-ws", "slack", "teams", "discord"]);
 export type ProjectAgentChannelKind = z.infer<typeof projectAgentChannelKindSchema>;
 
-export const projectAgentChannelConfigSchema = z.object({
+const projectAgentChannelConfigSchema = z.object({
   kind: projectAgentChannelKindSchema,
   enabled: z.boolean().default(true),
 });
-export type ProjectAgentChannelConfig = z.infer<typeof projectAgentChannelConfigSchema>;
+type ProjectAgentChannelConfig = z.infer<typeof projectAgentChannelConfigSchema>;
 
-export const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
+const projectAgentPiiRuleSchema = z.enum(["iban", "email", "phone", "secrets"]);
 export type ProjectAgentPiiRule = z.infer<typeof projectAgentPiiRuleSchema>;
 
-export const projectAgentGuardrailsConfigSchema = z.object({
+const projectAgentGuardrailsConfigSchema = z.object({
   pii: z.array(projectAgentPiiRuleSchema).max(10).default([]),
   promptInjection: z.boolean().default(false),
   customProcessors: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
 });
-export type ProjectAgentGuardrailsConfig = z.infer<typeof projectAgentGuardrailsConfigSchema>;
 
-export const projectAgentScheduleConfigSchema = z.object({
+const projectAgentScheduleConfigSchema = z.object({
   id: z.string().trim().min(1).max(80),
   cron: z.string().trim().min(1).max(80),
   prompt: z.string().trim().min(1).max(1000),
   enabled: z.boolean().default(true),
 });
-export type ProjectAgentScheduleConfig = z.infer<typeof projectAgentScheduleConfigSchema>;
 
 export const projectAgentCapabilitiesSchema = z.object({
   /** Repo `createTool(...)` IDs enabled on this agent. */

@@ -73,7 +73,7 @@ export function parseTransferPhase(state: string): TransferPhase {
   }
 }
 
-export function classifyTransfer(row: TransferRecord, now = Date.now()): ClassifiedTransfer {
+function classifyTransfer(row: TransferRecord, now = Date.now()): ClassifiedTransfer {
   if (row.expiresAt.getTime() <= now || row.state === "released" || row.state === "releasing")
     return { kind: "expired-or-released", row };
   return { kind: row.state, row };

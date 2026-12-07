@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
+  findEmptyCatchViolations,
+  findMaxExcessiveGoFunctionLines,
+  findMaxExcessiveTSFunctionLines,
   findSignalPropBagViolations,
+  findSuppressionViolations,
   findTestContractViolations,
+  hasRawSelectElement,
+  hasRawTextareaElement,
   hasRawTextInputElement,
 } from "../../scripts/testing/hygiene";
 
@@ -88,5 +94,107 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(hasRawTextInputElement(source)).toBe(expected);
+  });
+
+  test.each([
+    {
+      name: "flags raw <select>",
+      source: `<select value="a"></select>`,
+      select: true,
+      textarea: false,
+    },
+    {
+      name: "flags raw <textarea>",
+      source: `<textarea rows={3} />`,
+      select: false,
+      textarea: true,
+    },
+    {
+      name: "allows wrapped ChoiceSelect and Textarea",
+      source: `<ChoiceSelect /><Textarea />`,
+      select: false,
+      textarea: false,
+    },
+  ])("$name", ({ source, select, textarea }) => {
+    expect(hasRawSelectElement(source)).toBe(select);
+    expect(hasRawTextareaElement(source)).toBe(textarea);
+  });
+
+  test.each([
+    {
+      name: "flags regular TS function exceeding 120 LOC",
+      file: "apps/kabiro/src/demo/helper.ts",
+      source: `export function tooLong() {\n${"  const x = 1;\n".repeat(122)}  return 1;\n}\n`,
+      expected: 125,
+    },
+    {
+      name: "allows Solid component up to 250 LOC",
+      file: "apps/kabiro/src/demo/view.tsx",
+      source: `export function GoodView() {\n${"  const x = 1;\n".repeat(200)}  return <div />;\n}\n`,
+      expected: 0,
+    },
+    {
+      name: "flags Solid component exceeding 250 LOC",
+      file: "apps/kabiro/src/demo/view.tsx",
+      source: `export function HugeView() {\n${"  const x = 1;\n".repeat(252)}  return <div />;\n}\n`,
+      expected: 255,
+    },
+  ])("$name", ({ file, source, expected }) => {
+    expect(findMaxExcessiveTSFunctionLines(file, source)).toBe(expected);
+  });
+
+  test.each([
+    {
+      name: "flags Go function exceeding 120 LOC",
+      source: `package demo\nfunc longFn() {\n${"\tx := 1\n".repeat(125)}}\n`,
+      expected: 127,
+    },
+    {
+      name: "allows Go function within 120 LOC",
+      source: `package demo\nfunc shortFn() {\n${"\tx := 1\n".repeat(20)}}\n`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findMaxExcessiveGoFunctionLines(source)).toBe(expected);
+  });
+
+  test.each([
+    {
+      name: "flags empty catch block without rationale comment",
+      source: `try { work(); } catch {}`,
+      expected: 1,
+    },
+    {
+      name: "allows catch block with explicit rationale comment",
+      source: `try { work(); } catch {\n  // Socket may already be closed.\n}`,
+      expected: 0,
+    },
+    {
+      name: "ignores catch inside string literal",
+      source: `const s = "try{}catch{}";`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findEmptyCatchViolations("apps/kabiro/src/demo/a.ts", source)).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags @ts-ignore comment",
+      source: `// @ts-ignore\nconst x = 1;`,
+      expected: 1,
+    },
+    {
+      name: "flags biome-ignore without reason",
+      source: `// biome-ignore lint/a11y/useKeyWithClickEvents\nconst x = 1;`,
+      expected: 1,
+    },
+    {
+      name: "allows biome-ignore with explicit reason",
+      source: `// biome-ignore lint/a11y/useKeyWithClickEvents: delegated to button\nconst x = 1;`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findSuppressionViolations("apps/kabiro/src/demo/a.ts", source)).toHaveLength(expected);
   });
 });

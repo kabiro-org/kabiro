@@ -34,7 +34,7 @@ export const skillChoiceView = z.object({
   version: z.number(),
 });
 export type LibraryChoice = z.infer<typeof skillChoiceView>;
-export const libraryEntryInput = z.object({
+const libraryEntryInput = z.object({
   id: z.uuid(),
   scope: skillScopeInput,
   ownerId: z.uuid().nullable(),

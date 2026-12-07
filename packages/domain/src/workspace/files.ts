@@ -14,7 +14,7 @@ export const containerFilePath = z
       (!value.endsWith("/") && !value.includes("//") && !value.split("/").includes(".")),
     "Use a normalized absolute Dev Container path",
   );
-export const fileVersion = z.string().regex(/^[0-9a-f]{64}$/);
+const fileVersion = z.string().regex(/^[0-9a-f]{64}$/);
 export const workspaceTransferInput = z
   .strictObject({
     requestID: z.uuid(),

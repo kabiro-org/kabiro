@@ -15,7 +15,7 @@ import {
   type RuntimeSocketData,
 } from "./hub-types";
 
-export type BrowserAppStreamState =
+type BrowserAppStreamState =
   | {
       phase: "opening";
       attemptID: string;

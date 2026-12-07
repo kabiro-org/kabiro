@@ -3,15 +3,9 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { ticket, userDesktopState } from "#db/schema";
 import type { createAccessController } from "../access/api";
-import {
-  type DesktopState,
-  type desktopStateInput,
-  desktopStateSchema,
-  orchestratorReceiptSchema,
-} from "./contracts";
+import { type DesktopState, desktopStateSchema, orchestratorReceiptSchema } from "./contracts";
 
-export type { DesktopState, PersistedReceipt } from "./contracts";
-export { desktopStateInput, desktopStateSchema, orchestratorReceiptSchema } from "./contracts";
+export type { DesktopState } from "./contracts";
 
 const defaultDesktopState: DesktopState = {
   chatOpen: false,
@@ -49,7 +43,7 @@ export function createDesktopStateController(
     async save(
       userID: string,
       projectID: string,
-      input: z.output<typeof desktopStateInput>,
+      input: z.output<typeof desktopStateSchema>,
     ): Promise<DesktopState> {
       await access.requireProject(userID, projectID);
       let activeThreadTicketId = input.activeThreadTicketId;

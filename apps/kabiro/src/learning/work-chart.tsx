@@ -55,9 +55,6 @@ export const waitingDate = (value: string) =>
     timeZone: "UTC",
   });
 
-export const plural = (count: number, one: string, many = `${one}s`) =>
-  `${count} ${count === 1 ? one : many}`;
-
 const duration = (seconds: number) =>
   seconds >= 60
     ? t("knowledge.learningDurationMin", { value: formatNumber(Math.round(seconds / 60)) })

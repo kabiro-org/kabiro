@@ -151,9 +151,7 @@ export function toPromotionView(row: typeof operation.$inferSelect): DeployPromo
   };
 }
 
-export function oidcAudienceForTarget(
-  target: Pick<DeployTargetView, "provider" | "oidcRoleArn">,
-): string {
+function oidcAudienceForTarget(target: Pick<DeployTargetView, "provider" | "oidcRoleArn">): string {
   if (target.provider === "gcp") {
     const partA = target.oidcRoleArn?.split("|")[0]?.trim();
     if (partA?.includes("workloadIdentityPools/")) {

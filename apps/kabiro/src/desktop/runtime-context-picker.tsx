@@ -12,7 +12,7 @@ import {
   SelectTrigger,
 } from "../ui/select";
 
-export type RuntimeContextGroup = "project" | "ticket" | "other";
+type RuntimeContextGroup = "project" | "ticket" | "other";
 
 export interface RuntimeContextOption {
   id: string;

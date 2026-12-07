@@ -1,7 +1,6 @@
 import {
   Tabs as PrimitiveTabs,
   TabsList as PrimitiveTabsList,
-  TabsPanel as PrimitiveTabsPanel,
   TabsTab as PrimitiveTabsTab,
 } from "@ui-sdk/solid/tabs";
 import {
@@ -13,7 +12,6 @@ import { omit } from "solid-js";
 import { mergePartClass } from "./class-name";
 
 export const Tabs = PrimitiveTabs;
-export const TabsPanel = PrimitiveTabsPanel;
 export const Toggle = PrimitiveToggle;
 export const ToggleGroup = PrimitiveToggleGroup;
 

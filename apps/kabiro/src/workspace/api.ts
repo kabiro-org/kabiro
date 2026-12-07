@@ -8,6 +8,6 @@ export type { createWorkspaceSharing } from "./sharing";
 export type { createWorkspaceSourceController } from "./source-controller";
 export { admitInitialSourceSeedIn } from "./source-initialization";
 export type { SourceStartupConfiguration } from "./source-startup";
-export { createWorkspaceSSHGateway, resolvePublicSSHConfig } from "./ssh-gateway";
+export { resolvePublicSSHConfig } from "./ssh-gateway";
 export { type createWorkspaceSubmission, workspaceSubmissionInput } from "./submission";
 export { type SubstrateSourceHandoff, sourceCheckpointObjects } from "./substrate-source";

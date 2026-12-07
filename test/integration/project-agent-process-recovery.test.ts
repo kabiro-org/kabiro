@@ -5,7 +5,7 @@ import {
   appendConversationEntry,
   ensureConversationIn,
 } from "../../apps/kabiro/src/conversations/store";
-import { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
+import type { createProjectAgentController } from "../../apps/kabiro/src/project-agent/controller";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { callKabiroFunction, conversationCommand } from "../fixtures/server-functions";

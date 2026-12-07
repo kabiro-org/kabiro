@@ -48,7 +48,7 @@ export function drizzleTransaction(client: DatabaseConnection) {
   return db;
 }
 
-export function databaseURL() {
+function databaseURL() {
   const { DATABASE_URL } = process.env;
   if (DATABASE_URL) return DATABASE_URL;
   if (process.env["NODE_ENV"] === "production")

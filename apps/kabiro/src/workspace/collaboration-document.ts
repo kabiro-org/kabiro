@@ -79,7 +79,7 @@ const diskFileSchema = z.object({
   mtime: z.number(),
   ctime: z.number(),
 });
-export type DiskFileRecord = z.infer<typeof diskFileSchema>;
+type DiskFileRecord = z.infer<typeof diskFileSchema>;
 
 export type DiskDocumentSnapshot = {
   file: DiskFileRecord;

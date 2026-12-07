@@ -1,11 +1,11 @@
 import { createSignal } from "solid-js";
 
-export interface ActiveIDEFile {
+interface ActiveIDEFile {
   readonly workspaceID: string;
   readonly path: string;
 }
 
-export interface ActiveIDEContext {
+interface ActiveIDEContext {
   readonly workspaceID: string | undefined;
   readonly kind: "personal" | "ticket";
   readonly ticketID?: string | undefined;

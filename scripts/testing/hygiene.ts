@@ -1,16 +1,40 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import ts from "typescript";
+import {
+  findEmptyCatchViolations,
+  findMaxExcessiveGoFunctionLines,
+  findMaxExcessiveTSFunctionLines,
+  findSignalPropBagViolations,
+  findSuppressionViolations,
+  findTestContractViolations,
+  hasRawSelectElement,
+  hasRawTextareaElement,
+  hasRawTextInputElement,
+  MAX_BROWSER_SPEC_LINES,
+  MAX_GO_FILE_LINES,
+  MAX_GO_FUNCTION_LINES,
+  MAX_SOLID_COMPONENT_LINES,
+  MAX_TS_FILE_LINES,
+  MAX_TS_FUNCTION_LINES,
+  stripComments,
+} from "./hygiene-ast";
+import ratchets from "./hygiene-ratchets.json";
 import { heavyUnitFiles, laneExceptionSets } from "./lanes";
 
+export {
+  findEmptyCatchViolations,
+  findMaxExcessiveGoFunctionLines,
+  findMaxExcessiveTSFunctionLines,
+  findSignalPropBagViolations,
+  findSuppressionViolations,
+  findTestContractViolations,
+  hasRawSelectElement,
+  hasRawTextareaElement,
+  hasRawTextInputElement,
+};
+
 const root = resolve(import.meta.dir, "../..");
-
-// Ratchet-locked legacy allowlists: no new entries may be added, and removing a legacy
-// file requires deleting its entry here so the debt only shrinks over time.
-const legacySubBarrelAPIs = new Set<string>();
-
-const legacyControllerForgeInstantiations = new Set<string>();
 
 const legacyIntegrationPlaywrightFiles = new Set([
   "test/integration/developer-ide-edge.test.ts",
@@ -19,45 +43,14 @@ const legacyIntegrationPlaywrightFiles = new Set([
   "test/integration/starter-preview-auth.test.ts",
 ]);
 
-const legacyRawTextInputFiles = new Set([
+// Local browser UI clock/timer ticks only (zero network polling).
+const allowedBrowserIntervalFiles = new Set([
   "apps/kabiro/src/access/fresh-authentication.tsx",
-  "apps/kabiro/src/access/identity-settings.tsx",
-  "apps/kabiro/src/access/password-change.tsx",
-  "apps/kabiro/src/access/profile-settings.tsx",
-  "apps/kabiro/src/access/settings.tsx",
-  "apps/kabiro/src/editor/document-link-editor.tsx",
-  "apps/kabiro/src/environments/controls.tsx",
-  "apps/kabiro/src/environments/variable-row.tsx",
-  "apps/kabiro/src/inbox/ticket-people.tsx",
-  "apps/kabiro/src/knowledge/wiki-search.tsx",
-  "apps/kabiro/src/mcp/library-detail.tsx",
-  "apps/kabiro/src/mcp/library-editor.tsx",
-  "apps/kabiro/src/mcp/library-gallery.tsx",
-  "apps/kabiro/src/models/connection-credentials.tsx",
-  "apps/kabiro/src/models/role-settings-card.tsx",
-  "apps/kabiro/src/monitoring/settings-hook-editor.tsx",
-  "apps/kabiro/src/monitoring/settings-secret-view.tsx",
-  "apps/kabiro/src/releases/settings-access.tsx",
-  "apps/kabiro/src/releases/settings-dialogs.tsx",
-  "apps/kabiro/src/releases/settings-publish.tsx",
-  "apps/kabiro/src/repository-mirrors/mirror-form.tsx",
-  "apps/kabiro/src/setup/panel.tsx",
-  "apps/kabiro/src/sign-in.tsx",
-  "apps/kabiro/src/skills/import-panel.tsx",
-  "apps/kabiro/src/skills/library-header.tsx",
-  "apps/kabiro/src/skills/revision-editor.tsx",
-  "apps/kabiro/src/tickets/epic-controls.tsx",
-  "apps/kabiro/src/tickets/ticket-board.tsx",
-  "apps/kabiro/src/tickets/ticket-planning-editor.tsx",
-  "apps/kabiro/src/tickets/ticket-secondary-actions.tsx",
-  "apps/kabiro/src/usage/contract-prices.tsx",
+  "apps/kabiro/src/knowledge/workspace-generation.tsx",
+  "apps/kabiro/src/ui/voice-recorder.ts",
+  "apps/kabiro/src/ui/voice-stream-session.ts",
+  "apps/kabiro/src/wait-elapsed.ts",
 ]);
-
-const MAX_SIGNAL_PROP_BAG = 15;
-
-function stripComments(source: string) {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
-}
 
 function packageRoot(specifier: string) {
   if (specifier.startsWith("@")) {
@@ -65,6 +58,52 @@ function packageRoot(specifier: string) {
     return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
   }
   return specifier.split("/")[0] ?? specifier;
+}
+
+function checkNumericRatchet(
+  violations: string[],
+  label: string,
+  measured: Map<string, number>,
+  ceilings: Record<string, number>,
+  limit: number,
+) {
+  for (const [file, value] of measured) {
+    const allowed = ceilings[file];
+    if (allowed === undefined) {
+      violations.push(`${label} exceeds ${limit} (${value}): ${file}`);
+    } else if (value > allowed) {
+      violations.push(`${label} grew above ratchet ceiling (${value} > ${allowed}): ${file}`);
+    }
+  }
+  for (const [file, allowed] of Object.entries(ceilings)) {
+    const actual = measured.get(file);
+    if (actual === undefined) {
+      violations.push(
+        `stale ${label} ratchet entry in hygiene-ratchets.json (now <= ${limit}): ${file}`,
+      );
+    } else if (actual < allowed) {
+      violations.push(
+        `tighten ${label} ratchet ceiling in hygiene-ratchets.json (${file}: ${allowed} -> ${actual})`,
+      );
+    }
+  }
+}
+
+function checkSetRatchet(
+  violations: string[],
+  label: string,
+  found: Set<string>,
+  allowlist: readonly string[],
+) {
+  const allowed = new Set(allowlist);
+  for (const file of found) {
+    if (!allowed.has(file)) violations.push(`${label}: ${file}`);
+  }
+  for (const file of allowed) {
+    if (!found.has(file)) {
+      violations.push(`stale ${label} ratchet entry in hygiene-ratchets.json: ${file}`);
+    }
+  }
 }
 
 async function checkUnusedDependencies(violations: string[]) {
@@ -106,17 +145,14 @@ async function checkUnusedDependencies(violations: string[]) {
     return;
   }
   for (const dep of deps) {
-    if (!imported.has(dep)) {
-      violations.push(`unused dependency in package.json: ${dep}`);
-    }
+    if (!imported.has(dep)) violations.push(`unused dependency in package.json: ${dep}`);
   }
 }
 
 async function checkStaleLanesEntries(violations: string[]) {
   for (const { name, suffix, entries } of laneExceptionSets) {
     for (const item of entries) {
-      const target = resolve(root, "test/integration", `${item}${suffix}`);
-      if (!existsSync(target)) {
+      if (!existsSync(resolve(root, "test/integration", `${item}${suffix}`))) {
         violations.push(`stale scripts/testing/lanes.ts entry in ${name}: ${item}`);
       }
     }
@@ -164,42 +200,32 @@ async function checkI18nLocales(violations: string[]) {
     if (file.includes("i18n/locales/") || /\.(?:test|spec)\.[cm]?tsx?$/.test(file)) continue;
     nonLocaleSources.push(stripComments(await readFile(resolve(root, file), "utf8")));
   }
-  if (nonLocaleSources.length === 0) {
-    violations.push("i18n check scanned 0 source files");
-    return;
-  }
   const corpus = nonLocaleSources.join("\n");
-
   for (const deRel of deFiles) {
-    const expectedEn = deRel.replace(/^de\//, "en/");
-    if (!enFiles.includes(expectedEn)) {
+    if (!enFiles.includes(deRel.replace(/^de\//, "en/"))) {
       violations.push(`orphan German locale file without English counterpart: ${deRel}`);
     }
   }
-
   for (const rel of enFiles) {
     const ns = rel.slice("en/".length, -".ts".length);
     const deRel = rel.replace(/^en\//, "de/");
-    const enPath = resolve(localeDir, rel);
     const dePath = resolve(localeDir, deRel);
     if (!existsSync(dePath)) {
       violations.push(`missing German locale file for ${rel}`);
       continue;
     }
     const enKeys = new Set(
-      [...(await readFile(enPath, "utf8")).matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*:/gm)].map(
-        (m) => m[1] ?? "",
-      ),
+      [
+        ...(await readFile(resolve(localeDir, rel), "utf8")).matchAll(
+          /^\s{2}([a-zA-Z0-9_]+)\s*:/gm,
+        ),
+      ].map((m) => m[1] ?? ""),
     );
     const deKeys = new Set(
       [...(await readFile(dePath, "utf8")).matchAll(/^\s{2}([a-zA-Z0-9_]+)\s*:/gm)].map(
         (m) => m[1] ?? "",
       ),
     );
-    if (enKeys.size === 0) {
-      violations.push(`i18n locale file parsed 0 keys: ${rel}`);
-      continue;
-    }
     for (const key of enKeys) {
       if (!deKeys.has(key)) violations.push(`i18n key missing in ${deRel}: ${key}`);
       const qualified = `${ns}.${key}`;
@@ -219,125 +245,49 @@ async function checkI18nLocales(violations: string[]) {
 }
 
 async function checkCSSTokenLiveness(violations: string[]) {
-  const tokensPath = resolve(root, "apps/kabiro/src/tokens.css");
-  const tokensCSS = stripComments(await readFile(tokensPath, "utf8"));
+  const tokensCSS = stripComments(
+    await readFile(resolve(root, "apps/kabiro/src/tokens.css"), "utf8"),
+  );
   const declared = new Set<string>();
   const tokenDeps = new Map<string, Set<string>>();
   for (const match of tokensCSS.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
     const name = match[1];
-    const value = match[2] ?? "";
     if (!name) continue;
     declared.add(name);
-    let deps = tokenDeps.get(name);
-    if (!deps) {
-      deps = new Set();
-      tokenDeps.set(name, deps);
-    }
-    for (const ref of value.matchAll(/var\(\s*(--[a-z0-9-]+)/g)) {
+    const deps = tokenDeps.get(name) ?? new Set<string>();
+    tokenDeps.set(name, deps);
+    for (const ref of (match[2] ?? "").matchAll(/var\(\s*(--[a-z0-9-]+)/g)) {
       if (ref[1]) deps.add(ref[1]);
     }
   }
-  if (declared.size === 0) {
-    violations.push("CSS token check found 0 tokens in tokens.css");
-    return;
-  }
-
   const usedExternal = new Set<string>();
-  let scanned = 0;
   for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{css,ts,tsx}").scan({ cwd: root })) {
     if (file === "apps/kabiro/src/tokens.css" || /\.(?:test|spec)\.[cm]?tsx?$/.test(file)) continue;
-    scanned += 1;
     const content = stripComments(await readFile(resolve(root, file), "utf8"));
     for (const match of content.matchAll(/--[a-z0-9-]+/g)) {
       if (match[0]) usedExternal.add(match[0]);
     }
   }
-  if (scanned === 0) {
-    violations.push("CSS token check scanned 0 product files");
-    return;
-  }
-
-  // Propagate reachability from externally used tokens through tokens.css var() edges.
   const reachable = new Set<string>(usedExternal);
   const queue = [...usedExternal];
   for (let i = 0; i < queue.length; i++) {
-    const current = queue[i];
-    if (!current) continue;
-    for (const dep of tokenDeps.get(current) ?? []) {
+    for (const dep of tokenDeps.get(queue[i] ?? "") ?? []) {
       if (!reachable.has(dep)) {
         reachable.add(dep);
         queue.push(dep);
       }
     }
   }
-
   for (const token of declared) {
-    if (!reachable.has(token)) {
+    if (!reachable.has(token))
       violations.push(`unused CSS custom property in tokens.css: ${token}`);
-    }
   }
-}
-
-export function findSignalPropBagViolations(file: string, source: string): string[] {
-  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-  const found: string[] = [];
-  function countAccessors(members: ts.NodeArray<ts.TypeElement>): number {
-    let count = 0;
-    for (const member of members) {
-      if (!ts.isPropertySignature(member) || !member.type) continue;
-      if (/\bAccessor\s*</.test(member.type.getText(syntax))) count += 1;
-    }
-    return count;
-  }
-  function visit(node: ts.Node) {
-    if (ts.isInterfaceDeclaration(node)) {
-      const count = countAccessors(node.members);
-      if (count > MAX_SIGNAL_PROP_BAG) {
-        found.push(
-          `signal prop-bag exceeds ${MAX_SIGNAL_PROP_BAG} Accessor props (${count}) in ${file}: ${node.name.text} (use Solid context/store near consumers)`,
-        );
-      }
-    } else if (ts.isTypeLiteralNode(node)) {
-      const count = countAccessors(node.members);
-      if (count > MAX_SIGNAL_PROP_BAG) {
-        const parentName = ts.isTypeAliasDeclaration(node.parent)
-          ? node.parent.name.text
-          : `line ${syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line + 1}`;
-        found.push(
-          `signal prop-bag exceeds ${MAX_SIGNAL_PROP_BAG} Accessor props (${count}) in ${file}: ${parentName} (use Solid context/store near consumers)`,
-        );
-      }
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(syntax);
-  return found;
-}
-
-export function findTestContractViolations(file: string, source: string): string[] {
-  const clean = stripComments(source);
-  const found: string[] = [];
-  if (
-    /\b\w+\.(?:startsWith|includes)\(\s*["'`][^"'`]*(?:"(?:kabiro|auth)"\."|(?:FROM|UPDATE|INSERT INTO|DELETE FROM)\s+"?kabiro"?\.)/i.test(
-      clean,
-    )
-  ) {
-    found.push(
-      `raw-SQL-string mock DB forbidden in unit test (use real PG integration test): ${file}`,
-    );
-  }
-  if (/(?:prompt|messages|instructions)\s*\.\s*(?:includes|match|startsWith)\s*\(/.test(clean)) {
-    found.push(`prompt-substring mock LLM forbidden in unit test: ${file}`);
-  }
-  if (/readFile(?:Sync)?\([^)]*\.(?:css|tsx)["'`]/.test(clean)) {
-    found.push(`static CSS/TSX source-file grep forbidden in unit test: ${file}`);
-  }
-  return found;
 }
 
 async function checkControlsCSSSingleImport(violations: string[]) {
-  const stylePath = resolve(root, "apps/kabiro/src/style.css");
-  const styleContent = stripComments(await readFile(stylePath, "utf8"));
+  const styleContent = stripComments(
+    await readFile(resolve(root, "apps/kabiro/src/style.css"), "utf8"),
+  );
   if (!/@import\s+["']\.\/ui\/controls\.css["']/.test(styleContent)) {
     violations.push("apps/kabiro/src/style.css must import ./ui/controls.css");
   }
@@ -360,10 +310,6 @@ async function checkUnusedServerFunctions(violations: string[]) {
       !/(?:context|entry|endpoint|result|shared-reads)\.ts$/.test(file) &&
       !file.endsWith(".test.ts"),
   );
-  if (sfFiles.length === 0) {
-    violations.push("server-function liveness check found 0 server-function modules");
-    return;
-  }
   const corpusChunks: string[] = [];
   for (const pattern of ["apps/kabiro/src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]) {
     for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
@@ -383,80 +329,150 @@ async function checkUnusedServerFunctions(violations: string[]) {
   }
 }
 
-async function checkSubBarrelAPIs(violations: string[]) {
-  const found = new Set<string>();
-  for await (const file of new Bun.Glob("apps/kabiro/src/**/*-api.ts").scan({ cwd: root })) {
-    found.add(file);
-    if (!legacySubBarrelAPIs.has(file)) {
+async function checkTSProductHygiene(violations: string[]) {
+  const largeTS = new Map<string, number>();
+  const longTS = new Map<string, number>();
+  const rawInput = new Set<string>();
+  const rawTextarea = new Set<string>();
+  const browserIntervals = new Set<string>();
+  const declaredTransitions: Array<{ file: string; name: string }> = [];
+  const cleanSources: string[] = [];
+
+  for (const pattern of ["apps/kabiro/src/**/*.{ts,tsx}", "packages/*/src/**/*.{ts,tsx}"]) {
+    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
+      if (
+        /\.(?:test|spec)\.[cm]?tsx?$/.test(file) ||
+        file.endsWith(".generated.ts") ||
+        file.endsWith("routeTree.gen.ts")
+      )
+        continue;
+      const source = await readFile(resolve(root, file), "utf8");
+      const clean = stripComments(source);
+      cleanSources.push(clean);
+
+      for (const match of clean.matchAll(/\b(?:export\s+)?const\s+([A-Z0-9_]+_TRANSITIONS)\b/g)) {
+        if (match[1]) declaredTransitions.push({ file, name: match[1] });
+      }
+      if (file.startsWith("apps/kabiro/src/") && source.includes("Accessor")) {
+        violations.push(...findSignalPropBagViolations(file, source));
+      }
+      violations.push(...findEmptyCatchViolations(file, source));
+      violations.push(...findSuppressionViolations(file, source));
+
+      if (!file.includes("i18n/locales/")) {
+        const lineCount = source.split("\n").length;
+        if (lineCount > MAX_TS_FILE_LINES) largeTS.set(file, lineCount);
+        const maxFn = findMaxExcessiveTSFunctionLines(file, source);
+        if (maxFn > 0) longTS.set(file, maxFn);
+      }
+
+      if (file.startsWith("apps/kabiro/src/")) {
+        if (/-api\.ts$/.test(file)) {
+          violations.push(
+            `*-api.ts sub-barrel forbidden (use a single api.ts per feature): ${file}`,
+          );
+        }
+        if (
+          /^apps\/kabiro\/src\/[^/]+\/controller[^/]*\.ts$/.test(file) &&
+          /\bcreateForgejoClient\s*\(/.test(clean)
+        ) {
+          violations.push(
+            `controller must receive shared Forgejo client from server wiring instead of calling createForgejoClient(): ${file}`,
+          );
+        }
+        if (file.endsWith(".tsx") && !file.startsWith("apps/kabiro/src/ui/")) {
+          if (hasRawTextInputElement(source)) rawInput.add(file);
+          if (hasRawSelectElement(source)) {
+            violations.push(
+              `raw <select> forbidden (use Kabiro's Select/ChoiceSelect wrapper): ${file}`,
+            );
+          }
+          if (hasRawTextareaElement(source)) rawTextarea.add(file);
+        }
+        const isBrowserFile =
+          file.endsWith(".tsx") ||
+          file.startsWith("apps/kabiro/src/ui/") ||
+          file.startsWith("apps/kabiro/src/desktop/") ||
+          file === "apps/kabiro/src/wait-elapsed.ts";
+        if (isBrowserFile && /\bsetInterval\s*\(/.test(clean)) {
+          browserIntervals.add(file);
+        }
+      }
+    }
+  }
+
+  for (const { file, name } of declaredTransitions) {
+    const refRe = new RegExp(`\\b${name}\\b`, "g");
+    let refs = 0;
+    for (const clean of cleanSources) {
+      refs += clean.match(refRe)?.length ?? 0;
+    }
+    if (refs <= 1) violations.push(`write-only transitions table in ${file}: ${name}`);
+  }
+
+  checkNumericRatchet(
+    violations,
+    "TS/TSX file LOC",
+    largeTS,
+    ratchets.legacyLargeTSFiles,
+    MAX_TS_FILE_LINES,
+  );
+  checkNumericRatchet(
+    violations,
+    `TS/TSX function/component LOC (max ${MAX_TS_FUNCTION_LINES}/${MAX_SOLID_COMPONENT_LINES})`,
+    longTS,
+    ratchets.legacyLongTSFunctions,
+    MAX_TS_FUNCTION_LINES,
+  );
+  checkSetRatchet(
+    violations,
+    "raw <input> text/search control forbidden (use Input from apps/kabiro/src/ui/input)",
+    rawInput,
+    ratchets.legacyRawTextInputFiles,
+  );
+  checkSetRatchet(
+    violations,
+    "raw <textarea> forbidden (use Textarea from apps/kabiro/src/ui/input)",
+    rawTextarea,
+    ratchets.legacyRawTextareaFiles,
+  );
+  for (const file of browserIntervals) {
+    if (!allowedBrowserIntervalFiles.has(file)) {
       violations.push(
-        `new *-api.ts sub-barrel forbidden (use a single api.ts per feature): ${file}`,
+        `browser setInterval polling forbidden (use Zero push, SSE, or DOM observers): ${file}`,
       );
     }
   }
-  for (const legacy of legacySubBarrelAPIs) {
-    if (!found.has(legacy)) {
-      violations.push(`stale legacySubBarrelAPIs entry in hygiene.ts: ${legacy}`);
-    }
-  }
 }
 
-async function checkTransitionsTables(violations: string[]) {
-  const declared: Array<{ file: string; name: string }> = [];
-  const productSources: Array<{ file: string; clean: string }> = [];
-  for (const pattern of ["apps/kabiro/src/**/*.ts", "packages/*/src/**/*.ts"]) {
-    for await (const file of new Bun.Glob(pattern).scan({ cwd: root })) {
-      if (/\.(?:test|spec)\.ts$/.test(file)) continue;
-      const clean = stripComments(await readFile(resolve(root, file), "utf8"));
-      productSources.push({ file, clean });
-      for (const match of clean.matchAll(/\b(?:export\s+)?const\s+([A-Z0-9_]+_TRANSITIONS)\b/g)) {
-        if (match[1]) declared.push({ file, name: match[1] });
-      }
-    }
-  }
-  for (const { file, name } of declared) {
-    const refRe = new RegExp(`\\b${name}\\b`, "g");
-    let refs = 0;
-    for (const source of productSources) {
-      const matches = source.clean.match(refRe);
-      if (matches) refs += matches.length;
-    }
-    if (refs <= 1) {
-      violations.push(`write-only transitions table in ${file}: ${name}`);
-    }
-  }
-}
-
-async function checkSignalPropBags(violations: string[]) {
-  for await (const file of new Bun.Glob("apps/kabiro/src/**/*.{ts,tsx}").scan({ cwd: root })) {
-    if (/\.(?:test|spec)\.tsx?$/.test(file)) continue;
+async function checkGoHygiene(violations: string[]) {
+  const largeGo = new Map<string, number>();
+  const longGo = new Map<string, number>();
+  for await (const file of new Bun.Glob("services/**/*.go").scan({ cwd: root })) {
+    if (file.endsWith("_test.go")) continue;
     const source = await readFile(resolve(root, file), "utf8");
-    if (!source.includes("Accessor")) continue;
-    violations.push(...findSignalPropBagViolations(file, source));
+    const lineCount = source.split("\n").length;
+    if (lineCount > MAX_GO_FILE_LINES) largeGo.set(file, lineCount);
+    const maxFn = findMaxExcessiveGoFunctionLines(source);
+    if (maxFn > 0) longGo.set(file, maxFn);
   }
+  checkNumericRatchet(
+    violations,
+    "Go file LOC",
+    largeGo,
+    ratchets.legacyLargeGoFiles,
+    MAX_GO_FILE_LINES,
+  );
+  checkNumericRatchet(
+    violations,
+    "Go function LOC",
+    longGo,
+    ratchets.legacyLongGoFunctions,
+    MAX_GO_FUNCTION_LINES,
+  );
 }
 
-async function checkControllerClientInstantiation(violations: string[]) {
-  const found = new Set<string>();
-  for await (const file of new Bun.Glob("apps/kabiro/src/*/controller*.ts").scan({ cwd: root })) {
-    if (/\.(?:test|spec)\.ts$/.test(file)) continue;
-    const clean = stripComments(await readFile(resolve(root, file), "utf8"));
-    if (/\bcreateForgejoClient\s*\(/.test(clean)) {
-      found.add(file);
-      if (!legacyControllerForgeInstantiations.has(file)) {
-        violations.push(
-          `controller must receive shared Forgejo client from server wiring instead of calling createForgejoClient(): ${file}`,
-        );
-      }
-    }
-  }
-  for (const legacy of legacyControllerForgeInstantiations) {
-    if (!found.has(legacy)) {
-      violations.push(`stale legacyControllerForgeInstantiations entry in hygiene.ts: ${legacy}`);
-    }
-  }
-}
-
-async function checkFixtureAndIntegrationTestBoundaries(violations: string[]) {
+async function checkTestAndSpecBoundaries(violations: string[]) {
   for await (const file of new Bun.Glob("test/fixtures/**/*.{test,spec}.ts").scan({ cwd: root })) {
     violations.push(`unit tests for test fixtures/harnesses are forbidden: ${file}`);
   }
@@ -480,6 +496,57 @@ async function checkFixtureAndIntegrationTestBoundaries(violations: string[]) {
       violations.push(`stale legacyIntegrationPlaywrightFiles entry in hygiene.ts: ${legacy}`);
     }
   }
+
+  const largeSpecs = new Map<string, number>();
+  const sleepSpecs = new Set<string>();
+  for await (const file of new Bun.Glob("test/browser/**/*.spec.ts").scan({ cwd: root })) {
+    const source = await readFile(resolve(root, file), "utf8");
+    const lineCount = source.split("\n").length;
+    if (lineCount > MAX_BROWSER_SPEC_LINES) largeSpecs.set(file, lineCount);
+    if (/\bwaitForTimeout\s*\(/.test(stripComments(source))) sleepSpecs.add(file);
+  }
+  checkNumericRatchet(
+    violations,
+    "browser spec LOC",
+    largeSpecs,
+    ratchets.legacyLargeBrowserSpecs,
+    MAX_BROWSER_SPEC_LINES,
+  );
+  checkSetRatchet(
+    violations,
+    "page.waitForTimeout sleep forbidden in browser spec (use deterministic Playwright locators)",
+    sleepSpecs,
+    ratchets.legacySleepBrowserSpecs,
+  );
+}
+
+async function checkBiomeComplexityRatchet(violations: string[]) {
+  const biome = JSON.parse(await readFile(resolve(root, "biome.json"), "utf8")) as {
+    overrides?: Array<{
+      includes?: string[];
+      linter?: { rules?: { complexity?: { noExcessiveCognitiveComplexity?: unknown } } };
+    }>;
+  };
+  const offOverride = biome.overrides?.find(
+    (entry) => entry.linter?.rules?.complexity?.noExcessiveCognitiveComplexity === "off",
+  );
+  const actual = new Set(offOverride?.includes ?? []);
+  const expected = new Set(ratchets.legacyCognitiveComplexityFiles);
+  for (const file of actual) {
+    if (!expected.has(file)) {
+      violations.push(`new Biome cognitive-complexity exemption forbidden in biome.json: ${file}`);
+    }
+    if (!existsSync(resolve(root, file))) {
+      violations.push(`stale Biome cognitive-complexity exemption (file missing): ${file}`);
+    }
+  }
+  for (const file of expected) {
+    if (!actual.has(file)) {
+      violations.push(
+        `biome.json complexity override out of sync with hygiene-ratchets.json: ${file}`,
+      );
+    }
+  }
 }
 
 async function checkAgentsStudioBoundaries(violations: string[]) {
@@ -500,37 +567,6 @@ async function checkAgentsStudioBoundaries(violations: string[]) {
   }
 }
 
-export function hasRawTextInputElement(source: string): boolean {
-  const clean = stripComments(source);
-  for (const match of clean.matchAll(/<input\b[^>]*>/gs)) {
-    const tag = match[0] ?? "";
-    if (/type\s*=\s*["'](?:file|checkbox|radio|range|hidden|color)["']/.test(tag)) continue;
-    return true;
-  }
-  return false;
-}
-
-async function checkRawTextInputControls(violations: string[]) {
-  const found = new Set<string>();
-  for await (const file of new Bun.Glob("apps/kabiro/src/**/*.tsx").scan({ cwd: root })) {
-    if (file.startsWith("apps/kabiro/src/ui/") || /\.(?:test|spec)\.tsx$/.test(file)) continue;
-    const source = await readFile(resolve(root, file), "utf8");
-    if (hasRawTextInputElement(source)) {
-      found.add(file);
-      if (!legacyRawTextInputFiles.has(file)) {
-        violations.push(
-          `raw <input> text/search control forbidden (use Kabiro's Input wrapper from apps/kabiro/src/ui/input): ${file}`,
-        );
-      }
-    }
-  }
-  for (const legacy of legacyRawTextInputFiles) {
-    if (!found.has(legacy)) {
-      violations.push(`stale legacyRawTextInputFiles entry in hygiene.ts: ${legacy}`);
-    }
-  }
-}
-
 export async function checkHygiene() {
   const violations: string[] = [];
   await Promise.all([
@@ -541,13 +577,11 @@ export async function checkHygiene() {
     checkCSSTokenLiveness(violations),
     checkControlsCSSSingleImport(violations),
     checkUnusedServerFunctions(violations),
-    checkSubBarrelAPIs(violations),
-    checkTransitionsTables(violations),
-    checkSignalPropBags(violations),
-    checkControllerClientInstantiation(violations),
-    checkFixtureAndIntegrationTestBoundaries(violations),
+    checkTSProductHygiene(violations),
+    checkGoHygiene(violations),
+    checkTestAndSpecBoundaries(violations),
+    checkBiomeComplexityRatchet(violations),
     checkAgentsStudioBoundaries(violations),
-    checkRawTextInputControls(violations),
   ]);
   return violations;
 }

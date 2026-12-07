@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
 
-export const DEFAULT_PREVIEW_DESKTOP_IDLE_MS = 10 * 60 * 1_000;
+const DEFAULT_PREVIEW_DESKTOP_IDLE_MS = 10 * 60 * 1_000;
 
 export type DesktopVncSocketData = {
   kind: "desktop-vnc";

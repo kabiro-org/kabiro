@@ -29,7 +29,7 @@ async function verify(identity: PostgresIdentity) {
   )
     throw new Error("Test PostgreSQL ownership mismatch");
 }
-export async function startOwnedPostgres(owner: string, command = docker, network?: string) {
+async function startOwnedPostgres(owner: string, command = docker, network?: string) {
   const name = `kabiro-test-postgres-${owner}`;
   // Keep the exact intended identity observable even if Docker accepts the
   // create but its acknowledgement times out. Never infer cleanup ownership.

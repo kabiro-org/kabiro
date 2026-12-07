@@ -46,8 +46,3 @@ export function createRegisterProjectInput(localRepositoryOrigin?: string) {
 export const registerProjectInput = createRegisterProjectInput();
 
 export type RegisterProjectInput = z.infer<typeof registerProjectInput>;
-
-export interface Project extends RegisterProjectInput {
-  readonly id: string;
-  readonly createdAt: string;
-}

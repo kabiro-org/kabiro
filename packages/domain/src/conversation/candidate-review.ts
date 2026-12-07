@@ -16,7 +16,7 @@ export const verificationResumeInput = z.union([
     runtimeAttemptId: z.uuid(),
   }),
 ]);
-export const reviewPath = z
+const reviewPath = z
   .string()
   .min(1)
   .max(1_024)

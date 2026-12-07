@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type StudioFocus, studioFocusInput } from "#domain/conversation/conversation";
 import type { PersonalCodingDirtyFile, PersonalCodingMessage } from "./contracts";
 
-export const personalCodingSpaceInput = z.enum(["ide", "system", "agents"]);
+const personalCodingSpaceInput = z.enum(["ide", "system", "agents"]);
 
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
@@ -72,12 +72,7 @@ function extractToolCall(
   };
 }
 
-function projectSingleMessage(
-  item: RawOpenCodeMessage,
-  focusByUserText: ReadonlyMap<string, StudioFocus>,
-): PersonalCodingMessage | null {
-  const role = item.type ?? item.role;
-  if (role !== "user" && role !== "assistant") return null;
+function extractMessageParts(item: RawOpenCodeMessage, role: "user" | "assistant") {
   const textParts: string[] = [];
   const tools: PersonalCodingMessage["tools"] = [];
   if (role === "user" && typeof item.text === "string" && item.text.trim()) {
@@ -91,7 +86,16 @@ function projectSingleMessage(
       if (tool) tools.push(tool);
     }
   }
-  const rawText = textParts.join("\n").trim();
+  return { rawText: textParts.join("\n").trim(), tools };
+}
+
+function projectSingleMessage(
+  item: RawOpenCodeMessage,
+  focusByUserText: ReadonlyMap<string, StudioFocus>,
+): PersonalCodingMessage | null {
+  const role = item.type ?? item.role;
+  if (role !== "user" && role !== "assistant") return null;
+  const { rawText, tools } = extractMessageParts(item, role);
   const errorText =
     role === "assistant" && !rawText
       ? (item.error?.data?.message ?? item.error?.message ?? "")

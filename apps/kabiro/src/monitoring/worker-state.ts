@@ -19,32 +19,9 @@ export type IncidentState =
   | "blocked"
   | "uncertain";
 
-export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
-export const BUSY_INCIDENT_STATES = ["diagnosing", "implementing"] as const;
+const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
+const BUSY_INCIDENT_STATES = ["diagnosing", "implementing"] as const;
 export const SWEEPABLE_INCIDENT_STATES = ["queued", "implementing"] as const;
-
-export const INCIDENT_TRANSITIONS: Record<IncidentState, readonly IncidentState[]> = {
-  queued: ["diagnosing", "blocked", "uncertain"],
-  diagnosing: [
-    "insufficient-context",
-    "not-application-defect",
-    "prepared",
-    "implementing",
-    "blocked",
-    "uncertain",
-  ],
-  implementing: ["delivered", "blocked", "uncertain"],
-  "insufficient-context": [],
-  "not-application-defect": [],
-  prepared: [],
-  delivered: [],
-  blocked: [],
-  uncertain: [],
-};
-
-export function canTransitionIncidentState(from: IncidentState, to: IncidentState): boolean {
-  return INCIDENT_TRANSITIONS[from].includes(to);
-}
 
 export type Incident = {
   id: string;

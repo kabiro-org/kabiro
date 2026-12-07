@@ -1,65 +1,11 @@
 import { expect } from "bun:test";
-import { isAbsolute } from "node:path";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import type { Client } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
-import {
-  nativeActor,
-  nativeSnapshot,
-  type SubstrateCall,
-  SubstrateRPCError,
-} from "#runtime-kubernetes/substrate-control";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import { nativeActor } from "#runtime-kubernetes/substrate-control";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/runtime/contracts";
-import type { RuntimeArtifacts } from "../../scripts/kabiro/artifacts";
-import { ownedMCPAuthorization, ownedMCPAuthProvider } from "./mcp-authorization";
 
-export function starterArtifactDirectory(value: string | undefined) {
-  if (value !== undefined && !isAbsolute(value))
-    throw Error("KABIRO_STARTER_ARTIFACT_DIRECTORY must be an absolute owned artifact directory");
-  return value ?? ".kabiro";
-}
-
-export function requireStarterNativeContract(content: string, artifacts: RuntimeArtifacts) {
-  const template = parseSubstrateProjectTemplate(content);
-  expect(template.containers.map((container) => container.name).sort()).toEqual([
-    "postgres",
-    "work",
-  ]);
-  expect(template.containers.find((container) => container.name === "work")).toMatchObject({
-    image: artifacts["starter-work"],
-    command: ["/bin/sh", "-ec", "npm ci && npm run db:wait && npm run db:migrate"],
-    volumeMounts: [{ name: "source", mountPath: "/workspace" }],
-  });
-  expect(template.containers.find((container) => container.name === "postgres")).toMatchObject({
-    image: artifacts["starter-postgres"],
-    command: ["/usr/local/bin/docker-entrypoint.sh", "postgres", "-h", "127.0.0.1"],
-    volumeMounts: [{ name: "database", mountPath: "/data" }],
-  });
-  expect(template.volumes).toEqual([
-    { name: "source", durableDir: {} },
-    { name: "database", durableDir: {} },
-  ]);
-  return template;
-}
-
-// Explicit destructive disposal only, never ordinary Workspace Pause. A saved
-// deleted_at is not a live absence check; a changed UID is not absence either.
-export async function requireStarterActorAbsent(
-  call: SubstrateCall,
-  binding: { atespace: string; actorName: string },
-) {
-  try {
-    await call("GetActor", { actor: { atespace: binding.atespace, name: binding.actorName } });
-  } catch (cause) {
-    if (cause instanceof SubstrateRPCError && cause.code === "NotFound") return;
-    throw cause;
-  }
-  throw Error("Disposed Starter Actor still exists; native absence was not confirmed");
-}
-
-export const starterRetainedObservationSchema = z.object({
+const starterRetainedObservationSchema = z.object({
   attemptID: z.uuid(),
   workspaceID: z.uuid(),
   projectID: z.uuid(),
@@ -125,128 +71,6 @@ export const starterActiveObservationSchema = starterRetainedObservationSchema.e
   }),
   appStatus: z.literal(200),
 });
-export type StarterRetainedObservation = z.infer<typeof starterRetainedObservationSchema>;
-export type StarterActiveObservation = z.infer<typeof starterActiveObservationSchema>;
-
-// Pure assertions for the maintained live caller's real observations. Unit
-// fixtures qualify these guards, not native execution. Nothing here collects
-// files while paused, wakes compute, exports Source or claims a native pass.
-export function requireStarterRetainedLifecycleEvidence(value: unknown) {
-  const evidence = z
-    .object({
-      before: starterActiveObservationSchema,
-      paused: starterRetainedObservationSchema,
-      after: starterActiveObservationSchema,
-      templateUID: z.uuid(),
-      // Expected RESTORE fidelity, not necessarily the paused snapshot's label.
-      // Native detached Resume can cold-restore a MEMORY snapshot on an
-      // incompatible runtime without changing that original snapshot label.
-      fidelity: nativeSnapshot.shape.fidelity,
-    })
-    .parse(value);
-  const { before, paused, after, templateUID, fidelity } = evidence;
-  expect(before.actor.status.state).toBe("ACTOR_STATE_RUNNING");
-  const sandboxRuntime = before.actor.status.workerAssignment?.sandboxRuntime;
-  if (!sandboxRuntime) throw Error("Starter running Actor has no observed native runtime");
-  expect(before.state).toBe("ready");
-  expect(before.actor.metadata.atespace).toBe(`fa-${before.attemptID.replaceAll("-", "")}`);
-  expect(before.actor.metadata.name).toBe(`runtime-${before.attemptID.replaceAll("-", "")}`);
-  for (const observed of [before, paused, after]) {
-    expect(observed.attemptID).toBe(before.attemptID);
-    expect(observed.workspaceID).toBe(before.workspaceID);
-    expect(observed.projectID).toBe(before.projectID);
-    expect(observed.generation).toBe(before.generation);
-    expect(observed.actor.metadata).toMatchObject({
-      uid: before.actor.metadata.uid,
-      atespace: before.actor.metadata.atespace,
-      name: before.actor.metadata.name,
-      createTime: before.actor.metadata.createTime,
-    });
-    expect(observed.actor.actorTemplate).toEqual(before.actor.actorTemplate);
-    expect(observed.source).toEqual(before.source);
-  }
-  expect(before.source.workspaceID).toBe(before.workspaceID);
-  expect(before.source.actorUID).toBe(before.actor.metadata.uid);
-  expect(paused.state).toBe("paused");
-  expect(paused.actor.status.state).toBe("ACTOR_STATE_SUSPENDED");
-  expect(paused.actor.status.workerAssignment).toBeUndefined();
-  // Upstream can release the worker assignment before detaching from its node.
-  expect(paused.actor.status.assignedNode).toBeUndefined();
-  const snapshots = (paused.actor.status.snapshots ?? []).filter(
-    (item) =>
-      z.object({ generation: z.number() }).parse(item).generation ===
-      paused.actor.status.lastAssignedGeneration,
-  );
-  if (snapshots.length !== 1)
-    throw Error("Starter Pause has no unique confirmed latest durable native snapshot");
-  const snapshot = nativeSnapshot.parse(snapshots[0]);
-  if (fidelity === "SNAPSHOT_FIDELITY_MEMORY") expect(snapshot.fidelity).toBe(fidelity);
-  expect(snapshot.actorTemplateUid).toBe(templateUID);
-  expect(snapshot.sandboxRuntime).toEqual(sandboxRuntime);
-  const snapshotURL = new URL(snapshot.durableSnapshot.object.snapshotUri);
-  expect(["s3:", "gs:"]).toContain(snapshotURL.protocol);
-  expect(snapshotURL.hostname).not.toBe("");
-  expect(snapshotURL.search + snapshotURL.hash + snapshotURL.username + snapshotURL.password).toBe(
-    "",
-  );
-  expect(
-    snapshotURL.pathname.endsWith(
-      `/atespaces/${paused.actor.metadata.atespace}/actors/${paused.actor.metadata.uid}/snapshots/${snapshot.uuid}`,
-    ),
-  ).toBe(true);
-  expect(after.state).toBe("ready");
-  expect(after.actor.status.state).toBe("ACTOR_STATE_RUNNING");
-  const restoredRuntime = after.actor.status.workerAssignment?.sandboxRuntime;
-  if (!restoredRuntime) throw Error("Starter resumed Actor has no observed native runtime");
-  expect(restoredRuntime.sandboxClass).toBe(sandboxRuntime.sandboxClass);
-  expect(nativeRuntimeArchitecture(restoredRuntime)).toBe(
-    nativeRuntimeArchitecture(sandboxRuntime),
-  );
-  expect(after.rootfs).toEqual(before.rootfs);
-  for (const kind of ["dirtySource", "stagedSource", "untrackedSource"] as const) {
-    expect(after[kind]).toEqual(before[kind]);
-    expect(before[kind].gitStatus).toContain(before[kind].path);
-  }
-  expect(
-    new Set([before.dirtySource.path, before.stagedSource.path, before.untrackedSource.path]).size,
-  ).toBe(3);
-  expect(before.dirtySource.gitStatus).toMatch(/^ M /);
-  expect(before.stagedSource.gitStatus).toMatch(/^A {2}/);
-  expect(before.untrackedSource.gitStatus).toMatch(/^\?\? /);
-  for (const observed of [before, after]) {
-    expect(observed.compiler.workspaceID).toBe(before.workspaceID);
-    expect(observed.compiler.attemptID).toBe(before.attemptID);
-  }
-  expect(after.compiler.commandID).not.toBe(before.compiler.commandID);
-  expect(after.process.challenge).not.toBe(before.process.challenge);
-  if (fidelity === "SNAPSHOT_FIDELITY_MEMORY") {
-    expect(restoredRuntime).toEqual(sandboxRuntime);
-    expect(after.process.bootID).toBe(before.process.bootID);
-    expect(after.process.instanceID).toBe(before.process.instanceID);
-    expect(after.process.memoryNonce).toBe(before.process.memoryNonce);
-    expect(after.process.pid).toBe(before.process.pid);
-    expect(after.process.counter).toBeGreaterThan(before.process.counter);
-  } else {
-    if (snapshot.fidelity === "SNAPSHOT_FIDELITY_MEMORY") {
-      // A mere process restart cannot prove native incompatible-runtime fallback.
-      // Compare attribute values, not their order or Actor metadata.version.
-      const attributes = (runtime: typeof sandboxRuntime) =>
-        runtime.version.attributes.toSorted(
-          (a, b) => a.key.localeCompare(b.key) || a.value.localeCompare(b.value),
-        );
-      expect({
-        ...restoredRuntime.version,
-        attributes: attributes(restoredRuntime),
-      }).not.toEqual({ ...sandboxRuntime.version, attributes: attributes(sandboxRuntime) });
-    }
-    // ROOTFS may reuse the same numeric PID. Require a new sandbox boot and
-    // process RAM identity as well as retained rootfs and Source witnesses.
-    expect(after.process.bootID).not.toBe(before.process.bootID);
-    expect(after.process.memoryNonce).not.toBe(before.process.memoryNonce);
-    expect(after.process.instanceID).not.toBe(before.process.instanceID);
-  }
-  return evidence;
-}
 
 const workspace = z.object({
   workspaceID: z.uuid(),
@@ -427,20 +251,4 @@ export function starterNativeLifecycle(client: Pick<Client, "callTool">) {
       }
     },
   };
-}
-
-export async function connectStarterNativeLifecycle(base: string, cookie: string) {
-  const grant = await ownedMCPAuthorization(base, cookie);
-  const client = new Client({ name: "owned-starter-native-proof", version: "1.0.0" });
-  try {
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`${base}/api/mcp`), {
-        authProvider: ownedMCPAuthProvider(grant),
-      }),
-    );
-    return { ...starterNativeLifecycle(client), close: () => client.close() };
-  } catch (cause) {
-    await client.close();
-    throw cause;
-  }
 }

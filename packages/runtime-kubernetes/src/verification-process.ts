@@ -2,7 +2,7 @@ import { nativeToolShell } from "./native-tool";
 
 // Runs inside the native Work container. The upstream runner stays unmodified;
 // its failure must terminate Kabiro-owned managed process, not leave a healthy shell.
-export const verificationSupervisor = `
+const verificationSupervisor = `
 const { spawn } = require("node:child_process");
 const { openSync, writeFileSync } = require("node:fs");
 const directory = require("node:os").homedir() + "/.kabiro-runner/";

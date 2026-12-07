@@ -8,7 +8,7 @@ export type ResolvedModelConnection = {
 };
 
 // Model calls report steps or an unobserved gap; journal-only events stay with Usage.
-export type ModelUsageOutcome = "completed" | "failed" | "interrupted";
+type ModelUsageOutcome = "completed" | "failed" | "interrupted";
 export type ModelUsageSink = {
   begin(): Promise<void>;
   record(entry: {

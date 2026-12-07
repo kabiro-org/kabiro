@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const desktopDriverName = z.enum(["agent-desktop", "cua-driver"]);
+const desktopDriverName = z.enum(["agent-desktop", "cua-driver"]);
 export type DesktopDriverName = z.infer<typeof desktopDriverName>;
 
 const desktopRef = z.string().regex(/^@[a-z0-9_-]{1,32}:[a-z0-9_-]{1,32}$/);
@@ -73,20 +73,6 @@ export const desktopCallInput = z.discriminatedUnion("name", [
 ]);
 
 export type DesktopCall = z.infer<typeof desktopCallInput>;
-
-export interface DesktopDriverConfig {
-  readonly driver: DesktopDriverName;
-  readonly display: string;
-  readonly visibleCursor: boolean;
-  readonly recordDesktop: boolean;
-}
-
-export const defaultDesktopDriverConfig: DesktopDriverConfig = {
-  driver: "agent-desktop",
-  display: ":99",
-  visibleCursor: true,
-  recordDesktop: true,
-};
 
 export const desktopToolCatalogue = desktopCallInput.options.map((option) => ({
   name: option.shape.name.value,

@@ -1,6 +1,6 @@
-export type AbortSlot = "sourceRecovery" | "sourceObservation" | "frameReload";
+type AbortSlot = "sourceRecovery" | "sourceObservation" | "frameReload";
 
-export const POLL_BACKOFF_STEPS_MS = [250, 500, 1_000, 1_500] as const;
+const POLL_BACKOFF_STEPS_MS = [250, 500, 1_000, 1_500] as const;
 
 export type WaitTimers = {
   pause(signal: AbortSignal): Promise<void>;

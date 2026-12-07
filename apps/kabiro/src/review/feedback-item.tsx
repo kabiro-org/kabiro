@@ -455,7 +455,7 @@ export function FeedbackItem(props: {
   );
 }
 
-export function FrameRegion(props: {
+function FrameRegion(props: {
   image: string;
   region?: z.infer<typeof reviewRegion> | undefined;
   pinLabel?: string;

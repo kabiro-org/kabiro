@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../secrets/openbao";
 
-export const mcpSecret = z
+const mcpSecret = z
   .object({
     connectionId: z.uuid(),
     commandId: z.uuid(),

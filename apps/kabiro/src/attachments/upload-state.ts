@@ -43,7 +43,7 @@ export type UploadDraft = {
   transfers: FileTransfer[];
 };
 
-export function emptyUploadDraft(): UploadDraft {
+function emptyUploadDraft(): UploadDraft {
   return {
     phase: { kind: "idle" },
     files: [],

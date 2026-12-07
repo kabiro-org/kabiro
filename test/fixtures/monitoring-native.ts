@@ -3,14 +3,6 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { eventually } from "./kabiro-process";
 
-export const monitoringNativeSource = z
-  .object({
-    endpoint: z.literal("https://monitoring.kabiro.test/mcp"),
-    bearer: z.string().min(20),
-    observations: z.string(),
-  })
-  .strict();
-
 export async function ownedMonitoringForge(
   directory: string,
   id: string,

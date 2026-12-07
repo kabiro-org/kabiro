@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const inboxItemSchema = z.object({
+const inboxItemSchema = z.object({
   id: z.string(),
   eventId: z.string(),
   projectId: z.uuid(),
@@ -29,7 +29,7 @@ export const inboxViewSchema = z.object({
   count: z.number().int().nonnegative(),
 });
 export type InboxView = z.infer<typeof inboxViewSchema>;
-export const attentionPersonSchema = z.object({
+const attentionPersonSchema = z.object({
   id: z.uuid(),
   name: z.string(),
   develop: z.boolean(),

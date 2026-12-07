@@ -3,17 +3,15 @@ import type { RuntimeHub } from "../runtime/api";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { type SourceStartupConfiguration, sourceStartupConfiguration } from "./source-startup";
 import { fenceSourceWriter, forwardSourceRequest } from "./substrate-source-access";
-import { sourceBundle, sourceCheckpointObjects } from "./substrate-source-checkpoints";
+import { sourceCheckpointObjects } from "./substrate-source-checkpoints";
 import { createSourceHostManager } from "./substrate-source-host";
 import { handleSourceRestoreEndpoint } from "./substrate-source-restore";
 import {
-  type ClassifiedSourceLease,
   classifySourceLease,
   isLiveServiceLease,
   readSourceLease,
   readSourceWriter,
   type SourceDatabase,
-  type SourceLeasePhase,
   type SourceSQL,
   type SubstrateSourceLeaseRow,
   withSourceLock,
@@ -27,14 +25,7 @@ import {
   transferSourceOwner,
 } from "./substrate-source-transfer";
 
-export {
-  type ClassifiedSourceLease,
-  classifySourceLease,
-  type SourceLeasePhase,
-  type SubstrateSourceLeaseRow as SubstrateSourceLease,
-  sourceBundle,
-  sourceCheckpointObjects,
-};
+export { type SubstrateSourceLeaseRow as SubstrateSourceLease, sourceCheckpointObjects };
 
 export type SubstrateSourceHandoff = Pick<
   ReturnType<typeof createSubstrateSources>,

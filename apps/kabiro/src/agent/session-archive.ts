@@ -31,7 +31,7 @@ const manifestSchema = z.strictObject({
   bytes: z.number().int().positive().max(maximumBytes),
   chunks: z.array(reference).min(1).max(125),
 });
-export type SessionArchiveManifest = z.infer<typeof manifestSchema>;
+type SessionArchiveManifest = z.infer<typeof manifestSchema>;
 export type SessionArchiveCheckpoint = Omit<
   SessionArchiveManifest["checkpoint"],
   "throughMessageID"
@@ -171,7 +171,7 @@ export async function importNativeSessionArchive(client: Client, native: Session
   );
 }
 
-export function summarizeNativeSession(messages: SessionTransferData["messages"]) {
+function summarizeNativeSession(messages: SessionTransferData["messages"]) {
   const tools = new Map<
     string,
     { name: string; completed: number; failed: number; elapsedMS: number }

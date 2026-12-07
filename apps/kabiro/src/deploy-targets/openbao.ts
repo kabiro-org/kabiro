@@ -48,7 +48,7 @@ const storedDeployOidcKey = z
   })
   .strict();
 
-export type StoredDeployOidcKey = z.output<typeof storedDeployOidcKey>;
+type StoredDeployOidcKey = z.output<typeof storedDeployOidcKey>;
 
 export type DeployOidcKeyStore = {
   readonly configured: boolean;

@@ -25,12 +25,7 @@ import { repositoryMap } from "./repository-map";
 
 export {
   maximumTopicConcurrency,
-  maximumWriteRounds,
-  wikiFinalReviewTask,
-  wikiInstructions,
   wikiPlanReviewSchema,
-  wikiPlanReviewTask,
-  wikiReviewTask,
 } from "./generation-prompts";
 
 export async function generateWiki(input: WikiGenerationInput): Promise<WikiGenerationOutput> {

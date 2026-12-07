@@ -12,7 +12,7 @@ const tokens = z.object({
 });
 export const codingAllowanceDenial =
   "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.";
-export function openCodeCounters(input: unknown): UsageCounters {
+function openCodeCounters(input: unknown): UsageCounters {
   const parsed = tokens.safeParse(input);
   if (!parsed.success) return unknownCounters();
   const value = parsed.data;

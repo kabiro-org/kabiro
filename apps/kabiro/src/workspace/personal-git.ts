@@ -44,7 +44,7 @@ export const personalGitStatus = z.strictObject({
   stashes: z.array(gitStashEntry).max(50).optional(),
 });
 
-export const workspaceGitStatus = personalGitStatus.extend({
+const workspaceGitStatus = personalGitStatus.extend({
   defaultBranch: z.string().optional(),
   baseSha: sha.optional(),
   workspaceKind: z.enum(["personal", "ticket"]).optional(),
@@ -88,7 +88,7 @@ const ALL_MUTATION_ACTIONS = new Set([
   "stash-pop",
 ]);
 
-export function personalGitCapability(commandID: string) {
+function personalGitCapability(commandID: string) {
   return runtimeSourceCapability(`personal-git:${commandID}`);
 }
 

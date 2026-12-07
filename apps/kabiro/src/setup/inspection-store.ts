@@ -7,7 +7,7 @@ export type Database = ReturnType<typeof createDatabase>;
 export type InspectionDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
 export const SETUP_INSPECTION_KIND = "project.setup_inspection";
-export const ACTIVE_INSPECTION_STATES = ["inspecting", "proposal", "confirming"] as const;
+const ACTIVE_INSPECTION_STATES = ["inspecting", "proposal", "confirming"] as const;
 
 export type InspectionState =
   | "inspecting"
@@ -28,7 +28,7 @@ export function setupInspectionActiveKey(projectID: string, state: InspectionSta
     : null;
 }
 
-export const inspectionOperationFields = {
+const inspectionOperationFields = {
   id: operation.id,
   scopeId: operation.scopeId,
   state: operation.state,
@@ -38,7 +38,7 @@ export const inspectionOperationFields = {
 
 export type InspectionRow = ReturnType<typeof toInspectionRow>;
 
-export function toInspectionRow(op: {
+function toInspectionRow(op: {
   id: string;
   scopeId: string;
   state: string;
@@ -83,7 +83,7 @@ export function toInspectionRow(op: {
   };
 }
 
-export function toInspectionView(mapped: InspectionRow) {
+function toInspectionView(mapped: InspectionRow) {
   return setupInspectionView.parse({
     id: mapped.id,
     projectID: mapped.projectID,

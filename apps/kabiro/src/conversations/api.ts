@@ -1,10 +1,7 @@
 export {
   broadcastWorkerGateForChangeIn,
   broadcastWorkerGateIn,
-  composeChiefOfStaffBroadcast,
   registerBroadcastPhraser,
-  type WorkerBroadcastPayload,
-  type WorkerGateKind,
 } from "./broadcast";
 export { createBroadcastPhraser } from "./broadcast-phraser";
 export {

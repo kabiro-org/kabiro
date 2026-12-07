@@ -1,15 +1,15 @@
 import { resolvedLocale, t } from "../i18n/client";
 
-export interface SpeechRecognitionAlternativeLike {
+interface SpeechRecognitionAlternativeLike {
   transcript: string;
 }
 
-export interface SpeechRecognitionResultLike {
+interface SpeechRecognitionResultLike {
   readonly isFinal: boolean;
   readonly [index: number]: SpeechRecognitionAlternativeLike | undefined;
 }
 
-export interface SpeechRecognitionEventLike {
+interface SpeechRecognitionEventLike {
   readonly resultIndex: number;
   readonly results: {
     readonly length: number;
@@ -17,7 +17,7 @@ export interface SpeechRecognitionEventLike {
   };
 }
 
-export interface SpeechRecognitionErrorEventLike {
+interface SpeechRecognitionErrorEventLike {
   readonly error?: string;
 }
 

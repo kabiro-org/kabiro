@@ -1,14 +1,11 @@
 import {
   Checkbox as PrimitiveCheckbox,
-  CheckboxGroup,
   CheckboxIndicator as PrimitiveCheckboxIndicator,
 } from "@ui-sdk/solid/checkbox";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { Icon } from "../icon";
 import { joinClass } from "./class-name";
-
-export { CheckboxGroup };
 
 export function Checkbox(props: ComponentProps<typeof PrimitiveCheckbox>) {
   const base =

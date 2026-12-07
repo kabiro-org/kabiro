@@ -15,7 +15,7 @@ import type { TicketAttention } from "./contracts";
 const PICKER_OPTION_BUTTON_CLASS =
   "quiet-button min-h-[var(--control-height)] pointer-coarse:min-h-11 focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2";
 
-export function TicketPeople(props: {
+function TicketPeople(props: {
   value: TicketAttention;
   busy: boolean;
   onAssign(id: string | null): Promise<void>;

@@ -21,7 +21,7 @@ export type RepoInspectionResult = ReturnType<typeof parseMastraRepoFiles> & {
   repoTargetFolders: string[];
 };
 
-export function repositoryNameFromURL(rawUrl: string): string | null {
+function repositoryNameFromURL(rawUrl: string): string | null {
   const match = /\/([\w.-]+?)(?:\.git)?$/i.exec(rawUrl.trim());
   return match?.[1] ?? null;
 }

@@ -55,7 +55,7 @@ export const modelProbeResult = z
   .strict();
 export type ModelProbeResult = z.output<typeof modelProbeResult>;
 
-export const modelConnectionView = modelConnectionMetadata
+const modelConnectionView = modelConnectionMetadata
   .extend({
     connectionID: z.uuid(),
     version: z.number().int().nonnegative(),

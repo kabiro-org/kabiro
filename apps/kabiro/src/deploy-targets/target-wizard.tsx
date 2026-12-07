@@ -4,13 +4,7 @@ import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ProviderIcon } from "./provider-icon";
 import { TargetAdvancedTab } from "./target-wizard-advanced";
-import {
-  ALL_PROVIDERS,
-  HYPERSCALER_PROVIDERS,
-  QUICK_PROVIDERS,
-  TargetCloudStep,
-  TargetVerifyStep,
-} from "./target-wizard-cloud-step";
+import { ALL_PROVIDERS, TargetCloudStep, TargetVerifyStep } from "./target-wizard-cloud-step";
 import { TargetSetupGuideBlock } from "./target-wizard-credentials";
 import {
   TargetConnectStep,
@@ -20,7 +14,7 @@ import {
 } from "./target-wizard-edit-tabs";
 import { createTargetWizardState } from "./target-wizard-state";
 
-export { ALL_PROVIDERS, HYPERSCALER_PROVIDERS, QUICK_PROVIDERS };
+export { ALL_PROVIDERS };
 
 export type DeployTargetDialogProps = {
   projectID: string;

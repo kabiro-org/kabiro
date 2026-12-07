@@ -16,8 +16,6 @@ import { AgentOrb } from "./agent-orb";
 import { CodeSnippetBlock } from "./code-snippet-block";
 import { TracesList } from "./traces-list";
 
-export { TracesList };
-
 export function ToolsAndMcpsCatalogView(props: {
   tools: readonly RepoToolSummary[];
   mcps: readonly ProjectMcpOption[];

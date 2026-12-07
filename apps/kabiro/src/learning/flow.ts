@@ -12,7 +12,7 @@ export type LearningFlowRecord = {
   description: string;
   detailId: string;
 };
-export const learningTargetLabels = {
+const learningTargetLabels = {
   skill: "Skill",
   knowledge: "Wiki",
   input: "Project Input",

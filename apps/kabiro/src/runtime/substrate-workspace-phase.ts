@@ -48,7 +48,7 @@ export type WorkspaceProvision = BoundNativeProvisioningFacts & {
   };
 };
 
-export type WorkspaceRecord = {
+type WorkspaceRecord = {
   owner: string | null;
   changeID: string | null;
   branch: string;

@@ -4,8 +4,8 @@ export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "kabiro:theme";
-export const LIGHT_THEME_COLOR = "#f7f5ef";
-export const DARK_THEME_COLOR = "#131715";
+const LIGHT_THEME_COLOR = "#f7f5ef";
+const DARK_THEME_COLOR = "#131715";
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "system" || value === "light" || value === "dark";
@@ -49,14 +49,14 @@ export function writeStoredThemePreference(
   }
 }
 
-export function readSystemPrefersDark(): boolean {
+function readSystemPrefersDark(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-color-scheme: dark)").matches;
 }
 
 let themeSwitchFrame: number | undefined;
 
-export function applyThemeToDocument(
+function applyThemeToDocument(
   resolved: ResolvedTheme,
   preference: ThemePreference,
   doc: Document | undefined = typeof document !== "undefined" ? document : undefined,

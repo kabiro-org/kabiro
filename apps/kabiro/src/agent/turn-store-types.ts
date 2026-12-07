@@ -15,9 +15,9 @@ export type Database = ReturnType<typeof createDatabase>;
 export type TurnRow = typeof agentTurn.$inferSelect;
 
 export type BuildTurnCommand = Extract<AgentTurnCommand, { changeId: string }>;
-export type ProjectTurnCommand = Exclude<AgentTurnCommand, { changeId: string }>;
+type ProjectTurnCommand = Exclude<AgentTurnCommand, { changeId: string }>;
 export type BuildTurnAuthority = Extract<AgentTurnAuthority, { mode: "build" }>;
-export type ProjectTurnAuthority = Exclude<AgentTurnAuthority, { mode: "build" }>;
+type ProjectTurnAuthority = Exclude<AgentTurnAuthority, { mode: "build" }>;
 
 export type TurnAuthorityScope =
   | {

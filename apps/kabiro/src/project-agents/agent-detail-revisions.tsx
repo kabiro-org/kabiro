@@ -5,7 +5,7 @@ import { formatTime, t } from "../i18n/client";
 import { Input, Textarea } from "../ui/input";
 import { AgentOrb } from "./agent-orb";
 
-export function AgentRevisionHistoryPanel(props: {
+function AgentRevisionHistoryPanel(props: {
   revisions: readonly ProjectAgentRevision[];
   draftInstructions: string;
   diffVersion: number | null;

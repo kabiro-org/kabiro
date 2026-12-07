@@ -57,7 +57,7 @@ export function createTurnObservationState(
   };
 }
 
-export async function resolveMcpTools(
+async function resolveMcpTools(
   deps: ProjectTurnExecutionDeps,
   ownerID: string,
   token: string,
@@ -100,7 +100,7 @@ export async function resolveMcpTools(
   );
 }
 
-export async function recordLoadedSkills(
+async function recordLoadedSkills(
   deps: ProjectTurnExecutionDeps,
   ownerID: string,
   token: string,

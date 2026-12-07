@@ -21,7 +21,7 @@ const connectionWriteActiveKey = (connectionID: string) =>
 const connectionWriteIdempotencyKey = (secretKey: string) =>
   `${MODEL_CONNECTION_WRITE_KIND}:${secretKey}`;
 
-export type ConnectionWritePhase = "write-intended" | "committed";
+type ConnectionWritePhase = "write-intended" | "committed";
 
 export type ConnectionWritePayload = {
   connectionID: string;
@@ -32,7 +32,7 @@ export type ConnectionWritePayload = {
   secretKey: string;
 };
 
-export type ConnectionWriteIntent = ConnectionWritePayload & {
+type ConnectionWriteIntent = ConnectionWritePayload & {
   commandID: string;
   state: ConnectionWritePhase;
   createdBy: string;
@@ -73,7 +73,7 @@ export async function readCurrentConnectionVersion(sql: DatabaseTransaction, id:
   return row;
 }
 
-export async function readConnectionWriteIntent(
+async function readConnectionWriteIntent(
   sql: DatabaseTransaction,
   commandID: string,
 ): Promise<ConnectionWriteIntent | undefined> {
@@ -104,7 +104,7 @@ export async function readConnectionWriteIntent(
   };
 }
 
-export async function settleConnectionWrite(
+async function settleConnectionWrite(
   database: ModelsDatabase,
   row: ConnectionWriteIntent,
   stored: StoredModelConnection,

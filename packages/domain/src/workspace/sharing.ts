@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const workspacePermission = z.enum(["observe", "collaborate"]);
+const workspacePermission = z.enum(["observe", "collaborate"]);
 
 export const workspaceShareInput = z.strictObject({
   commandID: z.uuid(),

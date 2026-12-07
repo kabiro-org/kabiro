@@ -144,7 +144,7 @@ for (const width of [1440, 390]) {
 
     // No password reaches the document text, attributes or console.
     const html = await page.content();
-    const text = await page.locator("body").innerText();
+    const text = (await page.locator("body").textContent()) ?? "";
     for (const secret of [...secrets, "wrong-fixture-secret-0"]) {
       expect(html).not.toContain(secret);
       expect(text).not.toContain(secret);

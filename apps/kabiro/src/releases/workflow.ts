@@ -2,7 +2,7 @@ import { parse } from "yaml";
 import { z } from "zod";
 
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
-export const publicationLabel = "kabiro-publication";
+const publicationLabel = "kabiro-publication";
 export function validatePublicationWorkflow(source: string) {
   if (source.length > 65_536) throw new Error("Release workflow is too large");
   const value = z

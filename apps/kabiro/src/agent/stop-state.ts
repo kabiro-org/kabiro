@@ -21,7 +21,7 @@ export type RetainedStopTarget = {
 
 export const ACTIVE_TURN_STATES = ["pending", "dispatching", "running", "uncertain"] as const;
 
-export const RETAINED_RUNTIME_STATES = [
+const RETAINED_RUNTIME_STATES = [
   "failed",
   "cleanup-failed",
   "stopped",
@@ -80,7 +80,7 @@ export function getPublishingOrigin(
   return caller?.changeID === changeID ? caller.origin : undefined;
 }
 
-export function stopOutcomeSummary(origin?: StopOrigin): string {
+function stopOutcomeSummary(origin?: StopOrigin): string {
   if (origin === "user") return "Stopped by the user";
   if (origin === "authority-loss")
     return "Stopped because execution authority could not be renewed";

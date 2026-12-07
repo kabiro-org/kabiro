@@ -72,7 +72,7 @@ export const browserIdempotencyKey = (atespace: string, actorName: string) =>
   `${BROWSER_KIND}:${atespace}:${actorName}`;
 export const browserActiveKey = (actorUid: string) => `runtime.browser_uid:${actorUid}`;
 
-export type NativeResourceState<Identity extends Record<string, string> = { uid: string }> =
+type NativeResourceState<Identity extends Record<string, string> = { uid: string }> =
   | { phase: "pending" }
   | { phase: "attempted"; attemptedAt: Date }
   | ({ phase: "confirmed"; attemptedAt: Date } & Identity)

@@ -357,7 +357,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
       timeout: 15_000,
     });
     const nativeUsername = forgeUsername("01994a7d-0000-7000-8000-000000000001");
-    expect(await page.locator("body").innerText()).toContain(nativeUsername);
+    expect((await page.locator("body").textContent()) ?? "").toContain(nativeUsername);
     const callbackResult = Promise.withResolvers<URL>();
     helperListener = Bun.serve({
       hostname: "127.0.0.1",

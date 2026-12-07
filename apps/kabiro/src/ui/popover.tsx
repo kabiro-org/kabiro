@@ -1,12 +1,8 @@
 import { bindLayer } from "@ui-sdk/core";
 import {
-  createPopoverController,
   Popover as PrimitivePopover,
-  PopoverArrow as PrimitivePopoverArrow,
   PopoverClose as PrimitivePopoverClose,
   PopoverContent as PrimitivePopoverContent,
-  PopoverDescription as PrimitivePopoverDescription,
-  PopoverTitle as PrimitivePopoverTitle,
   PopoverTrigger as PrimitivePopoverTrigger,
 } from "@ui-sdk/solid/popover";
 import type { ComponentProps } from "solid-js";
@@ -15,11 +11,7 @@ import { mergePartClass } from "./class-name";
 
 export const Popover = PrimitivePopover;
 export const PopoverTrigger = PrimitivePopoverTrigger;
-export const PopoverTitle = PrimitivePopoverTitle;
-export const PopoverDescription = PrimitivePopoverDescription;
 export const PopoverClose = PrimitivePopoverClose;
-export const PopoverArrow = PrimitivePopoverArrow;
-export { createPopoverController };
 
 export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverContent>) {
   return (

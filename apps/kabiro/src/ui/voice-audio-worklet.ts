@@ -173,23 +173,31 @@ export async function startPcmStreamCapture(
     if (workletNode) {
       try {
         workletNode.port.postMessage("stop");
-      } catch {}
+      } catch {
+        // Worklet port may already be detached on teardown.
+      }
       workletNode.port.onmessage = null;
       try {
         workletNode.disconnect();
-      } catch {}
+      } catch {
+        // Audio node may already be disconnected.
+      }
       workletNode = undefined;
     }
     if (source) {
       try {
         source.disconnect();
-      } catch {}
+      } catch {
+        // MediaStreamSource may already be disconnected.
+      }
       source = undefined;
     }
     if (silentGain) {
       try {
         silentGain.disconnect();
-      } catch {}
+      } catch {
+        // GainNode may already be disconnected.
+      }
       silentGain = undefined;
     }
     void ctx.close().catch(() => {});

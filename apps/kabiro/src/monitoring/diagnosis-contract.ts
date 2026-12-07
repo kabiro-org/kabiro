@@ -14,7 +14,6 @@ export const monitoringDiagnosis = z
     code: z.array(z.object({ path: z.string(), commitSha: z.string() }).strict()).max(12),
   })
   .strict();
-export type MonitoringDiagnosis = z.infer<typeof monitoringDiagnosis>;
 
 export class MonitoringDiagnosisError extends Error {
   constructor() {

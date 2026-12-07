@@ -5,7 +5,7 @@ import type { ConvertedAttachment } from "./conversion-result";
 const maximumDerivedBytes = 100 * 1024 * 1024;
 const maximumTextBytes = 1024 * 1024;
 
-export function attachmentImageDimensions(data: Uint8Array) {
+function attachmentImageDimensions(data: Uint8Array) {
   const bytes = Buffer.from(data);
   if (bytes[0] === 137 && bytes.length >= 24) {
     for (let offset = 8; offset + 12 <= bytes.length; ) {

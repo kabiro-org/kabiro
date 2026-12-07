@@ -2,10 +2,10 @@ import type { RepoWorkflowNode } from "#domain/project/agents";
 
 export const NODE_WIDTH = 248;
 export const NODE_HEIGHT = 84;
-export const LAYER_GAP_X = 348;
-export const ROW_GAP_Y = 116;
-export const PAD_X = 48;
-export const PAD_Y = 48;
+const LAYER_GAP_X = 348;
+const ROW_GAP_Y = 116;
+const PAD_X = 48;
+const PAD_Y = 48;
 
 export type PositionedNode = {
   node: RepoWorkflowNode;

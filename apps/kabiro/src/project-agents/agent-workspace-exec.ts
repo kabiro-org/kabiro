@@ -5,7 +5,7 @@ import type { ProjectAgentChatMessage, ProjectAgentRunStep } from "#domain/proje
 import type { RuntimeHub } from "../runtime/api";
 import type { createWorkspaceCommands } from "../workspace/api";
 
-export type WorkspaceAgentExecutionResult =
+type WorkspaceAgentExecutionResult =
   | {
       executed: true;
       outputText: string;
@@ -152,7 +152,7 @@ try {
 }
 `.trim();
 
-export function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
+function parseWorkspaceAgentStdout(stdout: string): WorkspaceAgentExecutionResult {
   const lines = stdout.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const line = lines[i] ?? "";

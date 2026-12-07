@@ -23,8 +23,8 @@ type Message = {
   metadata?: Record<string, unknown>;
 };
 
-export const interruptedStep = { type: "aborted", message: "Step interrupted" } as const;
-export const providerError = {
+const interruptedStep = { type: "aborted", message: "Step interrupted" } as const;
+const providerError = {
   type: "provider.internal",
   message: "Owned provider failed before terminal cleanup",
 } as const;

@@ -11,7 +11,7 @@ import {
 import { agentMessageSchema } from "../agent/contracts";
 import { optionalString } from "../optional-values";
 
-export const conversationEntrySchema = z.object({
+const conversationEntrySchema = z.object({
   id: z.string(),
   ordinal: z.coerce.number(),
   kind: z.enum(["user-message", "agent-message", "question", "answer", "requirement"]),

@@ -19,16 +19,11 @@ export {
   type DeployTargetAuthMode,
   type DeployTargetEnvironment,
   type DeployTargetProvider,
-  deployTargetAuthMode,
-  deployTargetEnvironment,
-  deployTargetProvider,
   PROVIDER_CONFIG_FIELDS,
-  type ProviderConfigFieldSpec,
-  PULUMI_PROVIDER_PACKAGES,
   providerSupportsOidc,
 } from "./deploy-targets-providers";
 
-export const deployPlanAction = z.enum(["create", "update", "replace", "delete", "same"]);
+const deployPlanAction = z.enum(["create", "update", "replace", "delete", "same"]);
 export type DeployPlanAction = z.infer<typeof deployPlanAction>;
 
 export const deployPromotionState = z.enum([
@@ -149,7 +144,7 @@ export function buildReleaseArtifactEnv(
   return env;
 }
 
-export const deployPlanResourceSchema = z.object({
+const deployPlanResourceSchema = z.object({
   urn: z.string().min(1).max(300),
   type: z.string().min(1).max(160),
   name: z.string().min(1).max(120),
@@ -174,7 +169,7 @@ export const deployPlanDiffSchema = z.object({
 });
 export type DeployPlanDiff = z.infer<typeof deployPlanDiffSchema>;
 
-export const deployExecutionModeSchema = z.enum(["kubernetes-pod", "local-pulumi", "preview"]);
+const deployExecutionModeSchema = z.enum(["kubernetes-pod", "local-pulumi", "preview"]);
 export type DeployExecutionMode = z.infer<typeof deployExecutionModeSchema>;
 
 export const storedTargetPayloadSchema = z.object({
@@ -204,7 +199,7 @@ export const storedTargetResultSchema = z
   })
   .loose();
 
-export const storedRunnerHandleSchema = z.object({
+const storedRunnerHandleSchema = z.object({
   namespace: z.string().min(1),
   podName: z.string().min(1),
   mode: z.enum(["plan", "apply"]),

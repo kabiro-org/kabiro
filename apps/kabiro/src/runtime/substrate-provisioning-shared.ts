@@ -25,7 +25,7 @@ export function substrateAtespaceName(attemptID: string, sharedAtespace?: string
   return sharedAtespace ?? `fa-${attemptID.replaceAll("-", "")}`;
 }
 
-export function substrateTemplateName(attemptID: string, sharedAtespace?: string) {
+function substrateTemplateName(attemptID: string, sharedAtespace?: string) {
   return sharedAtespace ? `runtime-${attemptID.replaceAll("-", "")}` : "runtime";
 }
 

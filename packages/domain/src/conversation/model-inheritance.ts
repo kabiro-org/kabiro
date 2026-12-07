@@ -28,7 +28,7 @@ export const personalModelInput = z
   .strict();
 export type ProjectModelSettings = z.infer<typeof projectModelInput>;
 export type PersonalModelSettings = z.infer<typeof personalModelInput>;
-export const effectiveModelView = z.object({
+const effectiveModelView = z.object({
   modelId: modelIdInput,
   models: z.array(modelIdInput),
   source: z.enum(["system", "project", "personal"]),

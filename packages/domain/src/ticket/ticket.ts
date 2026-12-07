@@ -1,13 +1,6 @@
 import { z } from "zod";
 
-export const ticketStates = [
-  "inbox",
-  "backlog",
-  "ready",
-  "in-progress",
-  "cancelled",
-  "done",
-] as const;
+const ticketStates = ["inbox", "backlog", "ready", "in-progress", "cancelled", "done"] as const;
 export type TicketState = (typeof ticketStates)[number];
 
 export const createTicketInput = z

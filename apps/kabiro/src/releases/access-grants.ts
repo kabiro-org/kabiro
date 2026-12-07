@@ -18,10 +18,10 @@ import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { ReleaseSecrets } from "./secrets";
 
-export type ReleaseDatabase = ReturnType<typeof createDatabase>;
+type ReleaseDatabase = ReturnType<typeof createDatabase>;
 export type ReleaseSQL = ReleaseDatabase["client"];
 
-export type PublicationRuntime = {
+type PublicationRuntime = {
   startPublication(id: string, userID: string): Promise<unknown>;
   stop(id: string): Promise<unknown>;
 };

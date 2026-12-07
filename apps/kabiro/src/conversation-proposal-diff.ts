@@ -4,7 +4,7 @@ export interface SpecProposalSnapshot {
   readonly acceptanceCriteria: readonly string[];
 }
 
-export interface CriteriaDiffLine {
+interface CriteriaDiffLine {
   readonly kind: "added" | "removed" | "unchanged";
   readonly text: string;
 }

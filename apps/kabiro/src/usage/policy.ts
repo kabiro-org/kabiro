@@ -36,7 +36,7 @@ function fingerprint(value: unknown) {
 }
 
 type SQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"];
-export const usageAdmissionLock = "kabiro-usage-admission";
+const usageAdmissionLock = "kabiro-usage-admission";
 export async function lockUsageIn(sql: SQL) {
   await sql`SELECT pg_advisory_xact_lock(hashtext(${usageAdmissionLock}))`;
 }

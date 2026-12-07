@@ -20,7 +20,6 @@ import {
   parseDirtyFiles,
   personalCodingPromptInput,
   personalCodingShipInput,
-  personalCodingSpaceInput,
   personalCodingViewInput,
 } from "./personal-coding-projection";
 import {
@@ -37,20 +36,9 @@ import {
 import { createPersonalCodingStream } from "./personal-coding-stream";
 import { createPersonalGit } from "./personal-git";
 
-export type {
-  PersonalCodingDirtyFile,
-  PersonalCodingMessage,
-  PersonalCodingSessionSummary,
-  PersonalCodingSpace,
-  PersonalCodingView,
-} from "./contracts";
+export type { PersonalCodingView } from "./contracts";
 
-export {
-  personalCodingPromptInput,
-  personalCodingShipInput,
-  personalCodingSpaceInput,
-  personalCodingViewInput,
-};
+export { personalCodingPromptInput, personalCodingShipInput, personalCodingViewInput };
 
 type Database = ReturnType<typeof createDatabase>;
 

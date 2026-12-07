@@ -14,7 +14,6 @@ import { type LearningReviewNow, ReviewNow } from "./review-now";
 import { money, sum, WorkChart, waitingDate } from "./work-chart";
 
 export type { LearningReviewNow };
-export { WorkChart };
 
 const targetLabel = (target: LearningView["proposals"][number]["content"]["target"]): string => {
   switch (target) {

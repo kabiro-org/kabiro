@@ -114,11 +114,11 @@ test("Tab starts at Skip to board and then visits every Ticket card", async ({ p
   await page.keyboard.press("Enter");
   const cards = page.locator(".ticket-card-body");
   await expect(cards.first()).toBeFocused();
-  const visited = [await cards.first().innerText()];
+  const visited = [(await cards.first().textContent()) ?? ""];
   for (let index = 0; index < 8 && visited.length < 3; index++) {
     await page.keyboard.press("Tab");
     const focused = page.locator(".ticket-card-body:focus");
-    if (await focused.count()) visited.push(await focused.innerText());
+    if (await focused.count()) visited.push((await focused.textContent()) ?? "");
   }
   expect(visited).toHaveLength(3);
   expect(new Set(visited).size).toBe(3);

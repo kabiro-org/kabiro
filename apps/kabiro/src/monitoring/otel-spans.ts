@@ -1,6 +1,6 @@
 import { monitoringDigest } from "./payload";
 
-export type RawRecord = Record<string, unknown>;
+type RawRecord = Record<string, unknown>;
 
 export type ParsedSpan = {
   traceId: string;
@@ -16,13 +16,13 @@ export type ParsedSpan = {
   isGenAi: boolean;
 };
 
-export function asRecord(value: unknown): RawRecord | null {
+function asRecord(value: unknown): RawRecord | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as RawRecord)
     : null;
 }
 
-export function asArray(value: unknown): unknown[] {
+function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
@@ -47,7 +47,7 @@ function unwrapAnyValue(value: unknown): unknown {
   return undefined;
 }
 
-export function attributesMap(entries: unknown): Record<string, unknown> {
+function attributesMap(entries: unknown): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const item of asArray(entries)) {
     const rec = asRecord(item);

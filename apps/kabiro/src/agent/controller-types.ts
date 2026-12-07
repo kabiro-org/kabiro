@@ -19,7 +19,6 @@ import type { createBuildBrowserController } from "./browser-controller";
 import type { createAgentCandidates } from "./candidate-agent";
 import type { createChangeAdmission } from "./change-admission";
 import { createOpenCodeClient } from "./opencode-adapter";
-import type { createReviewAdmission } from "./review-admission";
 import { waitForBuildSandbox } from "./runtime-readiness";
 import type { createSessionArchives } from "./session-archive-store";
 import type { createChangeAgentStop, RetainedStopTarget } from "./stop";
@@ -70,7 +69,6 @@ export type AgentUsageJournal = ReturnType<typeof createRecordedOpenCodeUsage>;
 export type AgentSessionArchives = ReturnType<typeof createSessionArchives>;
 export type AgentCandidates = ReturnType<typeof createAgentCandidates>;
 export type AgentStop = ReturnType<typeof createChangeAgentStop>;
-export type AgentReviewAdmission = ReturnType<typeof createReviewAdmission>;
 
 export type AgentActivity = {
   isClosed(): boolean;

@@ -46,7 +46,7 @@ export type ProjectAgentChatExecutionResult = {
   steps: ProjectAgentRunStep[];
 };
 
-export function composeAgentSystemInstructions(input: {
+function composeAgentSystemInstructions(input: {
   name: string;
   instructions: string;
   skills: readonly ProjectAgentSkill[];

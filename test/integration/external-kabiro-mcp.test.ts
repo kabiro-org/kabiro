@@ -818,7 +818,7 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
   const value = (result: Awaited<ReturnType<Client["callTool"]>>) => {
     if (!("content" in result)) throw new Error("MCP proof received no tool content");
     const text = result.content.find((part) => part.type === "text");
-    if (!text || text.type !== "text") throw new Error("MCP proof received no text");
+    if (text?.type !== "text") throw new Error("MCP proof received no text");
     return JSON.parse(text.text);
   };
   try {

@@ -95,7 +95,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
         if (bytes > 64 * 1024) {
           worker.kill("SIGTERM");
           await reader.cancel();
-          return text + "\nBrowser package stderr exceeded its 64 KiB bound";
+          return `${text}\nBrowser package stderr exceeded its 64 KiB bound`;
         }
         text += decoder.decode(next.value, { stream: true });
       }
@@ -124,7 +124,7 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
       }
     };
     worker.stdin.write(
-      JSON.stringify({
+      `${JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
@@ -133,14 +133,14 @@ test("packaged browser worker initializes the pinned MCP with its restricted too
           capabilities: {},
           clientInfo: { name: "kabiro-package-proof", version: "1" },
         },
-      }) + "\n",
+      })}\n`,
     );
     expect((await reply(1)).serverInfo.version).toBe(upstream.chromeDevToolsMcp.version);
     worker.stdin.write(
-      JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n",
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
     );
     worker.stdin.write(
-      JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n",
+      `${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`,
     );
     const tools = (await reply(2)).tools.map((tool: { name: string }) => tool.name);
     for (const allowed of [

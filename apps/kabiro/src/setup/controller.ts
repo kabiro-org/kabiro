@@ -30,11 +30,7 @@ import {
 import { createRepositoryRegistration } from "./repository-registration";
 import type { ImportSecrets } from "./secrets";
 
-export {
-  assertRepositoryIntentMutable,
-  type RepositoryIntentMutation,
-  type RepositoryIntentSnapshot,
-} from "./draft-state";
+export { assertRepositoryIntentMutable } from "./draft-state";
 
 export function createProjectSetupController(options: {
   database: Database;

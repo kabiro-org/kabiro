@@ -38,7 +38,7 @@ export async function manageMonitoringIn(
   if (delegation === "application-fix-and-delivery")
     await projectDevelopmentAuthorityIn(sql, userId, projectId);
 }
-export async function monitoringAssignmentIn(
+async function monitoringAssignmentIn(
   database: Database,
   sql: DatabaseTransaction,
   connectionId: string,

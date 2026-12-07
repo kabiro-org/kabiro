@@ -108,7 +108,7 @@ export async function ownedRuntimeTerminal(
   };
 }
 
-export function ownedRuntimeTerminalURL(
+function ownedRuntimeTerminalURL(
   base: string,
   attemptID: string,
   terminalID = "owned-browser-proof",

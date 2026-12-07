@@ -31,7 +31,7 @@ export type BrowserProvisionDeps = {
   token: (id: string) => string;
 };
 
-export function renderVerifiedBrowserTemplate(
+function renderVerifiedBrowserTemplate(
   scope: BrowserExecutionScope,
   row: BrowserBinding,
   token: (id: string) => string,

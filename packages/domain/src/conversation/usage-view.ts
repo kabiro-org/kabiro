@@ -12,7 +12,7 @@ const decision = z.object({
   incomplete: z.boolean(),
   reset: z.iso.datetime().nullable(),
 });
-export const usageSummary = z.object({
+const usageSummary = z.object({
   provider: z.string(),
   model: z.string(),
   purpose: usagePurpose,

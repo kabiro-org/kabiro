@@ -11,11 +11,11 @@ import { type createLearningTargets, learningActivation } from "./targets";
 
 export type LearningDatabase = ReturnType<typeof createDatabase>;
 export type LearningTargets = ReturnType<typeof createLearningTargets>;
-export type LearningScope = { projectId: string; ownerId: string | null; developerOnly: boolean };
-export type LearningActivation = z.output<typeof learningActivation>;
-export type LearningComparisonPlan = z.output<typeof learningComparisonPlan>;
+type LearningScope = { projectId: string; ownerId: string | null; developerOnly: boolean };
+type LearningActivation = z.output<typeof learningActivation>;
+type LearningComparisonPlan = z.output<typeof learningComparisonPlan>;
 
-export type AutomationModel = {
+type AutomationModel = {
   modelId: string;
   reference: ModelConnectionReference | null;
   fallback: ResolvedModelConnection | null;
@@ -33,7 +33,7 @@ export type AutomationDependencies = {
   replay?: typeof replayPlanning;
 };
 
-export type CandidateBase = LearningScope & {
+type CandidateBase = LearningScope & {
   proposalId: string;
   reviewId: string;
   content: unknown;

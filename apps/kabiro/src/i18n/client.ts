@@ -1,21 +1,12 @@
-import {
-  flatten,
-  type RichTextTags,
-  resolveRichTemplate,
-  resolveTemplate,
-  richText,
-  translator,
-} from "@solid-primitives/i18n";
+import { flatten, resolveRichTemplate, resolveTemplate, translator } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
 import { createSignal } from "solid-js";
 import { enDictionary, type KabiroDictionary } from "./locales/en/index";
 import type { LocalePreference, SupportedLocale } from "./types";
 
-export { SUPPORTED_LOCALES } from "./types";
 export type { LocalePreference, SupportedLocale };
-export { type RichTextTags, richText };
 
-export const LOCALE_STORAGE_KEY = "kabiro:locale";
+const LOCALE_STORAGE_KEY = "kabiro:locale";
 
 type SectionKey<S extends keyof KabiroDictionary> =
   `${S & string}.${keyof KabiroDictionary[S] & string}`;
@@ -45,7 +36,7 @@ const enFlat: FlatStringDict = flattenStrings(
 const loadedDictionaries = new Map<SupportedLocale, FlatStringDict>([["en", enFlat]]);
 let pendingDeLoad: Promise<FlatStringDict> | undefined;
 
-export function isSupportedLocale(value: unknown): value is SupportedLocale {
+function isSupportedLocale(value: unknown): value is SupportedLocale {
   return value === "en" || value === "de";
 }
 
@@ -58,7 +49,7 @@ export function normalizeLocaleTag(tag: string | undefined | null): SupportedLoc
   return base === "de" ? "de" : "en";
 }
 
-export function readSystemLocale(): SupportedLocale {
+function readSystemLocale(): SupportedLocale {
   if (typeof navigator === "undefined") return "en";
   const candidates =
     Array.isArray(navigator.languages) && navigator.languages.length > 0
@@ -79,7 +70,7 @@ export function resolveLocalePreference(
   return preference === "system" ? systemLocale : preference;
 }
 
-export function readStoredLocalePreference(
+function readStoredLocalePreference(
   storage: Pick<Storage, "getItem"> | undefined = typeof window !== "undefined"
     ? window.localStorage
     : undefined,
@@ -93,7 +84,7 @@ export function readStoredLocalePreference(
   }
 }
 
-export function writeStoredLocalePreference(
+function writeStoredLocalePreference(
   preference: LocalePreference,
   storage: Pick<Storage, "setItem" | "removeItem"> | undefined = typeof window !== "undefined"
     ? window.localStorage
@@ -108,7 +99,7 @@ export function writeStoredLocalePreference(
   }
 }
 
-export function applyLocaleToDocument(
+function applyLocaleToDocument(
   resolved: SupportedLocale,
   preference: LocalePreference,
   doc: Document | undefined = typeof document !== "undefined" ? document : undefined,
@@ -239,14 +230,6 @@ export function tRich(key: TranslationKey, params: RichTranslationParams): strin
   return rawRichTranslator(key, params) ?? enFlat[key] ?? key;
 }
 
-export function tTags(
-  key: TranslationKey,
-  tags: RichTextTags,
-  params?: TranslationParams,
-): JSX.Element {
-  return richText(t(key, params), tags);
-}
-
 /**
  * Intl.PluralRules helper bound reactively to the active locale.
  */
@@ -307,14 +290,6 @@ export function formatCurrency(
     currency,
     ...options,
   }).format(value);
-}
-
-export function formatRelativeTime(
-  value: number,
-  unit: Intl.RelativeTimeFormatUnit,
-  options: Intl.RelativeTimeFormatOptions = { numeric: "auto" },
-): string {
-  return new Intl.RelativeTimeFormat(resolvedLocale(), options).format(value, unit);
 }
 
 const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {

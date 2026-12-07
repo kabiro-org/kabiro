@@ -24,8 +24,6 @@ import {
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 
-export type { TicketWorkspaceProps } from "./client";
-
 export function TicketWorkspace(props: TicketWorkspaceProps) {
   // A Ticket owns its editor and draft lifetime. Keying the item preserves the
   // same editor for server revisions, but never rebinds an old editor to another

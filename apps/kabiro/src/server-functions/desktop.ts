@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { desktopStateInput } from "../preferences/contracts";
+import { desktopStateSchema } from "../preferences/contracts";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -11,13 +11,13 @@ export const getDesktopState = createServerFn({ method: "POST" })
   );
 
 export const saveDesktopState = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof desktopStateInput>]) => args)
+  .validator((args: [projectID: string, input: z.input<typeof desktopStateSchema>]) => args)
   .handler(async ({ data: [projectID, input] }) =>
     kabiroWrite((context) =>
       context.desktopState.save(
         context.actorID,
         z.uuid().parse(projectID),
-        desktopStateInput.parse(input),
+        desktopStateSchema.parse(input),
       ),
     ),
   );

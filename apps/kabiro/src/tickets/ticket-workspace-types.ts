@@ -12,7 +12,7 @@ import type {
   TicketDocumentSave,
   TicketDraft,
 } from "../change/contracts";
-import { type DocumentBlock, type DocumentEditor, documentBlocks } from "../editor/client";
+import type { DocumentBlock, DocumentEditor } from "../editor/client";
 import type { Epic } from "../projects/contracts";
 import type { TicketCheckDetails } from "./ticket-checks";
 import type { TicketWorkspaceDependencies } from "./ticket-dependencies";
@@ -49,7 +49,7 @@ export type TicketDocumentRevisionView = RequirementRevisionView & {
   requirementRevisionId: string | null;
 };
 
-export type ChangeView = {
+type ChangeView = {
   id: string;
   requirementApprovalId?: string | undefined;
   state: string;
@@ -63,7 +63,7 @@ export type ChangeView = {
   failure?: string | undefined;
 };
 
-export type DeliveryView = TicketCheckDetails & {
+type DeliveryView = TicketCheckDetails & {
   pullRequestNumber?: number | undefined;
   pullRequestUrl?: string | undefined;
   pullRequestState?: string | undefined;
@@ -146,14 +146,8 @@ export type TicketWorkspaceProps = {
   userID?: string;
 };
 
-export type EditorField = "title" | "description" | "summary" | "acceptance" | "non-goal";
+type EditorField = "title" | "description" | "summary" | "acceptance" | "non-goal";
 export type SlashBlock = "acceptance" | "non-goal" | "voice" | DocumentBlock;
-export const slashBlocks = [
-  ...documentBlocks,
-  { id: "acceptance", label: "Acceptance criterion" },
-  { id: "non-goal", label: "Non-goal" },
-  { id: "voice", label: "Dictate with voice" },
-] as const;
 
 export type SelectionToolbar = { element: HTMLElement; range: Range };
 export type SlashMenu = SelectionToolbar & { query: string; length: number };

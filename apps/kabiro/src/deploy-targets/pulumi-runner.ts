@@ -15,11 +15,8 @@ export { renderDeployRunnerPodResources } from "./pulumi-k8s";
 export { parsePulumiExecutionOutput, scrubRunnerLogs } from "./pulumi-output";
 export type {
   DeployExecutionRunner,
-  DeployRunnerPollResult,
   DeployRunnerRequest,
   DeployRunnerResult,
-  DeployRunnerStartResult,
-  PulumiStateBackendResolution,
 } from "./pulumi-types";
 
 export function createPulumiDeployRunner(options: {

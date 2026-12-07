@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const learningRubric = "work-review/v1";
-export const learningScope = z.enum(["project", "personal"]);
+const learningScope = z.enum(["project", "personal"]);
 const text = (max: number) => z.string().trim().min(1).max(max);
 const passage = (max: number) =>
   z
@@ -47,7 +47,7 @@ export const learningEdit = z
   })
   .strict();
 export type LearningEdit = z.infer<typeof learningEdit>;
-export const learningTargetEvidence = z.object({
+const learningTargetEvidence = z.object({
   target: learningTarget,
   evidenceId: text(400),
   text: passage(4_000),
@@ -267,7 +267,7 @@ export const learningRollbackCommand = z
   })
   .strict();
 
-export const learningDay = z.object({
+const learningDay = z.object({
   date: z.string(),
   operations: z.number().int().nonnegative(),
   completed: z.number().int().nonnegative(),

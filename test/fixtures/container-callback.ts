@@ -18,7 +18,7 @@ function loopbackTarget(base: string) {
 }
 
 /** Opaque transport only. The real Kabiro still owns every HTTP/auth decision. */
-export async function forwardOwnedLoopback(base: string, address: string) {
+async function forwardOwnedLoopback(base: string, address: string) {
   const target = loopbackTarget(base);
   if (isIP(address) !== 4 || address === "0.0.0.0")
     throw new Error("Owned callback requires one explicit interface address");

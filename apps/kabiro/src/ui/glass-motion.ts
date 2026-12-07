@@ -16,7 +16,7 @@ export interface GlassPointerState {
 
 const DEFAULT_MAGNET_MAX_PX = 2;
 
-export const GLASS_LIFT_SELECTOR = [
+const GLASS_LIFT_SELECTOR = [
   '[data-glass-interactive="lift"]',
   ".dock-icon-pill",
   ".dock-project-trigger",
@@ -33,7 +33,7 @@ export const GLASS_LIFT_SELECTOR = [
   ".chat-starter-chip",
 ].join(", ");
 
-export const GLASS_SURFACE_SELECTOR = [
+const GLASS_SURFACE_SELECTOR = [
   '[data-glass-interactive="highlight"]',
   '[data-glass-interactive="sheen"]',
   ".top-dock-pill",

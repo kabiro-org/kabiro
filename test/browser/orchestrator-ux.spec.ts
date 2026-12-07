@@ -250,7 +250,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
     if (!editable) return;
     const walker = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
     const node = walker.nextNode();
-    if (!node || !node.textContent) return;
+    if (!node?.textContent) return;
     const range = document.createRange();
     range.setStart(node, 0);
     range.setEnd(node, 6);

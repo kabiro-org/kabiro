@@ -31,7 +31,7 @@ import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { reviewChangeIn } from "./controller";
 
 export const maximumRecordingBytes = 96 * 1024 * 1024;
-export const stillContextInput = z.discriminatedUnion("source", [
+const stillContextInput = z.discriminatedUnion("source", [
   z.strictObject({
     source: z.literal("recording"),
     recordingId: z.uuid(),

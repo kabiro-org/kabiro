@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { libraryCoverState } from "./library-covers";
 
-export const mcpScope = z.enum(["personal", "project", "system"]);
-export const mcpRole = z.enum(["planning", "build"]);
+const mcpScope = z.enum(["personal", "project", "system"]);
+const mcpRole = z.enum(["planning", "build"]);
 // Public unicast only. The server pins the checked address on the actual TLS request.
 export function publicMCPAddress(value: string): boolean {
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
@@ -133,10 +133,10 @@ export const mcpChoiceInput = z
     expectedVersion: z.number().int().nonnegative(),
   })
   .strict();
-export const mcpChoice = mcpChoiceInput.omit({ expectedVersion: true, projectId: true }).extend({
+const mcpChoice = mcpChoiceInput.omit({ expectedVersion: true, projectId: true }).extend({
   version: z.number().int(),
 });
-export const mcpConnectionView = z.object({
+const mcpConnectionView = z.object({
   id: z.uuid(),
   revisionId: z.uuid(),
   state: z.enum(["disconnected", "authorizing", "review", "ready", "reconnect", "revoked"]),

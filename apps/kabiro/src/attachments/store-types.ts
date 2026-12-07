@@ -24,9 +24,9 @@ export const attachmentDraftIdempotencyKey = (draftID: string, userID: string) =
 export const ATTACHMENT_STORAGE_KIND = "attachment.storage";
 export const ATTACHMENT_STORAGE_IDEMPOTENCY_KEY = "attachment.storage:singleton";
 
-export const ATTACHMENT_TURN_CONTEXT_KIND = "attachment.turn_context";
-export const ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE = "agent_turn";
-export const attachmentTurnContextIdempotencyKey = (turnID: string, source: string) =>
+const ATTACHMENT_TURN_CONTEXT_KIND = "attachment.turn_context";
+const ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE = "agent_turn";
+const attachmentTurnContextIdempotencyKey = (turnID: string, source: string) =>
   `${ATTACHMENT_TURN_CONTEXT_KIND}:${turnID}:${source}`;
 
 export const attachmentFields = {

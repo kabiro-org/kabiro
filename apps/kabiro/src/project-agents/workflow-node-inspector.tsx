@@ -95,7 +95,7 @@ export function WorkflowGraphHeader(props: {
   );
 }
 
-export function WorkflowNodeCodeInspector(props: {
+function WorkflowNodeCodeInspector(props: {
   workflow: RepoWorkflowSummary | undefined;
   node: RepoWorkflowNode | undefined;
   nodeLabelById: ReadonlyMap<string, string>;

@@ -88,7 +88,7 @@ export type TopicRunnerContext = {
 
 type PublishPackageFn = (topic: Topic, output: WikiGenerationOutput) => Promise<void>;
 
-export async function runTopic(
+async function runTopic(
   context: TopicRunnerContext,
   publishPackage: PublishPackageFn,
   topic: Topic,

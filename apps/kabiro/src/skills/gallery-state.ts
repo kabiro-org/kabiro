@@ -6,8 +6,7 @@ import {
 } from "#domain/conversation/skill-library";
 import type { SkillRole } from "#domain/conversation/skills";
 
-export const skillRoleLabel = (role: SkillRole) => (role === "planning" ? "Planning" : "Build");
-export const skillScopeLabel = (scope: SkillScope) =>
+const skillScopeLabel = (scope: SkillScope) =>
   scope === "personal" ? "Only me" : scope === "project" ? "Project" : "Kabiro";
 export type SkillChoiceState = LibraryChoice["state"];
 export type SkillFilters = {

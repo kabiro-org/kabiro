@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const attachmentMediaTypes = [
+const attachmentMediaTypes = [
   "image/png",
   "image/jpeg",
   "image/webp",

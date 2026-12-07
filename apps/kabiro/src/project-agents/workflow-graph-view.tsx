@@ -29,8 +29,6 @@ import {
 } from "./workflow-layout";
 import { WorkflowGraphHeader, WorkflowInspectorAside } from "./workflow-node-inspector";
 
-export { CodeSnippetBlock } from "./code-snippet-block";
-
 export interface WorkflowGraphViewProps {
   projectID?: string | undefined;
   workflows: readonly RepoWorkflowSummary[];

@@ -1,6 +1,6 @@
 import { eventually } from "./kabiro-process";
 
-export function planningCacheDatabaseURL(databaseURL: string, network?: string) {
+function planningCacheDatabaseURL(databaseURL: string, network?: string) {
   const database = new URL(databaseURL);
   if (/^kabiro-test-postgres-[a-f0-9-]{36}$/.test(network ?? "")) {
     database.hostname = network ?? "";

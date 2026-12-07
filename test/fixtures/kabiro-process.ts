@@ -21,7 +21,7 @@ import { fixtureRuntime } from "./substrate";
 
 export const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
 
-export function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
+function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
   // Owned proofs pass their complete environment explicitly. Loading the
   // repository's .env here would reintroduce live models and credentials.
   return [process.execPath, "--no-env-file", entrypoint, ...args];

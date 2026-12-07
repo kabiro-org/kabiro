@@ -11,19 +11,57 @@ import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtim
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/allocation";
 import { substrateFixture } from "../fixtures/substrate";
 
+type MockMetadata = {
+  name?: string | undefined;
+  atespace?: string | undefined;
+  uid: string;
+  version: string;
+  createTime: string;
+};
+
+type MockResource = {
+  metadata: MockMetadata;
+  status?: Record<string, unknown> | undefined;
+  [key: string]: unknown;
+};
+
+type MockRpcInput = {
+  actor?:
+    | {
+        name?: string | undefined;
+        metadata?: Partial<MockMetadata> | undefined;
+        [key: string]: unknown;
+      }
+    | undefined;
+  actorTemplate?:
+    | {
+        name?: string | undefined;
+        metadata?: Partial<MockMetadata> | undefined;
+        [key: string]: unknown;
+      }
+    | undefined;
+  options?: { uid?: string | undefined; version?: string | undefined } | undefined;
+  [key: string]: unknown;
+};
+
 async function ownedBrowser() {
   const f = await substrateFixture("a".repeat(40), "ticket");
-  const calls: { method: string; input: any }[] = [];
-  let parent: any, template: any, actor: any, relay: SubstrateBrowserRelay | undefined;
+  const calls: { method: string; input: MockRpcInput }[] = [];
+  let parent: MockResource | undefined,
+    template: MockResource | undefined,
+    actor: MockResource | undefined,
+    relay: SubstrateBrowserRelay | undefined;
   const tweaks: {
-    before?: (method: string, input: any) => Promise<void>;
-    after?: (method: string, value: any) => Promise<void>;
+    before?: (method: string, input: MockRpcInput) => Promise<void>;
+    after?: (method: string, value: unknown) => Promise<void>;
   } = {};
   const clock = async () => {
     const [row] = await f.database.client<{ at: string }[]>`SELECT clock_timestamp()::text AS at`;
-    return new Date(row!.at).toISOString();
+    if (!row) throw new Error("Clock row missing");
+    return new Date(row.at).toISOString();
   };
-  const rpc = async (method: string, input: any): Promise<unknown> => {
+  const rpc = async (method: string, rawInput: unknown): Promise<unknown> => {
+    const input = (rawInput ?? {}) as MockRpcInput;
     await tweaks.before?.(method, input);
     calls.push({ method, input: structuredClone(input) });
     const browser =
@@ -32,8 +70,8 @@ async function ownedBrowser() {
         input.actorTemplate?.name ??
         input.actorTemplate?.metadata?.name ??
         ""
-      ).startsWith("browser-") || input.actor?.metadata?.name?.startsWith("browser-");
-    let value: any;
+      ).startsWith("browser-") || Boolean(input.actor?.metadata?.name?.startsWith("browser-"));
+    let value: unknown;
     if (method === "GetAtespace") value = f.space;
     else if (method === "GetActorTemplate") {
       value = browser ? template : f.template;
@@ -56,7 +94,7 @@ async function ownedBrowser() {
       template = {
         ...input.actorTemplate,
         metadata: {
-          ...input.actorTemplate.metadata,
+          ...input.actorTemplate?.metadata,
           uid: crypto.randomUUID(),
           version: "1",
           createTime: await clock(),
@@ -64,12 +102,12 @@ async function ownedBrowser() {
       };
       value = template;
     } else if (method === "CreateActor") {
-      if (!browser) parent = await f.createdActor();
+      if (!browser) parent = (await f.createdActor()) as MockResource;
       else
         actor = {
           ...input.actor,
           metadata: {
-            ...input.actor.metadata,
+            ...input.actor?.metadata,
             uid: crypto.randomUUID(),
             version: "1",
             createTime: await clock(),
@@ -80,20 +118,21 @@ async function ownedBrowser() {
     } else if (method === "ResumeActor") {
       // The pinned official ResumeActorRequest has only its Actor ref. Unlike
       // DeleteActor, it has no UID/version options; permissive peers hid this.
+      const target = browser ? actor : parent;
+      if (!target) throw new SubstrateRPCError("NotFound", "absent");
       if (browser)
-        expect(input).toEqual({ actor: { atespace: f.atespace, name: actor.metadata.name } });
-      value = browser ? actor : parent;
-      value.metadata.version = "2";
-      value.status = {
+        expect(input).toEqual({ actor: { atespace: f.atespace, name: target.metadata.name } });
+      target.metadata.version = "2";
+      target.status = {
         state: "ACTOR_STATE_RUNNING",
         workerAssignment: { sandboxRuntime: f.config.runtime },
       };
-      value = { actor: value };
+      value = { actor: target };
     } else if (method === "DeleteActor") {
       if (
         !actor ||
-        input.options.uid !== actor.metadata.uid ||
-        input.options.version !== actor.metadata.version
+        input.options?.uid !== actor.metadata.uid ||
+        input.options?.version !== actor.metadata.version
       )
         throw new Error("Wrong native Browser Actor delete preconditions");
       actor = undefined;
@@ -101,8 +140,8 @@ async function ownedBrowser() {
     } else if (method === "DeleteActorTemplate") {
       if (
         !template ||
-        input.options.uid !== template.metadata.uid ||
-        input.options.version !== template.metadata.version
+        input.options?.uid !== template.metadata.uid ||
+        input.options?.version !== template.metadata.version
       )
         throw new Error("Wrong native Browser template delete preconditions");
       template = undefined;
@@ -115,12 +154,14 @@ async function ownedBrowser() {
     await f.controller(rpc);
     const [provision] = await f.database.client<{ configuration: Record<string, unknown> }[]>`
       SELECT intent->'configuration' AS configuration FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
-    const { projectID: _project, ...configuration } = provision!.configuration;
+    if (!provision) throw new Error("Workspace provision missing");
+    const { projectID: _project, ...configuration } = provision.configuration;
     const installation = substrateInstallationConfiguration(configuration);
     const store = createAgentTurnStore(f.database);
     const [approval] = await f.database.client<{ revision: string }[]>`
       SELECT approval.requirement_revision_id AS revision FROM kabiro.change change
       JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
+    if (!approval) throw new Error("Requirement approval missing");
     const { turn } = await store.admit(
       {
         kind: "change-start",
@@ -137,7 +178,7 @@ async function ownedBrowser() {
         skillRevisionIds: [],
         requiredSkillRevisionIds: [],
         conversationVersion: null,
-        requirementRevisionId: approval!.revision,
+        requirementRevisionId: approval.revision,
       },
       (sql, record) => claimAgentWriterIn(sql, f.changeID, record.id, f.userID),
     );
@@ -148,6 +189,7 @@ async function ownedBrowser() {
         'Inspect native App',true,'Owned browser',NULL)`;
     const claimed = await store.claimPending(turn.id);
     if (!claimed?.ownerToken) throw new Error("Owned browser turn lease missing");
+    const ownerToken = claimed.ownerToken;
     const writers = createChangeWriterController({
       database: f.database,
       runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
@@ -237,18 +279,21 @@ async function ownedBrowser() {
       makeNative,
       grant,
       scope: auth.session,
-      ownerToken: claimed.ownerToken,
+      ownerToken,
       turn,
       calls,
       tweaks,
       emitted,
-      relay: () => relay!,
+      relay: () => {
+        if (!relay) throw new Error("Owned Browser relay missing");
+        return relay;
+      },
       actor: () => actor,
       template: () => template,
       async open() {
         return controller.call(
           auth.session,
-          claimed.ownerToken!,
+          ownerToken,
           {
             name: "browser_open",
             arguments: { app: "app" },
@@ -281,8 +326,11 @@ test("native Browser product owner freezes intent, provisions once, observes Sou
       SELECT result->>'actorUid' AS actor_uid,payload->>'templateUid' AS template_uid,payload->>'connectAttemptedAt' AS connect_attempted_at
       FROM kabiro.operation WHERE id=${f.grant.sessionID} AND kind='runtime.browser'`;
     if (!binding) throw new Error("Native Browser binding was not retained");
-    expect(binding.actor_uid).toBe(f.actor().metadata.uid);
-    expect(binding.template_uid).toBe(f.template().metadata.uid);
+    const createdActor = f.actor();
+    const createdTemplate = f.template();
+    if (!createdActor || !createdTemplate) throw new Error("Native Browser resource missing");
+    expect(binding.actor_uid).toBe(createdActor.metadata.uid);
+    expect(binding.template_uid).toBe(createdTemplate.metadata.uid);
     const allocated = await computeAllocationIn(f.database.client, f.projectID);
     expect(allocated.sandboxes).toBe(before.sandboxes + 1);
     expect(allocated.cpuMilli).toBe(before.cpuMilli + 1500);
@@ -384,6 +432,7 @@ test("native Browser WebSocket pins the original App/Actor and rechecks SQL auth
     await f.open();
     const [parent] = await f.database.client<{ actor_uid: string }[]>`
       SELECT actor_uid FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
+    if (!parent) throw new Error("Parent runtime attempt missing");
     let opens = 0,
       sends = 0;
     f.hub.openBrowserAppSocket = async (attempt, app, request, path, identity, authorize) => {
@@ -392,7 +441,7 @@ test("native Browser WebSocket pins the original App/Actor and rechecks SQL auth
       expect(path).toBe("/hmr?owned=1");
       expect(request.headers.get("cookie")).toBe("app_session=owned");
       expect(identity).toEqual({
-        actorUID: parent!.actor_uid,
+        actorUID: parent.actor_uid,
         generation: 1,
         target: "http://127.0.0.1:4300",
       });
@@ -472,7 +521,7 @@ test("unknown native Browser Create remains closing until its original UID can b
       if (method === "CreateActor") throw new Error("Owned Create acknowledgement unavailable");
     };
     f.tweaks.before = async (method, input) => {
-      if (invisible && method === "GetActor" && input.actor?.name.startsWith("browser-"))
+      if (invisible && method === "GetActor" && input.actor?.name?.startsWith("browser-"))
         throw new SubstrateRPCError("NotFound", "temporarily unconfirmed");
     };
     await expect(f.open()).rejects.toMatchObject({ code: "conflict" });
@@ -510,8 +559,10 @@ test("native Browser cleanup refuses a replaced Actor UID even when the Parent i
   let uid = "";
   try {
     await f.open();
-    uid = f.actor().metadata.uid;
-    f.actor().metadata.uid = crypto.randomUUID();
+    const activeActor = f.actor();
+    if (!activeActor) throw new Error("Native Browser actor missing");
+    uid = activeActor.metadata.uid;
+    activeActor.metadata.uid = crypto.randomUUID();
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='stopped'
       WHERE id=${f.attemptID}`;
     await f.controller.closeTurn(f.turn.id);
@@ -519,11 +570,12 @@ test("native Browser cleanup refuses a replaced Actor UID even when the Parent i
       FROM kabiro.build_browser_session WHERE id=${f.grant.sessionID}`;
     expect(pending).toEqual({ state: "closing", cleanup_confirmed_at: null });
     expect(f.calls.filter((call) => call.method === "DeleteActor")).toHaveLength(0);
-    f.actor().metadata.uid = uid;
+    activeActor.metadata.uid = uid;
     await f.controller.reconcileCleanup();
     expect(f.calls.filter((call) => call.method === "DeleteActor")).toHaveLength(1);
   } finally {
-    if (f.actor() && uid) f.actor().metadata.uid = uid; // Restore only the controlled API peer.
+    const currentActor = f.actor();
+    if (currentActor && uid) currentActor.metadata.uid = uid; // Restore only the controlled API peer.
     await f.dispose();
   }
 });

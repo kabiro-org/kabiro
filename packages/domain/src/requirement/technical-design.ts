@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const text = z.string().trim().min(1).max(12_000);
-export const sourceCommitInput = z.string().regex(/^[a-f0-9]{40}$/);
+const sourceCommitInput = z.string().regex(/^[a-f0-9]{40}$/);
 
 // A deliberately small, self-contained diagram vocabulary. Rendering is a
 // Kabiro adapter; sources must not load files, URLs, macros or other diagrams.

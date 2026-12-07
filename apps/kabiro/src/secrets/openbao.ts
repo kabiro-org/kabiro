@@ -11,7 +11,7 @@ export type OpenBaoOptions = {
   fetch?: (request: string | URL | Request, init?: RequestInit) => Promise<Response>;
 };
 
-export function openBaoEnvironment(): OpenBaoOptions {
+function openBaoEnvironment(): OpenBaoOptions {
   return {
     address: process.env["KABIRO_OPENBAO_URL"],
     tokenFile: process.env["KABIRO_OPENBAO_TOKEN_FILE"],

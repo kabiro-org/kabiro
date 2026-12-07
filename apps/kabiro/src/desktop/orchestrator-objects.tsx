@@ -20,13 +20,7 @@ import { writeDockDragPayload } from "./top-dock";
 const STAGE_DOT_CLASS =
   "orchestrator-stage-dot size-[7px] flex-none rounded-full bg-moss data-[stage=review]:bg-warning data-[stage=review]:shadow-[0_0_0_3px_var(--color-warning-soft)] data-[stage=building]:bg-river-deep data-[stage=building]:shadow-[var(--shadow-accent-ring)] data-[stage=spec]:bg-river data-[stage=ideas]:bg-moss data-[stage=done]:bg-success data-[stage=done]:shadow-[var(--shadow-success-ring)] data-[stage=cancelled]:bg-ink-faint";
 
-export type OrchestratorTicketStage =
-  | "review"
-  | "building"
-  | "spec"
-  | "ideas"
-  | "done"
-  | "cancelled";
+type OrchestratorTicketStage = "review" | "building" | "spec" | "ideas" | "done" | "cancelled";
 
 export interface OrchestratorTicketStageInfo {
   readonly stage: OrchestratorTicketStage;
@@ -34,7 +28,7 @@ export interface OrchestratorTicketStageInfo {
   readonly status: string;
 }
 
-export interface OrchestratorPulseGroup {
+interface OrchestratorPulseGroup {
   readonly stage: "review" | "building" | "spec" | "ideas";
   readonly label: string;
   readonly count: number;
@@ -52,7 +46,6 @@ export interface ProjectPulseSummary {
 }
 
 const TICKET_REF_PATTERN = /\bTCK-([A-Z0-9]{4,10})\b/gi;
-const MENTION_TRIGGER_PATTERN = /(?:^|[\s([{"'])@([^\s@]{0,40})$/;
 
 export interface ContextualStarter {
   readonly label: string;
@@ -62,7 +55,7 @@ export interface ContextualStarter {
 /**
  * Generates dynamic, project-state-aware starter prompts rather than generic static chips.
  */
-export function buildContextualStarters(
+function buildContextualStarters(
   pulse: ProjectPulseSummary,
   projectName?: string,
 ): ContextualStarter[] {
@@ -144,7 +137,7 @@ export function buildContextualStarters(
   return starters.slice(0, 4);
 }
 
-export function resolveOrchestratorTicketStage(
+function resolveOrchestratorTicketStage(
   ticket: Ticket,
   reviewTicketID?: string,
 ): OrchestratorTicketStageInfo {
@@ -243,39 +236,8 @@ export function extractReferencedTickets(
   return found;
 }
 
-export function formatTicketMention(ticket: Ticket): string {
+function formatTicketMention(ticket: Ticket): string {
   return `\`${ticketReference(ticket.id)}\` (${ticket.title})`;
-}
-
-export function ticketMentionQuery(text: string, start: number, end = start): string | null {
-  if (start !== end) return null;
-  const match = MENTION_TRIGGER_PATTERN.exec(text.slice(0, start));
-  return match ? (match[1] ?? "") : null;
-}
-
-export function insertTicketMention(
-  text: string,
-  selectionStart: number,
-  selectionEnd: number,
-  ticket: Ticket,
-): { text: string; cursor: number } {
-  const start = Math.max(0, Math.min(text.length, selectionStart));
-  const end = Math.max(start, Math.min(text.length, selectionEnd));
-  const before = text.slice(0, start);
-  const match = MENTION_TRIGGER_PATTERN.exec(before);
-  let replaceFrom = start;
-  if (match) {
-    const tokenLength = (match[1]?.length ?? 0) + 1;
-    replaceFrom = Math.max(0, start - tokenLength);
-  }
-  const mention = formatTicketMention(ticket);
-  const after = text.slice(end);
-  const needsTrailingSpace = after.length === 0 || !/^\s/.test(after);
-  const inserted = `${mention}${needsTrailingSpace ? " " : ""}`;
-  return {
-    text: text.slice(0, replaceFrom) + inserted + after,
-    cursor: replaceFrom + inserted.length,
-  };
 }
 
 export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: Ticket): void {
@@ -295,7 +257,7 @@ export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: 
   textarea.setSelectionRange(cursor, cursor);
 }
 
-export function prefillOrchestratorComposer(panel: HTMLElement | undefined, text: string): void {
+function prefillOrchestratorComposer(panel: HTMLElement | undefined, text: string): void {
   const textarea = panel?.querySelector<HTMLTextAreaElement>("form.agent-composer textarea");
   if (!textarea || textarea.disabled) return;
   textarea.value = text;
@@ -304,7 +266,7 @@ export function prefillOrchestratorComposer(panel: HTMLElement | undefined, text
   textarea.setSelectionRange(text.length, text.length);
 }
 
-export function summarizeProjectPulse(
+function summarizeProjectPulse(
   tickets: readonly Ticket[],
   nextInboxItem?: InboxItem,
 ): ProjectPulseSummary {
@@ -384,7 +346,7 @@ export function summarizeProjectPulse(
   };
 }
 
-export function OrchestratorTicketCard(props: {
+function OrchestratorTicketCard(props: {
   ticket: Ticket;
   reviewTicketID?: string | undefined;
   selected?: boolean | undefined;

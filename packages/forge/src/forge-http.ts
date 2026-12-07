@@ -17,7 +17,7 @@ export class ForgeHttpError extends Error {
   }
 }
 
-export class ForgeTransportError extends Error {}
+class ForgeTransportError extends Error {}
 
 export const sha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
 
@@ -46,7 +46,7 @@ export function isNotFound(error: unknown) {
   return error instanceof ForgeHttpError && error.status === 404;
 }
 
-export function isConflictOrUnprocessable(error: unknown) {
+function isConflictOrUnprocessable(error: unknown) {
   return error instanceof ForgeHttpError && (error.status === 409 || error.status === 422);
 }
 

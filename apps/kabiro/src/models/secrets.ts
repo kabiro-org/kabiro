@@ -5,7 +5,7 @@ import {
 } from "#domain/conversation/model-connection";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../secrets/openbao";
 
-export const storedModelConnection = modelConnectionMetadata
+const storedModelConnection = modelConnectionMetadata
   .extend({
     commandID: z.uuid(),
     connectionID: z.uuid(),

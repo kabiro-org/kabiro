@@ -8,16 +8,16 @@ import {
 
 export const PROJECT_AGENT_MAX_KNOWLEDGE_DOCS = 10;
 export const PROJECT_AGENT_MAX_KNOWLEDGE_DOC_BYTES = 150_000;
-export const PROJECT_AGENT_MAX_SKILLS = 12;
+const PROJECT_AGENT_MAX_SKILLS = 12;
 
-export const projectAgentSkillSchema = z.object({
+const projectAgentSkillSchema = z.object({
   id: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(100),
   content: z.string().max(40_000),
 });
 export type ProjectAgentSkill = z.infer<typeof projectAgentSkillSchema>;
 
-export const projectAgentKnowledgeDocSchema = z.object({
+const projectAgentKnowledgeDocSchema = z.object({
   id: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(180),
   mediaType: z.string().trim().min(1).max(160),
@@ -27,7 +27,7 @@ export const projectAgentKnowledgeDocSchema = z.object({
 });
 export type ProjectAgentKnowledgeDoc = z.infer<typeof projectAgentKnowledgeDocSchema>;
 
-export const projectAgentRevisionSchema = z.object({
+const projectAgentRevisionSchema = z.object({
   version: z.number().int().positive(),
   savedAt: z.string(),
   instructions: z.string().max(50_000),
@@ -67,7 +67,7 @@ export const projectAgentUpdateInput = z.object({
 });
 export type ProjectAgentUpdate = z.input<typeof projectAgentUpdateInput>;
 
-export const projectAgentViewSchema = z.object({
+const projectAgentViewSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
   slug: z.string(),
@@ -98,7 +98,7 @@ export const projectAgentEvalCreateInput = z.object({
 });
 export type ProjectAgentEvalCreate = z.input<typeof projectAgentEvalCreateInput>;
 
-export const projectAgentEvalViewSchema = z.object({
+const projectAgentEvalViewSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
   agentId: z.uuid(),
@@ -116,7 +116,7 @@ export const projectAgentEvalViewSchema = z.object({
 });
 export type ProjectAgentEvalView = z.infer<typeof projectAgentEvalViewSchema>;
 
-export const projectAgentRunStepSchema = z.object({
+const projectAgentRunStepSchema = z.object({
   id: z.string(),
   kind: z.enum(["model", "tool", "sub-agent", "workflow-step"]),
   name: z.string(),
@@ -128,7 +128,7 @@ export const projectAgentRunStepSchema = z.object({
 });
 export type ProjectAgentRunStep = z.infer<typeof projectAgentRunStepSchema>;
 
-export const projectAgentRunViewSchema = z.object({
+const projectAgentRunViewSchema = z.object({
   id: z.uuid(),
   projectId: z.uuid(),
   agentId: z.uuid().nullable(),
@@ -153,7 +153,7 @@ export const projectAgentRunViewSchema = z.object({
 });
 export type ProjectAgentRunView = z.infer<typeof projectAgentRunViewSchema>;
 
-export const projectAgentChatMessageInput = z.object({
+const projectAgentChatMessageInput = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string().max(40_000),
 });
@@ -173,7 +173,7 @@ export const projectAgentKnowledgeUploadInput = z.object({
 });
 export type ProjectAgentKnowledgeUpload = z.input<typeof projectAgentKnowledgeUploadInput>;
 
-export const repoWorkflowNodeSchema = z.object({
+const repoWorkflowNodeSchema = z.object({
   id: z.string(),
   label: z.string(),
   description: z.string().optional(),
@@ -186,7 +186,7 @@ export const repoWorkflowNodeSchema = z.object({
 });
 export type RepoWorkflowNode = z.infer<typeof repoWorkflowNodeSchema>;
 
-export const repoWorkflowSummarySchema = z.object({
+const repoWorkflowSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   path: z.string(),
@@ -196,7 +196,7 @@ export const repoWorkflowSummarySchema = z.object({
 });
 export type RepoWorkflowSummary = z.infer<typeof repoWorkflowSummarySchema>;
 
-export const repoToolSummarySchema = z.object({
+const repoToolSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -206,7 +206,7 @@ export const repoToolSummarySchema = z.object({
 });
 export type RepoToolSummary = z.infer<typeof repoToolSummarySchema>;
 
-export const repoProcessorSummarySchema = z.object({
+const repoProcessorSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -216,7 +216,7 @@ export const repoProcessorSummarySchema = z.object({
 });
 export type RepoProcessorSummary = z.infer<typeof repoProcessorSummarySchema>;
 
-export const repoScorerSummarySchema = z.object({
+const repoScorerSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -226,7 +226,7 @@ export const repoScorerSummarySchema = z.object({
 });
 export type RepoScorerSummary = z.infer<typeof repoScorerSummarySchema>;
 
-export const repoAgentSummarySchema = z.object({
+const repoAgentSummarySchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string().default(""),
@@ -246,7 +246,7 @@ export const repoAgentSummarySchema = z.object({
 });
 export type RepoAgentSummary = z.infer<typeof repoAgentSummarySchema>;
 
-export const projectMcpOptionSchema = z.object({
+const projectMcpOptionSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
@@ -255,7 +255,7 @@ export const projectMcpOptionSchema = z.object({
 });
 export type ProjectMcpOption = z.infer<typeof projectMcpOptionSchema>;
 
-export const projectAgentWorkflowStepStateSchema = z.object({
+const projectAgentWorkflowStepStateSchema = z.object({
   nodeId: z.string(),
   label: z.string(),
   kind: repoWorkflowNodeSchema.shape.kind,
@@ -276,7 +276,7 @@ export const projectAgentWorkflowRunInput = z.object({
 });
 export type ProjectAgentWorkflowRunInput = z.input<typeof projectAgentWorkflowRunInput>;
 
-export const projectAgentWorkflowRunResultSchema = z.object({
+const projectAgentWorkflowRunResultSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
   status: z.enum(["ok", "suspended", "error"]),
@@ -287,7 +287,7 @@ export const projectAgentWorkflowRunResultSchema = z.object({
 });
 export type ProjectAgentWorkflowRunResult = z.infer<typeof projectAgentWorkflowRunResultSchema>;
 
-export const projectAgentEvalSummarySchema = z.object({
+const projectAgentEvalSummarySchema = z.object({
   total: z.number().int().nonnegative(),
   passed: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
@@ -295,7 +295,7 @@ export const projectAgentEvalSummarySchema = z.object({
 });
 export type ProjectAgentEvalSummary = z.infer<typeof projectAgentEvalSummarySchema>;
 
-export const projectAgentsStudioSnapshotSchema = z.object({
+const projectAgentsStudioSnapshotSchema = z.object({
   projectId: z.uuid(),
   defaultModelId: z.string().nullable(),
   availableModels: z.array(z.string()),

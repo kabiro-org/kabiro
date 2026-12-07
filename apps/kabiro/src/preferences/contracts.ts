@@ -28,5 +28,3 @@ export const desktopStateSchema = z
   .strict();
 
 export type DesktopState = z.infer<typeof desktopStateSchema>;
-
-export const desktopStateInput = desktopStateSchema;

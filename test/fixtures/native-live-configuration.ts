@@ -9,7 +9,7 @@ import {
 
 // A new owned control plane gets its own database attribution. This does not
 // rewrite any retained installation, Actor binding or operator configuration.
-export function requireNativeLiveHost(
+function requireNativeLiveHost(
   host = { platform: process.platform as string, uid: process.getuid?.() },
 ) {
   if (host.platform !== "linux" || host.uid !== 1000)

@@ -5,17 +5,10 @@ import { epicProposalInput } from "./epic-proposal";
 import { nonTicketConversationSpaceInput, studioFocusInput } from "./studio-focus";
 
 export {
-  type ConversationSpace,
-  conversationSpaceInput,
-  conversationSpaces,
   type NonTicketConversationSpace,
   nonTicketConversationSpaceInput,
-  nonTicketConversationSpaces,
-  resolveConversationSpace,
   type StudioFocus,
-  type StudioFocusKind,
   studioFocusInput,
-  studioFocusKindInput,
 } from "./studio-focus";
 
 export const planningIntentInput = z.enum([
@@ -25,7 +18,7 @@ export const planningIntentInput = z.enum([
 ]);
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
 
-export const conversationModes = ["plan", "build"] as const;
+const conversationModes = ["plan", "build"] as const;
 export const conversationModeInput = z.enum(conversationModes);
 export type ConversationMode = z.infer<typeof conversationModeInput>;
 
@@ -123,7 +116,7 @@ export const interviewAnswerCommandInput = z
   })
   .strict();
 
-export const projectAgentAnswerOutput = z
+const projectAgentAnswerOutput = z
   .object({
     kind: z.literal("answer"),
     message: z.string().trim().min(1).max(12_000),

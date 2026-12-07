@@ -26,7 +26,7 @@ async function markSessionIdleFallback(database: Database, rowID: string) {
   }
 }
 
-export async function syncPersonalRunningState(
+async function syncPersonalRunningState(
   database: Database,
   clientFor: (attemptID: string) => OpenCodeClient,
   sessionRowID: string,

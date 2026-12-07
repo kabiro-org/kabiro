@@ -12,7 +12,7 @@ export type BridgeTheme = {
   fontSize: string;
 };
 
-export type BridgePhase =
+type BridgePhase =
   | { kind: "disconnected" }
   | { kind: "attached"; token: string }
   | { kind: "waiting"; token: string; selected: Element | null }

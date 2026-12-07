@@ -38,7 +38,7 @@ const healthPath = z
     { message: "Health path must be one absolute path without query or fragment" },
   );
 
-export const systemApp = z
+const systemApp = z
   .object({
     id: appID,
     label: z.string().trim().min(1).max(64),

@@ -16,9 +16,6 @@ import {
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 
-export const INCOMPLETE_REQUIREMENTS_REASON =
-  "Add a summary and at least one acceptance criterion to enable Build.";
-
 export type TicketPrimaryActionContext = {
   ticketState: TicketView["state"];
   continueTechnical: boolean;

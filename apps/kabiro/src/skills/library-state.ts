@@ -52,7 +52,7 @@ export const initialSkillActivity = (): SkillActivityState => ({
   error: "",
 });
 
-export function defaultNewSkillContent(): SkillContent {
+function defaultNewSkillContent(): SkillContent {
   return {
     key: "custom-skill",
     name: "",

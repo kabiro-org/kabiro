@@ -1,7 +1,7 @@
 import { json } from "../http";
 
 export const MAX_VOICE_BYTES = 10 * 1024 * 1024;
-export const MAX_VOICE_SECONDS = 180;
+const MAX_VOICE_SECONDS = 180;
 const MAX_CONCURRENT_TRANSCRIPTIONS = 2;
 const MAX_QUEUED_TRANSCRIPTIONS = 16;
 const TRANSCRIPTION_TIMEOUT_MS = 30_000;

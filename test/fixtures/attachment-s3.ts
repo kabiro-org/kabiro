@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 
-export const attachmentS3Image = imagePins.garage;
+const attachmentS3Image = imagePins.garage;
 
 async function docker(...args: string[]) {
   const child = Bun.spawn(["docker", ...args], { stdout: "pipe", stderr: "pipe" });

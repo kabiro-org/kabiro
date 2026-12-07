@@ -20,7 +20,7 @@ function remember(label: string, id: string, owner?: object) {
   if (owner) chosen.set(owner, [...(chosen.get(owner) ?? []), { label, id }].slice(-50));
 }
 
-export function mentionLabel(person: { id: string; name: string }) {
+function mentionLabel(person: { id: string; name: string }) {
   return /^\[@([^\]]*)\]/.exec(mentionText(person))?.[1] ?? "Member";
 }
 

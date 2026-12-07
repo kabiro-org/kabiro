@@ -41,7 +41,7 @@ export type PersonalCodingView = {
   canUndoLast: boolean;
 };
 
-export const sourceWorkspaceViewSchema = z.object({
+const sourceWorkspaceViewSchema = z.object({
   workspaceID: z.uuid(),
   serviceID: z.string(),
   epoch: z.number().int().positive(),
@@ -57,10 +57,3 @@ export const sourceWorkspaceViewSchema = z.object({
   failure: z.string().nullable(),
 });
 export type WorkspaceSourceView = z.infer<typeof sourceWorkspaceViewSchema>;
-
-export interface PersonalCodingTool {
-  readonly name: string;
-  readonly status: string;
-  readonly title?: string | undefined;
-  readonly filePath?: string | undefined;
-}

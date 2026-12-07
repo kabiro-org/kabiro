@@ -7,17 +7,3 @@ export const ownedRuntimeConfiguration = {
   KABIRO_FORGEJO_TOKEN: "owned-mocked-forge-token",
   KABIRO_FORGEJO_OWNER: "owned-runtime-fixture",
 };
-
-export function installOwnedRuntimeConfiguration() {
-  const previous = new Map<string, string | undefined>();
-  for (const [key, value] of Object.entries(ownedRuntimeConfiguration)) {
-    previous.set(key, process.env[key]);
-    process.env[key] = value;
-  }
-  return () => {
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-}

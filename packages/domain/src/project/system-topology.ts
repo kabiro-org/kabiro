@@ -16,8 +16,6 @@ import type { SystemTopologyInput, SystemTopologySnapshot } from "./system-topol
 
 export {
   layoutSystemTopologyGraph,
-  type PositionedSystemEdge,
-  type PositionedSystemNode,
   SYSTEM_NODE_HEIGHT,
   SYSTEM_NODE_WIDTH,
 } from "./system-topology-layout";

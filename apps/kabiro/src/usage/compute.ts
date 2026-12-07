@@ -7,7 +7,7 @@ import { lockUsageIn, policyIn } from "./policy";
 
 type SQL = ReturnType<typeof createDatabase>["client"] | TransactionSql;
 
-export class ComputeCapacityError extends CommandError {
+class ComputeCapacityError extends CommandError {
   constructor(
     message = "Compute allowance is occupied. Existing work and source editing remain available.",
   ) {

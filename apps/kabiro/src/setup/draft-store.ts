@@ -17,7 +17,7 @@ import {
 export type Database = ReturnType<typeof createDatabase>;
 export type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
-export function parseDraftRow(row: typeof operation.$inferSelect): ProjectSetupView {
+function parseDraftRow(row: typeof operation.$inferSelect): ProjectSetupView {
   const payload = row.payload;
   const result = row.result;
   return projectSetupView.parse({

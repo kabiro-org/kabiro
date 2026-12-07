@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { wikiGenerationOutput } from "#domain/knowledge/generation";
 
-export const maximumTopics = 8;
+const maximumTopics = 8;
 // Independent topics overlap; the provider budget, 429 pauses and the publication lock are shared.
 export const maximumTopicConcurrency = 3;
 export const readSourceCall = { perFile: 12_000, total: 24_000 };
@@ -25,7 +25,7 @@ export const advisoryRepairRound = 2;
 export const overviewHardLimit = 3_000;
 export const outputTokens = { default: 8_000, writer: 12_000, maximum: 32_000 };
 
-export const topicSchema = z.object({
+const topicSchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   title: z.string().min(1).max(200),
   purpose: z.string().min(1).max(800),

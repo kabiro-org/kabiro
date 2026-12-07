@@ -98,7 +98,7 @@ export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
   await drizzleTransaction(sql).execute(expression`SELECT pg_advisory_xact_lock(hashtext(${key}))`);
 }
 
-export async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
+async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
   const [admin] = await drizzleTransaction(sql)
     .select({ userId: administrator.userId })
     .from(administrator)
@@ -119,7 +119,7 @@ export async function capabilitiesIn(
   };
 }
 
-export async function entryIn(sql: DatabaseTransaction, id: string): Promise<MCPEntry> {
+async function entryIn(sql: DatabaseTransaction, id: string): Promise<MCPEntry> {
   const [entry] = await drizzleTransaction(sql)
     .select()
     .from(mcpLibrary)

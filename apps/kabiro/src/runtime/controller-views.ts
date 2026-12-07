@@ -33,7 +33,7 @@ const stagingPreview = alias(operationTable, "staging_preview");
 
 // The public inventory uses the driver's existing text timestamps/bigints.
 // Keep one projection for saved list state and explicit native get observation.
-export const runtimeAttemptFields = {
+const runtimeAttemptFields = {
   id: runtimeAttempt.id,
   projectId: runtimeAttempt.projectId,
   changeId: runtimeAttempt.changeId,

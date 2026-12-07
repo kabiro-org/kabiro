@@ -4,7 +4,7 @@ import type { RuntimeChannelState } from "./hub-channels";
 import { HTTPStreamManager } from "./hub-http-streams";
 import type { BrowserAppIdentity, ConnectorMessage, RuntimeSocketData } from "./hub-types";
 
-export type BrowserSocketFrame = { messageType: 1 | 2; data: string };
+type BrowserSocketFrame = { messageType: 1 | 2; data: string };
 
 export type BrowserSocketStreamState =
   | {

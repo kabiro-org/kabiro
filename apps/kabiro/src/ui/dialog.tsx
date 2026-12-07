@@ -1,23 +1,19 @@
 import {
-  createDialogController,
   Dialog as PrimitiveDialog,
   DialogBackdrop as PrimitiveDialogBackdrop,
   DialogClose as PrimitiveDialogClose,
   DialogContent as PrimitiveDialogContent,
   DialogDescription as PrimitiveDialogDescription,
   DialogTitle as PrimitiveDialogTitle,
-  DialogTrigger as PrimitiveDialogTrigger,
 } from "@ui-sdk/solid/dialog";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { mergePartClass } from "./class-name";
 
 export const Dialog = PrimitiveDialog;
-export const DialogTrigger = PrimitiveDialogTrigger;
 export const DialogClose = PrimitiveDialogClose;
 export const DialogTitle = PrimitiveDialogTitle;
 export const DialogDescription = PrimitiveDialogDescription;
-export { createDialogController };
 
 export function DialogBackdrop(props: ComponentProps<typeof PrimitiveDialogBackdrop>) {
   return (

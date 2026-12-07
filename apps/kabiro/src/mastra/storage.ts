@@ -3,7 +3,7 @@ import { PostgresStore } from "@mastra/pg";
 
 export const MASTRA_PG_SCHEMA = "mastra";
 
-export const MASTRA_STORAGE_RETENTION = {
+const MASTRA_STORAGE_RETENTION = {
   workflows: {
     workflowSnapshot: { maxAge: "14d", batchSize: 200 },
     runOwnership: { maxAge: "7d", batchSize: 500 },

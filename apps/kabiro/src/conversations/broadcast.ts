@@ -5,7 +5,7 @@ import { appendConversationEntry } from "./store";
 
 export type WorkerGateKind = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
 
-export interface WorkerBroadcastPayload {
+interface WorkerBroadcastPayload {
   readonly ticketId: string;
   readonly gate: WorkerGateKind;
   readonly gateKey: string;
@@ -31,7 +31,7 @@ function looksGerman(text: string): boolean {
  * robotic status stamps) in the Ticket's language so the Orchestrator stream
  * reads like a capable staff engineer checking in.
  */
-export function composeChiefOfStaffBroadcast(
+function composeChiefOfStaffBroadcast(
   gate: WorkerGateKind,
   ref: string,
   title: string,

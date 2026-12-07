@@ -25,16 +25,10 @@ import type { ForgeRepository } from "#forge/contracts";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
-import {
-  createReleaseAccessGrants,
-  type PublicationRuntime,
-  type ReleaseControllerOptions,
-} from "./access-grants";
+import { createReleaseAccessGrants, type ReleaseControllerOptions } from "./access-grants";
 import { createReleaseCredentialsEndpoint } from "./credentials-endpoint";
 import { createReleaseReconciler } from "./reconciler";
 import { publicationWorkflow, validatePublicationWorkflow } from "./workflow";
-
-export type { PublicationRuntime };
 
 function isUniqueViolation(cause: unknown): boolean {
   if (cause instanceof DrizzleQueryError) return isUniqueViolation(cause.cause);

@@ -8,7 +8,7 @@ import { technicalDesignProblem } from "../proposal-problems";
 
 // Private drafts may be incomplete or contain a syntax error. Only the stronger
 // domain schema can authorize a save or a render.
-export const technicalDraftInput = technicalDesignContentInput.extend({
+const technicalDraftInput = technicalDesignContentInput.extend({
   context: z.string().max(12_000),
   proposedChanges: z.string().max(12_000),
   validation: z
@@ -68,7 +68,7 @@ export function technicalDesignError(state: TechnicalDesignEditorState): string 
   return state.kind === "editing" ? state.error : undefined;
 }
 
-export function loadTechnicalDesignDraft(
+function loadTechnicalDesignDraft(
   storageKey: string,
   revision: TechnicalDesignRevision,
 ): TechnicalDesignContent {

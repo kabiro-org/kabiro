@@ -45,7 +45,7 @@ import { listDirectory, type repositoryMap } from "./repository-map";
 import { promptSources, sourceExcerpt } from "./source-excerpt";
 
 export type SourceFile = { path: string; content: string };
-export type AskOptions = { toolRounds?: number; merged?: boolean };
+type AskOptions = { toolRounds?: number; merged?: boolean };
 export type FailureRecorder = {
   error: () => unknown;
   set: (cause: unknown) => void;
@@ -414,7 +414,7 @@ export type PlanValidationContext = {
   completedPageIDs: ReadonlySet<string>;
 };
 
-export function validatePlan(plan: WikiPlan, context: PlanValidationContext) {
+function validatePlan(plan: WikiPlan, context: PlanValidationContext) {
   const { pages, known, completedPageIDs } = context;
   const slugs = new Set<string>();
   const ids = new Set<string>();
@@ -457,7 +457,7 @@ export function validatePlan(plan: WikiPlan, context: PlanValidationContext) {
   }
 }
 
-export function remainingPlan(plan: WikiPlan, completedPageIDs: ReadonlySet<string>): WikiPlan {
+function remainingPlan(plan: WikiPlan, completedPageIDs: ReadonlySet<string>): WikiPlan {
   return {
     topics: plan.topics.flatMap((topic) => {
       if (!topic.pageIDs.length) return [topic];
@@ -468,7 +468,7 @@ export function remainingPlan(plan: WikiPlan, completedPageIDs: ReadonlySet<stri
 }
 
 // A new Wiki is one overview with guides beneath it, whatever parent the planner left empty.
-export function underOverview(list: Topic[], emptyWiki: boolean) {
+function underOverview(list: Topic[], emptyWiki: boolean) {
   const overview = list[0];
   if (!emptyWiki || !overview || overview.parentSlug !== null) return list;
   return list.map((topic) =>

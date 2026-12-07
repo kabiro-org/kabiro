@@ -6,7 +6,7 @@ import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-pro
 
 const platform = z.enum(["linux/amd64", "linux/arm64"]);
 const pinned = z.string().regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/);
-export const starterImagesSchema = z.strictObject({
+const starterImagesSchema = z.strictObject({
   platform,
   development: pinned,
   postgres: pinned,

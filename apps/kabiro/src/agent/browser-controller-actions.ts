@@ -75,7 +75,7 @@ export function createBrowserCallGuard() {
   };
 }
 
-export type BrowserCallGuard = ReturnType<typeof createBrowserCallGuard>;
+type BrowserCallGuard = ReturnType<typeof createBrowserCallGuard>;
 
 function executionAuthority(
   ctx: BrowserSessionContext,

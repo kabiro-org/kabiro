@@ -35,7 +35,7 @@ export function objectKey(saved: SourceCheckpoint, suffix: string) {
   return `workspace-source/v1/${saved.workspaceID}/${saved.id}/${suffix}`;
 }
 
-export function checkpointChunk(saved: SourceCheckpoint, index: number) {
+function checkpointChunk(saved: SourceCheckpoint, index: number) {
   const sha256 = saved.bundle.chunks[index];
   if (!sha256)
     throw new CommandError(
@@ -49,7 +49,7 @@ export function checkpointChunk(saved: SourceCheckpoint, index: number) {
   };
 }
 
-export function checkpointManifest(saved: SourceCheckpoint) {
+function checkpointManifest(saved: SourceCheckpoint) {
   const bytes = new TextEncoder().encode(JSON.stringify(saved));
   return {
     key: objectKey(saved, "manifest.json"),

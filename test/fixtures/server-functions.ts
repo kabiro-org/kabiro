@@ -1,25 +1,12 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type {
-  APIRequestContext,
-  APIResponse,
-  Request as BrowserRequest,
-  Page,
-  Route,
-} from "@playwright/test";
+import type { APIRequestContext, APIResponse, Page, Route } from "@playwright/test";
 import {
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
-import { agentActivityStream } from "../../apps/kabiro/src/agent/activity-stream";
-import { type AgentView, agentViewSchema } from "../../apps/kabiro/src/agent/contracts";
-import type { Bootstrap } from "../../apps/kabiro/src/bootstrap/contracts";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
 import { streamConversation } from "../../apps/kabiro/src/conversation-stream";
-import {
-  type ConversationStreamEvent,
-  conversationViewSchema,
-} from "../../apps/kabiro/src/project-agent/contracts";
 import type {
   KabiroFunctionContext,
   KabiroServices,
@@ -324,7 +311,7 @@ export async function compiledKabiroEndpoint(
 
 // UI fixtures use the actual compiled functions and wire encoder, injecting
 // only service doubles. Unspecified functions go to the real owned server.
-export function controlledFunctionNames(services: ServiceDoubles) {
+function controlledFunctionNames(services: ServiceDoubles) {
   for (const [service, double] of Object.entries(services)) {
     const functions = serviceFunctions[service as keyof typeof serviceFunctions];
     const mapped = new Set<string>(Object.values(functions ?? {}));
@@ -484,48 +471,6 @@ export async function mockKabiroFunctions(
   };
 }
 
-// Explicit controlled observations for components with scripted lifecycle
-// state. The actual compiled function and production native stream encoder
-// still run; no old HTTP route or hand-written SSE frame is involved.
-export function agentActivityFixture(
-  read: (userID: string, changeID: string, history?: boolean) => Promise<AgentView>,
-): KabiroServices["agent"]["activity"] {
-  return async (userID, changeID, signal, currentSession) =>
-    agentActivityStream({
-      signal,
-      authorize: currentSession,
-      read: () => read(userID, changeID, true),
-      subscribe: async () => () => {},
-      reconcileMS: 250,
-      coalesceMS: 0,
-    });
-}
-
-export function mockAgentView(
-  page: Page,
-  changeID: string,
-  read: (changeID: string, history: boolean) => unknown | Promise<unknown>,
-  options: { activity?: boolean; history?: boolean } = {},
-) {
-  const get: KabiroServices["agent"]["get"] = async (_actor, id, history = true) => {
-    if (id !== changeID || (options.history !== undefined && history !== options.history))
-      return serverCall(browserFunction(page, "getAgentView", [id, history]));
-    return agentViewSchema.parse(await read(id, history));
-  };
-  return mockKabiroFunctions(page, {
-    agent: { get, ...(options.activity ? { activity: agentActivityFixture(get) } : {}) },
-  });
-}
-
-export function completedConversation(value: unknown): ReadableStream<ConversationStreamEvent> {
-  return new ReadableStream({
-    start(controller) {
-      controller.enqueue({ type: "complete", conversation: conversationViewSchema.parse(value) });
-      controller.close();
-    },
-  });
-}
-
 export function conversationCommand(
   base: string,
   projectID: string,
@@ -543,38 +488,12 @@ export function conversationCommand(
   );
 }
 
-export async function browserConversation(
-  page: Page,
-  projectID: string,
-  input: NonNullable<Parameters<Functions["sendConversationMessage"]>[0]>["data"][1],
-) {
-  const base = new URL(page.url()).origin;
-  const cookie = (await page.context().cookies(base))
-    .map((item) => `${item.name}=${item.value}`)
-    .join("; ");
-  return conversationCommand(base, projectID, input, { cookie });
-}
-
 export function mockUsageFunctions(
   page: Page,
   usage: KabiroFunctionContext["usage"],
   dropResponse?: () => boolean,
 ) {
   return mockKabiroFunctions(page, { usage }, dropResponse);
-}
-
-export function mockBootstrap(page: Page, transform: (value: Bootstrap) => Bootstrap) {
-  return mockKabiroFunctions(page, {
-    bootstrap: {
-      async get() {
-        return transform(await serverCall(browserFunction(page, "getBootstrap", [])));
-      },
-      async modelAvailability() {
-        return transform(await serverCall(browserFunction(page, "getBootstrap", [])))
-          .modelRelayConfigured;
-      },
-    },
-  });
 }
 
 export async function browserBootstrap(page: Page) {
@@ -644,40 +563,7 @@ export function browserFunction<N extends BufferedFunctionName>(
   return requestFunction(page.request, name, args, new URL(page.url()).origin);
 }
 
-// APIRequestContext bypasses page routes. Controlled service doubles must use
-// an actual browser request with the same compiled arguments and response wire.
-export async function controlledBrowserFunction<N extends BufferedFunctionName>(
-  page: Page,
-  name: N,
-  args: NonNullable<Parameters<Functions[N]>[0]>["data"],
-): Promise<FunctionResult<N>> {
-  const request = await kabiroFunctionRequest(new URL(page.url()).origin, name, args);
-  const result = await page.evaluate(
-    async ({ url, headers, body }) => {
-      const response = await fetch(url, { method: "POST", headers, body });
-      return {
-        status: response.status,
-        headers: Object.fromEntries(response.headers),
-        body: Array.from(new Uint8Array(await response.arrayBuffer())),
-      };
-    },
-    {
-      url: request.url,
-      headers: Object.fromEntries(request.headers),
-      body: await request.text(),
-    },
-  );
-  const decoded = await decodeKabiroResponse<FunctionResult<N>>(
-    new Response(new Uint8Array(result.body).buffer, {
-      status: result.status,
-      headers: result.headers,
-    }),
-  );
-  if (decoded === undefined) throw new Error("Kabiro function returned no result");
-  return decoded;
-}
-
-export async function requestFunction<N extends BufferedFunctionName>(
+async function requestFunction<N extends BufferedFunctionName>(
   client: APIRequestContext,
   name: N,
   args: NonNullable<Parameters<Functions[N]>[0]>["data"],
@@ -698,7 +584,7 @@ export async function requestFunction<N extends BufferedFunctionName>(
   return decodeBrowserFunction<FunctionResult<N>>(response);
 }
 
-export async function decodeBrowserFunction<T>(
+async function decodeBrowserFunction<T>(
   response: Pick<APIResponse, "body" | "status" | "headers">,
 ): Promise<T> {
   const result = await decodeKabiroResponse<T>(
@@ -754,21 +640,4 @@ export async function kabiroFunctionMatcher(name: string) {
 
 export async function kabiroFunctionMatches(url: string, name: string) {
   return (await kabiroFunctionMatcher(name))(new URL(url));
-}
-
-export async function kabiroFunctionRequestMatcher(names: readonly string[]) {
-  const matchers = await Promise.all(
-    names.map(async (name) => ({ name, matches: await kabiroFunctionMatcher(name) })),
-  );
-  return (request: Pick<BrowserRequest, "method" | "url">) => {
-    if (request.method() !== "POST") return undefined;
-    const url = new URL(request.url());
-    if (!/^\/_server\/data\/[^/]+$/.test(url.pathname)) return undefined;
-    return matchers.find((item) => item.matches(url))?.name;
-  };
-}
-
-/** Service doubles do not write durable read versions. Wake existing read observers explicitly. */
-export async function wakeKabiroReads(page: Page) {
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 }

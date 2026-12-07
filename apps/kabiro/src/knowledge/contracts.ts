@@ -4,7 +4,7 @@ import { wikiGenerationProgress } from "#domain/knowledge/generation";
 import type { KabiroZeroSchema } from "#zero-schema";
 import { optionalNumber, optionalString } from "../optional-values";
 
-export const codeReference = z
+const codeReference = z
   .object({
     commitSha: z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/),
     path: z.string().min(1).max(1000),
@@ -50,7 +50,7 @@ export const knowledgeSaveSchema = z.object({
 
 export type KnowledgeSave = z.infer<typeof knowledgeSaveSchema>;
 
-export const repositoryDocumentSchema = z.object({
+const repositoryDocumentSchema = z.object({
   path: z.string(),
   title: z.string(),
   sha: z.string(),
@@ -83,7 +83,7 @@ export const knowledgeGenerationSchema = z.object({
 
 export type KnowledgeGeneration = z.infer<typeof knowledgeGenerationSchema>;
 
-export const knowledgeRevisionSchema = z.object({
+const knowledgeRevisionSchema = z.object({
   id: z.string(),
   ordinal: z.coerce.number(),
   kind: z.enum(["generated", "human", "proposed"]),
@@ -107,7 +107,7 @@ export const repositoryDocumentsSchema = z.object({
 
 export const knowledgeHistorySchema = z.object({ revisions: z.array(knowledgeRevisionSchema) });
 
-export const knowledgeSearchResultSchema = z.object({
+const knowledgeSearchResultSchema = z.object({
   id: z.string(),
   kind: z.enum(["page", "document"]),
   title: z.string(),

@@ -18,7 +18,7 @@ export type VoiceStreamSocketData = {
   readonly prompt?: string;
 };
 
-export interface VoiceStreamUpstreamSocket {
+interface VoiceStreamUpstreamSocket {
   readonly readyState: number;
   send(data: string | ArrayBuffer | Uint8Array): void;
   close(code?: number, reason?: string): void;
@@ -294,7 +294,9 @@ export function createVoiceStreamHandler(options: VoiceStreamHandlerOptions): Vo
       if (session.closed) {
         try {
           upstream.close(1000, "closed");
-        } catch {}
+        } catch {
+          // Upstream socket may already be closing after session teardown.
+        }
         return;
       }
       const inputAudioTranscription: Record<string, string> = { model: config.model };

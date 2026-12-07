@@ -7,8 +7,7 @@ function unsafeCharacters(value: string) {
   );
 }
 
-export const projectSetupKind = z.enum(["starter", "import"]);
-export type ProjectSetupKind = z.output<typeof projectSetupKind>;
+const projectSetupKind = z.enum(["starter", "import"]);
 
 export function isStarterProjectKind(kind: string | null | undefined): kind is "starter" {
   return kind === "starter";
@@ -122,7 +121,7 @@ export const setupFile = z
   })
   .strict();
 export const setupFeedbackKey = "$feedback";
-export const setupQuestion = z
+const setupQuestion = z
   .object({ id: z.string().min(1).max(40), question: z.string().min(1).max(500) })
   .strict();
 export const setupInspectionOutput = z

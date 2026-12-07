@@ -5,11 +5,8 @@ import {
   SelectGroupLabel as PrimitiveSelectGroupLabel,
   SelectItem as PrimitiveSelectItem,
   SelectItemIndicator as PrimitiveSelectItemIndicator,
-  SelectLabel as PrimitiveSelectLabel,
-  SelectList as PrimitiveSelectList,
   SelectSeparator as PrimitiveSelectSeparator,
   SelectTrigger as PrimitiveSelectTrigger,
-  SelectValue as PrimitiveSelectValue,
 } from "@ui-sdk/solid/select";
 import type { ComponentProps } from "solid-js";
 import { For, omit, Show } from "solid-js";
@@ -17,10 +14,7 @@ import { Icon } from "../icon";
 import { joinClass, mergePartClass } from "./class-name";
 
 export const Select = PrimitiveSelect;
-export const SelectLabel = PrimitiveSelectLabel;
 export const SelectTrigger = PrimitiveSelectTrigger;
-export const SelectValue = PrimitiveSelectValue;
-export const SelectList = PrimitiveSelectList;
 export const SelectGroup = PrimitiveSelectGroup;
 export const SelectItemIndicator = PrimitiveSelectItemIndicator;
 

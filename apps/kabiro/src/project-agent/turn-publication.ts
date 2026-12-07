@@ -17,7 +17,7 @@ import { persistProjectOutput } from "./effects";
 import { ProjectAgentOutputError } from "./structured-output";
 import type { ProjectAgentDatabase, ProjectKnowledgeTools } from "./turn-types";
 
-export function authorityFailure(cause: unknown) {
+function authorityFailure(cause: unknown) {
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
     const error = current as Record<string, unknown>;
@@ -43,7 +43,7 @@ export class ProjectTurnStoppedError extends Error {
   }
 }
 
-export function isProjectTurnStopped(cause: unknown, abortReason: unknown): boolean {
+function isProjectTurnStopped(cause: unknown, abortReason: unknown): boolean {
   return cause instanceof ProjectTurnStoppedError || abortReason instanceof ProjectTurnStoppedError;
 }
 

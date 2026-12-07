@@ -5,21 +5,17 @@ import {
 } from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import type { createReviewExecutionReader } from "./review-execution";
 
 export const REVIEW_SCENARIO_KIND = "review.scenario";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
-export type ReviewExecutionReader = ReturnType<typeof createReviewExecutionReader>;
 export type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
-export type ReviewToolName = ReviewCall["name"];
 
 export type ReviewPhase =
   | { kind: "primary" }
   | { kind: "finding-check"; findingSourceID: string; focusReviewID: string | null };
 
-export type PrimaryReviewPhase = Extract<ReviewPhase, { kind: "primary" }>;
 export type FindingCheckReviewPhase = Extract<ReviewPhase, { kind: "finding-check" }>;
 
 export type RawReviewScopeRow = {

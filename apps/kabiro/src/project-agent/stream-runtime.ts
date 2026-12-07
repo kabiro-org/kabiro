@@ -11,11 +11,11 @@ import {
 } from "../mastra/api";
 import { ProjectAgentOutputError } from "./structured-output";
 
-export const streamedProjectAnswer = z.object({
+const streamedProjectAnswer = z.object({
   output: z.object({ kind: z.literal("answer"), message: z.string() }),
 });
 
-export const PROJECT_ANSWER_STREAM_MAX_CHARS = 12_000;
+const PROJECT_ANSWER_STREAM_MAX_CHARS = 12_000;
 const FLUSH_INTERVAL_MS = 40;
 const AUTHORIZE_INTERVAL_MS = 2_500;
 

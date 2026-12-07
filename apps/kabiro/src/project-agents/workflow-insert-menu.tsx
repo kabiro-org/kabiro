@@ -15,7 +15,7 @@ export type WorkflowInsertActionItem = {
   instruction: string;
 };
 
-export const WORKFLOW_INSERT_ACTIONS: readonly WorkflowInsertActionItem[] = [
+const WORKFLOW_INSERT_ACTIONS: readonly WorkflowInsertActionItem[] = [
   {
     id: "trigger-agent",
     category: "actions",

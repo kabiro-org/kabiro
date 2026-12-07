@@ -6,7 +6,7 @@ import { nativeStarterImages } from "../../apps/kabiro/src/setup/starter";
 
 // Exact authored source only; never recursively copy a checkout, generated output
 // or credentials into a live fixture. The catalog is explicit, never a fake default.
-export async function runtimeProjectFiles(input: { platform: string; images: unknown }) {
+async function runtimeProjectFiles(input: { platform: string; images: unknown }) {
   const images = nativeStarterImages(input.platform, input.images);
   const paths = [
     ".kabiro/actor-template.json",

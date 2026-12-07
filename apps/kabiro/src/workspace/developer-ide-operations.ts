@@ -33,7 +33,7 @@ export type DeveloperIDEObserved = {
   failure?: string | null | undefined;
 };
 
-export function observeDeveloperIDE(options: {
+function observeDeveloperIDE(options: {
   signal: AbortSignal;
   admit: boolean;
   timers: WaitTimers;
@@ -86,7 +86,7 @@ export function observeDeveloperIDE(options: {
   });
 }
 
-export function observeWorkspaceSource(options: {
+function observeWorkspaceSource(options: {
   signal: AbortSignal;
   workspaceID: string;
   timers: WaitTimers;

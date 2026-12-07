@@ -1,4 +1,3 @@
-export { projectResearchTools } from "./build-tools";
 export { ProjectContextLimitError } from "./context";
 export type { createProjectAgentController } from "./controller";
 export {

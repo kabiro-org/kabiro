@@ -27,9 +27,7 @@ import type { probeModel } from "./probe";
 export const MODEL_ROLE_PROBE_KIND = "models.role_probe";
 const roleProbeIdempotencyKey = (commandID: string) => `${MODEL_ROLE_PROBE_KIND}:${commandID}`;
 
-export type RoleProbePhase = "probing" | "finished" | "uncertain";
-
-export type RoleProbePayload = {
+type RoleProbePayload = {
   role: "planning" | "build";
   connectionID: string;
   connectionVersion: number;

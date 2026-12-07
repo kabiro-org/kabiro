@@ -21,7 +21,7 @@ import { type createDatabase, type DatabaseTransaction, drizzleTransaction } fro
 import { operation as operationTable, usageEntry, usageOperation } from "#db/schema";
 import { lockUsageIn } from "./policy";
 
-export const USAGE_REPLAY_CURSOR_KIND = "usage.replay_cursor";
+const USAGE_REPLAY_CURSOR_KIND = "usage.replay_cursor";
 export const usageReplayCursorKey = (operationID: string, sessionID: string) =>
   `${USAGE_REPLAY_CURSOR_KIND}:${encodeURIComponent(operationID)}:${encodeURIComponent(sessionID)}`;
 

@@ -10,7 +10,6 @@ const ALLOWED_SSH_KEY_TYPES = new Set([
 ]);
 
 export type LocalIDEKind = "vscode" | "cursor" | "zed";
-export type LocalEditorChoice = LocalIDEKind | "terminal";
 export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
 export const DEFAULT_SSH_PORT = 2222;
 

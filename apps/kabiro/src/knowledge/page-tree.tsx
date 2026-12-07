@@ -8,7 +8,7 @@ import { defaultExpandedKeys } from "./page-tree-state";
 
 export type PageMove = { pageId: string; parentId: string | null; beforeId: string | null };
 type Folder = { path: string; name: string; folders: Folder[]; documents: RepositoryDocument[] };
-export function repositoryFolders(documents: readonly RepositoryDocument[]): Folder {
+function repositoryFolders(documents: readonly RepositoryDocument[]): Folder {
   const root: Folder = {
     path: "",
     name: t("knowledge.wikiRepositoryDocuments"),
@@ -66,7 +66,7 @@ const DROP_POSITION_CLASSES: Record<DropPosition, string> = {
     "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-3))] after:h-0.5 after:bg-river-deep after:content-['']",
 };
 
-export function pageDropPosition(y: number, top: number, height: number): DropPosition {
+function pageDropPosition(y: number, top: number, height: number): DropPosition {
   const fraction = (y - top) / height;
   return fraction < 0.25 ? "before" : fraction > 0.75 ? "after" : "inside";
 }

@@ -98,7 +98,7 @@ const container = z.strictObject({
     .optional(),
 });
 
-export const substrateProjectTemplate = z
+const substrateProjectTemplate = z
   .strictObject({
     containers: z.array(container).min(1).max(8),
     volumes: z

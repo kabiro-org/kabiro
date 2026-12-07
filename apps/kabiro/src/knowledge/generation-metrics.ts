@@ -9,7 +9,7 @@ const roleOf: Record<string, WikiRole> = {
   writer: "writer",
   checker: "checker",
 };
-export const wikiRole = (agent: string): WikiRole => roleOf[agent] ?? "writer";
+const wikiRole = (agent: string): WikiRole => roleOf[agent] ?? "writer";
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 

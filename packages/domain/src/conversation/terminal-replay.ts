@@ -1,10 +1,10 @@
 import { z } from "zod";
 
-export const maximumTerminalCastBytes = 8 * 1024 * 1024;
+const maximumTerminalCastBytes = 8 * 1024 * 1024;
 const maximumTerminalCastEvents = 50_000;
 const maximumTerminalBufferLines = 2_000;
 
-export const terminalCastHeaderSchema = z.object({
+const terminalCastHeaderSchema = z.object({
   version: z.literal(2),
   width: z.number().int().min(20).max(320),
   height: z.number().int().min(8).max(120),
@@ -29,7 +29,7 @@ export interface ParsedTerminalCast {
   readonly durationMs: number;
 }
 
-export interface TerminalSpan {
+interface TerminalSpan {
   readonly text: string;
   readonly fg?: string | undefined;
   readonly bg?: string | undefined;

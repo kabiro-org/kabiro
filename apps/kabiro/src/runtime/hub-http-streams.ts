@@ -3,7 +3,7 @@ import type { RuntimeChannelState } from "./hub-channels";
 import { isCheckpointTraffic, runtimeResponseHeaders, scopeAppCookies } from "./hub-frames";
 import { type ConnectorMessage, createControlledStream, type RuntimeSocketData } from "./hub-types";
 
-export type HTTPStreamState =
+type HTTPStreamState =
   | {
       phase: "awaiting-headers";
       attemptID: string;

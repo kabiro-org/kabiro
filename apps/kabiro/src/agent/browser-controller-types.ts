@@ -150,7 +150,7 @@ export function buildBrowserOperationPayload(
 
 // Exact static Connector failures only. Never forward arbitrary runtime,
 // registry, parser or tool output as a user-facing diagnostic.
-export const safeBrowserFailures = new Set([
+const safeBrowserFailures = new Set([
   "browser App is not declared in this Workspace",
   "browser operation does not match its admitted execution scope",
   "browser execution lease is expired or exceeds its bound",

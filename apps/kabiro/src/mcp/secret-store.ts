@@ -29,7 +29,7 @@ export async function readMaterial(
   return stored.material as Material;
 }
 
-export async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) {
+async function settleSecretWrite(ctx: MCPConnectionContext, write: SecretWrite) {
   const stored = await ctx.secrets.read(write.secretKey);
   if (!stored) return false;
   if (

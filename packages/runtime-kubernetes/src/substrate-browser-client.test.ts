@@ -78,16 +78,41 @@ function scope() {
   } satisfies SubstrateBrowserConfiguration;
 }
 
+type PeerFrame =
+  | {
+      type: "operation-request";
+      id?: string;
+      operation: { operationId: string; action: string };
+      [key: string]: unknown;
+    }
+  | { type: "app-head"; id: string; headers: Record<string, string[]>; [key: string]: unknown }
+  | { type: "app-data"; id: string; data: string; [key: string]: unknown }
+  | { type: "app-end"; id: string; [key: string]: unknown }
+  | { type: "inspection-context"; id: string; context: unknown; [key: string]: unknown }
+  | { type: "relay-error"; id: string; [key: string]: unknown }
+  | { type: "app-socket-ready"; id: string; [key: string]: unknown }
+  | {
+      type: "app-socket-message";
+      id: string;
+      messageType: number;
+      data: string;
+      [key: string]: unknown;
+    }
+  | { type: "app-socket-close"; id: string; [key: string]: unknown }
+  | { type: "vnc-open"; id: string; readOnly?: boolean; [key: string]: unknown }
+  | { type: "vnc-data"; id: string; data?: string; [key: string]: unknown }
+  | { type: "vnc-close"; id: string; [key: string]: unknown };
+
 function peer(
   config: SubstrateBrowserConfiguration,
   input: {
     helloUID?: string;
     open?: (socket: { send(data: string): void }) => void;
-    message?: (frame: any, socket: { send(data: string): void }) => void;
+    message?: (frame: PeerFrame, socket: { send(data: string): void }) => void;
     close?: () => void;
   } = {},
 ) {
-  const frames: any[] = [];
+  const frames: PeerFrame[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -183,7 +208,10 @@ test("native Browser uses built-in Bun mTLS/WS and the public Router's default A
     );
     expect(result.data).toBe('{"owned":true}');
     expect(target.frames).toHaveLength(1);
-    expect(target.frames[0].operation.operationId).toBe(operationId);
+    expect(target.frames[0]).toMatchObject({
+      type: "operation-request",
+      operation: { operationId },
+    });
   } finally {
     connection?.close();
     await target.server.stop(true);
@@ -469,11 +497,13 @@ test("native Browser Source callback failure stays scoped and is never retried",
     await expect(run()).rejects.toThrow("native Browser Source context is unavailable");
     expect(await run()).toEqual({ data: JSON.stringify({ headCommit: "d".repeat(40) }) });
     expect(calls).toBe(2);
+    const [firstID, secondID] = requestIDs;
+    if (!firstID || !secondID) throw new Error("Expected two request IDs");
     expect(target.frames.filter((frame) => frame.type === "relay-error")).toEqual([
-      { type: "relay-error", id: requestIDs[0] },
+      { type: "relay-error", id: firstID },
     ]);
     expect(target.frames.filter((frame) => frame.type === "inspection-context")).toEqual([
-      { type: "inspection-context", id: requestIDs[1], context: { headCommit: "d".repeat(40) } },
+      { type: "inspection-context", id: secondID, context: { headCommit: "d".repeat(40) } },
     ]);
   } finally {
     connection.close();
@@ -654,7 +684,7 @@ test("native Browser carries text, binary and empty App WebSocket frames over th
   const config = scope();
   const id = crypto.randomUUID();
   const received = Promise.withResolvers<void>();
-  const frames: any[] = [];
+  const frames: PeerFrame[] = [];
   let remote: { send(data: string): void } | undefined;
   const target = peer(config, {
     open(socket) {
@@ -825,11 +855,12 @@ for (const changed of ["scope", "app", "path", "replay"] as const) {
           changed === "scope" ? { ...config.scope, turnId: crypto.randomUUID() } : config.scope,
         path: changed === "path" ? "//foreign.test/" : "/hmr",
       };
-      remote!.send(JSON.stringify(frame));
+      if (!remote) throw new Error("Peer socket did not open");
+      remote.send(JSON.stringify(frame));
       if (changed === "replay") {
         while (!target.frames.some((value) => value.type === "app-socket-close"))
           await Bun.sleep(1);
-        remote!.send(JSON.stringify(frame));
+        remote.send(JSON.stringify(frame));
       }
       if (changed === "path") {
         while (!target.frames.some((value) => value.type === "relay-error")) await Bun.sleep(1);
@@ -914,15 +945,16 @@ for (const ended of [
         messageType: 1,
         data: "eA==",
       };
-      if (ended === "cancel") remote!.send(JSON.stringify({ type: "relay-cancel", id }));
+      if (!remote) throw new Error("Peer socket did not open");
+      if (ended === "cancel") remote.send(JSON.stringify({ type: "relay-cancel", id }));
       if (ended === "connection") connection.close();
       if (ended === "changed-scope")
-        remote!.send(
+        remote.send(
           JSON.stringify({ ...frame, scope: { ...config.scope, ownerId: "f".repeat(64) } }),
         );
-      if (ended === "denied-send") remote!.send(JSON.stringify(frame));
+      if (ended === "denied-send") remote.send(JSON.stringify(frame));
       if (ended === "input-bound")
-        for (let count = 0; count < 17; count++) remote!.send(JSON.stringify(frame));
+        for (let count = 0; count < 17; count++) remote.send(JSON.stringify(frame));
       if (ended === "output-bound")
         output.enqueue({ messageType: 2, data: new Uint8Array((64 << 10) + 1) });
       await closed.promise;

@@ -3,12 +3,8 @@ import {
   TriggerMenu as PrimitiveTriggerMenu,
   TriggerMenuContent as PrimitiveTriggerMenuContent,
   TriggerMenuEmpty as PrimitiveTriggerMenuEmpty,
-  TriggerMenuGroup as PrimitiveTriggerMenuGroup,
-  TriggerMenuGroupLabel as PrimitiveTriggerMenuGroupLabel,
-  TriggerMenuInput as PrimitiveTriggerMenuInput,
   TriggerMenuItem as PrimitiveTriggerMenuItem,
   TriggerMenuList as PrimitiveTriggerMenuList,
-  TriggerMenuStatus as PrimitiveTriggerMenuStatus,
 } from "@ui-sdk/solid/trigger-menu";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
@@ -16,12 +12,8 @@ import { mergePartClass } from "./class-name";
 
 export { textFieldAdapter };
 export const TriggerMenu = PrimitiveTriggerMenu;
-export const TriggerMenuInput = PrimitiveTriggerMenuInput;
 export const TriggerMenuList = PrimitiveTriggerMenuList;
-export const TriggerMenuGroup = PrimitiveTriggerMenuGroup;
-export const TriggerMenuGroupLabel = PrimitiveTriggerMenuGroupLabel;
 export const TriggerMenuEmpty = PrimitiveTriggerMenuEmpty;
-export const TriggerMenuStatus = PrimitiveTriggerMenuStatus;
 
 export function TriggerMenuContent(props: ComponentProps<typeof PrimitiveTriggerMenuContent>) {
   return (

@@ -59,7 +59,7 @@ export function evaluateWorkflowBranchLabel(
   return false;
 }
 
-export function lineNumberAt(source: string, index: number): number {
+function lineNumberAt(source: string, index: number): number {
   let line = 1;
   for (let i = 0; i < index && i < source.length; i += 1) {
     if (source.charCodeAt(i) === 10) line += 1;

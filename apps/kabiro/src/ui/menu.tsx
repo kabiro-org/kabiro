@@ -1,14 +1,9 @@
 import {
-  createMenuController,
   Menu as PrimitiveMenu,
   MenuContent as PrimitiveMenuContent,
-  MenuContextTrigger as PrimitiveMenuContextTrigger,
-  MenuGroup as PrimitiveMenuGroup,
-  MenuGroupLabel as PrimitiveMenuGroupLabel,
   MenuItem as PrimitiveMenuItem,
   MenuItemIcon as PrimitiveMenuItemIcon,
   MenuSeparator as PrimitiveMenuSeparator,
-  MenuShortcut as PrimitiveMenuShortcut,
   MenuTrigger as PrimitiveMenuTrigger,
 } from "@ui-sdk/solid/menu";
 import type { ComponentProps } from "solid-js";
@@ -17,12 +12,7 @@ import { mergePartClass } from "./class-name";
 
 export const Menu = PrimitiveMenu;
 export const MenuTrigger = PrimitiveMenuTrigger;
-export const MenuContextTrigger = PrimitiveMenuContextTrigger;
-export const MenuGroup = PrimitiveMenuGroup;
-export const MenuGroupLabel = PrimitiveMenuGroupLabel;
 export const MenuItemIcon = PrimitiveMenuItemIcon;
-export const MenuShortcut = PrimitiveMenuShortcut;
-export { createMenuController };
 
 export function MenuContent(props: ComponentProps<typeof PrimitiveMenuContent>) {
   return (

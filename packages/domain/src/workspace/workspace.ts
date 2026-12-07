@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const developmentWorkspaceKinds = ["personal", "ticket"] as const;
+const developmentWorkspaceKinds = ["personal", "ticket"] as const;
 export type DevelopmentWorkspaceKind = (typeof developmentWorkspaceKinds)[number];
 
 function uuidFromDigest(digest: Buffer) {

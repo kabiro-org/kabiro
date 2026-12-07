@@ -50,7 +50,7 @@ export type PanelCommandContext = {
   onCaptureCleared: () => void;
 };
 
-export function restoreScopeState(options: {
+function restoreScopeState(options: {
   key: string;
   commandKey: string;
   compact: boolean;
@@ -85,7 +85,7 @@ export function restoreScopeState(options: {
   return { draft, composerPhase, selectedScenario, commandState, error };
 }
 
-export function persistScopeState(options: {
+function persistScopeState(options: {
   key: string;
   draft: ReviewDraftState;
   composerPhase: ComposerPhase;

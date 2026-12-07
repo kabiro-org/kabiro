@@ -31,7 +31,7 @@ export const skillRevisionColumns = {
   published: skillRevision.published,
 };
 
-export function hashSkillContent(content: SkillContent) {
+function hashSkillContent(content: SkillContent) {
   return createHash("sha256").update(JSON.stringify(content)).digest("hex");
 }
 

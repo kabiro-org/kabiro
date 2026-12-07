@@ -48,7 +48,7 @@ export const WORKSPACE_SHARING_READERS = {
     serverCall(getChangeWriterStatus({ signal, data: [changeID] })),
 };
 
-export function errorOrFallback(cause: unknown, fallback: string): string {
+function errorOrFallback(cause: unknown, fallback: string): string {
   return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
 }
 

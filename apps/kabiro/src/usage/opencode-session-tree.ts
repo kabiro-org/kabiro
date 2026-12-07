@@ -18,6 +18,20 @@ type SessionTreeClient = {
   };
 };
 
+async function resolveRootDirectory(
+  client: SessionTreeClient,
+  root: string,
+  current: string | undefined,
+) {
+  if (current) return current;
+  const session = await client.session.get(
+    { sessionID: root },
+    { signal: AbortSignal.timeout(5_000) },
+  );
+  if (session.id !== root) throw new Error("OpenCode root Session has inconsistent ancestry");
+  return nativeDirectory.parse(session.location.directory);
+}
+
 // Child Sessions and native shell commands may outlive the primary agent loop.
 // The same ancestry check owns lifecycle confirmation and usage attribution.
 export async function listOpenCodeSessionTree(
@@ -39,16 +53,8 @@ export async function listOpenCodeSessionTree(
         { signal: AbortSignal.timeout(5_000) },
       );
       for (const child of page.data) {
-        if (!directory) {
-          const session = await client.session.get(
-            { sessionID: root },
-            { signal: AbortSignal.timeout(5_000) },
-          );
-          if (session.id !== root)
-            throw new Error("OpenCode root Session has inconsistent ancestry");
-          directory = nativeDirectory.parse(session.location.directory);
-        }
-        if (child.parentID !== result[index] || child.location.directory !== directory)
+        directory = await resolveRootDirectory(client, root, directory);
+        if (child.parentID !== parentID || child.location.directory !== directory)
           throw new Error("OpenCode child Session has inconsistent ancestry");
         if (!seen.has(child.id)) {
           seen.add(child.id);
@@ -56,8 +62,10 @@ export async function listOpenCodeSessionTree(
         }
       }
       cursor = page.cursor.next ?? undefined;
-      if (cursor && cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
-      if (cursor) cursors.add(cursor);
+      if (cursor) {
+        if (cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
+        cursors.add(cursor);
+      }
       if (seen.size > 1_000) throw new Error("OpenCode Session tree exceeds its observation bound");
     } while (cursor);
   }

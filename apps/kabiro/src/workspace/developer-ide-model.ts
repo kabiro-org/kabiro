@@ -2,7 +2,7 @@ import type { DeveloperIDEState } from "#domain/workspace/developer-ide";
 import { isUnreachable } from "../command-error";
 import { t } from "../i18n/client";
 
-export type EditorAttachment = { epoch: number; url: string };
+type EditorAttachment = { epoch: number; url: string };
 
 export type EditorPhase =
   | {
@@ -158,10 +158,6 @@ export function editorSelectedWorkspace(phase: EditorPhase): string | undefined 
 
 export function editorErrorMessage(phase: EditorPhase): string {
   return phase.kind === "failed" ? phase.message : "";
-}
-
-export function editorIsSlow(phase: EditorPhase): boolean {
-  return phase.kind === "loading-frame" && phase.slow;
 }
 
 export function editorPlaceholderMessage(phase: EditorPhase): string {

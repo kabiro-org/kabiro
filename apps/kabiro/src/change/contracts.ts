@@ -6,7 +6,7 @@ import { technicalDesignContentInput } from "#domain/requirement/technical-desig
 import type { KabiroZeroSchema } from "#zero-schema";
 import { optionalString } from "../optional-values";
 
-export const requirementProposalSchema = z.object({
+const requirementProposalSchema = z.object({
   id: z.uuid(),
   ticket: z.object({ title: z.string(), description: z.string() }),
   requirement: requirementContentInput,
@@ -20,7 +20,7 @@ export const requirementProposalSchema = z.object({
 
 export type RequirementProposal = z.infer<typeof requirementProposalSchema>;
 
-export type TicketEdit = { title: string; description: string };
+type TicketEdit = { title: string; description: string };
 
 export type TicketDraft = TicketEdit & {
   requirement: RequirementContent;
@@ -49,7 +49,7 @@ export type Ticket = Pick<
   convertedToEpicId?: string | null | undefined;
 };
 
-export const requirementRevisionSchema = z.object({
+const requirementRevisionSchema = z.object({
   id: z.string(),
   ordinal: z.coerce.number(),
   canonicalContent: z.string(),
@@ -64,7 +64,7 @@ export const requirementRevisionSchema = z.object({
 
 export type RequirementRevision = z.infer<typeof requirementRevisionSchema>;
 
-export const ticketDocumentRevisionSchema = requirementRevisionSchema.extend({
+const ticketDocumentRevisionSchema = requirementRevisionSchema.extend({
   title: z.string(),
   description: z.string(),
   requirementRevisionId: z.uuid().nullable(),
@@ -74,7 +74,7 @@ export const ticketDocumentRevisionSchema = requirementRevisionSchema.extend({
 export type TicketDocumentRevision = z.infer<typeof ticketDocumentRevisionSchema>;
 
 // Exact base for the next write, independent of delayed read projections.
-export const ticketDocumentSaveSchema = z.object({
+const ticketDocumentSaveSchema = z.object({
   id: z.uuid(),
   ticketVersion: z.number().int().positive(),
   requirementRevisionId: z.uuid().nullable(),

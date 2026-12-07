@@ -36,7 +36,6 @@ import {
   type BrowserInstallation,
   browserInstallation,
   configuredSubstrateBrowser,
-  type NativeResourceState,
   parentInput,
   sameBrowserScope,
 } from "./substrate-browser-state";
@@ -46,12 +45,7 @@ import {
 } from "./substrate-browser-template";
 import type { SubstrateInstallationConfiguration } from "./substrate-workspaces";
 
-export {
-  type BrowserExecutionAuthority,
-  type BrowserExecutionScope,
-  configuredSubstrateBrowser,
-  type NativeResourceState,
-};
+export type { BrowserExecutionAuthority, BrowserExecutionScope };
 
 const PREVIEW_DESKTOP_KIND = "runtime.preview_desktop";
 const PREVIEW_DESKTOP_SCOPE = "runtime_attempt";
@@ -125,7 +119,7 @@ export function createSubstrateBrowsers(
         AND (payload->>'oomCrashed')::boolean = true
       ORDER BY (payload->>'memoryMiB')::int DESC
       LIMIT 1`;
-    if (!failed || !failed.memoryMiB || !failed.cpuMilli) return null;
+    if (!failed?.memoryMiB || !failed.cpuMilli) return null;
     return nextOomStepUp(failed);
   }
   const call = options.call ?? createPersistentSubstrateControl(installation.connection);

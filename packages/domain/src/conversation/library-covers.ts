@@ -33,7 +33,7 @@ export const libraryCoverCatalog = [
   { key: "offset-discs", name: "Offset discs" },
 ] as const;
 
-export const libraryCoverKey = z.enum(libraryCoverCatalog.map((cover) => cover.key));
+const libraryCoverKey = z.enum(libraryCoverCatalog.map((cover) => cover.key));
 export type LibraryCoverKey = z.infer<typeof libraryCoverKey>;
 export const libraryCoverState = z.object({
   key: libraryCoverKey,

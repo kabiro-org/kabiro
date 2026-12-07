@@ -245,18 +245,3 @@ export function calculateAddFeedbackPosition(surfaceWidth: number | undefined): 
     y: 12,
   };
 }
-
-export function recordingEmptyMessage(recording: VisualReview["recording"] | undefined): string {
-  if (recording?.state === "deleted")
-    return "This QA video was removed. Original comment frames and feedback remain.";
-  if (["recording", "intended"].includes(recording?.state ?? ""))
-    return "Recording the current QA flow. The video becomes available when capture finishes.";
-  return recording?.reason ?? "No complete QA recording yet.";
-}
-
-export function scenarioStatusLabel(status: VisualReview["scenarios"][number]["status"]): string {
-  if (status === "passed") return "Passed";
-  if (status === "failed") return "Failed";
-  if (status === "unverified") return "Check manually";
-  return "In progress";
-}

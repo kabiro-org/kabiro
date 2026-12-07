@@ -67,7 +67,7 @@ function TechnicalProse(props: {
   );
 }
 
-export function ArchitectureFigure(props: {
+function ArchitectureFigure(props: {
   diagram: TechnicalDesignContent["diagrams"][number];
   svg: string | null;
 }) {

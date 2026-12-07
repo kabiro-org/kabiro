@@ -1,44 +1,12 @@
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport, McpServer } from "@modelcontextprotocol/server";
-import {
-  assignKabiroEpicCommand,
-  createKabiroEpicCommand,
-  createKabiroTicketCommand,
-  openKabiroViewCommand,
-  updateKabiroTicketCommand,
-} from "./kabiro-actions";
+import { createKabiroTicketCommand } from "./kabiro-actions";
 import { registerKabiroReadTools } from "./kabiro-read-tools";
-import {
-  canCreateKabiroTicket,
-  type KabiroMCPInput,
-  kabiroAssignEpicInput,
-  kabiroCreateEpicInput,
-  kabiroCreateTicketInput,
-  kabiroOpenViewInput,
-  kabiroRouteToWorkerInput,
-  kabiroStopWorkerInput,
-  kabiroUpdateTicketInput,
-  kabiroWorkerStatusInput,
-} from "./kabiro-schemas";
+import { canCreateKabiroTicket, type KabiroMCPInput } from "./kabiro-schemas";
 import { registerKabiroPlanningTools, registerKabiroWorkerTools } from "./kabiro-worker-tools";
 import type { MCPSourceTool } from "./source-tool-contract";
 
-export {
-  assignKabiroEpicCommand,
-  canCreateKabiroTicket,
-  createKabiroEpicCommand,
-  createKabiroTicketCommand,
-  kabiroAssignEpicInput,
-  kabiroCreateEpicInput,
-  kabiroCreateTicketInput,
-  kabiroOpenViewInput,
-  kabiroRouteToWorkerInput,
-  kabiroStopWorkerInput,
-  kabiroUpdateTicketInput,
-  kabiroWorkerStatusInput,
-  openKabiroViewCommand,
-  updateKabiroTicketCommand,
-};
+export { createKabiroTicketCommand };
 
 /** A real SDK MCP server, scoped to one admitted turn, not another public service. */
 export async function connectKabiroMCP(input: KabiroMCPInput) {

@@ -4,7 +4,6 @@ export { publishWorkspaceCandidate, submittedCandidate } from "./candidate-state
 export type { createAgentController } from "./controller";
 export {
   createOpenCodeClient,
-  listOpenCodeSessionTree,
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 export { type CodingRuntimeShutdown, createCodingRuntimeShutdown } from "./runtime-shutdown";

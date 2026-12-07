@@ -1,50 +1,8 @@
 import { spawn } from "node:child_process";
-import { resolve } from "node:path";
 import { z } from "zod";
-import type { createDatabase } from "#db/client";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import { eventually } from "./kabiro-process";
 
-export async function recordedEditorIdentity(
-  database: ReturnType<typeof createDatabase>,
-  userID: string,
-) {
-  const [editor] = await database.client<Array<{ resourceID: string; epoch: string }>>`
-    SELECT payload->>'resourceId' AS "resourceID",payload->>'serviceEpoch' AS epoch
-    FROM kabiro.operation
-    WHERE kind='workspace.developer_ide' AND scope_type='user' AND scope_id=${userID}`;
-  if (!editor) return undefined;
-  return developerIDEIdentity(userID, Number(editor.epoch), editor.resourceID);
-}
-
-export async function requireOwnedProjectSourceRetention(
-  database: ReturnType<typeof createDatabase>,
-  projectID: string,
-) {
-  z.uuid().parse(projectID);
-  // Read-only product-state evidence, not native-resource deletion or a restore
-  // proof. Workspace Stop must already have retained Source and confirmed Delete.
-  const [unsettled] = await database.client`
-    SELECT 'runtime' AS kind FROM kabiro.runtime_attempt attempt
-      WHERE attempt.project_id=${projectID}
-        AND (attempt.state<>'stopped' OR attempt.deleted_at IS NULL)
-    UNION ALL
-    SELECT 'source' AS kind FROM kabiro.substrate_source source
-      JOIN kabiro.development_workspace workspace ON workspace.id=source.workspace_id
-      LEFT JOIN kabiro.runtime_attempt attempt ON attempt.actor_uid=source.actor_uid
-      WHERE workspace.project_id=${projectID}
-        AND (source.owner<>'service' OR NOT source.writable
-          OR source.generation<1 OR source.checkpoint IS NULL OR source.service_base IS NULL
-          OR source.checkpoint->>'actorUID' IS DISTINCT FROM source.actor_uid::text
-          OR attempt.deleted_at IS NULL)
-    LIMIT 1`;
-  if (unsettled)
-    throw new Error(
-      "Native fixture cleanup requires confirmed Actor Stop and independent retained Source; no data was released",
-    );
-}
-
-export async function editorFixtureKubectl(args: string[], input?: unknown, timeout = 30_000) {
+async function editorFixtureKubectl(args: string[], input?: unknown, timeout = 30_000) {
   if (!Number.isInteger(timeout) || timeout < 1_000 || timeout > 300_000)
     throw new Error("Owned fixture command timeout is outside its bound");
   const child = spawn("kubectl", ["--context", "orbstack", ...args], {
@@ -73,64 +31,6 @@ export async function editorFixtureKubectl(args: string[], input?: unknown, time
   child.stdin.on("error", () => {});
   child.stdin.end(input === undefined ? undefined : JSON.stringify(input));
   return result;
-}
-
-export async function editorFixtureNamespaces() {
-  return (
-    z
-      .object({
-        items: z.array(
-          z.object({
-            metadata: z.object({
-              name: z.string(),
-              uid: z.string(),
-              labels: z.record(z.string(), z.string()).default({}),
-            }),
-          }),
-        ),
-      })
-      .parse(JSON.parse(await editorFixtureKubectl(["get", "namespaces", "-o", "json"])))
-      // Unassigned reserve expiry is independent of this fixture. Used slots and all source/runtime
-      // Namespaces still participate; reserve proofs separately verify exact slot cleanup.
-      .items.filter(({ metadata }) => {
-        const slot = metadata.labels["kabiro.dev/execution-slot"];
-        return !(
-          slot &&
-          metadata.labels["app.kubernetes.io/managed-by"] === "kabiro" &&
-          metadata.labels["kabiro.dev/runtime-owner"] === slot &&
-          metadata.labels["kabiro.dev/runtime-attempt"] === slot &&
-          metadata.labels["kabiro.dev/runtime-generation"] === "0" &&
-          metadata.name === `kabiro-reserve-${slot.replaceAll("-", "").slice(0, 12)}`
-        );
-      })
-      .map(({ metadata }) => ({ name: metadata.name, uid: metadata.uid }))
-  );
-}
-
-// Keep fixture teardown outside the browser driver's process. The child retains
-// the same ownership/UID checks and reports completion only after observing absence.
-export async function removeEditorFixtureNamespaceInChild(
-  namespace: string,
-  ownership: { ownerID: string; uid?: string },
-) {
-  const child = Bun.spawn(
-    [
-      process.execPath,
-      resolve("test/fixtures/editor-source-cleanup.ts"),
-      JSON.stringify({ namespace, ...ownership }),
-    ],
-    { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
-  );
-  const timer = setTimeout(() => child.kill("SIGKILL"), 90_000);
-  const [output, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    child.exited,
-  ]).finally(() => clearTimeout(timer));
-  if (status !== 0 || output.length > 8_192)
-    throw new Error("Owned source cleanup child did not confirm removal");
-  z.object({ removed: z.literal(true) })
-    .strict()
-    .parse(JSON.parse(output));
 }
 
 async function editorFixtureNamespace(name: string) {

@@ -181,12 +181,15 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
     await f.controller(rpc);
     const [provision] = await f.database.client<{ configuration: Record<string, unknown> }[]>`
       SELECT intent->'configuration' AS configuration FROM kabiro.substrate_provision WHERE owner_id=${f.workspaceID} AND kind='workspace'`;
-    const { projectID: _project, ...configuration } = provision!.configuration;
+    if (!provision) throw new Error("Workspace provision missing");
+    const { projectID: _project, ...configuration } = provision.configuration;
     const installation = substrateInstallationConfiguration(configuration);
     const store = createAgentTurnStore(f.database);
     const [approval] = await f.database.client<{ revision: string }[]>`
       SELECT approval.requirement_revision_id AS revision FROM kabiro.change change
       JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id WHERE change.id=${f.changeID}`;
+    if (!approval) throw new Error("Requirement approval missing");
+    const approvalRevision = approval.revision;
 
     const writers = createChangeWriterController({
       database: f.database,
@@ -214,7 +217,7 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
           skillRevisionIds: [],
           requiredSkillRevisionIds: [],
           conversationVersion: null,
-          requirementRevisionId: approval!.revision,
+          requirementRevisionId: approvalRevision,
         },
         (sql, record) => claimAgentWriterIn(sql, f.changeID, record.id, f.userID),
       );
@@ -402,8 +405,9 @@ test("Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Previ
     const { turn, ownerToken } = await h.openTurn();
     const grant = await h.browserController.prepare(turn.id, ownerToken);
     const auth = await h.browserController.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
+    if (!auth) throw new Error("Browser authorization missing");
     await h.browserController.call(
-      auth!.session,
+      auth.session,
       ownerToken,
       {
         name: "browser_open",
@@ -427,12 +431,12 @@ test("Pattern 1 E2E: Project compute tier sizes Workspace, QA Browser, and Previ
 
     // 4. Preview Desktop Actor provisions at Medium preview tier (1500m / 1536 MiB)
     const previewId = await h.native.ensurePreviewDesktop(h.attemptID, h.userID);
-    expect(previewId).toBeTruthy();
+    if (!previewId) throw new Error("Preview desktop ID missing");
     const previewCreate = h.calls.find(
       (c) =>
         c.method === "CreateActorTemplate" &&
         (c.input["actorTemplate"] as MockResource).metadata.name ===
-          `browser-${previewId!.replaceAll("-", "")}`,
+          `browser-${previewId.replaceAll("-", "")}`,
     );
     expect(
       (previewCreate?.input["actorTemplate"] as MockResource | undefined)?.resources?.limits,
@@ -466,8 +470,9 @@ test("Pattern 3 E2E: Host burst overcommit lets burstable desktops reserve soft 
     const { turn, ownerToken } = await h.openTurn();
     const grant = await h.browserController.prepare(turn.id, ownerToken);
     const auth = await h.browserController.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
+    if (!auth) throw new Error("Browser authorization missing");
     await h.browserController.call(
-      auth!.session,
+      auth.session,
       ownerToken,
       {
         name: "browser_open",
@@ -525,12 +530,12 @@ test("Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escala
       }
     };
     const previewId = await h.native.ensurePreviewDesktop(h.attemptID, h.userID);
-    expect(previewId).toBeTruthy();
+    if (!previewId) throw new Error("Preview desktop ID missing");
     expect(previewResumes).toBe(2);
     // Crashed actor & template were cleanly deleted with strict preconditions
     expect(h.calls.filter((c) => c.method === "DeleteActor")).toHaveLength(1);
     expect(h.calls.filter((c) => c.method === "DeleteActorTemplate")).toHaveLength(1);
-    const activePreviewTpl = h.templates.get(`browser-${previewId!.replaceAll("-", "")}`);
+    const activePreviewTpl = h.templates.get(`browser-${previewId.replaceAll("-", "")}`);
     expect(activePreviewTpl?.resources?.limits).toEqual({
       cpuMillicores: "1500",
       memoryBytes: String(1536 * 1024 ** 2),
@@ -548,9 +553,9 @@ test("Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escala
       h.attemptID,
       h.userID,
     );
-    expect(restartedPreviewId).toBeTruthy();
+    if (!restartedPreviewId) throw new Error("Restarted preview desktop ID missing");
     expect(
-      h.templates.get(`browser-${restartedPreviewId!.replaceAll("-", "")}`)?.resources?.limits,
+      h.templates.get(`browser-${restartedPreviewId.replaceAll("-", "")}`)?.resources?.limits,
     ).toEqual({
       cpuMillicores: "1500",
       memoryBytes: String(1536 * 1024 ** 2),
@@ -572,9 +577,10 @@ test("Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escala
     const turn1 = await h.openTurn();
     const grant1 = await h.browserController.prepare(turn1.turn.id, turn1.ownerToken);
     const auth1 = await h.browserController.authorize(grant1.sessionID, `Bearer ${grant1.bearer}`);
+    if (!auth1) throw new Error("Browser authorization missing");
     await expect(
       h.browserController.call(
-        auth1!.session,
+        auth1.session,
         turn1.ownerToken,
         {
           name: "browser_open",
@@ -588,8 +594,9 @@ test("Pattern 2 E2E: OOM auto-step-up recovers Preview Desktop inline and escala
     const turn2 = await h.openTurn();
     const grant2 = await h.browserController.prepare(turn2.turn.id, turn2.ownerToken);
     const auth2 = await h.browserController.authorize(grant2.sessionID, `Bearer ${grant2.bearer}`);
+    if (!auth2) throw new Error("Browser authorization missing");
     await h.browserController.call(
-      auth2!.session,
+      auth2.session,
       turn2.ownerToken,
       {
         name: "browser_open",
@@ -644,8 +651,9 @@ test("Factory Review Loop E2E: live read-only QA VNC, interactive Preview VNC, .
     const { turn, ownerToken } = await h.openTurn();
     const grant = await h.browserController.prepare(turn.id, ownerToken);
     const auth = await h.browserController.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
+    if (!auth) throw new Error("Browser authorization missing");
     await h.browserController.call(
-      auth!.session,
+      auth.session,
       ownerToken,
       {
         name: "browser_open",

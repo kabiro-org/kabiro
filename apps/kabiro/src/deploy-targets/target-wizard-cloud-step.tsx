@@ -11,7 +11,7 @@ import { Input } from "../ui/input";
 import { ProviderIcon } from "./provider-icon";
 import { ENVIRONMENTS, regionPresetsFor } from "./target-wizard-providers";
 
-export const QUICK_PROVIDERS: ReadonlyArray<{
+const QUICK_PROVIDERS: ReadonlyArray<{
   value: DeployTargetProvider;
   label: string;
   tagline: string;
@@ -21,7 +21,7 @@ export const QUICK_PROVIDERS: ReadonlyArray<{
   { value: "kubernetes", label: "Kubernetes", tagline: "Kubeconfig file" },
 ];
 
-export const HYPERSCALER_PROVIDERS: ReadonlyArray<{
+const HYPERSCALER_PROVIDERS: ReadonlyArray<{
   value: DeployTargetProvider;
   label: string;
   tagline: string;

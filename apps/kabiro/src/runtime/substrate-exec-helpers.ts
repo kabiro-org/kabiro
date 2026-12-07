@@ -21,7 +21,7 @@ import { type ActorRPC, actorRPCOrigin } from "./substrate-rpc-facts";
 
 export type Database = ReturnType<typeof createDatabase>;
 
-export const configurationSchema = z.strictObject({
+const configurationSchema = z.strictObject({
   deployment: z.enum(["owned-test", "fresh-workspaces"]),
   database: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/),
   projectID: z.uuid(),
@@ -63,12 +63,12 @@ export const configurationSchema = z.strictObject({
 });
 export type SubstrateConfiguration = z.infer<typeof configurationSchema>;
 
-export const verificationConfiguration = configurationSchema
+const verificationConfiguration = configurationSchema
   .omit({ workspaceID: true })
   .extend({ verificationID: z.uuid() });
 export type SubstrateVerificationConfiguration = z.infer<typeof verificationConfiguration>;
 
-export const isolatedConfiguration = configurationSchema.omit({ workspaceID: true }).extend({
+const isolatedConfiguration = configurationSchema.omit({ workspaceID: true }).extend({
   isolatedID: z.uuid(),
   isolatedKind: z.enum(["staging", "publication"]),
   promotionID: z.uuid().nullable(),
@@ -85,7 +85,7 @@ export type SubstrateExecutionConfig =
   | SubstrateVerificationConfiguration
   | SubstrateIsolatedConfiguration;
 
-export type RetainedIntent = SubstrateExecutionConfig & {
+type RetainedIntent = SubstrateExecutionConfig & {
   actorSelector: Record<string, string>;
   sourceRestoreProtocol?: 2;
 };
@@ -286,7 +286,7 @@ export function requireDurableROOTFS(
   return requireROOTFSSnapshot(actor, binding, expected);
 }
 
-export function requireROOTFSSnapshot(
+function requireROOTFSSnapshot(
   actor: NativeActor,
   binding: Pick<Binding, "intent" | "atespace" | "actorUID">,
   expected?: {

@@ -29,7 +29,7 @@ export const monitoringChange = z
   .object({ commandId: z.uuid(), expectedVersion: z.number().int().positive() })
   .strict();
 
-export const monitoringIncidentState = z.enum([
+const monitoringIncidentState = z.enum([
   "queued",
   "diagnosing",
   "insufficient-context",

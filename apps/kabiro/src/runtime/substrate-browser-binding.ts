@@ -95,7 +95,7 @@ async function readAttemptBrowserStepUpIn(
       AND (op.payload->>'oomCrashed')::boolean = true
     ORDER BY (op.payload->>'memoryMiB')::int DESC
     LIMIT 1`;
-  if (!failed || !failed.memoryMiB || !failed.cpuMilli) return null;
+  if (!failed?.memoryMiB || !failed.cpuMilli) return null;
   return nextOomStepUp(failed);
 }
 

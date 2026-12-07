@@ -9,7 +9,7 @@ type FollowableMessage = {
     | undefined;
 };
 
-export type FollowTarget = { path: string; line?: number };
+type FollowTarget = { path: string; line?: number };
 
 const editTools = new Set(["write", "edit", "apply_patch"]);
 

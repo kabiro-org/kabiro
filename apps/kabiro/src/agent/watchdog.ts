@@ -6,7 +6,7 @@ import type { createModelConnections, createModelSettingsController } from "../m
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import type { Database } from "./controller-types";
 
-export const workerWatchdogVerdictSchema = z.object({
+const workerWatchdogVerdictSchema = z.object({
   verdict: z.enum(["progressing", "looping", "drifting", "needs-decision"]),
   reason: z.string().trim().min(1).max(160),
 });
