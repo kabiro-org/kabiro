@@ -4,7 +4,7 @@ import {
   type ConversationStreamEvent,
   type ConversationView,
   conversationStreamEventSchema,
-} from "../project-agent/contracts";
+} from "./contracts";
 
 // Consume one admitted command. Only read-only observations may reconnect.
 export async function streamConversation(

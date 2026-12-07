@@ -444,7 +444,6 @@ function cycles(graph: ReadonlyMap<string, Module>) {
 // New cross-feature runtime cycles are forbidden; remove entries as cycles are untangled.
 const allowedFeatureCyclePairs = new Set([
   "access <-> agent",
-  "access <-> knowledge",
   "access <-> workspace",
   "agent <-> attachments",
   "agent <-> mcp",
@@ -452,17 +451,14 @@ const allowedFeatureCyclePairs = new Set([
   "agent <-> review",
   "agent <-> runtime",
   "agent <-> workspace",
-  "conversations <-> project-agent",
   "delivery <-> monitoring",
   "editor <-> knowledge",
   "knowledge <-> project-agent",
   "knowledge <-> tickets",
-  "mcp <-> monitoring",
   "mcp <-> project-agent",
   "monitoring <-> project-agent",
   "review <-> tickets",
   "runtime <-> workspace",
-  "storage <-> workspace",
 ]);
 
 function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {

@@ -6,9 +6,9 @@ import {
   type MCPRole,
   resolveMCPChoice,
 } from "#domain/conversation/mcp-library";
+import { monitoringSourceAvailable } from "#domain/conversation/monitoring";
 import { t } from "../i18n/client";
 import { LibraryCoverPicker } from "../library-covers/picker";
-import { monitoringSourceAvailable } from "../monitoring/client";
 import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";

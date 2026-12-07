@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MCPLibraryView } from "./mcp-library";
 
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
@@ -77,3 +78,21 @@ export const monitoringView = z.object({
     }),
   ),
 });
+
+export function monitoringSourceAvailable(
+  entry: MCPLibraryView["entries"][number],
+  projectId: string,
+) {
+  const connection = entry.connection;
+  const revision = entry.revisions.find((item) => item.id === connection?.revisionId);
+  return (
+    entry.scope !== "personal" &&
+    (entry.scope !== "project" || entry.projectId === projectId) &&
+    connection?.state === "ready" &&
+    Boolean(connection.allowedTools.length) &&
+    Boolean(
+      revision?.content.roles.includes("planning") && revision.content.roles.includes("build"),
+    ) &&
+    (entry.scope !== "system" || connection.projectGrants.includes(projectId))
+  );
+}

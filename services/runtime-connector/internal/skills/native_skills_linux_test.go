@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +62,7 @@ func TestNativeSkillsCommandCancelsDescendants(t *testing.T) {
 	until = time.Now().Add(time.Second)
 	for {
 		data, err := os.ReadFile("/proc/" + strconv.Itoa(descendant) + "/stat")
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
 			return
 		}
 		if err != nil {

@@ -4,8 +4,12 @@ import { resolve } from "node:path";
 import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { attachment, operation, reviewMedia, substrateSource } from "#db/schema";
-import { sourceCheckpointObjects } from "../workspace/api";
-import { createPrivateObjects, objectDigest, type PrivateObjects } from "./objects";
+import {
+  createPrivateObjects,
+  objectDigest,
+  type PrivateObjects,
+  sourceCheckpointObjects,
+} from "./objects";
 
 export async function requireObjectStorage(
   database: ReturnType<typeof createDatabase>,

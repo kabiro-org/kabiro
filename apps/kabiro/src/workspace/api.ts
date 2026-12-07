@@ -10,4 +10,4 @@ export { admitInitialSourceSeedIn } from "./source-initialization";
 export type { SourceStartupConfiguration } from "./source-startup";
 export { resolvePublicSSHConfig } from "./ssh-gateway";
 export { type createWorkspaceSubmission, workspaceSubmissionInput } from "./submission";
-export { type SubstrateSourceHandoff, sourceCheckpointObjects } from "./substrate-source";
+export type { SubstrateSourceHandoff } from "./substrate-source";
