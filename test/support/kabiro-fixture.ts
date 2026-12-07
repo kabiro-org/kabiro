@@ -87,8 +87,6 @@ export async function deleteKabiroProject(
           SELECT id::text FROM kabiro.operation
           WHERE kind='workspace.command' AND scope_type='workspace'
             AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
-      await transaction`DELETE FROM kabiro.project_delivery_queue WHERE project_id=${projectID}`;
-      await transaction`DELETE FROM kabiro.project_staging_preview WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.change_editing_request WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.agent_turn_coding_pause WHERE turn_id IN (SELECT id FROM kabiro.agent_turn WHERE project_id=${projectID})`;
       await transaction`DELETE FROM kabiro.staging_promotion WHERE project_id=${projectID}`;
@@ -96,7 +94,6 @@ export async function deleteKabiroProject(
       await transaction`DELETE FROM kabiro.project_setup_readiness WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.release_access_grant WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.attachment_draft WHERE project_id=${projectID}`;
-      await transaction`DELETE FROM kabiro.knowledge_page_alias WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.operation
         WHERE (scope_type='project' AND scope_id=${projectID})
            OR (kind='forge.grant' AND payload->>'projectId'=${projectID})
@@ -151,9 +148,6 @@ export async function deleteKabiroProject(
         DELETE FROM kabiro.verification
         WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})
       `;
-      await transaction`DELETE FROM kabiro.runtime_compute_wait WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id = ${projectID})`;
-      await transaction`DELETE FROM kabiro.runtime_environment_intent WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id = ${projectID})`;
-      await transaction`DELETE FROM kabiro.runtime_staging_configuration WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
       await transaction`DELETE FROM kabiro.substrate_provision WHERE kind='workspace' AND owner_id IN (SELECT id FROM kabiro.development_workspace WHERE project_id = ${projectID})`;
       await transaction`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;

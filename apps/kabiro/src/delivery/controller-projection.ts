@@ -228,26 +228,23 @@ export async function getDeliveryView(database: Database, changeID: string) {
       CASE WHEN verification.state IN ('pending','runner-starting')
         AND verification_runtime.state IN ('create-intended','starting')
         THEN left(nullif(verification_runtime.failure,''),1000) END AS "verificationPreparationFailure",
-      EXISTS(SELECT 1 FROM kabiro.runtime_compute_wait waiting
-        WHERE waiting.attempt_id=verification_runtime.id
-          AND waiting.state='waiting'
-          AND waiting.reason='compute-capacity'
-          AND verification_runtime.verification_id=verification.id
-          AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
-          AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL
-          AND verification.state IN ('pending','runner-starting')
-          AND change.state='active' AND change.cancel_requested_at IS NULL
-          AND session.state='committed' AND NOT session.stop_pending
-          AND writer.state IN ('agent','unassigned')
-          AND EXISTS(SELECT 1 FROM auth."user" principal
-            JOIN kabiro.account_access access ON access.user_id=principal.id
-            WHERE principal.id=verification.created_by
-              AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL
-              AND (EXISTS(SELECT 1 FROM kabiro.project_membership membership
-                WHERE membership.project_id=change.project_id AND membership.user_id=principal.id)
-                OR access.administrator_since IS NOT NULL))
-          AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id
-            AND state<>'cancelled' AND trashed_at IS NULL)) AS "verificationComputeWait",
+      (verification_runtime.compute_wait_reason='compute-capacity'
+        AND verification_runtime.verification_id=verification.id
+        AND verification_runtime.state='starting' AND nullif(verification_runtime.failure,'') IS NULL
+        AND verification_runtime.ready_at IS NULL AND verification_runtime.stop_intended_at IS NULL
+        AND verification.state IN ('pending','runner-starting')
+        AND change.state='active' AND change.cancel_requested_at IS NULL
+        AND session.state='committed' AND NOT session.stop_pending
+        AND writer.state IN ('agent','unassigned')
+        AND EXISTS(SELECT 1 FROM auth."user" principal
+          JOIN kabiro.account_access access ON access.user_id=principal.id
+          WHERE principal.id=verification.created_by
+            AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL
+            AND (EXISTS(SELECT 1 FROM kabiro.project_membership membership
+              WHERE membership.project_id=change.project_id AND membership.user_id=principal.id)
+              OR access.administrator_since IS NOT NULL))
+        AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id
+          AND state<>'cancelled' AND trashed_at IS NULL)) IS TRUE AS "verificationComputeWait",
       CASE WHEN failed_verification.id IS NOT NULL THEN 'execution-failed'
         WHEN verification.state='failed' THEN verification.diagnosis->>'kind' END AS "verificationFailureKind",
       CASE WHEN latest_turn.input->>'kind'='change-repair' THEN latest_turn.state::text END AS "correctionState",

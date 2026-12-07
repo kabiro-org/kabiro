@@ -3,9 +3,9 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
-  learningPolicy,
   learningReview,
   operation,
+  project,
   learningProposal as proposalRecord,
 } from "#db/schema";
 import { learningProposal, learningTarget, learningView } from "#domain/conversation/learning";
@@ -15,7 +15,6 @@ import {
   type LearningAccess,
   type LearningDatabase,
   type LearningTargets,
-  policyScopeKey,
   resolveLearningRights,
   reviewVisibility,
   tryAuthorizeTarget,
@@ -51,20 +50,37 @@ async function loadPoliciesForView(
   ownerId: string | null,
 ) {
   if (!projectId) return [];
-  const scopeKeys = ownerId
-    ? [policyScopeKey(projectId, null), policyScopeKey(projectId, ownerId)]
-    : [policyScopeKey(projectId, null)];
-  return db
-    .select({
-      ownerId: learningPolicy.ownerId,
-      enabled: learningPolicy.enabled,
-      automaticSkills: learningPolicy.automaticSkills,
-      version: learningPolicy.version,
-    })
-    .from(learningPolicy)
-    .where(
-      and(eq(learningPolicy.projectId, projectId), inArray(learningPolicy.scopeKey, scopeKeys)),
-    );
+  const [row] = await db
+    .select({ learningPolicy: project.learningPolicy })
+    .from(project)
+    .where(eq(project.id, projectId));
+  const policies = row?.learningPolicy;
+  if (!policies) return [];
+  const result: Array<{
+    ownerId: string | null;
+    enabled: boolean;
+    automaticSkills: boolean;
+    version: number;
+  }> = [];
+  const projectPolicy = policies["project"];
+  if (projectPolicy) {
+    result.push({
+      ownerId: null,
+      enabled: projectPolicy.enabled,
+      automaticSkills: projectPolicy.automaticSkills,
+      version: projectPolicy.version,
+    });
+  }
+  const personalPolicy = ownerId ? policies[ownerId] : undefined;
+  if (ownerId && personalPolicy) {
+    result.push({
+      ownerId,
+      enabled: personalPolicy.enabled,
+      automaticSkills: personalPolicy.automaticSkills,
+      version: personalPolicy.version,
+    });
+  }
+  return result;
 }
 
 async function loadComparisonsForView(

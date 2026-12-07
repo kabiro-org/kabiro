@@ -211,7 +211,7 @@ test.each([
       }
       const [preview] = await database.client<
         { id: string }[]
-      >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id = ${owned.projectID}`;
+      >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id = ${owned.projectID}`;
       expect(preview?.id).toBe(stagingAttemptID);
       if (boundary === "workflow") expect(verifications).toHaveLength(0);
     } finally {

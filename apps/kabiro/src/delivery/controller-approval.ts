@@ -21,7 +21,7 @@ import {
   changeWriter,
   deliveryApproval,
   operation as operationTable,
-  projectDeliveryQueue,
+  project,
   reviewFeedback,
   ticket,
 } from "#db/schema";
@@ -46,30 +46,18 @@ type ApprovalTx = ReturnType<typeof drizzleTransaction>;
 async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, changeID: string) {
   // A waiting reconciler may release our first claim during Forge reads.
   // Reclaim only a vacant slot, then keep it locked through admission.
-  // Queue-before-Change matches claim's foreign-key lock order.
+  // Project-before-Change matches claim's lock order.
   await tx
-    .update(projectDeliveryQueue)
+    .update(project)
     .set({
-      changeId: changeID,
-      state: "active",
+      deliveryQueueChangeId: changeID,
       updatedAt: query`now()`,
     })
-    .where(
-      and(
-        eq(projectDeliveryQueue.projectId, projectID),
-        isNull(projectDeliveryQueue.changeId),
-        eq(projectDeliveryQueue.state, "idle"),
-      ),
-    );
+    .where(and(eq(project.id, projectID), isNull(project.deliveryQueueChangeId)));
   const [slot] = await tx
-    .select({ projectId: projectDeliveryQueue.projectId })
-    .from(projectDeliveryQueue)
-    .where(
-      and(
-        eq(projectDeliveryQueue.projectId, projectID),
-        eq(projectDeliveryQueue.changeId, changeID),
-      ),
-    )
+    .select({ projectId: project.id })
+    .from(project)
+    .where(and(eq(project.id, projectID), eq(project.deliveryQueueChangeId, changeID)))
     .for("share");
   if (!slot)
     throw new CommandError("conflict", "This candidate no longer owns the Project Delivery slot.");

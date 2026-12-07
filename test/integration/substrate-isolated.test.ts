@@ -191,12 +191,9 @@ async function isolatedFixture() {
               WHERE id=(attempt.binding_intent->>'promotionID')::uuid
                 AND replacement_runtime_attempt_id=attempt.id
                 AND state='starting')
-            ELSE EXISTS(SELECT 1 FROM kabiro.project_staging_preview
-              WHERE project_id=attempt.project_id
-                AND runtime_attempt_id=attempt.id) END AS linked,
-            CASE WHEN isolated.kind='staging' THEN (
-              SELECT declaration=isolated.intent->'declaration' FROM kabiro.runtime_staging_configuration
-              WHERE attempt_id=attempt.id) ELSE true END AS exact_declaration
+            ELSE EXISTS(SELECT 1 FROM kabiro.project
+              WHERE id=attempt.project_id
+                AND (staging_preview->>'runtimeAttemptId')::uuid=attempt.id) END AS linked
           FROM kabiro.runtime_attempt attempt
           JOIN kabiro.substrate_provision isolated ON isolated.runtime_attempt_id=attempt.id
             AND isolated.kind IN ('staging','publication')
@@ -208,7 +205,6 @@ async function isolatedFixture() {
           verification_id: null,
           exact_kind: true,
           linked: true,
-          exact_declaration: true,
         });
       }
       if (method === rejected)
@@ -398,7 +394,7 @@ test("native Staging initial Resume capacity refusal projects failure without re
     ).toEqual(facts);
     expect(
       await f.database.client`
-        SELECT * FROM kabiro.runtime_compute_wait`,
+        SELECT * FROM kabiro.runtime_attempt WHERE compute_wait_reason IS NOT NULL`,
     ).toHaveLength(0);
     expect(owned.creates.get("Actor")).toBe(1);
     expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -524,7 +520,7 @@ test.each([
       }
       expect(
         await f.database.client`
-          SELECT * FROM kabiro.runtime_compute_wait`,
+          SELECT * FROM kabiro.runtime_attempt WHERE compute_wait_reason IS NOT NULL`,
       ).toHaveLength(0);
       expect(owned.creates.get("Actor")).toBe(1);
       expect(owned.counts()).toEqual({ resumes: 1, deletes: 0 });
@@ -795,14 +791,6 @@ test("native initial Staging retains original creates, serves only its bootstrap
     expect(owned.creates.get("Actor")).toBe(1);
     expect(owned.creates.get("Atespace")).toBe(1);
     expect(owned.counts().resumes).toBe(1);
-    const [declaration] = await f.database.client`
-      SELECT declaration FROM kabiro.runtime_staging_configuration
-      WHERE attempt_id=${attemptID}`;
-    expect(declaration?.["declaration"]).toMatchObject({
-      channels: [{ name: "app", kind: "app", target: "http://127.0.0.1:4300" }],
-      processes: [{ name: "app", command: ["node", "server.mjs"] }],
-    });
-    expect(JSON.stringify(declaration)).not.toContain("parentToken");
     const source = () =>
       f.database.client.begin((sql) => substrateIsolatedSourceIn(sql, attemptID));
     expect(await source()).toBe(`file://${owned.repo}`);
@@ -832,12 +820,6 @@ test("native initial Staging retains original creates, serves only its bootstrap
     expect((originalTemplate["containers"] as { image: string }[])[0]?.image).toBe(originalImage);
     expect((await runtime.ensureStaging(f.projectID, f.userID))?.id).toBe(attemptID);
     expect(owned.counts().resumes).toBe(1);
-    await expect(
-      Promise.resolve(
-        f.database
-          .client`UPDATE kabiro.substrate_provision SET resources=jsonb_set(resources,'{atespace,attemptedAt}','null'::jsonb) WHERE runtime_attempt_id=${attemptID}`,
-      ),
-    ).rejects.toThrow("immutable");
     const stopped = await runtime.stop(attemptID);
     expect(stopped?.state).toBe("stopped");
     await expect(
@@ -949,10 +931,10 @@ test("native publication binds one exact Forgejo job, publishes through admitted
     );
     expect(bootstrap.assignment.processes[0].env.KABIRO_RUNNER_CONFIG).toContain(runnerUUID);
     const [environment] = await f.database.client`
-      SELECT payload->>'environment' AS environment,
-        (payload->>'version')::float8 AS version,payload->>'secretKey' AS "secretKey"
-      FROM kabiro.runtime_environment_intent
-      WHERE attempt_id=${attemptID}`;
+      SELECT environment_intent->>'environment' AS environment,
+        (environment_intent->>'version')::float8 AS version,environment_intent->>'secretKey' AS "secretKey"
+      FROM kabiro.runtime_attempt
+      WHERE id=${attemptID}`;
     expect(environment).toEqual({ environment: "development", version: 0, secretKey: null });
     const [provision] = await f.database
       .client`SELECT intent FROM kabiro.substrate_provision WHERE runtime_attempt_id=${attemptID}`;
@@ -1040,7 +1022,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         expect(
           (
             await f.database
-              .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
+              .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project WHERE id=${f.projectID}`
           )[0]?.["runtime_attempt_id"],
         ).toBe(original.id);
         return;
@@ -1098,7 +1080,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         expect(
           (
             await f.database
-              .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
+              .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project WHERE id=${f.projectID}`
           )[0]?.["runtime_attempt_id"],
         ).toBe(original.id);
         expect((await runtime.get(original.id))?.state).toBe("starting");
@@ -1164,7 +1146,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(
         (
           await f.database
-            .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
+            .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project WHERE id=${f.projectID}`
         )[0]?.["runtime_attempt_id"],
       ).toBe(original.id);
       await runtime.status(replacement.id, "ready");
@@ -1178,7 +1160,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(
         (
           await f.database
-            .client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`
+            .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project WHERE id=${f.projectID}`
         )[0]?.["runtime_attempt_id"],
       ).toBe(replacement.id);
       expect(

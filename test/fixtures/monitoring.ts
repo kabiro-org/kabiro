@@ -55,13 +55,20 @@ export async function seedMonitoringDelegation(
   await sql`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,tools,allowed_tools,authorized_by)
     VALUES(${connectionID},${revisionID},'ready',1,${epoch},${JSON.stringify([tool])}::jsonb,
       ${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,${context.userID})`;
-  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id)
-    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID})`;
-  await sql`INSERT INTO kabiro.monitoring_policy(id,hook_id,delegated_by,delegation,source_ids,source_assignments)
-    VALUES(${policyID},${hookID},${context.userID},${context.delegation ?? "application-fix-and-delivery"},
+  const delegation = context.delegation ?? "application-fix-and-delivery";
+  const policySnapshot = {
+    delegatedBy: context.userID,
+    delegation,
+    instructions: null,
+    captureOtelPayloads: false,
+    sourceIds: [connectionID],
+    sourceAssignments: [assignment],
+  };
+  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,source_ids,source_assignments)
+    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},${delegation},
       ARRAY[${connectionID}]::uuid[],${JSON.stringify([assignment])}::jsonb)`;
-  await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state,ticket_id)
-    VALUES(${incidentID},${hookID},${context.projectID},${policyID},1,${monitoringDigest("owned-defect")},
+  await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,policy_snapshot,hook_version,fingerprint,payload_digest,title,context,state,ticket_id)
+    VALUES(${incidentID},${hookID},${context.projectID},${policyID},${JSON.stringify(policySnapshot)}::jsonb,1,${monitoringDigest("owned-defect")},
       ${monitoringDigest("owned-payload")},'Owned delegated defect','Owned diagnostic context','implementing',${context.ticketID})`;
   return { incidentID, policyID, hookID, connectionID };
 }

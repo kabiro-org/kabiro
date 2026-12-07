@@ -6,7 +6,6 @@ import {
   changeAgentTurnIntent,
   modelConnectionVersion,
   usageOperation,
-  usageReplayCursor,
 } from "#db/schema";
 import { unknownCounters } from "#domain/conversation/usage";
 import type { createOpenCodeClient } from "../agent/api";
@@ -35,7 +34,11 @@ export function createRecordedOpenCodeUsage(database: Database) {
     const current = alias(usageOperation, "current");
     const currentIntent = alias(changeAgentTurnIntent, "current_intent");
     const [next] = await database.db
-      .select({ id: usageOperation.id, created_at: usageOperation.createdAt })
+      .select({
+        id: usageOperation.id,
+        created_at: usageOperation.createdAt,
+        replayCursors: usageOperation.replayCursors,
+      })
       .from(usageOperation)
       .innerJoin(
         changeAgentTurnIntent,
@@ -52,20 +55,8 @@ export function createRecordedOpenCodeUsage(database: Database) {
       .orderBy(asc(usageOperation.createdAt))
       .limit(1);
     for (const sessionID of sessionIDs ?? (await listOpenCodeSessionTree(client, root))) {
-      const [boundary] = next
-        ? await database.db
-            .select({
-              start_sequence: usageReplayCursor.startSequence,
-            })
-            .from(usageReplayCursor)
-            .where(
-              and(
-                eq(usageReplayCursor.operationId, next.id),
-                eq(usageReplayCursor.sessionId, sessionID),
-              ),
-            )
-        : [];
-      const ceiling = boundary ? Number(boundary.start_sequence) : null;
+      const boundary = next?.replayCursors?.[sessionID];
+      const ceiling = boundary ? Number(boundary.startSequence) : null;
       await drainOpenCodeUsage({
         sessionID,
         after: await journal.cursor(operationID, sessionID),

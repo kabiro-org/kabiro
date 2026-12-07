@@ -20,41 +20,14 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
 
-export const monitoringPolicy = kabiroSchema.table(
-  "monitoring_policy",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    hookId: uuid("hook_id").notNull(),
-    delegatedBy: uuid("delegated_by").notNull(),
-    delegation: text("delegation")
-      .$type<"prepare-ticket" | "application-fix-and-delivery">()
-      .notNull(),
-    instructions: text("instructions"),
-    captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
-    sourceIds: uuid("source_ids").array().default([]).notNull(),
-    sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.delegatedBy],
-      foreignColumns: [authUser.id],
-      name: "monitoring_policy_delegated_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.hookId],
-      foreignColumns: [monitoringHook.id],
-      name: "monitoring_policy_hook_id_fkey",
-    }),
-    check(
-      "monitoring_policy_delegation_check",
-      sql`${table.delegation} = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])`,
-    ),
-    check(
-      "monitoring_policy_instructions_check",
-      sql`(length(${table.instructions}) >= 1) AND (length(${table.instructions}) <= 6000)`,
-    ),
-  ],
-);
+export type MonitoringPolicySnapshot = {
+  delegatedBy: string;
+  delegation: "prepare-ticket" | "application-fix-and-delivery";
+  instructions: string | null;
+  captureOtelPayloads: boolean;
+  sourceIds: string[];
+  sourceAssignments: MCPAssignment[];
+};
 
 export const monitoringHook = kabiroSchema.table(
   "monitoring_hook",
@@ -66,20 +39,36 @@ export const monitoringHook = kabiroSchema.table(
     enabled: boolean("enabled").notNull(),
     secretDigest: text("secret_digest").notNull(),
     policyId: uuid("policy_id").notNull(),
+    delegatedBy: uuid("delegated_by").notNull(),
+    delegation: text("delegation")
+      .$type<"prepare-ticket" | "application-fix-and-delivery">()
+      .notNull(),
+    instructions: text("instructions"),
+    captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
+    sourceIds: uuid("source_ids").array().default([]).notNull(),
+    sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
     receivedWindow: timestamp("received_window", { withTimezone: true }).defaultNow().notNull(),
     receivedCount: integer("received_count").default(0).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
-      columns: [table.policyId],
-      foreignColumns: [monitoringPolicy.id],
-      name: "monitoring_current_policy",
+      columns: [table.delegatedBy],
+      foreignColumns: [authUser.id],
+      name: "monitoring_hook_delegated_by_fkey",
     }),
     foreignKey({
       columns: [table.projectId],
       foreignColumns: [project.id],
       name: "monitoring_hook_project_id_fkey",
     }),
+    check(
+      "monitoring_hook_delegation_check",
+      sql`${table.delegation} = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])`,
+    ),
+    check(
+      "monitoring_hook_instructions_check",
+      sql`(length(${table.instructions}) >= 1) AND (length(${table.instructions}) <= 6000)`,
+    ),
     check(
       "monitoring_hook_name_check",
       sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 100)`,
@@ -99,6 +88,7 @@ export const monitoringIncident = kabiroSchema.table(
     hookId: uuid("hook_id").notNull(),
     projectId: uuid("project_id").notNull(),
     policyId: uuid("policy_id").notNull(),
+    policySnapshot: jsonb("policy_snapshot").$type<MonitoringPolicySnapshot>(),
     hookVersion: bigint("hook_version", { mode: "number" }).notNull(),
     fingerprint: text("fingerprint").notNull(),
     payloadDigest: text("payload_digest").notNull(),
@@ -151,11 +141,6 @@ export const monitoringIncident = kabiroSchema.table(
       columns: [table.hookId],
       foreignColumns: [monitoringHook.id],
       name: "monitoring_incident_hook_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.policyId],
-      foreignColumns: [monitoringPolicy.id],
-      name: "monitoring_incident_policy_id_fkey",
     }),
     foreignKey({
       columns: [table.projectId],

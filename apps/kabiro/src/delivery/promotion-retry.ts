@@ -1,14 +1,7 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import {
-  auditEvent,
-  change as changeTable,
-  project,
-  projectStagingPreview,
-  stagingPromotion,
-  ticket,
-} from "#db/schema";
+import { auditEvent, change as changeTable, project, stagingPromotion, ticket } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
@@ -35,11 +28,13 @@ export async function retryPromotion(
   const headSHA = await defaultHead(target.repositoryURL);
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    // Lock project_staging_preview before change, ticket to match promotion.ts lock order.
+    // Lock project before change, ticket to match promotion.ts lock order.
     const [staging] = await db
-      .select({ attemptID: projectStagingPreview.runtimeAttemptId })
-      .from(projectStagingPreview)
-      .where(eq(projectStagingPreview.projectId, target.projectID))
+      .select({
+        attemptID: query<string | null>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
+      })
+      .from(project)
+      .where(eq(project.id, target.projectID))
       .for("update");
     const lockedChange = alias(changeTable, "change");
     const lockedTicket = alias(ticket, "ticket");

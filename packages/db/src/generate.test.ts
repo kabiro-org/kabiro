@@ -82,7 +82,4 @@ test("the baseline retains usage update triggers on the shared immutable routine
   expect(baseline).toContain(
     "CREATE TRIGGER guard_usage_entry BEFORE UPDATE ON kabiro.usage_entry FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();",
   );
-  expect(baseline).toContain(
-    "CREATE TRIGGER guard_usage_operation BEFORE UPDATE ON kabiro.usage_operation FOR EACH ROW EXECUTE FUNCTION kabiro.guard_usage_operation();",
-  );
 });

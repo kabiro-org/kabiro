@@ -5,6 +5,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
@@ -18,6 +19,32 @@ import type { DesktopBackgroundKey } from "#domain/interface/background";
 import type { SetupTask } from "#domain/project/setup";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
+
+export type ProjectDeliveryPolicy = {
+  id: string;
+  active: boolean;
+  delegatedBy: string;
+  createdBy: string;
+  revokedAt: string | null;
+  revokedCommandId: string | null;
+  revokedBy: string | null;
+};
+
+export type ProjectStagingPreview = {
+  state: "pending" | "attached";
+  revision: string;
+  runtimeAttemptId: string | null;
+};
+
+export type ProjectLearningPolicyEntry = {
+  enabled: boolean;
+  automaticSkills: boolean;
+  version: number;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
 
 export const project = kabiroSchema.table(
   "project",
@@ -37,6 +64,11 @@ export const project = kabiroSchema.table(
       .notNull(),
     systemLayout: jsonb("system_layout").$type<Record<string, unknown>>(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
+    deliveryPolicy: jsonb("delivery_policy").$type<ProjectDeliveryPolicy | null>(),
+    deliveryPolicyVersion: integer("delivery_policy_version").default(0).notNull(),
+    deliveryQueueChangeId: uuid("delivery_queue_change_id"),
+    stagingPreview: jsonb("staging_preview").$type<ProjectStagingPreview | null>(),
+    learningPolicy: jsonb("learning_policy").$type<ProjectLearningPolicyMap | null>(),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
@@ -45,6 +77,7 @@ export const project = kabiroSchema.table(
       name: "project_created_by_fkey",
     }),
     unique("project_slug_key").on(table.slug),
+    unique("project_delivery_queue_change_id_key").on(table.deliveryQueueChangeId),
     check(
       "project_default_branch_check",
       sql`(length(${table.defaultBranch}) >= 1) AND (length(${table.defaultBranch}) <= 200)`,
@@ -62,6 +95,19 @@ export const project = kabiroSchema.table(
       sql`(length(${table.name}) >= 1) AND (length(${table.name}) <= 200)`,
     ),
     check("project_slug_check", sql`${table.slug} ~ '^[a-z][a-z0-9-]{1,62}$'::text`),
+    check(
+      "project_delivery_policy_check",
+      sql`${table.deliveryPolicy} IS NULL OR jsonb_typeof(${table.deliveryPolicy}) = 'object'::text`,
+    ),
+    check("project_delivery_policy_version_check", sql`${table.deliveryPolicyVersion} >= 0`),
+    check(
+      "project_staging_preview_check",
+      sql`${table.stagingPreview} IS NULL OR (jsonb_typeof(${table.stagingPreview}) = 'object'::text AND (${table.stagingPreview}->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))`,
+    ),
+    check(
+      "project_learning_policy_check",
+      sql`${table.learningPolicy} IS NULL OR jsonb_typeof(${table.learningPolicy}) = 'object'::text`,
+    ),
   ],
 );
 

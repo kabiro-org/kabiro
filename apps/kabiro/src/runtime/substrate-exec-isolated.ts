@@ -15,11 +15,9 @@ import {
   change,
   changeCommitOperation,
   operation as operationTable,
-  projectStagingPreview,
+  project,
   runtimeAttempt,
-  runtimeStagingConfiguration,
   stagingPromotion,
-  substrateProvision,
   verification,
 } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
@@ -227,25 +225,28 @@ export async function createIsolatedStartIntentIn(
   } else {
     const predecessor = alias(runtimeAttempt, "predecessor");
     const linked = await db
-      .update(projectStagingPreview)
+      .update(project)
       .set({
-        state: "attached",
-        runtimeAttemptId: ctx.attemptID,
+        stagingPreview: expression`jsonb_set(jsonb_set(${project.stagingPreview}, '{state}', '"attached"'::jsonb), '{runtimeAttemptId}', to_jsonb(${ctx.attemptID}::text))`,
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(projectStagingPreview.projectId, ctx.config.projectID),
-          eq(projectStagingPreview.revision, grant.revision),
+          eq(project.id, ctx.config.projectID),
+          isNotNull(project.stagingPreview),
+          expression`${project.stagingPreview}->>'revision' = ${grant.revision}`,
           or(
-            isNull(projectStagingPreview.runtimeAttemptId),
+            expression`(${project.stagingPreview}->>'runtimeAttemptId') IS NULL`,
             exists(
               db
                 .select({ id: predecessor.id })
                 .from(predecessor)
                 .where(
                   and(
-                    eq(predecessor.id, projectStagingPreview.runtimeAttemptId),
+                    eq(
+                      predecessor.id,
+                      expression`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
+                    ),
                     eq(predecessor.state, "stopped"),
                     isNotNull(predecessor.deletedAt),
                   ),
@@ -254,34 +255,7 @@ export async function createIsolatedStartIntentIn(
           ),
         ),
       )
-      .returning({ projectID: projectStagingPreview.projectId });
+      .returning({ projectID: project.id });
     if (linked.length !== 1) throw new Error("Staging Preview changed before binding");
-  }
-  if (isolated.isolatedKind === "staging") {
-    const [provision] = await db
-      .select({
-        declaration: expression<Record<
-          string,
-          unknown
-        > | null>`${substrateProvision.intent}->'declaration'`,
-      })
-      .from(substrateProvision)
-      .where(
-        and(
-          eq(substrateProvision.runtimeAttemptId, ctx.attemptID),
-          eq(substrateProvision.kind, "staging"),
-        ),
-      );
-    if (
-      !provision?.declaration ||
-      typeof provision.declaration !== "object" ||
-      Array.isArray(provision.declaration)
-    )
-      throw new Error("Staging declaration is missing");
-    await db.insert(runtimeStagingConfiguration).values({
-      attemptId: ctx.attemptID,
-      declaration: provision.declaration,
-      createdBy: userID,
-    });
   }
 }

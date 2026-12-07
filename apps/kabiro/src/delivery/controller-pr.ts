@@ -1,4 +1,14 @@
-import { and, desc, eq, exists, inArray, notInArray, sql as query } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  notInArray,
+  sql as query,
+} from "drizzle-orm";
 import {
   type DatabaseTransaction,
   drizzleTransaction,
@@ -8,7 +18,7 @@ import {
   change as changeTable,
   deliveryApproval,
   operation as operationTable,
-  projectStagingPreview,
+  project,
   stagingPromotion,
 } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
@@ -248,21 +258,22 @@ export async function reconcileMerge(
       eq(operationTable.state, "succeeded"),
     );
     await tx
-      .insert(projectStagingPreview)
-      .select(
-        tx
-          .select({
-            projectId: query<string>`${change.projectID}::uuid`.as("project_id"),
-            state: query<"pending">`'pending'::text`.as("state"),
-            revision: query<string>`${operation.commitSHA}::text`.as("revision"),
-            runtimeAttemptId: query<null>`NULL::uuid`.as("runtime_attempt_id"),
-            createdAt: query<Date>`now()`.as("created_at"),
-            updatedAt: query<Date>`now()`.as("updated_at"),
-          })
-          .from(operationTable)
-          .where(confirmedMerge),
-      )
-      .onConflictDoNothing({ target: projectStagingPreview.projectId });
+      .update(project)
+      .set({
+        stagingPreview: {
+          state: "pending",
+          revision: operation.commitSHA,
+          runtimeAttemptId: null,
+        },
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(project.id, change.projectID),
+          isNull(project.stagingPreview),
+          exists(tx.select({ id: operationTable.id }).from(operationTable).where(confirmedMerge)),
+        ),
+      );
     await tx
       .insert(stagingPromotion)
       .select(
@@ -275,7 +286,9 @@ export async function reconcileMerge(
             commitSha: query<string>`${operation.commitSHA}::text`.as("commit_sha"),
             previousRuntimeAttemptId: query<
               string | null
-            >`${projectStagingPreview.runtimeAttemptId}`.as("previous_runtime_attempt_id"),
+            >`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`.as(
+              "previous_runtime_attempt_id",
+            ),
             replacementRuntimeAttemptId: query<null>`NULL::uuid`.as(
               "replacement_runtime_attempt_id",
             ),
@@ -294,10 +307,11 @@ export async function reconcileMerge(
             updatedAt: query<Date>`now()`.as("updated_at"),
             completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
           })
-          .from(projectStagingPreview)
+          .from(project)
           .where(
             and(
-              eq(projectStagingPreview.projectId, change.projectID),
+              eq(project.id, change.projectID),
+              isNotNull(project.stagingPreview),
               exists(
                 tx.select({ id: operationTable.id }).from(operationTable).where(confirmedMerge),
               ),

@@ -197,8 +197,8 @@ test("Project public Forge source is admitted and read through its private API w
       WHERE project_id=${projectID}`,
     ).toHaveLength(0);
     expect(
-      await database.client`SELECT project_id FROM kabiro.project_staging_preview
-      WHERE project_id=${projectID}`,
+      await database.client`SELECT id FROM kabiro.project
+      WHERE id=${projectID} AND staging_preview IS NOT NULL`,
     ).toHaveLength(0);
   } finally {
     await knowledge?.close();

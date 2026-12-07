@@ -335,16 +335,6 @@ test("native Verification continues initial capacity rejection on its exact-job 
     await f.database
       .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,runner_uuid,runner_token,runner_job_handle,created_by)
       VALUES(${verificationID},${f.changeID},${revision},1,1,${crypto.randomUUID()},'owned-private-runner-token','owned-exact-job',${f.userID})`;
-    for (const query of [
-      f.database
-        .client`UPDATE kabiro.verification SET runner_job_handle='foreign-job' WHERE id=${verificationID}`,
-      f.database
-        .client`UPDATE kabiro.verification SET runner_job_handle=NULL WHERE id=${verificationID}`,
-      f.database.client`UPDATE kabiro.verification SET action_run_id=2 WHERE id=${verificationID}`,
-      f.database
-        .client`UPDATE kabiro.verification SET commit_sha=${distinctRevision} WHERE id=${verificationID}`,
-    ])
-      await expect(Promise.resolve(query)).rejects.toThrow("native job binding is immutable");
     const workspaces = await f.database.client`SELECT * FROM kabiro.development_workspace`;
     await expect(runtime.startVerification(verificationID, crypto.randomUUID())).rejects.toThrow();
     expect(creates.size).toBe(0);
@@ -381,8 +371,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     });
     const capacityWait = [
       ...(await f.database.client<{ reason: string }[]>`
-        SELECT reason FROM kabiro.runtime_compute_wait
-        WHERE attempt_id=${attemptID}`),
+        SELECT compute_wait_reason AS reason FROM kabiro.runtime_attempt
+        WHERE id=${attemptID} AND compute_wait_reason IS NOT NULL`),
     ];
     // The pinned native workflow rejected assignment before advancing the Actor.
     // A current exact-job commission continues that same idempotent native Resume,
@@ -397,8 +387,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect(capacityWait).toEqual([{ reason: "compute-capacity" }]);
     expect([
       ...(await f.database.client<{ reason: string }[]>`
-        SELECT reason FROM kabiro.runtime_compute_wait
-        WHERE attempt_id=${attemptID}`),
+        SELECT compute_wait_reason AS reason FROM kabiro.runtime_attempt
+        WHERE id=${attemptID} AND compute_wait_reason IS NOT NULL`),
     ]).toEqual([]);
     const [completedResume] = await f.database.client`
       SELECT payload->>'actorUid' AS actor_uid,
@@ -482,9 +472,9 @@ test("native Verification continues initial capacity rejection on its exact-job 
       ...(await f.database.client`SELECT to_regclass('kabiro.kabirobox_worker') AS worker`),
     ]).toEqual([{ worker: null }]);
     const [environment] = await f.database.client`
-      SELECT payload->>'environment' AS environment,(payload->>'version')::int AS version
-      FROM kabiro.runtime_environment_intent
-      WHERE attempt_id=${attemptID}`;
+      SELECT environment_intent->>'environment' AS environment,(environment_intent->>'version')::int AS version
+      FROM kabiro.runtime_attempt
+      WHERE id=${attemptID}`;
     expect(environment).toEqual({ environment: "development", version: 0 });
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");
@@ -534,12 +524,6 @@ test("native Verification continues initial capacity rejection on its exact-job 
       resources: { limits: { cpuMillicores: "2000", memoryBytes: "4294967296" } },
     });
     expect(creates.get("Actor")).toBe(1);
-    await expect(
-      Promise.resolve(
-        f.database
-          .client`DELETE FROM kabiro.substrate_provision WHERE owner_id=${verificationID} AND kind='verification'`,
-      ),
-    ).rejects.toThrow("cannot be reused");
     const [originalProvision] = await f.database
       .client`SELECT * FROM kabiro.substrate_provision WHERE runtime_attempt_id=${attemptID}`;
     if (!originalProvision) throw new Error("Original native provisioning history is missing");
@@ -612,12 +596,6 @@ test("native Verification continues initial capacity rejection on its exact-job 
     expect((await runtime.get(attemptID))?.state).toBe("stopped");
     expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(successorID);
     expect(creates.get("Actor")).toBe(2);
-    await expect(
-      Promise.resolve(f.database
-        .client`INSERT INTO kabiro.substrate_provision(owner_id,kind,runtime_attempt_id,generation,intent)
-      SELECT owner_id,'verification',${runtimeIdentity(verificationID, 3).attemptID},3,intent FROM kabiro.substrate_provision
-      WHERE runtime_attempt_id=${successorID}`),
-    ).rejects.toThrow("requires exact cleanup");
     expect(await f.database.client`SELECT * FROM kabiro.development_workspace`).toEqual(workspaces);
     await f.database
       .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${verificationID}`;

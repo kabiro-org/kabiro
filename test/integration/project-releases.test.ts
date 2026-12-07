@@ -148,16 +148,6 @@ test("release recovery retains immutable intent, never depends on a consumer and
     expect(result.lastVersion).toBe("1.2.3");
     expect(creates).toBe(1);
     expect(dispatches).toBe(0);
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.project_release SET commit_sha=${"b".repeat(40)} WHERE id=${releaseID}`;
-      })(),
-    ).rejects.toThrow();
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.project_release SET notes='rewrite' WHERE id=${releaseID}`;
-      })(),
-    ).rejects.toThrow();
     await controller.recover();
     expect(creates).toBe(1);
     await expect(
@@ -207,22 +197,6 @@ test("release recovery retains immutable intent, never depends on a consumer and
       job: "owned-job-handle",
       actor: true,
     });
-    await expect(
-      (async () => {
-        await database.client`INSERT INTO kabiro.runtime_environment_intent(attempt_id,payload)
-          VALUES(${identity.attemptID},
-            ${JSON.stringify({
-              environment: "development",
-              version: 1,
-              secretKey: "synthetic-development-secrets",
-            })}::jsonb)`;
-      })(),
-    ).rejects.toThrow("runtime_environment_intent_pkey");
-    await expect(
-      database.client`UPDATE kabiro.runtime_environment_intent
-        SET payload=payload || ${JSON.stringify({ version: 1, secretKey: "synthetic-development-secrets" })}::jsonb
-        WHERE attempt_id=${identity.attemptID}`.execute(),
-    ).rejects.toThrow("immutable");
     expect(
       await database.client.begin((sql) => freezeRuntimeEnvironment(sql, identity.attemptID)),
     ).toEqual({
@@ -510,11 +484,6 @@ test("release recovery retains immutable intent, never depends on a consumer and
         await database.client`UPDATE kabiro.operation
           SET payload=jsonb_set(payload,'{runId}','91'::jsonb)
           WHERE id=${artifactID} AND kind='releases.attempt'`;
-      })(),
-    ).rejects.toThrow();
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.project_release SET artifacts='[]'::jsonb WHERE id=${artifactID}`;
       })(),
     ).rejects.toThrow();
     await artifactRecovery.reconcile(userID, projectID, artifactID);

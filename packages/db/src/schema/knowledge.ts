@@ -7,7 +7,6 @@ import {
   integer,
   jsonb,
   type PgTableExtraConfigValue,
-  primaryKey,
   text,
   timestamp,
   unique,
@@ -171,40 +170,5 @@ export const knowledgePage = kabiroSchema.table(
       sql`(length(btrim(${table.title})) >= 1) AND (length(btrim(${table.title})) <= 200)`,
     ),
     check("knowledge_page_version_check", sql`${table.version} > 0`),
-  ],
-);
-
-export const knowledgePageAlias = kabiroSchema.table(
-  "knowledge_page_alias",
-  {
-    projectId: uuid("project_id").notNull(),
-    slug: text("slug").notNull(),
-    pageId: uuid("page_id").notNull(),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.projectId, table.slug],
-      name: "knowledge_page_alias_pkey",
-    }),
-    index("knowledge_page_alias_page_id_idx").using("btree", table.pageId.asc().nullsLast()),
-    index("knowledge_page_alias_created_by_idx").using("btree", table.createdBy.asc().nullsLast()),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "knowledge_page_alias_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.pageId],
-      foreignColumns: [knowledgePage.id],
-      name: "knowledge_page_alias_page_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "knowledge_page_alias_created_by_fkey",
-    }).onDelete("set null"),
-    check("knowledge_page_alias_slug_check", sql`${table.slug} ~ '^[a-z0-9]+(-[a-z0-9]+)*$'::text`),
   ],
 );

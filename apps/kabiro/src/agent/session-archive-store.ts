@@ -25,7 +25,6 @@ import {
   operation,
   requirementApproval,
   runtimeAttempt,
-  runtimeEnvironmentIntent,
   substrateProvision,
   substrateSource,
   ticketConversation,
@@ -88,7 +87,7 @@ export function createSessionArchives(
               'revision',${runtimeAttempt.revision},'requirementApprovalID',${change.requirementApprovalId},
               'branch',${change.branchName},
               'runtimeArtifacts',${substrateProvision.intent}#>>'{configuration,workloadImage}',
-              'environment',${runtimeEnvironmentIntent.payload}->>'environment','environmentVersion',${runtimeEnvironmentIntent.payload}->'version',
+              'environment',${runtimeAttempt.environmentIntent}->>'environment','environmentVersion',${runtimeAttempt.environmentIntent}->'version',
               'requirementRevisionID',${requirementApproval.requirementRevisionId})
             || jsonb_build_object(
               'nativeRuntime',jsonb_build_object('engine','substrate','profile',${runtimeAttempt.bindingIntent}->'profile',
@@ -125,10 +124,6 @@ export function createSessionArchives(
             and(eq(change.id, agentTurn.changeId), eq(change.id, runtimeAttempt.changeId)),
           )
           .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
-          .leftJoin(
-            runtimeEnvironmentIntent,
-            eq(runtimeEnvironmentIntent.attemptId, runtimeAttempt.id),
-          )
           .leftJoin(
             substrateProvision,
             and(

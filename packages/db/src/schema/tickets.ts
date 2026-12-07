@@ -18,7 +18,7 @@ import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
 import { ticketState } from "./enums";
-import { monitoringIncident, monitoringPolicy } from "./monitoring";
+import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -91,11 +91,6 @@ export const requirementApproval = kabiroSchema.table(
       columns: [table.monitoringIncidentId],
       foreignColumns: [monitoringIncident.id],
       name: "requirement_approval_monitoring_incident_id_fkey",
-    }),
-    foreignKey({
-      columns: [table.monitoringPolicyId],
-      foreignColumns: [monitoringPolicy.id],
-      name: "requirement_approval_monitoring_policy_id_fkey",
     }),
     foreignKey({
       columns: [table.requirementRevisionId, table.ticketId],

@@ -1,11 +1,11 @@
-import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { and, eq, like, sql as query } from "drizzle-orm";
 import {
   type createDatabase,
   drizzleTransaction,
   withAdvisoryLock,
   withTryAdvisoryLock,
 } from "#db/client";
-import { installationSetting, runtimeWorkerCapacity } from "#db/schema";
+import { installationSetting } from "#db/schema";
 import {
   type NativeCapacityNode,
   nativeCapacityAdmittedNodeReady,
@@ -49,6 +49,7 @@ type Database = ReturnType<typeof createDatabase>;
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
 
 const RUNTIME_CAPACITY_KEY = "runtime_capacity";
+const WORKER_CAPACITY_PREFIX = "runtime_worker_capacity:";
 const OWNER_HEX_PATTERN = /^[a-f0-9]{32}$/;
 const REJECTED_CREATE_PATTERN = /AlreadyExists|Forbidden|Unauthorized|Invalid/;
 
@@ -67,8 +68,12 @@ export function createSubstrateCapacity(
     .sort()
     .join(",");
 
+  function workerCapacityKey(nodeUID: string) {
+    return `${WORKER_CAPACITY_PREFIX}${owner}:${nodeUID}`;
+  }
+
   function capacityIdentity(nodeUID: string) {
-    return and(eq(runtimeWorkerCapacity.owner, owner), eq(runtimeWorkerCapacity.nodeUid, nodeUID));
+    return eq(installationSetting.key, workerCapacityKey(nodeUID));
   }
 
   async function json(args: readonly string[]) {
@@ -97,18 +102,21 @@ export function createSubstrateCapacity(
   async function facts(sql = database.client): Promise<CapacityFact[]> {
     const rows = await drizzleTransaction(sql)
       .select({
-        nodeUid: runtimeWorkerCapacity.nodeUid,
-        payload: runtimeWorkerCapacity.payload,
-        result: runtimeWorkerCapacity.result,
+        payload: installationSetting.payload,
       })
-      .from(runtimeWorkerCapacity)
-      .where(eq(runtimeWorkerCapacity.owner, owner))
-      .orderBy(runtimeWorkerCapacity.nodeUid);
+      .from(installationSetting)
+      .where(like(installationSetting.key, `${WORKER_CAPACITY_PREFIX}${owner}:%`))
+      .orderBy(installationSetting.key);
     return rows.map((row) => {
-      const payload = row.payload as WorkerCapacityPayload;
-      const result = (row.result ?? {}) as WorkerCapacityResult;
+      const entry = row.payload as {
+        nodeUid: string;
+        payload: WorkerCapacityPayload;
+        result?: WorkerCapacityResult | null;
+      };
+      const payload = entry.payload;
+      const result = entry.result ?? {};
       return {
-        nodeUID: row.nodeUid,
+        nodeUID: entry.nodeUid,
         intent: payload.intent,
         attemptedAt: payload.attemptedAt ?? null,
         rejected: payload.rejected ?? false,
@@ -123,16 +131,16 @@ export function createSubstrateCapacity(
     poolUID: string,
   ): Promise<void> {
     await targetDB
-      .update(runtimeWorkerCapacity)
+      .update(installationSetting)
       .set({
-        result: { pool: { uid: poolUID } },
+        payload: query`jsonb_set(${installationSetting.payload}, '{result}', ${JSON.stringify({ pool: { uid: poolUID } })}::jsonb)`,
         updatedAt: query`now()`,
       })
       .where(
         and(
           capacityIdentity(nodeUID),
-          query`(${runtimeWorkerCapacity.payload}->>'attemptedAt') IS NOT NULL`,
-          isNull(runtimeWorkerCapacity.result),
+          query`(${installationSetting.payload}#>>'{payload,attemptedAt}') IS NOT NULL`,
+          query`NULLIF(${installationSetting.payload}->'result', 'null'::jsonb) IS NULL`,
         ),
       );
   }
@@ -257,16 +265,20 @@ export function createSubstrateCapacity(
       node: options.node,
       pool: renderNativeCapacityPool(options.base, options.node, selector, crypto.randomUUID()),
     };
-    await options.db.insert(runtimeWorkerCapacity).values({
-      owner,
-      nodeUid: options.node.uid,
+    await options.db.insert(installationSetting).values({
+      key: workerCapacityKey(options.node.uid),
       state: "active",
       payload: {
         owner,
         nodeUid: options.node.uid,
-        intent,
-        attemptedAt: null,
-        rejected: false,
+        payload: {
+          owner,
+          nodeUid: options.node.uid,
+          intent,
+          attemptedAt: null,
+          rejected: false,
+        },
+        result: null,
       },
     });
     return { nodeUID: options.node.uid, intent, attemptedAt: null, rejected: false, pool: null };
@@ -294,19 +306,19 @@ export function createSubstrateCapacity(
       if (maintenance.state === "enabled") return { maintenanceEnabled: true };
 
       const [dispatch] = await database.db
-        .update(runtimeWorkerCapacity)
+        .update(installationSetting)
         .set({
-          payload: query`${runtimeWorkerCapacity.payload} || jsonb_build_object('attemptedAt', now()::text)`,
+          payload: query`jsonb_set(${installationSetting.payload}, '{payload,attemptedAt}', to_jsonb(now()::text))`,
           updatedAt: query`now()`,
         })
         .where(
           and(
             capacityIdentity(row.nodeUID),
-            query`(${runtimeWorkerCapacity.payload}->>'attemptedAt') IS NULL`,
+            query`(${installationSetting.payload}#>>'{payload,attemptedAt}') IS NULL`,
           ),
         )
         .returning({
-          attemptedAt: query<string>`${runtimeWorkerCapacity.payload}->>'attemptedAt'`,
+          attemptedAt: query<string>`${installationSetting.payload}#>>'{payload,attemptedAt}'`,
         });
       if (!dispatch) throw new Error("Original native capacity dispatch is unsettled");
       row.attemptedAt = dispatch.attemptedAt;
@@ -318,9 +330,9 @@ export function createSubstrateCapacity(
       if (result.exitCode !== 0) {
         if (REJECTED_CREATE_PATTERN.test(result.stderr)) {
           await database.db
-            .update(runtimeWorkerCapacity)
+            .update(installationSetting)
             .set({
-              payload: query`${runtimeWorkerCapacity.payload} || jsonb_build_object('rejected', true)`,
+              payload: query`jsonb_set(${installationSetting.payload}, '{payload,rejected}', 'true'::jsonb)`,
               updatedAt: query`now()`,
             })
             .where(capacityIdentity(row.nodeUID));

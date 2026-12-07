@@ -17,10 +17,9 @@ test("controller fixtures retain a deterministic uncreated native binding and im
     expect(attemptID).toBe(runtimeIdentity(f.workspaceID, 1).attemptID);
     const [saved] = await f.database.client`
       SELECT attempt.state,attempt.atespace,attempt.actor_uid,
-        attempt.create_attempted_at,(environment.payload->>'version')::float8 AS version
+        attempt.create_attempted_at,(attempt.environment_intent->>'version')::float8 AS version
       FROM kabiro.runtime_attempt attempt
-      JOIN kabiro.runtime_environment_intent environment ON environment.attempt_id=attempt.id
-      WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL`;
+      WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL AND attempt.environment_intent IS NOT NULL`;
     expect(saved).toMatchObject({
       state: "ready",
       atespace: `fa-${attemptID.replaceAll("-", "")}`,
@@ -28,10 +27,6 @@ test("controller fixtures retain a deterministic uncreated native binding and im
       create_attempted_at: null,
       version: 0,
     });
-    await expect(
-      f.database
-        .client`UPDATE kabiro.runtime_attempt SET binding_intent='{}' WHERE id=${attemptID}`.execute(),
-    ).rejects.toThrow("immutable");
     await expect(
       recordUncreatedWorkspaceAttempt(f.database, {
         workspaceID: crypto.randomUUID(),

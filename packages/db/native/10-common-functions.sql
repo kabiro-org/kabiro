@@ -1,19 +1,5 @@
 -- Common routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.deterministic_uuid(seed text) RETURNS uuid
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$
-  SELECT encode(
-    set_byte(
-      set_byte(raw, 6, (get_byte(raw, 6) & 15) | 80),
-      8,
-      (get_byte(raw, 8) & 63) | 128
-    ),
-    'hex'
-  )::uuid
-  FROM (SELECT substring(kabiro.digest(seed, 'sha256') FROM 1 FOR 16) AS raw) d;
-$$;
-
 CREATE FUNCTION kabiro.guard_immutable_columns() RETURNS trigger
     LANGUAGE plpgsql
     AS $$

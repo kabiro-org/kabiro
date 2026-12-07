@@ -2,12 +2,12 @@
 
 These instructions govern Kabiro development (admitted Project agents use `deploy/opencode-server/config/AGENTS.md`).
 
-## Product & runtime invariants
+## Product & architecture principles
 
-- **Software Factory boundary**: Kabiro owns planning, authoring, verification, review, and immutable release artifacts — never production hosting, custom production domains/TLS, production DB provisioning, or high-volume APM/log storage. Bounded OpenTelemetry OTLP/HTTP-JSON intake via `monitoring/` feeds incident diagnosis and agent evals.
-- **Workspace lifecycle**: After first Source admission, the native Substrate Actor owns canonical files. Pause = synchronous durable Suspend (`MEMORY` preferred, `ROOTFS` cold fallback; never promise RAM continuity without restore evidence); Resume wakes the original Actor without copying Source or starting AI inference. File access may wake paused compute, never inference; App health must not gate Source or UI interaction.
-- **Product authority**: Contributors define requirements/research; Developers also use source, Workspaces, and Coding; Project management is separate from Developer status; Administrators manage the installation. Requirements are manual by default (reading/saving never starts inference); Implement approves the exact saved revision; exact-commit Verification and independent review precede Delivery approval. Background work never inherits personal configuration.
-- **Durability & UX**: Persist intent before external creates with deterministic identity and idempotency. Explain user actions and errors in plain language without exposing internal runtime jargon, keep Settings scopes distinct, and never present unknown outcomes as success. Never add a competing inline AI builder prompt box inside Agents Studio (hand off custom tool/workflow edits to Kabiro's Orchestrator).
+- **Software Factory boundary**: Kabiro owns planning, authoring, verification, review, and release artifacts — never production hosting, custom production domains/TLS, production DB provisioning, or high-volume APM/log storage. Bounded OTLP/HTTP-JSON intake via `monitoring/` feeds incident diagnosis and agent evals.
+- **Workspaces**: Native Substrate Actors own workspace files and use memory suspend/resume for Pause/Resume. Opening files or resuming compute never starts AI inference; App health never blocks Source or UI interaction.
+- **Roles & flows**: Contributors work on planning/Wiki/review; Developers also use source, Workspaces, and Coding; Administrators manage the installation. Editing Tickets/Wiki never triggers unsolicited inference; Verification and Review precede Delivery; background work never inherits personal configuration.
+- **Clean data model & UX**: Keep the Drizzle + PostgreSQL + Zero schema lean (no 1:1 satellite sprawl, no bloated multi-phase governance triggers, minimal native SQL). Explain actions and errors in plain language, keep Settings scopes clear, and hand off custom agent/workflow edits to Kabiro's Orchestrator rather than adding competing inline AI boxes in Agents Studio.
 
 ## Workflow & verification
 

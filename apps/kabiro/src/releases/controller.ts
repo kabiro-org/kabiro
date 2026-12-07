@@ -5,6 +5,7 @@ import {
   eq,
   exists,
   inArray,
+  isNotNull,
   isNull,
   ne,
   notInArray,
@@ -16,7 +17,7 @@ import { drizzleTransaction } from "#db/client";
 import {
   operation as operationTable,
   projectRelease,
-  projectStagingPreview,
+  project as projectTable,
   releaseAccessGrant,
   runtimeAttempt,
 } from "#db/schema";
@@ -70,22 +71,26 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function candidate(projectID: string) {
     const [row] = await database.db
-      .select({ sha: projectStagingPreview.revision })
-      .from(projectStagingPreview)
+      .select({ sha: query<string>`${projectTable.stagingPreview}->>'revision'` })
+      .from(projectTable)
       .innerJoin(
         runtimeAttempt,
         and(
-          eq(runtimeAttempt.id, projectStagingPreview.runtimeAttemptId),
+          eq(
+            runtimeAttempt.id,
+            query<string>`(${projectTable.stagingPreview}->>'runtimeAttemptId')::uuid`,
+          ),
           eq(runtimeAttempt.state, "ready"),
         ),
       )
       .where(
         and(
-          eq(projectStagingPreview.projectId, projectID),
+          eq(projectTable.id, projectID),
+          isNotNull(projectTable.stagingPreview),
           // The native invoker-security view owns latest-promotion selection.
           query<boolean>`EXISTS(
             SELECT 1 FROM kabiro.current_promotion promotion WHERE promotion.project_id=${projectID}
-            AND promotion.commit_sha=${projectStagingPreview.revision} AND promotion.state='succeeded')`,
+            AND promotion.commit_sha=(${projectTable.stagingPreview}->>'revision') AND promotion.state='succeeded')`,
         ),
       );
     return row?.sha ?? null;

@@ -16,49 +16,12 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { changeCommitSource, changeCommitState, changeState, verificationState } from "./enums";
-import { monitoringIncident, monitoringPolicy } from "./monitoring";
+import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { candidateReview } from "./review";
 import { runtimeAttempt } from "./runtime";
 import { requirementApproval, ticket } from "./tickets";
-
-export const deliveryPolicy = kabiroSchema.table(
-  "delivery_policy",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
-    version: integer("version").notNull(),
-    active: boolean("active").default(true).notNull(),
-    delegatedBy: uuid("delegated_by").notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
-    createdBy: uuid("created_by").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("delivery_policy_one_active_per_project")
-      .using("btree", table.projectId.asc().nullsLast())
-      .where(sql`${table.active}`),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "delivery_policy_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.delegatedBy],
-      foreignColumns: [authUser.id],
-      name: "delivery_policy_delegated_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "delivery_policy_created_by_fkey",
-    }),
-    check("delivery_policy_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
-  ],
-);
 
 export const change = kabiroSchema.table(
   "change",
@@ -91,11 +54,6 @@ export const change = kabiroSchema.table(
       columns: [table.createdBy],
       foreignColumns: [authUser.id],
       name: "change_created_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.deliveryWaitingPolicyId],
-      foreignColumns: [deliveryPolicy.id],
-      name: "change_delivery_waiting_policy_fk",
     }),
     foreignKey({
       columns: [table.projectId],
@@ -179,19 +137,9 @@ export const deliveryApproval = kabiroSchema.table(
       name: "delivery_approval_monitoring_incident_id_fkey",
     }),
     foreignKey({
-      columns: [table.monitoringPolicyId],
-      foreignColumns: [monitoringPolicy.id],
-      name: "delivery_approval_monitoring_policy_id_fkey",
-    }),
-    foreignKey({
       columns: [table.verificationId, table.changeId, table.commitSha],
       foreignColumns: [verification.id, verification.changeId, verification.commitSha],
       name: "delivery_approval_verification_id_change_id_commit_sha_fkey",
-    }),
-    foreignKey({
-      columns: [table.deliveryPolicyId],
-      foreignColumns: [deliveryPolicy.id],
-      name: "delivery_policy_basis_fk",
     }),
     unique("delivery_approval_exact_basis_key")
       .on(
@@ -437,65 +385,5 @@ export const stagingPromotion = kabiroSchema.table(
     unique("staging_promotion_active_key_key").on(table.activeKey),
     unique("staging_promotion_idempotency_key_key").on(table.idempotencyKey),
     check("staging_promotion_ordinal_check", sql`${table.ordinal} >= 1`),
-  ],
-);
-
-export const projectDeliveryQueue = kabiroSchema.table(
-  "project_delivery_queue",
-  {
-    projectId: uuid("project_id").primaryKey().notNull(),
-    changeId: uuid("change_id"),
-    state: text("state").$type<"idle" | "active">().default("idle").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_delivery_queue_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "project_delivery_queue_change_id_fkey",
-    }).onDelete("set null"),
-    unique("project_delivery_queue_change_id_key").on(table.changeId),
-    check(
-      "project_delivery_queue_state_check",
-      sql`${table.state} = ANY (ARRAY['idle'::text, 'active'::text])`,
-    ),
-  ],
-);
-
-export const projectStagingPreview = kabiroSchema.table(
-  "project_staging_preview",
-  {
-    projectId: uuid("project_id").primaryKey().notNull(),
-    state: text("state").$type<"pending" | "attached">().default("pending").notNull(),
-    revision: text("revision").notNull(),
-    runtimeAttemptId: uuid("runtime_attempt_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("project_staging_preview_runtime_attempt_id_idx").using(
-      "btree",
-      table.runtimeAttemptId.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "project_staging_preview_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.runtimeAttemptId],
-      foreignColumns: [runtimeAttempt.id],
-      name: "project_staging_preview_runtime_attempt_id_fkey",
-    }).onDelete("set null"),
-    check(
-      "project_staging_preview_state_check",
-      sql`${table.state} = ANY (ARRAY['pending'::text, 'attached'::text])`,
-    ),
   ],
 );

@@ -1,7 +1,7 @@
-import { and, eq, sql as expression, getTableColumns, inArray } from "drizzle-orm";
-import { inputInstructions } from "#domain/conversation/monitoring";
+import { and, eq, sql as expression, inArray } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { monitoringHook, monitoringIncident, monitoringPolicy } from "#db/schema";
+import { auditEvent, monitoringHook, monitoringIncident } from "#db/schema";
+import { inputInstructions } from "#domain/conversation/monitoring";
 import { CommandError } from "../command-error";
 import {
   manageMonitoringIn,
@@ -30,24 +30,23 @@ export async function editInputInstructionsIn(
       projectId: monitoringHook.projectId,
       policyId: monitoringHook.policyId,
       version: monitoringHook.version,
+      delegatedBy: monitoringHook.delegatedBy,
+      delegation: monitoringHook.delegation,
+      instructions: monitoringHook.instructions,
+      sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringHook)
     .where(eq(monitoringHook.id, input.hookId))
     .for("update");
   if (!hook) throw new CommandError("not-found", "Input not found");
-  const [policy] = await db
-    .select()
-    .from(monitoringPolicy)
-    .where(eq(monitoringPolicy.id, hook.policyId));
-  if (!policy) throw new CommandError("not-found", "Input policy not found");
-  await manageMonitoringIn(sql, input.userId, hook.projectId, policy.delegation);
-  await manageMonitoringIn(sql, policy.delegatedBy, hook.projectId, policy.delegation);
+  await manageMonitoringIn(sql, input.userId, hook.projectId, hook.delegation);
+  await manageMonitoringIn(sql, hook.delegatedBy, hook.projectId, hook.delegation);
   if (hook.version !== input.version || hook.policyId !== input.policyId)
     throw new CommandError(
       "conflict",
       "Input instructions changed. Reload the exact current policy.",
     );
-  if (policy.instructions === instructions)
+  if (hook.instructions === instructions)
     throw new CommandError("invalid", "The edit does not change the saved Input task.");
   const [busy] = await db
     .select({ id: monitoringIncident.id })
@@ -67,27 +66,31 @@ export async function editInputInstructionsIn(
   await validateInputAssignmentsIn(
     database,
     sql,
-    retainedInputAssignments(policy),
+    retainedInputAssignments(hook),
     hook.projectId,
-    policy.delegatedBy,
-  );
-  // Copy in PostgreSQL so the original delegation timestamp keeps microsecond precision.
-  await db.insert(monitoringPolicy).select(
-    db
-      .select({
-        ...getTableColumns(monitoringPolicy),
-        id: expression<string>`${input.revisionId}::uuid`.as("id"),
-        instructions: expression<string>`${instructions}`.as("instructions"),
-      })
-      .from(monitoringPolicy)
-      .where(eq(monitoringPolicy.id, input.policyId)),
+    hook.delegatedBy,
   );
   await db
     .update(monitoringHook)
     .set({
       policyId: input.revisionId,
+      instructions,
       version: expression`${monitoringHook.version}+1`,
     })
     .where(eq(monitoringHook.id, input.hookId));
+  await db.insert(auditEvent).values({
+    id: crypto.randomUUID(),
+    kind: "monitoring.instructions_edit",
+    scopeType: "monitoring_hook",
+    scopeId: input.hookId,
+    dedupeKey: `monitoring.instructions_edit:${input.revisionId}`,
+    actorId: input.userId,
+    payload: {
+      previousPolicyId: input.policyId,
+      previousInstructions: hook.instructions,
+      revisionId: input.revisionId,
+      instructions,
+    },
+  });
   return { revisionId: input.revisionId, version: input.version + 1 };
 }

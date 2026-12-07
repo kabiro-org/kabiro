@@ -1,13 +1,13 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeIdentity } from "#domain/runtime/identity";
+import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 import {
   createSubstrateControl,
   type SubstrateCall,
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
-import { developerIDEIdentity } from "#domain/workspace/developer-ide";
 
 const kubernetesName = z.string().regex(/^[a-z0-9][a-z0-9.-]{0,252}$/);
 export const resetResources = z.strictObject({
@@ -42,9 +42,11 @@ export async function readResetResources(database: ReturnType<typeof createDatab
       WHERE r.entry->>'attemptedAt' IS NOT NULL
         AND NULLIF(r.entry->'value','null'::jsonb) IS NULL
         AND NOT COALESCE((r.entry->>'rejected')::boolean, false)
-      UNION ALL SELECT 1 FROM kabiro.runtime_worker_capacity
-      WHERE payload->>'attemptedAt' IS NOT NULL AND result->'pool' IS NULL
-        AND NOT COALESCE((payload->>'rejected')::boolean, false) LIMIT 1`;
+      UNION ALL SELECT 1 FROM kabiro.installation_setting
+      WHERE key LIKE 'runtime_worker_capacity:%'
+        AND payload#>>'{payload,attemptedAt}' IS NOT NULL
+        AND NULLIF(payload#>'{result,pool}','null'::jsonb) IS NULL
+        AND NOT COALESCE((payload#>>'{payload,rejected}')::boolean, false) LIMIT 1`;
     if (uncertain.length)
       throw new Error(
         "Reset refused: a native create outcome is unconfirmed; its original intent was retained",
@@ -68,8 +70,9 @@ export async function readResetResources(database: ReturnType<typeof createDatab
       FROM kabiro.operation
       WHERE kind='workspace.developer_ide' AND scope_type='user'`;
     const pools = await sql<{ namespace: string; name: string }[]>`
-      SELECT payload#>>'{intent,pool,metadata,namespace}' AS namespace,
-        payload#>>'{intent,pool,metadata,name}' AS name FROM kabiro.runtime_worker_capacity`;
+      SELECT payload#>>'{payload,intent,pool,metadata,namespace}' AS namespace,
+        payload#>>'{payload,intent,pool,metadata,name}' AS name FROM kabiro.installation_setting
+      WHERE key LIKE 'runtime_worker_capacity:%'`;
     return resetResources.parse({
       nativeScopes: [
         ...scopes,

@@ -74,7 +74,8 @@ test.each(["amd64", "arm64"] as const)(
       await capacity.requireReady(resources);
       expect((await capacity.ensure()).ready).toContainEqual({ cpuMilli: 6000, memoryMiB: 12288 });
       expect(
-        await f.database.client`SELECT owner FROM kabiro.runtime_worker_capacity`,
+        await f.database.client`SELECT key FROM kabiro.installation_setting
+          WHERE key LIKE 'runtime_worker_capacity:%'`,
       ).toHaveLength(0);
       expect(
         await f.database.client`SELECT payload->>'owner' AS owner FROM kabiro.installation_setting
@@ -290,9 +291,9 @@ test.each(["amd64", "arm64"] as const)(
         );
         if (!node) throw new Error("Native capacity create selected an unknown fixture node");
         const [saved] = await f.database.client`
-          SELECT payload->>'attemptedAt' AS attempted_at,payload->'intent' AS intent
-          FROM kabiro.runtime_worker_capacity
-          WHERE node_uid=${node.metadata.uid}`;
+          SELECT payload#>>'{payload,attemptedAt}' AS attempted_at,payload#>'{payload,intent}' AS intent
+          FROM kabiro.installation_setting
+          WHERE key LIKE 'runtime_worker_capacity:%' AND payload->>'nodeUid'=${node.metadata.uid}`;
         expect(saved?.["attempted_at"]).not.toBeNull();
         expect(saved?.["intent"].pool).toEqual(intended);
         expect(saved?.["intent"].node.architecture).toBe(architecture);
@@ -335,8 +336,9 @@ test.each(["amd64", "arm64"] as const)(
       await finishInstallationMaintenance(f.database);
       await expect(capacity.ensure()).rejects.toThrow("owned undispatched pool observation");
       const [undispatched] = await f.database.client`
-        SELECT payload->>'attemptedAt' AS attempted_at,payload->'intent' AS intent
-        FROM kabiro.runtime_worker_capacity`;
+        SELECT payload#>>'{payload,attemptedAt}' AS attempted_at,payload#>'{payload,intent}' AS intent
+        FROM kabiro.installation_setting
+        WHERE key LIKE 'runtime_worker_capacity:%'`;
       expect(undispatched?.["attempted_at"]).toBeNull();
       expect(creates).toBe(0);
       const freshNode = nodes[0];
@@ -385,8 +387,8 @@ test.each(["amd64", "arm64"] as const)(
       await capacity.requireReady(resources);
       expect((await capacity.ensure()).ready).toHaveLength(1);
       const [retained] = await f.database.client`
-        SELECT payload->'intent' AS intent FROM kabiro.runtime_worker_capacity
-        WHERE node_uid=${admittedNode.metadata.uid}`;
+        SELECT payload#>'{payload,intent}' AS intent FROM kabiro.installation_setting
+        WHERE key LIKE 'runtime_worker_capacity:%' AND payload->>'nodeUid'=${admittedNode.metadata.uid}`;
       expect(retained?.["intent"].node.bootID).toBe(admittedBoot);
       expect(creates).toBe(1);
       const retainedSpec = structuredClone(first[1]["spec"]);

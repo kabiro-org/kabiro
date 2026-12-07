@@ -21,6 +21,12 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
+export type RuntimeComputeWaitReason =
+  | "compute-capacity"
+  | "accounting-incomplete"
+  | "coding-budget-used"
+  | "finish-reserve-used";
+
 export const runtimeAttempt = kabiroSchema.table(
   "runtime_attempt",
   {
@@ -53,6 +59,8 @@ export const runtimeAttempt = kabiroSchema.table(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     observation: jsonb("observation"),
     checkpoint: jsonb("checkpoint"),
+    environmentIntent: jsonb("environment_intent").$type<Record<string, unknown>>(),
+    computeWaitReason: text("compute_wait_reason").$type<RuntimeComputeWaitReason>(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("runtime_attempt_active_isolated_idx")
@@ -151,6 +159,14 @@ export const runtimeAttempt = kabiroSchema.table(
           OR (${table.isolatedKind} = ANY (ARRAY['staging'::isolated_runtime_kind, 'publication'::isolated_runtime_kind]) AND ${table.verificationId} IS NULL)
         ))
       ) IS TRUE`,
+    ),
+    check(
+      "runtime_attempt_environment_intent_check",
+      sql`(${table.environmentIntent} IS NULL) OR (jsonb_typeof(${table.environmentIntent}) = 'object'::text)`,
+    ),
+    check(
+      "runtime_attempt_compute_wait_reason_check",
+      sql`(${table.computeWaitReason} IS NULL) OR (${table.computeWaitReason} = ANY (ARRAY['compute-capacity'::text, 'accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text]))`,
     ),
   ],
 );
@@ -294,116 +310,6 @@ export const substrateProvision = kabiroSchema.table(
       "substrate_provision_declaration_check",
       sql`((${table.kind} <> 'staging'::text) OR (jsonb_typeof((${table.intent} -> 'declaration'::text)) = 'object'::text))
         AND ((${table.kind} <> 'publication'::text) OR (${table.intent} -> 'declaration'::text) IS NULL OR (${table.intent} -> 'declaration'::text) = 'null'::jsonb)`,
-    ),
-  ],
-);
-
-export const runtimeEnvironmentIntent = kabiroSchema.table(
-  "runtime_environment_intent",
-  {
-    attemptId: uuid("attempt_id").primaryKey().notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.attemptId],
-      foreignColumns: [runtimeAttempt.id],
-      name: "runtime_environment_intent_attempt_id_fkey",
-    }).onDelete("cascade"),
-    check(
-      "runtime_environment_intent_payload_check",
-      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
-    ),
-  ],
-);
-
-export const runtimeStagingConfiguration = kabiroSchema.table(
-  "runtime_staging_configuration",
-  {
-    attemptId: uuid("attempt_id").primaryKey().notNull(),
-    declaration: jsonb("declaration").$type<Record<string, unknown>>().notNull(),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("runtime_staging_configuration_created_by_idx").using(
-      "btree",
-      table.createdBy.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.attemptId],
-      foreignColumns: [runtimeAttempt.id],
-      name: "runtime_staging_configuration_attempt_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "runtime_staging_configuration_created_by_fkey",
-    }).onDelete("set null"),
-    check(
-      "runtime_staging_configuration_declaration_check",
-      sql`jsonb_typeof(${table.declaration}) = 'object'::text`,
-    ),
-  ],
-);
-
-export type RuntimeComputeWaitReason =
-  | "compute-capacity"
-  | "accounting-incomplete"
-  | "coding-budget-used"
-  | "finish-reserve-used";
-
-export const runtimeComputeWait = kabiroSchema.table(
-  "runtime_compute_wait",
-  {
-    attemptId: uuid("attempt_id").primaryKey().notNull(),
-    state: text("state").$type<"waiting" | "cleared">().default("waiting").notNull(),
-    reason: text("reason").$type<RuntimeComputeWaitReason>().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.attemptId],
-      foreignColumns: [runtimeAttempt.id],
-      name: "runtime_compute_wait_attempt_id_fkey",
-    }).onDelete("cascade"),
-    check(
-      "runtime_compute_wait_state_check",
-      sql`${table.state} = ANY (ARRAY['waiting'::text, 'cleared'::text])`,
-    ),
-    check(
-      "runtime_compute_wait_reason_check",
-      sql`${table.reason} = ANY (ARRAY['compute-capacity'::text, 'accounting-incomplete'::text, 'coding-budget-used'::text, 'finish-reserve-used'::text])`,
-    ),
-  ],
-);
-
-export const runtimeWorkerCapacity = kabiroSchema.table(
-  "runtime_worker_capacity",
-  {
-    owner: text("owner").notNull(),
-    nodeUid: text("node_uid").notNull(),
-    state: text("state").default("active").notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
-    result: jsonb("result").$type<Record<string, unknown>>(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    primaryKey({
-      columns: [table.owner, table.nodeUid],
-      name: "runtime_worker_capacity_pkey",
-    }),
-    check(
-      "runtime_worker_capacity_payload_check",
-      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
-    ),
-    check(
-      "runtime_worker_capacity_result_check",
-      sql`(${table.result} IS NULL) OR (jsonb_typeof(${table.result}) = 'object'::text)`,
     ),
   ],
 );

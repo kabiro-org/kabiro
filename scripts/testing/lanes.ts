@@ -25,7 +25,6 @@ const selfContainedIntegrationExceptions = new Set([
   "backup-runner.native.test.ts",
   "browser-tools-package.native.test.ts",
   "conversation-persistence.test.ts",
-  "native-memory-source-transfer.test.ts",
   "native-project-entry.test.ts",
   "openbao.test.ts",
   "review-media.test.ts",

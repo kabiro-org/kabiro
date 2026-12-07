@@ -98,16 +98,13 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
     // Pin precision at the original INSERT. Attribution/timestamp snapshots
     // cannot be rewritten after admission, even in an owned fixture.
     await owned.database.client`INSERT INTO kabiro.usage_operation(
-      id,project_id,user_id,purpose,engine,provider,model,created_at)
+      id,project_id,user_id,purpose,engine,provider,model,created_at,replay_cursors)
       SELECT 'turn:'||id,project_id,created_by,'coding','opencode','openai',authority->>'modelId',
         CASE WHEN id=${owned.initial.id} THEN '2026-11-20T12:34:56.123456Z'::timestamptz
-          ELSE '2026-11-20T12:34:56.123457Z'::timestamptz END
+          ELSE '2026-11-20T12:34:56.123457Z'::timestamptz END,
+        CASE WHEN id=${owned.initial.id} THEN ${JSON.stringify({ [owned.sessionID]: { sequence: 5, startSequence: 5 } })}::jsonb
+          ELSE ${JSON.stringify({ [owned.sessionID]: { sequence: 10, startSequence: 10 } })}::jsonb END
       FROM kabiro.agent_turn WHERE id IN (${owned.initial.id},${review.id})`;
-    await owned.database
-      .client`INSERT INTO kabiro.usage_replay_cursor(operation_id,session_id,sequence,start_sequence)
-      VALUES
-        (${initialID},${owned.sessionID},5,5),
-        (${nextID},${owned.sessionID},10,10)`;
     await recorder.prepare(owned.initial.id, client, owned.sessionID);
     await recorder.prepare(review.id, client, review.sessionID);
     observing = true;

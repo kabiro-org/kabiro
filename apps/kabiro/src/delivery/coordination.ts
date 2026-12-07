@@ -20,9 +20,8 @@ import {
   changeAgentSession,
   changeCommitOperation,
   changeWriter,
-  deliveryPolicy,
   operation as operationTable,
-  projectDeliveryQueue,
+  project,
   reviewFeedback,
   ticket,
 } from "#db/schema";
@@ -30,62 +29,22 @@ import { deliveryDelegationInput } from "#domain/change/delivery";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
-async function isRevocationReplay(
-  db: ReturnType<typeof drizzleTransaction>,
-  projectID: string,
-  userID: string,
-  expectedPolicyId: string,
-  commandId: string,
-) {
-  const [replay] = await db
-    .select({ id: deliveryPolicy.id })
-    .from(deliveryPolicy)
-    .where(
-      and(
-        eq(deliveryPolicy.id, expectedPolicyId),
-        eq(deliveryPolicy.projectId, projectID),
-        eq(deliveryPolicy.active, false),
-        query`${deliveryPolicy.payload}->>'revokedCommandId' = ${commandId}`,
-        query`${deliveryPolicy.payload}->>'revokedBy' = ${userID}`,
-      ),
-    );
-  return Boolean(replay);
-}
-
-async function nextDeliveryPolicyVersion(
-  db: ReturnType<typeof drizzleTransaction>,
-  projectID: string,
-) {
-  const [latest] = await db
-    .select({ version: deliveryPolicy.version })
-    .from(deliveryPolicy)
-    .where(eq(deliveryPolicy.projectId, projectID))
-    .orderBy(desc(deliveryPolicy.version))
-    .limit(1);
-  return (latest?.version ?? 0) + 1;
-}
-
 export async function deliveryDelegationIn(
   sql: DatabaseTransaction,
   projectID: string,
   policyID: string,
 ) {
-  const [policy] = await drizzleTransaction(sql)
-    .select({ userID: deliveryPolicy.delegatedBy })
-    .from(deliveryPolicy)
-    .where(
-      and(
-        eq(deliveryPolicy.id, policyID),
-        eq(deliveryPolicy.projectId, projectID),
-        eq(deliveryPolicy.active, true),
-      ),
-    )
+  const [row] = await drizzleTransaction(sql)
+    .select({ deliveryPolicy: project.deliveryPolicy })
+    .from(project)
+    .where(eq(project.id, projectID))
     .for("share");
-  if (!policy?.userID)
+  const policy = row?.deliveryPolicy;
+  if (!policy?.active || policy.id !== policyID || !policy.delegatedBy)
     throw new CommandError("forbidden", "Automatic Delivery delegation is no longer active.");
-  await projectAuthorityIn(sql, policy.userID, projectID, true);
-  await projectDevelopmentAuthorityIn(sql, policy.userID, projectID);
-  return policy.userID;
+  await projectAuthorityIn(sql, policy.delegatedBy, projectID, true);
+  await projectDevelopmentAuthorityIn(sql, policy.delegatedBy, projectID);
+  return policy.delegatedBy;
 }
 
 export function createDeliveryCoordination(database: ReturnType<typeof createDatabase>) {
@@ -107,19 +66,12 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
     async claim(projectID: string, changeID: string) {
       return database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
-        await db
-          .insert(projectDeliveryQueue)
-          .values({
-            projectId: projectID,
-            changeId: null,
-            state: "idle",
-          })
-          .onConflictDoNothing({ target: projectDeliveryQueue.projectId });
         const [slot] = await db
-          .select({ changeID: projectDeliveryQueue.changeId })
-          .from(projectDeliveryQueue)
-          .where(eq(projectDeliveryQueue.projectId, projectID))
+          .select({ changeID: project.deliveryQueueChangeId })
+          .from(project)
+          .where(eq(project.id, projectID))
           .for("update");
+        if (!slot) return false;
         const [promotion] = await db
           .select({ changeID: change.id })
           .from(operationTable)
@@ -132,7 +84,7 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           .orderBy(operationTable.id)
           .limit(1);
         if (promotion && promotion.changeID !== changeID) return false;
-        if (slot?.changeID && slot.changeID !== changeID) {
+        if (slot.changeID && slot.changeID !== changeID) {
           const [blocked] = await db
             .select({ id: change.id })
             .from(change)
@@ -185,16 +137,15 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           if (!blocked) return false;
         }
         await db
-          .update(projectDeliveryQueue)
+          .update(project)
           .set({
-            changeId: changeID,
-            state: "active",
+            deliveryQueueChangeId: changeID,
             updatedAt: query`now()`,
           })
           .where(
             and(
-              eq(projectDeliveryQueue.projectId, projectID),
-              query`${projectDeliveryQueue.changeId} IS DISTINCT FROM ${changeID}`,
+              eq(project.id, projectID),
+              query`${project.deliveryQueueChangeId} IS DISTINCT FROM ${changeID}`,
             ),
           );
         return true;
@@ -204,24 +155,23 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
       await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         const [slot] = await db
-          .select({ projectID: projectDeliveryQueue.projectId })
-          .from(projectDeliveryQueue)
-          .where(eq(projectDeliveryQueue.changeId, changeID))
+          .select({ projectID: project.id })
+          .from(project)
+          .where(eq(project.deliveryQueueChangeId, changeID))
           .for("update");
         if (!slot) return;
         // A concurrent approval can persist its merge intent while this waits.
         // Check that intent in a fresh statement after acquiring the slot.
         await db
-          .update(projectDeliveryQueue)
+          .update(project)
           .set({
-            changeId: null,
-            state: "idle",
+            deliveryQueueChangeId: null,
             updatedAt: query`now()`,
           })
           .where(
             and(
-              eq(projectDeliveryQueue.projectId, slot.projectID),
-              eq(projectDeliveryQueue.changeId, changeID),
+              eq(project.id, slot.projectID),
+              eq(project.deliveryQueueChangeId, changeID),
               notExists(
                 db
                   .select({ id: mergeOp.id })
@@ -237,17 +187,15 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
       });
     },
     async activePolicy(projectID: string) {
-      const [policy] = await database.db
-        .select({
-          id: deliveryPolicy.id,
-          userID: deliveryPolicy.delegatedBy,
-        })
-        .from(deliveryPolicy)
-        .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)));
-      if (!policy?.userID) return null;
+      const [row] = await database.db
+        .select({ deliveryPolicy: project.deliveryPolicy })
+        .from(project)
+        .where(eq(project.id, projectID));
+      const policy = row?.deliveryPolicy;
+      if (!policy?.active || !policy.delegatedBy) return null;
       try {
         await database.client.begin((sql) => deliveryDelegationIn(sql, projectID, policy.id));
-        return policy;
+        return { id: policy.id, userID: policy.delegatedBy };
       } catch (cause) {
         if (cause instanceof CommandError) return null;
         throw cause;
@@ -264,13 +212,11 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         if (!(cause instanceof CommandError)) throw cause;
         canDelegate = false;
       }
-      const [policy] = await database.db
-        .select({
-          id: deliveryPolicy.id,
-          delegatedBy: deliveryPolicy.delegatedBy,
-        })
-        .from(deliveryPolicy)
-        .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)));
+      const [row] = await database.db
+        .select({ deliveryPolicy: project.deliveryPolicy })
+        .from(project)
+        .where(eq(project.id, projectID));
+      const policy = row?.deliveryPolicy?.active ? row.deliveryPolicy : null;
       const active = await this.activePolicy(projectID);
       return {
         policyId: policy?.id ?? null,
@@ -291,17 +237,25 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-policy:${projectID}`}, 0))`;
         await projectAuthorityIn(sql, userID, projectID, true);
         if (input.enabled) await projectDevelopmentAuthorityIn(sql, userID, projectID);
-        const [current] = await db
-          .select({ id: deliveryPolicy.id })
-          .from(deliveryPolicy)
-          .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)))
+        const [row] = await db
+          .select({
+            deliveryPolicy: project.deliveryPolicy,
+            deliveryPolicyVersion: project.deliveryPolicyVersion,
+          })
+          .from(project)
+          .where(eq(project.id, projectID))
           .for("update");
+        const current = row?.deliveryPolicy?.active ? row.deliveryPolicy : null;
         if (input.enabled && current?.id === input.commandId) return;
         if (
           !input.enabled &&
           !current &&
           input.expectedPolicyId &&
-          (await isRevocationReplay(db, projectID, userID, input.expectedPolicyId, input.commandId))
+          row?.deliveryPolicy &&
+          row.deliveryPolicy.id === input.expectedPolicyId &&
+          row.deliveryPolicy.active === false &&
+          row.deliveryPolicy.revokedCommandId === input.commandId &&
+          row.deliveryPolicy.revokedBy === userID
         )
           return;
         if ((current?.id ?? null) !== input.expectedPolicyId)
@@ -309,36 +263,37 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
             "conflict",
             "Delivery delegation changed. Refresh before changing it.",
           );
-        if (current)
+        if (input.enabled) {
           await db
-            .update(deliveryPolicy)
+            .update(project)
             .set({
-              active: false,
-              payload: query`${deliveryPolicy.payload} || jsonb_build_object(
+              deliveryPolicy: {
+                id: input.commandId,
+                active: true,
+                delegatedBy: userID,
+                createdBy: userID,
+                revokedAt: null,
+                revokedCommandId: null,
+                revokedBy: null,
+              },
+              deliveryPolicyVersion: (row?.deliveryPolicyVersion ?? 0) + 1,
+              updatedAt: query`now()`,
+            })
+            .where(eq(project.id, projectID));
+        } else if (current) {
+          await db
+            .update(project)
+            .set({
+              deliveryPolicy: query`${project.deliveryPolicy} || jsonb_build_object(
+                'active', false,
                 'revokedAt', to_jsonb(now()),
                 'revokedCommandId', ${input.commandId}::text,
                 'revokedBy', ${userID}::text
               )`,
-              completedAt: query`now()`,
               updatedAt: query`now()`,
             })
-            .where(eq(deliveryPolicy.id, current.id));
-        if (input.enabled)
-          await db.insert(deliveryPolicy).values({
-            id: input.commandId,
-            projectId: projectID,
-            version: await nextDeliveryPolicyVersion(db, projectID),
-            active: true,
-            delegatedBy: userID,
-            payload: {
-              projectId: projectID,
-              delegatedBy: userID,
-              revokedAt: null,
-              revokedCommandId: null,
-              revokedBy: null,
-            },
-            createdBy: userID,
-          });
+            .where(eq(project.id, projectID));
+        }
       });
       return this.settings(projectID, userID);
     },

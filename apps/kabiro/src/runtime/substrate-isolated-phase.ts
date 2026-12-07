@@ -1,7 +1,7 @@
-import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { project, projectStagingPreview, runtimeAttempt, substrateProvision } from "#db/schema";
+import { project, runtimeAttempt, substrateProvision } from "#db/schema";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import { projectAuthorityIn } from "../access/authority";
@@ -143,27 +143,27 @@ export async function ensureStagingPreviewDecision(options: {
   await sql.begin((tx) => projectAuthorityIn(tx, userID, projectID));
   if (promotionID) return { action: "provision" };
   const db = drizzleTransaction(sql);
-  const [preview] = await db
+  const [selectedProject] = await db
     .select({
-      revision: projectStagingPreview.revision,
-      attemptID: projectStagingPreview.runtimeAttemptId,
+      repository: project.repositoryUrl,
+      branch: project.defaultBranch,
+      stagingPreview: project.stagingPreview,
     })
-    .from(projectStagingPreview)
-    .where(eq(projectStagingPreview.projectId, projectID));
-  if (preview?.attemptID) {
+    .from(project)
+    .where(eq(project.id, projectID));
+  const preview = selectedProject?.stagingPreview ?? null;
+  if (preview?.runtimeAttemptId) {
     const [current] = await db
       .select({ state: runtimeAttempt.state })
       .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, preview.attemptID), isNotNull(runtimeAttempt.atespace)));
+      .where(
+        and(eq(runtimeAttempt.id, preview.runtimeAttemptId), isNotNull(runtimeAttempt.atespace)),
+      );
     if (!current) throw new Error("Staging must use its original native execution identity");
     if (!["stopped", "create-intended"].includes(current.state))
-      return { action: "reuse-active", attemptID: preview.attemptID };
+      return { action: "reuse-active", attemptID: preview.runtimeAttemptId };
   }
   if (!preview) {
-    const [selectedProject] = await db
-      .select({ repository: project.repositoryUrl, branch: project.defaultBranch })
-      .from(project)
-      .where(eq(project.id, projectID));
     if (!selectedProject) throw new Error("Staging Project is unavailable");
     const revision = await resolveRepositoryRevision(
       selectedProject.repository,
@@ -173,14 +173,16 @@ export async function ensureStagingPreviewDecision(options: {
     await sql.begin(async (tx) => {
       await projectAuthorityIn(tx, userID, projectID);
       await drizzleTransaction(tx)
-        .insert(projectStagingPreview)
-        .values({
-          projectId: projectID,
-          state: "pending",
-          revision,
-          runtimeAttemptId: null,
+        .update(project)
+        .set({
+          stagingPreview: {
+            state: "pending",
+            revision,
+            runtimeAttemptId: null,
+          },
+          updatedAt: query`now()`,
         })
-        .onConflictDoNothing({ target: projectStagingPreview.projectId });
+        .where(and(eq(project.id, projectID), isNull(project.stagingPreview)));
     });
   }
   return { action: "provision" };

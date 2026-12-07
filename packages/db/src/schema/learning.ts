@@ -219,39 +219,6 @@ export const learningReview = kabiroSchema.table(
   ],
 );
 
-export const learningPolicy = kabiroSchema.table(
-  "learning_policy",
-  {
-    scopeKey: text("scope_key").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
-    ownerId: uuid("owner_id"),
-    enabled: boolean("enabled").default(false).notNull(),
-    automaticSkills: boolean("automatic_skills").default(false).notNull(),
-    version: integer("version").default(0).notNull(),
-    updatedBy: uuid("updated_by").notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("learning_policy_project_idx").using("btree", table.projectId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "learning_policy_project_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [authUser.id],
-      name: "learning_policy_owner_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.updatedBy],
-      foreignColumns: [authUser.id],
-      name: "learning_policy_updated_by_fkey",
-    }),
-    check("learning_policy_version_check", sql`${table.version} >= 0`),
-  ],
-);
-
 export const learningSourceArtifact = kabiroSchema.table(
   "learning_source_artifact",
   {

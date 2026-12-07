@@ -217,8 +217,8 @@ test.each(["released", "claimed-by-another-change"] as const)(
             .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
         ).toHaveLength(0);
         const [slot] = await f.database.client<{ changeID: string }[]>`
-          SELECT change_id AS "changeID" FROM kabiro.project_delivery_queue
-          WHERE project_id=${f.projectID}`;
+          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project
+          WHERE id=${f.projectID}`;
         expect(slot?.changeID).toBe(other.changeID);
       } else {
         await controller.approve(f.changeID, f.userID);
@@ -250,14 +250,14 @@ test("Delivery slot release rechecks a merge intent after waiting for its row lo
     const queue = createDeliveryCoordination(f.database);
     expect(await queue.claim(f.projectID, f.changeID)).toBe(true);
     await f.database.client.begin(async (sql) => {
-      await sql`SELECT project_id FROM kabiro.project_delivery_queue
-        WHERE project_id=${f.projectID} FOR UPDATE`;
+      await sql`SELECT id FROM kabiro.project
+        WHERE id=${f.projectID} FOR UPDATE`;
       release = queue.release(f.changeID);
       await eventually(
         () => f.database.client<{ waiting: boolean }[]>`
           SELECT EXISTS(SELECT 1 FROM pg_stat_activity
             WHERE datname=current_database() AND pid<>pg_backend_pid()
-              AND wait_event_type='Lock' AND query LIKE '%"kabiro"."project_delivery_queue"%' AND query LIKE '%change_id%') AS waiting`,
+              AND wait_event_type='Lock' AND query LIKE '%"kabiro"."project"%' AND query LIKE '%delivery_queue_change_id%') AS waiting`,
         (rows) => rows[0]?.waiting === true,
         "The original release did not reach the locked Delivery slot",
       );
@@ -276,8 +276,8 @@ test("Delivery slot release rechecks a merge intent after waiting for its row lo
     });
     await release;
     const [slot] = await f.database.client<{ changeID: string | null }[]>`
-      SELECT change_id AS "changeID" FROM kabiro.project_delivery_queue
-      WHERE project_id=${f.projectID}`;
+      SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project
+      WHERE id=${f.projectID}`;
     expect(slot?.changeID).toBe(f.changeID);
   } finally {
     await release?.catch(() => {});
@@ -403,7 +403,7 @@ async function additionalTicket(f: Fixture, change = false) {
       await f.database.client.begin(async (sql) => {
         await sql`SET LOCAL session_replication_role=replica`;
         await sql`DELETE FROM kabiro.operation WHERE kind='tickets.implementation_order' AND scope_type='ticket' AND scope_id=${ticketID}`;
-        await sql`DELETE FROM kabiro.project_delivery_queue WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
+        await sql`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await sql`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await sql`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await sql`DELETE FROM kabiro.change WHERE ticket_id=${ticketID}`;
@@ -908,7 +908,7 @@ test("a candidate awaiting human Delivery does not reclaim the queue ahead of in
     await d.controller.reconcile(f.changeID);
     const [slot] = await f.database.client<
       { id: string }[]
-    >`SELECT change_id AS id FROM kabiro.project_delivery_queue WHERE project_id=${f.projectID}`;
+    >`SELECT delivery_queue_change_id AS id FROM kabiro.project WHERE id=${f.projectID}`;
     expect(slot?.id).toBe(other.changeID);
   } finally {
     await other.dispose();
@@ -929,8 +929,9 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
     await passingReview(f);
     await retainedPR(f);
     const { queue } = await enable(f);
-    await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-      VALUES(${f.projectID},'pending',${"a".repeat(40)},NULL)`;
+    await database.client`UPDATE kabiro.project
+      SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
+      WHERE id=${f.projectID}`;
     const previous = await jobs.startStaging(f.userID);
     await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
     const paused: string[] = [];
@@ -967,7 +968,7 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
     await d.controller.reconcile(f.changeID);
     const [stillHealthy] = await f.database.client<
       { id: string }[]
-    >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id=${f.projectID}`;
+    >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${f.projectID}`;
     expect(stillHealthy?.id).toBe(previous);
     expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
     await f.database
@@ -975,9 +976,9 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
     await d.controller.reconcile(f.changeID);
     const [delivered] = await f.database.client<
       { state: string; revision: string }[]
-    >`SELECT ticket.state,preview.revision
+    >`SELECT ticket.state,project.staging_preview->>'revision' AS revision
       FROM kabiro.ticket ticket
-      JOIN kabiro.project_staging_preview preview ON preview.project_id=ticket.project_id
+      JOIN kabiro.project project ON project.id=ticket.project_id
       WHERE ticket.id=${f.ticketID}`;
     expect(delivered).toEqual({ state: "done", revision: f.commit });
     expect(paused).toEqual([f.attemptID]);
@@ -1099,13 +1100,13 @@ test("a second Kabiro process cannot reconcile through another process's Project
     await d.controller.reconcile(f.changeID);
     expect(
       await f.database
-        .client`SELECT project_id FROM kabiro.project_delivery_queue WHERE project_id=${f.projectID}`,
+        .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha IS NOT NULL`,
     ).toHaveLength(0);
     await owner`SELECT pg_advisory_unlock(hashtextextended(${key},0))`;
     await d.controller.reconcile(f.changeID);
     expect(
       await f.database
-        .client`SELECT project_id FROM kabiro.project_delivery_queue WHERE project_id=${f.projectID}`,
+        .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND delivery_waiting_sha=${f.commit}`,
     ).toHaveLength(1);
     expect(d.merges()).toBe(0);
   } finally {

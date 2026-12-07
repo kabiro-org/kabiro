@@ -1,10 +1,5 @@
-import { and, eq } from "drizzle-orm";
-import {
-  agentTurn,
-  agentTurnCodingPause,
-  change as changeTable,
-  runtimeComputeWait,
-} from "#db/schema";
+import { and, eq, isNotNull } from "drizzle-orm";
+import { agentTurn, agentTurnCodingPause, change as changeTable, runtimeAttempt } from "#db/schema";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createChangeAgentTransport } from "./change-transport";
@@ -88,11 +83,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
 
   async function hasComputeWait(attemptID: string) {
     const rows = await database.db
-      .select({ attemptId: runtimeComputeWait.attemptId })
-      .from(runtimeComputeWait)
-      .where(
-        and(eq(runtimeComputeWait.attemptId, attemptID), eq(runtimeComputeWait.state, "waiting")),
-      );
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(and(eq(runtimeAttempt.id, attemptID), isNotNull(runtimeAttempt.computeWaitReason)));
     return rows.length > 0;
   }
 

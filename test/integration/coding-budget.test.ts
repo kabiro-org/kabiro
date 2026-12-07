@@ -30,11 +30,12 @@ test.each(["retained session", "before session"] as const)(
       );
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state='starting'
       WHERE id=${owned.attemptID}`;
-      await owned.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-      VALUES(${owned.attemptID},'waiting','compute-capacity')`;
+      await owned.database
+        .client`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity'
+      WHERE id=${owned.attemptID}`;
       const before = await owned.database.client`
-        SELECT * FROM kabiro.runtime_compute_wait
-        WHERE attempt_id=${owned.attemptID}`;
+        SELECT compute_wait_reason FROM kabiro.runtime_attempt
+        WHERE id=${owned.attemptID}`;
       expect((await controller.get(owned.changeID, undefined, false, false)).computeWait).toBe(
         "compute-capacity",
       );
@@ -49,8 +50,8 @@ test.each(["retained session", "before session"] as const)(
       expect(failed.computeWait).toBeNull();
       expect(
         await owned.database.client`
-          SELECT * FROM kabiro.runtime_compute_wait
-          WHERE attempt_id=${owned.attemptID}`,
+          SELECT compute_wait_reason FROM kabiro.runtime_attempt
+          WHERE id=${owned.attemptID}`,
       ).toEqual(before);
       expect((await store.get(leased.id))?.state).toBe("failed");
       expect(owned.requests()).toBe(0);
@@ -88,8 +89,8 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
       fetchedAt: new Date().toISOString(),
       tiers: [{ above: 0, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }],
     };
-    await database.client`INSERT INTO kabiro.model_rate_override(provider,model,version,rate,updated_by)
-      VALUES('openai','owned-model',1,${JSON.stringify(rateOverride)}::jsonb,${owned.userID})`;
+    await database.client`INSERT INTO kabiro.installation_setting(key,state,payload,updated_by)
+      VALUES('model_rate_override:openai:owned-model','active',${JSON.stringify({ provider: "openai", model: "owned-model", version: 1, rate: rateOverride })}::jsonb,${owned.userID})`;
     const accepted = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
       commandId: crypto.randomUUID(),
@@ -217,8 +218,8 @@ test("controller resume preserves pending identity, replays one command and reje
     });
     await owned.writers.prepareAgent(owned.changeID, accepted.turn.id);
     await database.client`UPDATE kabiro.runtime_attempt SET state='create-intended' WHERE id=${owned.attemptID}`;
-    await database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-      VALUES(${owned.attemptID},'waiting','compute-capacity')`;
+    await database.client`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity'
+      WHERE id=${owned.attemptID}`;
     await database.client`INSERT INTO kabiro.agent_turn_coding_pause(turn_id,state,reason)
       VALUES(${accepted.turn.id},'paused','finish-reserve-used')`;
     await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)

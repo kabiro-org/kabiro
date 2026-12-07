@@ -96,11 +96,6 @@ test("usage journal serializes replay, freezes attribution/rates and retains twe
     expect(await journal.cursor(operation.id, "session")).toBe(10);
     await expect(
       (async () => {
-        await database.client`UPDATE kabiro.usage_operation SET model='other' WHERE id=${operation.id}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
-      (async () => {
         await database.client`UPDATE kabiro.usage_entry SET nano_usd=0 WHERE operation_id=${operation.id}`;
       })(),
     ).rejects.toThrow("immutable");

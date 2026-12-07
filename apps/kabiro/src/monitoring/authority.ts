@@ -1,17 +1,16 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { MCPAssignment } from "#domain/conversation/mcp-library";
-import { resolveMCPChoice } from "#domain/conversation/mcp-library";
-import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change,
   mcpLibrary,
   monitoringHook,
   monitoringIncident,
-  monitoringPolicy,
   requirementApproval,
 } from "#db/schema";
+import type { MCPAssignment } from "#domain/conversation/mcp-library";
+import { resolveMCPChoice } from "#domain/conversation/mcp-library";
+import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
@@ -148,16 +147,17 @@ export async function inputTicketAssignmentsIn(
 ) {
   const [policy] = await drizzleTransaction(sql)
     .select({
-      sourceAssignments: monitoringPolicy.sourceAssignments,
+      policySnapshot: monitoringIncident.policySnapshot,
+      sourceAssignments: monitoringHook.sourceAssignments,
     })
     .from(monitoringIncident)
-    .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringIncident.policyId))
+    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
     .where(
       and(eq(monitoringIncident.ticketId, ticketId), eq(monitoringIncident.projectId, projectId)),
     );
   const assignments = policy
     ? retainedInputAssignments({
-        sourceAssignments: policy.sourceAssignments,
+        sourceAssignments: policy.policySnapshot?.sourceAssignments ?? policy.sourceAssignments,
       })
     : [];
   await validateInputAssignmentsIn(database, sql, assignments, projectId, userId);
@@ -177,14 +177,8 @@ export async function monitoringAuthorityIn(
       policyId: monitoringIncident.policyId,
       hookId: monitoringIncident.hookId,
       hookVersion: monitoringIncident.hookVersion,
-      userId: monitoringPolicy.delegatedBy,
-      sourceAssignments: monitoringPolicy.sourceAssignments,
-      sourceIds: monitoringPolicy.sourceIds,
-      instructions: query<string>`coalesce(${monitoringPolicy.instructions},${defaultAutofixInstructions})`,
-      delegation: monitoringPolicy.delegation,
     })
     .from(monitoringIncident)
-    .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringIncident.policyId))
     .where(
       and(
         eq(monitoringIncident.id, incidentId),
@@ -193,7 +187,14 @@ export async function monitoringAuthorityIn(
     );
   if (!incident) throw new CommandError("not-found", "Monitoring incident not found");
   const [hook] = await db
-    .select({ id: monitoringHook.id })
+    .select({
+      id: monitoringHook.id,
+      userId: monitoringHook.delegatedBy,
+      sourceAssignments: monitoringHook.sourceAssignments,
+      sourceIds: monitoringHook.sourceIds,
+      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultAutofixInstructions})`,
+      delegation: monitoringHook.delegation,
+    })
     .from(monitoringHook)
     .where(
       and(
@@ -206,13 +207,13 @@ export async function monitoringAuthorityIn(
     )
     .for("share");
   if (!hook) throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
-  const delegation = incident.delegation as MonitoringAuthority["delegation"];
-  await manageMonitoringIn(sql, incident.userId, incident.projectId, delegation);
+  const delegation = hook.delegation as MonitoringAuthority["delegation"];
+  await manageMonitoringIn(sql, hook.userId, incident.projectId, delegation);
   const assignments = retainedInputAssignments({
-    sourceAssignments: incident.sourceAssignments,
+    sourceAssignments: hook.sourceAssignments,
   });
-  await validateInputAssignmentsIn(database, sql, assignments, incident.projectId, incident.userId);
-  if (incident.delegation === "application-fix-and-delivery" && !assignments.length)
+  await validateInputAssignmentsIn(database, sql, assignments, incident.projectId, hook.userId);
+  if (delegation === "application-fix-and-delivery" && !assignments.length)
     throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
   const [active] = await db
     .select({ id: monitoringIncident.id })
@@ -224,7 +225,16 @@ export async function monitoringAuthorityIn(
       ),
     );
   if (!active) throw new CommandError("conflict", "Monitoring work was stopped");
-  return { ...incident, delegation, assignments };
+  return {
+    id: incident.id,
+    projectId: incident.projectId,
+    policyId: incident.policyId,
+    userId: hook.userId,
+    sourceIds: hook.sourceIds,
+    instructions: hook.instructions,
+    delegation,
+    assignments,
+  };
 }
 
 export async function monitoringChangeAuthorityIn(

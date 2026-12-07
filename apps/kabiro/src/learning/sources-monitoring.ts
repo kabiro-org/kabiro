@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
-import { monitoringHook, monitoringIncident, monitoringPolicy } from "#db/schema";
+import { monitoringHook, monitoringIncident } from "#db/schema";
 import type {
   EvidenceCollector,
   LearningDrizzle,
@@ -17,7 +17,9 @@ export async function collectMonitoringEvidence(
     .select({
       state: monitoringIncident.state,
       title: monitoringIncident.title,
-      instructions: monitoringPolicy.instructions,
+      instructions: typedSQL<
+        string | null
+      >`CASE WHEN ${monitoringIncident.policySnapshot} IS NOT NULL THEN ${monitoringIncident.policySnapshot}->>'instructions' ELSE ${monitoringHook.instructions} END`,
       payloadDigest: monitoringIncident.payloadDigest,
       diagnosis: monitoringIncident.diagnosis,
       reason: monitoringIncident.reason,
@@ -28,11 +30,10 @@ export async function collectMonitoringEvidence(
       policyId: monitoringIncident.policyId,
       hookId: monitoringHook.id,
       version: monitoringHook.version,
-      current: eq(monitoringHook.policyId, monitoringPolicy.id),
+      current: eq(monitoringHook.policyId, monitoringIncident.policyId),
     })
     .from(monitoringIncident)
-    .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringIncident.policyId))
-    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringPolicy.hookId))
+    .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
     .where(
       and(
         eq(monitoringIncident.id, incidentId),

@@ -1,12 +1,6 @@
 import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import {
-  knowledgePage,
-  knowledgePageAlias,
-  knowledgeRevision,
-  operation,
-  project,
-} from "#db/schema";
+import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
 import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
 import type { WikiGenerationOutput, WikiPageSnapshot } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
@@ -175,12 +169,6 @@ async function publishGeneratedPage(params: {
       .update(knowledgePage)
       .set({ parentId: generated.parentSlug ? identity(generated.parentSlug) : null })
       .where(eq(knowledgePage.id, pageID));
-    await db.insert(knowledgePageAlias).values({
-      projectId: input.projectID,
-      slug: generated.slug,
-      pageId: pageID,
-      createdBy: input.userID,
-    });
   }
   return true;
 }

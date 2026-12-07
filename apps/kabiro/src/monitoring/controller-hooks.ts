@@ -2,13 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  auditEvent,
-  monitoringHook,
-  monitoringIncident,
-  monitoringPolicy,
-  projectAgentRun,
-} from "#db/schema";
+import { auditEvent, monitoringHook, monitoringIncident, projectAgentRun } from "#db/schema";
 import {
   defaultAutofixInstructions,
   monitoringChange,
@@ -161,16 +155,15 @@ export async function viewMonitoring(
         enabled: monitoringHook.enabled,
         receivedCount: monitoringHook.receivedCount,
         receivedWindow: query<string>`${monitoringHook.receivedWindow}::text`,
-        captureOtelPayloads: monitoringPolicy.captureOtelPayloads,
-        delegatedBy: monitoringPolicy.delegatedBy,
-        policyId: monitoringPolicy.id,
-        sourceAssignments: monitoringPolicy.sourceAssignments,
-        connectionIds: monitoringPolicy.sourceIds,
-        instructions: query<string>`coalesce(${monitoringPolicy.instructions},${defaultAutofixInstructions})`,
-        delegation: monitoringPolicy.delegation,
+        captureOtelPayloads: monitoringHook.captureOtelPayloads,
+        delegatedBy: monitoringHook.delegatedBy,
+        policyId: monitoringHook.policyId,
+        sourceAssignments: monitoringHook.sourceAssignments,
+        connectionIds: monitoringHook.sourceIds,
+        instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultAutofixInstructions})`,
+        delegation: monitoringHook.delegation,
       })
       .from(monitoringHook)
-      .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringHook.policyId))
       .where(eq(monitoringHook.projectId, projectId))
       .orderBy(asc(monitoringHook.name), asc(monitoringHook.id));
 
@@ -287,6 +280,12 @@ export async function saveMonitoringHook(
           name: input.name,
           enabled: input.enabled,
           policyId,
+          delegatedBy: userId,
+          delegation: input.delegation,
+          instructions: input.instructions,
+          captureOtelPayloads: input.captureOtelPayloads,
+          sourceIds: input.connectionIds,
+          sourceAssignments: assignments,
           version: query<number>`${monitoringHook.version}+1`,
         })
         .where(eq(monitoringHook.id, input.id));
@@ -299,17 +298,13 @@ export async function saveMonitoringHook(
         version: 1,
         secretDigest: monitoringDigest(secret),
         policyId,
+        delegatedBy: userId,
+        delegation: input.delegation,
+        instructions: input.instructions,
+        captureOtelPayloads: input.captureOtelPayloads,
+        sourceIds: input.connectionIds,
+        sourceAssignments: assignments,
       });
-    await db.insert(monitoringPolicy).values({
-      id: policyId,
-      hookId: input.id,
-      delegatedBy: userId,
-      delegation: input.delegation,
-      instructions: input.instructions,
-      captureOtelPayloads: input.captureOtelPayloads,
-      sourceIds: input.connectionIds,
-      sourceAssignments: assignments,
-    });
     await recordCommandIn(sql, userId, projectId, input.id, input.commandId, "save", input);
     return {
       url: old ? null : hookWebhookUrl(deps.origin, deps.signingKey, input.id, input.commandId),
@@ -399,10 +394,6 @@ export async function ensureDefaultOtelHook(
       version: 1,
       secretDigest: monitoringDigest(hookKey(deps.signingKey, hookId, commandId)),
       policyId,
-    });
-    await db.insert(monitoringPolicy).values({
-      id: policyId,
-      hookId,
       delegatedBy: userId,
       delegation: "prepare-ticket",
       instructions: defaultAutofixInstructions,

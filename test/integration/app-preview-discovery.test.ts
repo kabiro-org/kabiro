@@ -284,8 +284,9 @@ test.each([
         state,
       );
       if (state !== "first-open")
-        await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-          VALUES(${project},'pending',${revision},NULL)`;
+        await database.client`UPDATE kabiro.project
+          SET staging_preview=${JSON.stringify({ state: "pending", revision, runtimeAttemptId: null })}::jsonb
+          WHERE id=${project}`;
       if (hasAttempt) {
         native = await nativeJobsFixture(database, project, contract);
         attempt = await native.startStaging(owner);
@@ -328,7 +329,7 @@ test.each([
         await database.client`SELECT id FROM kabiro.agent_turn WHERE project_id=${project}`,
       ).toHaveLength(0);
       expect(
-        await database.client`SELECT project_id FROM kabiro.project_staging_preview WHERE project_id=${project}`,
+        await database.client`SELECT id FROM kabiro.project WHERE id=${project} AND staging_preview IS NOT NULL`,
       ).toHaveLength(state === "first-open" ? 0 : 1);
       if (hasAttempt) {
         const [retained] = await database.client<{ state: string }[]>`

@@ -18,7 +18,6 @@ import {
   changeAgentSession,
   changeCommitOperation,
   project,
-  projectDeliveryQueue,
   requirementApproval,
   requirementRevision,
   runtimeAttempt,
@@ -153,15 +152,9 @@ export function createChangeIntegration(
               originalAttempt,
               eq(originalAttempt.id, changeCommitOperation.runtimeAttemptId),
             )
-            .innerJoin(
-              projectDeliveryQueue,
-              and(
-                eq(projectDeliveryQueue.projectId, change.projectId),
-                eq(projectDeliveryQueue.changeId, change.id),
-              ),
-            )
             .where(
               and(
+                eq(project.deliveryQueueChangeId, change.id),
                 eq(changeCommitOperation.id, op.id),
                 eq(changeCommitOperation.source, "integration"),
                 eq(changeCommitOperation.expectedParentSha, op.parent),
@@ -285,7 +278,10 @@ export function createChangeIntegration(
         })
         .from(change)
         .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
-        .innerJoin(projectDeliveryQueue, eq(projectDeliveryQueue.changeId, change.id))
+        .innerJoin(
+          project,
+          and(eq(project.id, change.projectId), eq(project.deliveryQueueChangeId, change.id)),
+        )
         .where(
           and(
             eq(change.id, changeID),

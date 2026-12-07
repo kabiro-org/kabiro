@@ -1,6 +1,6 @@
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { runtimeAttempt, runtimeComputeWait } from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
@@ -152,16 +152,9 @@ export function createWorkspaceComputeAccess(
       .select({
         id: runtimeAttempt.id,
         state: runtimeAttempt.state,
-        computeWait: runtimeComputeWait.reason,
+        computeWait: runtimeAttempt.computeWaitReason,
       })
       .from(runtimeAttempt)
-      .leftJoin(
-        runtimeComputeWait,
-        and(
-          eq(runtimeComputeWait.attemptId, runtimeAttempt.id),
-          eq(runtimeComputeWait.state, "waiting"),
-        ),
-      )
       .where(eq(runtimeAttempt.workspaceId, workspaceID))
       .orderBy(desc(runtimeAttempt.generation))
       .limit(1);

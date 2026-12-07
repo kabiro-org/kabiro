@@ -21,7 +21,6 @@ import {
   change as changeTable,
   conversationContext,
   runtimeAttempt,
-  runtimeComputeWait,
   ticketConversation,
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -339,15 +338,9 @@ export function createAgentViews(deps: AgentViewsDeps) {
 
   async function readComputeWaitReason(changeID: string) {
     const [waiting] = await database.db
-      .select({ reason: runtimeComputeWait.reason })
-      .from(runtimeComputeWait)
-      .innerJoin(
-        changeTable,
-        and(
-          eq(runtimeComputeWait.attemptId, changeTable.runtimeAttemptId),
-          eq(runtimeComputeWait.state, "waiting"),
-        ),
-      )
+      .select({ reason: runtimeAttempt.computeWaitReason })
+      .from(runtimeAttempt)
+      .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
       .where(eq(changeTable.id, changeID));
     return waiting?.reason ?? null;
   }

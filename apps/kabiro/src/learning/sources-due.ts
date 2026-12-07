@@ -14,8 +14,8 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
-  learningPolicy,
   operation as operationRecord,
+  project,
   learningCase as savedCase,
   usageOperation,
 } from "#db/schema";
@@ -45,15 +45,12 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
         notLike(usageOperation.id, "wiki:%"),
         notExists(
           db
-            .select({ scopeKey: learningPolicy.scopeKey })
-            .from(learningPolicy)
+            .select({ id: project.id })
+            .from(project)
             .where(
               and(
-                eq(
-                  learningPolicy.scopeKey,
-                  typedSQL<string>`${usageOperation.projectId}::text||':project'`,
-                ),
-                eq(learningPolicy.enabled, false),
+                eq(project.id, usageOperation.projectId),
+                typedSQL<boolean>`(${project.learningPolicy}->'project'->>'enabled')::boolean = false`,
               ),
             ),
         ),
@@ -91,15 +88,12 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
             gt(wikiGeneration.completedAt, typedSQL`now()-interval '3 days'`),
             notExists(
               db
-                .select({ scopeKey: learningPolicy.scopeKey })
-                .from(learningPolicy)
+                .select({ id: project.id })
+                .from(project)
                 .where(
                   and(
-                    eq(
-                      learningPolicy.scopeKey,
-                      typedSQL<string>`${wikiGeneration.scopeId}||':project'`,
-                    ),
-                    eq(learningPolicy.enabled, false),
+                    eq(typedSQL<string>`${project.id}::text`, wikiGeneration.scopeId),
+                    typedSQL<boolean>`(${project.learningPolicy}->'project'->>'enabled')::boolean = false`,
                   ),
                 ),
             ),

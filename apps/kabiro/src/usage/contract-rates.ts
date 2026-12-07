@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, modelRateOverride } from "#db/schema";
+import { auditEvent, installationSetting } from "#db/schema";
 import { usageRate } from "#domain/conversation/usage";
 import { requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockUsageIn } from "./policy";
 import { usageCatalogue } from "./rates";
+
+const RATE_OVERRIDE_PREFIX = "model_rate_override:";
+
+function rateOverrideKey(provider: string, model: string) {
+  return `${RATE_OVERRIDE_PREFIX}${encodeURIComponent(provider)}:${encodeURIComponent(model)}`;
+}
 
 export const contractRateCommand = z
   .object({
@@ -29,22 +35,36 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
     async get(provider: string, model: string, transaction?: DatabaseTransaction) {
       const db = transaction ? drizzleTransaction(transaction) : database.db;
       const [row] = await db
-        .select({ rate: modelRateOverride.rate })
-        .from(modelRateOverride)
-        .where(and(eq(modelRateOverride.provider, provider), eq(modelRateOverride.model, model)));
-      return row?.rate ? usageRate.parse(row.rate) : usageCatalogue.get(provider, model);
+        .select({ payload: installationSetting.payload })
+        .from(installationSetting)
+        .where(eq(installationSetting.key, rateOverrideKey(provider, model)));
+      const rate = row?.payload?.["rate"];
+      return rate ? usageRate.parse(rate) : usageCatalogue.get(provider, model);
     },
     async list(userID: string) {
       await manager(userID);
-      return database.db
-        .select({
-          provider: modelRateOverride.provider,
-          model: modelRateOverride.model,
-          version: modelRateOverride.version,
-          rate: modelRateOverride.rate,
-        })
-        .from(modelRateOverride)
-        .orderBy(asc(modelRateOverride.provider), asc(modelRateOverride.model));
+      const rows = await database.db
+        .select({ payload: installationSetting.payload })
+        .from(installationSetting)
+        .where(sql`starts_with(${installationSetting.key}, ${RATE_OVERRIDE_PREFIX})`);
+      return rows
+        .map((row) => ({
+          provider: String(row.payload["provider"] ?? ""),
+          model: String(row.payload["model"] ?? ""),
+          version: Number(row.payload["version"] ?? 1),
+          rate: row.payload["rate"] ? usageRate.parse(row.payload["rate"]) : null,
+        }))
+        .sort((a, b) =>
+          a.provider < b.provider
+            ? -1
+            : a.provider > b.provider
+              ? 1
+              : a.model < b.model
+                ? -1
+                : a.model > b.model
+                  ? 1
+                  : 0,
+        );
     },
     async set(userID: string, raw: unknown) {
       const input = contractRateCommand.parse(raw);
@@ -77,16 +97,13 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
             throw new CommandError("conflict", "Contract price command changed input");
           return old.result;
         }
+        const key = rateOverrideKey(input.provider, input.model);
         const [current] = await db
-          .select({ version: modelRateOverride.version })
-          .from(modelRateOverride)
-          .where(
-            and(
-              eq(modelRateOverride.provider, input.provider),
-              eq(modelRateOverride.model, input.model),
-            ),
-          );
-        if ((current?.version ?? 0) !== input.version)
+          .select({ payload: installationSetting.payload })
+          .from(installationSetting)
+          .where(eq(installationSetting.key, key));
+        const currentVersion = current ? Number(current.payload["version"] ?? 0) : 0;
+        if (currentVersion !== input.version)
           throw new CommandError("conflict", "Contract prices changed; reload before saving");
         const rate = input.tiers
           ? usageRate.parse({
@@ -104,19 +121,18 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
           rate,
         };
         await db
-          .insert(modelRateOverride)
+          .insert(installationSetting)
           .values({
-            provider: input.provider,
-            model: input.model,
-            version: result.version,
-            rate,
+            key,
+            state: "active",
+            payload: result,
             updatedBy: userID,
           })
           .onConflictDoUpdate({
-            target: [modelRateOverride.provider, modelRateOverride.model],
+            target: [installationSetting.key],
             set: {
-              version: result.version,
-              rate,
+              state: "active",
+              payload: result,
               updatedBy: userID,
               updatedAt: sql`now()`,
             },

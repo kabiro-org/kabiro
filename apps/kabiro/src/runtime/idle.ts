@@ -20,7 +20,6 @@ import {
   changeCommitOperation,
   operation,
   runtimeAttempt,
-  runtimeComputeWait,
   ticket,
   verification,
 } from "#db/schema";
@@ -160,20 +159,13 @@ export function createIdleCompute(
                   verificationRuntime,
                   eq(verificationRuntime.id, verification.runtimeAttemptId),
                 )
-                .innerJoin(
-                  runtimeComputeWait,
-                  and(
-                    eq(runtimeComputeWait.attemptId, verificationRuntime.id),
-                    eq(runtimeComputeWait.state, "waiting"),
-                  ),
-                )
                 .where(
                   and(
                     eq(verification.changeId, runtimeAttempt.changeId),
                     inArray(verification.state, ["pending", "runner-starting"]),
                     eq(verificationRuntime.state, "starting"),
                     isNull(verificationRuntime.stopIntendedAt),
-                    eq(runtimeComputeWait.reason, "compute-capacity"),
+                    eq(verificationRuntime.computeWaitReason, "compute-capacity"),
                   ),
                 ),
             )}`,

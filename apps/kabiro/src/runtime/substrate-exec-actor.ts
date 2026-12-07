@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { runtimeAttempt, runtimeComputeWait } from "#db/schema";
+import { runtimeAttempt } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import {
   nativeActor,
@@ -227,25 +227,17 @@ export async function observe(
     (ctx.verificationID || ctx.workspaceID) &&
     ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)
   ) {
-    const db = drizzleTransaction(sql);
-    await db.delete(runtimeComputeWait).where(
-      and(
-        eq(runtimeComputeWait.attemptId, ctx.attemptID),
-        eq(runtimeComputeWait.reason, "compute-capacity"),
-        exists(
-          db
-            .select({ id: runtimeAttempt.id })
-            .from(runtimeAttempt)
-            .where(
-              and(
-                eq(runtimeAttempt.id, ctx.attemptID),
-                inArray(runtimeAttempt.state, ["starting", "ready"]),
-                isNull(runtimeAttempt.stopIntendedAt),
-              ),
-            ),
+    await drizzleTransaction(sql)
+      .update(runtimeAttempt)
+      .set({ computeWaitReason: null, updatedAt: expression`now()` })
+      .where(
+        and(
+          eq(runtimeAttempt.id, ctx.attemptID),
+          eq(runtimeAttempt.computeWaitReason, "compute-capacity"),
+          inArray(runtimeAttempt.state, ["starting", "ready"]),
+          isNull(runtimeAttempt.stopIntendedAt),
         ),
-      ),
-    );
+      );
   }
   return actor;
 }

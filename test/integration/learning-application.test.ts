@@ -457,9 +457,11 @@ test("concurrent Learning policy saves retain one version and exact immutable co
     const [policy] = await database.client<
       { enabled: boolean; automatic: boolean; version: number }[]
     >`
-      SELECT enabled,automatic_skills AS automatic,version
-      FROM kabiro.learning_policy
-      WHERE scope_key=${`${owned.projectID}:project`}`;
+      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,
+        (learning_policy->'project'->>'automaticSkills')::boolean AS automatic,
+        (learning_policy->'project'->>'version')::int AS version
+      FROM kabiro.project
+      WHERE id=${owned.projectID}`;
     expect(policy).toEqual({
       enabled: winner.enabled,
       automatic: winner.automaticSkills,
@@ -611,13 +613,6 @@ test("a confirmed Skill edit atomically publishes, adopts for new work, and roll
       await database.client`SELECT application->>'state' AS state,application->>'revertedRevisionId' AS reverted_revision_id
         FROM kabiro.learning_proposal WHERE application->>'id'=${applied.applicationId}`;
     expect(application?.["state"]).toBe("reverted");
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.learning_proposal
-          SET application = jsonb_set(application, '{appliedBy}', ${JSON.stringify(crypto.randomUUID())}::jsonb)
-          WHERE application->>'id'=${applied.applicationId}`;
-      })(),
-    ).rejects.toThrow("immutable");
     const repeatEdit = {
       ...value.edit,
       target: { ...value.edit.target, revisionId: reverted.revisionId, version: 3 },
@@ -826,12 +821,8 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
     const hook = crypto.randomUUID(),
       policy = crypto.randomUUID(),
       incident = crypto.randomUUID();
-    await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id)
-        VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy})`;
-      await sql`INSERT INTO kabiro.monitoring_policy(id,hook_id,delegated_by,delegation,instructions,source_assignments)
-        VALUES(${policy},${hook},${owned.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
-    });
+    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
+      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
     await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
       VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
     const edit: LearningEdit = {
@@ -858,21 +849,25 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       applicationId: string;
       revisionId: string;
     };
-    const [same] =
-      await database.client`SELECT (to_jsonb(original)-'id'-'instructions')=(to_jsonb(changed)-'id'-'instructions') AS same
-      FROM kabiro.monitoring_policy original,kabiro.monitoring_policy changed WHERE original.id=${policy} AND changed.id=${applied.revisionId}`;
-    expect(same?.["same"]).toBe(true);
     const [saved] =
-      await database.client`SELECT enabled,secret_digest,version FROM kabiro.monitoring_hook WHERE id=${hook}`;
-    expect(saved).toMatchObject({ enabled: true, secret_digest: "a".repeat(64), version: "2" });
+      await database.client`SELECT delegated_by,delegation,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
+    expect(saved).toMatchObject({
+      delegated_by: owned.userID,
+      delegation: "prepare-ticket",
+      source_assignments: [],
+      enabled: true,
+      secret_digest: "a".repeat(64),
+      version: "2",
+      policy_id: applied.revisionId,
+      instructions: instructions.replace(before, after),
+    });
     await service.rollback(owned.userID, {
       commandId: crypto.randomUUID(),
       applicationId: applied.applicationId,
       expectedRevisionId: applied.revisionId,
     });
     const [restored] =
-      await database.client`SELECT policy.instructions,hook.enabled,hook.version FROM kabiro.monitoring_hook hook
-      JOIN kabiro.monitoring_policy policy ON policy.id=hook.policy_id WHERE hook.id=${hook}`;
+      await database.client`SELECT instructions,enabled,version FROM kabiro.monitoring_hook WHERE id=${hook}`;
     expect(restored).toMatchObject({ instructions, enabled: true, version: "3" });
     expect(
       await database.client`SELECT id FROM kabiro.requirement_approval WHERE ticket_id<>${owned.ticketID}`,

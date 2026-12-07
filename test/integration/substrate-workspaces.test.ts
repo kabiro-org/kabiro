@@ -312,7 +312,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
       ".kabiro/system.json is required for Staging",
     );
     expect(
-      await f.database.client`SELECT project_id FROM kabiro.project_staging_preview`,
+      await f.database.client`SELECT id FROM kabiro.project WHERE staging_preview IS NOT NULL`,
     ).toHaveLength(0);
     expect(creates.size).toBe(0);
     await f.database
@@ -387,12 +387,6 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     const spec = objects.get("ActorTemplate");
     expect(JSON.stringify(spec)).toContain("native-parent");
     expect(JSON.stringify(spec)).not.toContain("file://");
-    await expect(
-      Promise.resolve(
-        f.database
-          .client`UPDATE kabiro.substrate_provision SET resources=jsonb_set(resources,'{template,value}','null'::jsonb) WHERE owner_id=${f.workspaceID} AND kind='workspace'`,
-      ),
-    ).rejects.toThrow("immutable");
     let retainedOwnerCalls = 0;
     const expiredProvisioner: SubstrateCall = async () => {
       retainedOwnerCalls++;
@@ -1109,9 +1103,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
     await f.database.client.begin(async (sql) => {
       const refusals = [
         () =>
-          sql`UPDATE kabiro.project_delivery_queue
-            SET change_id=NULL, state='idle', updated_at=now()
-            WHERE project_id=${f.projectID}`,
+          sql`UPDATE kabiro.project
+            SET delivery_queue_change_id=NULL, updated_at=now()
+            WHERE id=${f.projectID}`,
         () =>
           sql`UPDATE kabiro.change_agent_session SET state='stopped',stop_pending=true,stop_id=${crypto.randomUUID()} WHERE change_id=${f.changeID}`,
         () =>

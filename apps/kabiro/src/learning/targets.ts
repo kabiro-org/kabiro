@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql as typedSQL, isNotNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  accountAccess,
+  auditEvent,
+  knowledgePage,
+  knowledgeRevision,
+  monitoringHook,
+  skillLibrary,
+  skillRevision,
+} from "#db/schema";
 import {
   applyLearningEdit,
   type LearningEdit,
@@ -10,16 +19,6 @@ import {
 } from "#domain/conversation/learning";
 import type { LibraryChoice } from "#domain/conversation/skill-library";
 import { skillContentInput } from "#domain/conversation/skills";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  knowledgePage,
-  knowledgeRevision,
-  monitoringHook,
-  monitoringPolicy,
-  skillLibrary,
-  skillRevision,
-  accountAccess,
-} from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { editKnowledgeIn } from "../knowledge/edit";
@@ -109,9 +108,8 @@ export function createLearningTargets(database: Database) {
       return { scope: "project", ownerId: null, label: page.title };
     }
     const [hook] = await db
-      .select({ delegation: monitoringPolicy.delegation, name: monitoringHook.name })
+      .select({ delegation: monitoringHook.delegation, name: monitoringHook.name })
       .from(monitoringHook)
-      .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringHook.policyId))
       .where(and(eq(monitoringHook.id, target.id), eq(monitoringHook.projectId, projectId)));
     if (!hook) throw new CommandError("not-found", "Improvement target not found");
     await manageMonitoringIn(
@@ -188,17 +186,15 @@ export function createLearningTargets(database: Database) {
         title: page.title,
       };
     }
-    const hookRecord = alias(monitoringHook, "hook");
     const [hook] = await db
       .select({
-        instructions: monitoringPolicy.instructions,
-        revisionId: monitoringPolicy.id,
-        version: hookRecord.version,
+        instructions: monitoringHook.instructions,
+        revisionId: monitoringHook.policyId,
+        version: monitoringHook.version,
       })
-      .from(hookRecord)
-      .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, hookRecord.policyId))
-      .where(eq(hookRecord.id, target.id))
-      .for("update", { of: hookRecord });
+      .from(monitoringHook)
+      .where(eq(monitoringHook.id, target.id))
+      .for("update");
     if (
       !hook ||
       hook.revisionId !== target.revisionId ||
@@ -380,17 +376,28 @@ export function createLearningTargets(database: Database) {
         text = before.body;
       } else {
         const [before] = await db
-          .select({ instructions: monitoringPolicy.instructions })
-          .from(monitoringPolicy)
+          .select({
+            previousPolicyId: typedSQL<string | null>`${auditEvent.payload}->>'previousPolicyId'`,
+            previousInstructions: typedSQL<
+              string | null
+            >`${auditEvent.payload}->>'previousInstructions'`,
+          })
+          .from(auditEvent)
           .where(
             and(
-              eq(monitoringPolicy.id, input.target.revisionId),
-              eq(monitoringPolicy.hookId, target.id),
+              eq(auditEvent.kind, "monitoring.instructions_edit"),
+              eq(auditEvent.scopeType, "monitoring_hook"),
+              eq(auditEvent.scopeId, target.id),
+              eq(auditEvent.dedupeKey, `monitoring.instructions_edit:${input.appliedRevisionId}`),
             ),
           );
-        if (!before?.instructions)
+        if (
+          !before ||
+          before.previousPolicyId !== input.target.revisionId ||
+          !before.previousInstructions
+        )
           throw new CommandError("not-found", "The original Input task is unavailable");
-        text = before.instructions;
+        text = before.previousInstructions;
       }
       return write(sql, { ...input, target, loaded, text });
     },

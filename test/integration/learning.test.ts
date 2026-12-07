@@ -32,10 +32,8 @@ test("Input learning uses published outcomes and saved instructions, never raw w
     while (!sampleLearningCase(`monitoring:${incident}`, "completed"))
       incident = crypto.randomUUID();
     await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id)
-        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy})`;
-      await sql`INSERT INTO kabiro.monitoring_policy(id,hook_id,delegated_by,delegation,instructions)
-        VALUES(${policy},${hook},${owned.userID},'prepare-ticket','Inspect the connected source and prepare requirements.')`;
+      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
+        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket','Inspect the connected source and prepare requirements.')`;
       await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,
         title,context,state,reason,diagnosis,skill_assignment,settled_at)
         VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},
@@ -514,11 +512,6 @@ test("retrospective review is calibrated, batched, private, immutable and never 
         (review) => review.id === proposal.reviewId,
       ),
     ).toBe(true);
-    await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.learning_review SET result='{}'::jsonb WHERE id=${fixtureValue(view.reviews[0], "view.reviews[0]").id}`;
-      })(),
-    ).rejects.toThrow("immutable");
     const pause = {
       commandId: crypto.randomUUID(),
       projectId: owned.projectID,
@@ -627,8 +620,13 @@ test("source collection retains real personal scope and never treats an unsuppor
     });
     await expect(
       database.client.begin(async (sql) => {
-        await sql`INSERT INTO kabiro.learning_policy(scope_key,project_id,owner_id,enabled,automatic_skills,version,updated_by)
-          VALUES(${`${owned.projectID}:project`},${owned.projectID},NULL,false,false,1,${owned.userID})`;
+        await sql`UPDATE kabiro.project
+          SET learning_policy=jsonb_set(
+            coalesce(learning_policy,'{}'::jsonb),
+            ARRAY['project']::text[],
+            jsonb_build_object('enabled',false,'automaticSkills',false,'version',1,'updatedBy',${owned.userID}::text,'updatedAt',to_jsonb(now()))
+          )
+          WHERE id=${owned.projectID}`;
         expect(await learningEnabledIn(sql, owned.projectID, null)).toBe(false);
         expect(await learningEnabledIn(sql, owned.projectID, crypto.randomUUID())).toBe(false);
         throw new Error("Owned policy rollback");

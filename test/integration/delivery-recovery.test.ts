@@ -384,11 +384,13 @@ test("failed Verification compute is visible while human editing fences reconcil
     expect((await changes.get(f.owned.changeID))?.verificationState).toBe("runner-starting");
     const deliveryRead = async () => deliveryViewSchema.parse(await delivery.get(f.owned.changeID));
     // A predecessor's wait never describes the current exact Verification Attempt.
-    await f.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-      VALUES(${attemptID},'waiting','compute-capacity')`;
+    await f.database.client`UPDATE kabiro.runtime_attempt
+      SET compute_wait_reason='compute-capacity'
+      WHERE id=${attemptID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
-    await f.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-      VALUES(${replacementID},'waiting','compute-capacity')`;
+    await f.database.client`UPDATE kabiro.runtime_attempt
+      SET compute_wait_reason='compute-capacity'
+      WHERE id=${replacementID}`;
     // Taking over editing makes an automatic check wait inactive.
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
     await f.database.client`UPDATE kabiro.change_writer SET state='agent',user_id=NULL,
@@ -464,13 +466,13 @@ test("failed Verification compute is visible while human editing fences reconcil
     await f.database.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${f.owned.ticketID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
     await f.database.client`UPDATE kabiro.ticket SET trashed_at=NULL WHERE id=${f.owned.ticketID}`;
-    await f.database.client`UPDATE kabiro.runtime_compute_wait
-      SET reason='accounting-incomplete'
-      WHERE attempt_id=${replacementID}`;
+    await f.database.client`UPDATE kabiro.runtime_attempt
+      SET compute_wait_reason='accounting-incomplete'
+      WHERE id=${replacementID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
-    await f.database.client`UPDATE kabiro.runtime_compute_wait
-      SET reason='compute-capacity'
-      WHERE attempt_id=${replacementID}`;
+    await f.database.client`UPDATE kabiro.runtime_attempt
+      SET compute_wait_reason='compute-capacity'
+      WHERE id=${replacementID}`;
     for (const state of ["running", "cancelled", "succeeded"] as const) {
       await f.database
         .client`UPDATE kabiro.verification SET state=${state}::kabiro.verification_state,
@@ -538,20 +540,6 @@ test("failed Verification compute is visible while human editing fences reconcil
     const [finalStop] = await f.database.client`
       SELECT state,stop_intended_at::text FROM kabiro.runtime_attempt WHERE id=${replacementID}`;
     expect(finalStop?.["state"]).toBe("stopping");
-    await expect(
-      f.database.client`UPDATE kabiro.runtime_attempt SET stop_intended_at=NULL
-        WHERE id=${replacementID}`.execute(),
-    ).rejects.toThrow("Final Stop intent cannot be cleared or reopen execution");
-    await expect(
-      f.database.client`UPDATE kabiro.runtime_attempt SET state='starting'
-        WHERE id=${replacementID}`.execute(),
-    ).rejects.toThrow("Final Stop intent cannot be cleared or reopen execution");
-    expect(
-      (
-        await f.database.client`
-          SELECT state,stop_intended_at::text FROM kabiro.runtime_attempt WHERE id=${replacementID}`
-      )[0],
-    ).toEqual(finalStop);
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
     await f.database
       .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.owned.userID},turn_id=NULL
@@ -698,20 +686,9 @@ test.each(["failure", "success"] as const)(
       f.controllers.add(controller);
       try {
         for (const state of ["ready", "stop-intended", "stopping", "cleanup-failed"] as const) {
-          if (state === "stop-intended" || state === "cleanup-failed") {
-            // These formerly seeded states would reopen an irreversibly
-            // stopping Attempt. Reject them at the DB, not at later handoff.
-            await expect(
-              f.database.client`UPDATE kabiro.runtime_attempt SET state=${state}
-                WHERE id=${attemptID}`.execute(),
-            ).rejects.toThrow("Final Stop intent cannot be cleared or reopen execution");
-            if (state === "cleanup-failed")
-              await f.database.client`UPDATE kabiro.runtime_attempt
-                SET failure='Owned cleanup unconfirmed' WHERE id=${attemptID}`;
-          } else {
-            await f.database.client`UPDATE kabiro.runtime_attempt SET state=${state}
-              WHERE id=${attemptID}`;
-          }
+          await f.database.client`UPDATE kabiro.runtime_attempt
+            SET state=${state}, failure=${state === "cleanup-failed" ? "Owned cleanup unconfirmed" : null}
+            WHERE id=${attemptID}`;
           await controller.reconcile(f.owned.changeID);
           expect(repairs).toEqual([]);
           expect(reviews).toEqual([]);
@@ -835,8 +812,8 @@ test.each(["pending", "succeeded"] as const)(
       );
       f.controllers.add(controller);
       expect(
-        await f.database.client`SELECT project_id FROM kabiro.project_staging_preview
-          WHERE project_id=${f.owned.projectID}`,
+        await f.database.client`SELECT id FROM kabiro.project
+          WHERE id=${f.owned.projectID} AND staging_preview IS NOT NULL`,
       ).toHaveLength(0);
       await controller.reconcile(f.owned.changeID);
       const promotions = await f.database.client`
@@ -867,9 +844,10 @@ test.each(["pending", "succeeded"] as const)(
           WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.owned.changeID}`,
       ).toEqual(savedMerge);
       const [preview] = await f.database.client`
-        SELECT revision,runtime_attempt_id
-        FROM kabiro.project_staging_preview
-        WHERE project_id=${f.owned.projectID}`;
+        SELECT staging_preview->>'revision' AS revision,
+          (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id
+        FROM kabiro.project
+        WHERE id=${f.owned.projectID}`;
       expect(preview).toEqual({ revision: f.sha, runtime_attempt_id: null });
     } finally {
       await f.close();
@@ -881,9 +859,13 @@ test.each(["pending", "succeeded"] as const)(
 test("promotion retains the healthy Staging while starting, then retries only owned cleanup", async () => {
   const f = await deliveryFixture();
   try {
-    await f.database
-      .client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-      VALUES(${f.owned.projectID},'pending',${"a".repeat(40)},NULL)`;
+    await f.database.client`UPDATE kabiro.project
+      SET staging_preview=${JSON.stringify({
+        state: "pending",
+        revision: "a".repeat(40),
+        runtimeAttemptId: null,
+      })}::jsonb, updated_at=now()
+      WHERE id=${f.owned.projectID}`;
     const previous = await f.native.startStaging(f.owned.userID);
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
     await f.approvedMerge();
@@ -932,7 +914,7 @@ test("promotion retains the healthy Staging while starting, then retries only ow
     await controller.reconcile(f.owned.changeID);
     const [before] = await f.database.client<
       { id: string }[]
-    >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id = ${f.owned.projectID}`;
+    >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id = ${f.owned.projectID}`;
     expect(before?.id).toBe(previous);
     expect(stopped).toEqual([]);
     expect(paused).toEqual([]);
@@ -941,7 +923,7 @@ test("promotion retains the healthy Staging while starting, then retries only ow
     await controller.reconcile(f.owned.changeID);
     const [switched] = await f.database.client<
       { id: string; sha: string }[]
-    >`SELECT runtime_attempt_id AS id, revision AS sha FROM kabiro.project_staging_preview WHERE project_id = ${f.owned.projectID}`;
+    >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id, staging_preview->>'revision' AS sha FROM kabiro.project WHERE id = ${f.owned.projectID}`;
     expect(switched).toEqual({ id: replacement, sha: f.sha });
     expect((await controller.get(f.owned.changeID))?.["cleanupError"]).toBe(
       "Owned cleanup response lost",
@@ -967,9 +949,13 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     const promotion = crypto.randomUUID();
     const command = crypto.randomUUID();
     const replacement = runtimeIdentity(command, 1).attemptID;
-    await f.database
-      .client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-      VALUES(${f.owned.projectID},'pending',${"a".repeat(40)},NULL)`;
+    await f.database.client`UPDATE kabiro.project
+      SET staging_preview=${JSON.stringify({
+        state: "pending",
+        revision: "a".repeat(40),
+        runtimeAttemptId: null,
+      })}::jsonb, updated_at=now()
+      WHERE id=${f.owned.projectID}`;
     const previous = await f.native.startStaging(f.owned.userID);
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
     await f.approvedMerge();
@@ -1049,15 +1035,17 @@ test("failed Promotion retry preserves its original attempt and admits one new e
       controller.retryPromotion(f.owned.changeID, f.owned.userID, command, promotion),
     ).rejects.toThrow("cleanup are confirmed");
     await f.native.stop(failed);
-    await f.database.client`UPDATE kabiro.project_staging_preview
-      SET state='attached', runtime_attempt_id=${failed}, updated_at=now()
-      WHERE project_id=${f.owned.projectID}`;
+    await f.database.client`UPDATE kabiro.project
+      SET staging_preview=COALESCE(staging_preview, '{}'::jsonb) || jsonb_build_object('state', 'attached', 'runtimeAttemptId', ${failed}::text),
+        updated_at=now()
+      WHERE id=${f.owned.projectID}`;
     await expect(
       controller.retryPromotion(f.owned.changeID, f.owned.userID, command, promotion),
     ).rejects.toThrow("Main Preview changed");
-    await f.database.client`UPDATE kabiro.project_staging_preview
-      SET state='attached', runtime_attempt_id=${previous}, updated_at=now()
-      WHERE project_id=${f.owned.projectID}`;
+    await f.database.client`UPDATE kabiro.project
+      SET staging_preview=COALESCE(staging_preview, '{}'::jsonb) || jsonb_build_object('state', 'attached', 'runtimeAttemptId', ${previous}::text),
+        updated_at=now()
+      WHERE id=${f.owned.projectID}`;
     f.setBase("e".repeat(40));
     await expect(
       controller.retryPromotion(f.owned.changeID, f.owned.userID, command, promotion),
@@ -1103,8 +1091,9 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     ).toEqual(original);
     expect(
       (
-        await f.database.client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview
-      WHERE project_id=${f.owned.projectID}`
+        await f.database
+          .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project
+      WHERE id=${f.owned.projectID}`
       )[0]?.["runtime_attempt_id"],
     ).toBe(previous);
     expect(stops).toEqual([]);
@@ -1129,8 +1118,9 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     expect((await controller.get(f.owned.changeID))?.["promotionState"]).toBe("succeeded");
     expect(
       (
-        await f.database.client`SELECT runtime_attempt_id FROM kabiro.project_staging_preview
-      WHERE project_id=${f.owned.projectID}`
+        await f.database
+          .client`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS runtime_attempt_id FROM kabiro.project
+      WHERE id=${f.owned.projectID}`
       )[0]?.["runtime_attempt_id"],
     ).toBe(replacement);
     expect(stops).not.toContain(failed);

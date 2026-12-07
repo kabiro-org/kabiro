@@ -87,9 +87,6 @@ BEGIN
   IF TG_TABLE_NAME='agent_turn_coding_pause' THEN
     SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'turn_id')::uuid;
   END IF;
-  IF TG_TABLE_NAME='runtime_compute_wait' THEN
-    SELECT project_id,change_id INTO project,change FROM kabiro.runtime_attempt WHERE id=(record->>'attempt_id')::uuid;
-  END IF;
   IF TG_TABLE_NAME='operation' THEN
     IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
@@ -134,9 +131,9 @@ BEGIN
   IF change IS NOT NULL THEN
     PERFORM kabiro.touch_read_version(project,'review',change,audience);
   END IF;
-  IF TG_TABLE_NAME IN ('change','runtime_attempt','runtime_compute_wait','verification','candidate_review',
+  IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
     'change_agent_session','change_writer','agent_turn_coding_pause',
-    'delivery_approval','staging_promotion','project_delivery_queue','project_staging_preview',
+    'delivery_approval','staging_promotion',
     'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
@@ -146,6 +143,11 @@ BEGIN
   IF TG_TABLE_NAME='project' THEN
     IF TG_OP='UPDATE' AND OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN
       PERFORM kabiro.touch_read_version(project,'system',project);
+    END IF;
+    IF (TG_OP='INSERT' AND (NEW.delivery_queue_change_id IS NOT NULL OR NEW.staging_preview IS NOT NULL))
+      OR (TG_OP='UPDATE' AND (OLD.delivery_queue_change_id IS DISTINCT FROM NEW.delivery_queue_change_id
+        OR OLD.staging_preview IS DISTINCT FROM NEW.staging_preview)) THEN
+      PERFORM kabiro.touch_read_version(project,'lifecycle',project);
     END IF;
   END IF;
   IF TG_TABLE_NAME='knowledge_page' OR (TG_TABLE_NAME='operation' AND record->>'kind'='knowledge.generation') THEN

@@ -15,8 +15,8 @@ import type { createDatabase } from "#db/client";
 import {
   accountAccess,
   developmentWorkspace,
+  project,
   projectMembership,
-  projectStagingPreview,
   runtimeAttempt,
   substrateProvision,
   workspaceShare,
@@ -43,7 +43,7 @@ const runtimeAttemptFields = {
   runtimeKind: query<
     RuntimeAttemptView["runtimeKind"]
   >`coalesce(${runtimeAttempt.isolatedKind}::text, ${developmentWorkspace.kind}::text)`,
-  currentStaging: query<boolean>`coalesce(${projectStagingPreview.runtimeAttemptId} = ${runtimeAttempt.id}, false)`,
+  currentStaging: query<boolean>`coalesce((${project.stagingPreview}->>'runtimeAttemptId')::uuid = ${runtimeAttempt.id}, false)`,
   state: runtimeAttempt.state,
   failure: runtimeAttempt.failure,
   createdAt: query<string>`${runtimeAttempt.createdAt}`,
@@ -82,7 +82,7 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
     .select(runtimeAttemptFields)
     .from(runtimeAttempt)
     .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, runtimeAttempt.projectId))
+    .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
     .where(eq(runtimeAttempt.id, attemptID));
   return attempt ? observeRuntimeAttempt(database, observeNative, attempt) : null;
 }
@@ -98,7 +98,7 @@ export async function listRuntimeAttempts(
     .select(runtimeAttemptFields)
     .from(runtimeAttempt)
     .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, runtimeAttempt.projectId))
+    .leftJoin(project, eq(project.id, runtimeAttempt.projectId))
     .where(
       and(
         projectID === undefined ? undefined : eq(runtimeAttempt.projectId, projectID),
@@ -155,7 +155,7 @@ export async function listRuntimeAttempts(
           ? undefined
           : or(
               notInArray(runtimeAttempt.state, ["stopped", "failed"]),
-              eq(projectStagingPreview.runtimeAttemptId, runtimeAttempt.id),
+              query<boolean>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid = ${runtimeAttempt.id}`,
               inArray(
                 runtimeAttempt.id,
                 database.db

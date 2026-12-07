@@ -340,8 +340,8 @@ export async function substrateWorkspaceGrantIn(
       JOIN kabiro.change_agent_session session ON session.change_id=c.id
       JOIN kabiro.agent_turn completed ON completed.id=session.active_turn_id
       JOIN kabiro.runtime_attempt attempt ON attempt.id=c.runtime_attempt_id
-      JOIN kabiro.project_delivery_queue queue ON queue.project_id=c.project_id
-        AND queue.change_id=c.id
+      JOIN kabiro.project project ON project.id=c.project_id
+        AND project.delivery_queue_change_id=c.id
       WHERE c.id=${workspace.changeID} AND c.project_id=${workspace.projectID}
         AND c.state='active' AND c.cancel_requested_at IS NULL
         AND operation.source='integration' AND operation.state IN ('commit-intended','push-intended')

@@ -567,13 +567,10 @@ export async function fixture(
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='usage.policy_command' AND scope_type='execution_policy'
               AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
-          await sql`DELETE FROM kabiro.project_delivery_queue WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.project_staging_preview WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.change_editing_request WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.agent_turn_coding_pause WHERE turn_id IN (SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind='tickets.implementation_order' AND payload->>'projectId'=${projectID}`;
-          await sql`DELETE FROM kabiro.delivery_policy WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.project_environment WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.review_scenario
             WHERE review_id IN (SELECT id FROM kabiro.candidate_review WHERE change_id=${changeID})`;
@@ -587,8 +584,6 @@ export async function fixture(
               (SELECT id::text FROM kabiro.monitoring_incident WHERE project_id=${projectID}))
                OR (kind='monitoring.command' AND scope_type='project' AND scope_id=${projectID})`;
           await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.monitoring_policy WHERE hook_id IN
-            (SELECT id FROM kabiro.monitoring_hook WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='review.feedback_command' AND payload->>'changeId'=${changeID}`;
@@ -646,12 +641,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.operation
             WHERE scope_type='runtime_attempt' AND scope_id IN
               (SELECT id::text FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.runtime_compute_wait
-            WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.runtime_environment_intent
-            WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.runtime_staging_configuration
-            WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind='workspace.terminal_op' AND scope_type='operation' AND scope_id IN

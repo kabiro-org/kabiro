@@ -40,8 +40,9 @@ test.each(["Build", "Staging"] as const)(
       ownedFixture = owned;
       if (target === "Staging") {
         // Use an independent Staging attempt; the Ticket runtime remains untouched.
-        await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-          VALUES(${owned.projectID},'pending',${"a".repeat(40)},NULL)`;
+        await database.client`UPDATE kabiro.project
+          SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
+          WHERE id=${owned.projectID}`;
         await peer.startStaging(owned.projectID, owned.userID, {
           version: 1,
           primaryApp: "web",
@@ -418,7 +419,7 @@ test.each(["Build", "Staging"] as const)(
       } else {
         const [preview] = await database.client<
           { id: string }[]
-        >`SELECT runtime_attempt_id AS id FROM kabiro.project_staging_preview WHERE project_id = ${owned.projectID}`;
+        >`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id = ${owned.projectID}`;
         expect(preview?.id).toBe(attempt.id);
       }
       expect(promptCalls).toBe(target === "Build" ? 1 : 0);

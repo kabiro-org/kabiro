@@ -270,9 +270,9 @@ test.each([
                 templateSHA256: "d".repeat(64),
               })}::jsonb)`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
-          await sql`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${attemptID}`;
-          await sql`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-            VALUES(${attemptID},'waiting',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"})`;
+          await sql`UPDATE kabiro.runtime_attempt SET state='starting',
+            compute_wait_reason=${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}
+            WHERE id=${attemptID}`;
         });
       }
       let claims = 0;

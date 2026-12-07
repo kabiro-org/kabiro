@@ -4,7 +4,6 @@ import { drizzleTransaction } from "#db/client";
 import {
   monitoringHook,
   monitoringIncident,
-  monitoringPolicy,
   project,
   projectAgent,
   projectAgentRun,
@@ -82,7 +81,17 @@ async function consumeRateLimitToken(db: DrizzleTx, id: string): Promise<boolean
 
 async function ingestIncidentSignals(
   db: DrizzleTx,
-  hook: { projectId: string; policyId: string; version: number },
+  hook: {
+    projectId: string;
+    policyId: string;
+    version: number;
+    delegatedBy: string;
+    delegation: "prepare-ticket" | "application-fix-and-delivery";
+    instructions: string | null;
+    captureOtelPayloads: boolean;
+    sourceIds: string[];
+    sourceAssignments: (typeof monitoringHook.$inferSelect)["sourceAssignments"];
+  },
   hookId: string,
   payloadDigest: string,
   signals: readonly MonitoringSignal[],
@@ -139,6 +148,14 @@ async function ingestIncidentSignals(
       hookId,
       projectId: hook.projectId,
       policyId: hook.policyId,
+      policySnapshot: {
+        delegatedBy: hook.delegatedBy,
+        delegation: hook.delegation,
+        instructions: hook.instructions,
+        captureOtelPayloads: hook.captureOtelPayloads,
+        sourceIds: hook.sourceIds,
+        sourceAssignments: hook.sourceAssignments,
+      },
       hookVersion: hook.version,
       fingerprint: signal.fingerprint,
       payloadDigest,
@@ -271,6 +288,12 @@ export async function receiveMonitoringSignals(
         version: monitoringHook.version,
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
+        delegatedBy: monitoringHook.delegatedBy,
+        delegation: monitoringHook.delegation,
+        instructions: monitoringHook.instructions,
+        captureOtelPayloads: monitoringHook.captureOtelPayloads,
+        sourceIds: monitoringHook.sourceIds,
+        sourceAssignments: monitoringHook.sourceAssignments,
       })
       .from(monitoringHook)
       .where(eq(monitoringHook.id, id))
@@ -318,10 +341,14 @@ export async function receiveOtelPayload(
         version: monitoringHook.version,
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
-        captureOtelPayloads: monitoringPolicy.captureOtelPayloads,
+        delegatedBy: monitoringHook.delegatedBy,
+        delegation: monitoringHook.delegation,
+        instructions: monitoringHook.instructions,
+        captureOtelPayloads: monitoringHook.captureOtelPayloads,
+        sourceIds: monitoringHook.sourceIds,
+        sourceAssignments: monitoringHook.sourceAssignments,
       })
       .from(monitoringHook)
-      .innerJoin(monitoringPolicy, eq(monitoringPolicy.id, monitoringHook.policyId))
       .where(eq(monitoringHook.id, id))
       .for("update");
 

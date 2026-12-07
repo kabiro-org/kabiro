@@ -1,12 +1,6 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  change,
-  runtimeAttempt,
-  runtimeEnvironmentIntent,
-  substrateProvision,
-  substrateSource,
-} from "#db/schema";
+import { change, runtimeAttempt, substrateProvision, substrateSource } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
@@ -157,15 +151,15 @@ async function recordEnvironmentIntentIn(ctx: SubstrateExecContext, tx: ExecTx) 
   )
     throw new Error("Publication cannot inherit Project environments");
   await drizzleTransaction(tx)
-    .insert(runtimeEnvironmentIntent)
-    .values({
-      attemptId: ctx.attemptID,
-      payload: {
+    .update(runtimeAttempt)
+    .set({
+      environmentIntent: {
         environment,
         version: ctx.config.environment.version,
         secretKey: ctx.config.environment.secretKey,
       },
-    });
+    })
+    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.environmentIntent)));
 }
 
 async function persistInitialStartIntentIn(

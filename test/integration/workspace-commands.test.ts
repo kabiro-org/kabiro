@@ -272,11 +272,9 @@ test.each(["paused", "starting"] as const)(
         command: "owned execution",
         env: {},
       });
-      await f.database
-        .client`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${f.attemptID}`;
-      if (state === "starting")
-        await f.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-          VALUES(${f.attemptID},'waiting','compute-capacity')`;
+      await f.database.client`UPDATE kabiro.runtime_attempt SET state=${state},
+        compute_wait_reason=${state === "starting" ? "compute-capacity" : null}
+        WHERE id=${f.attemptID}`;
       f.hub.connected = () => false;
       await commands.status(f.owner, id);
       expect(resumes).toBe(0);
@@ -324,9 +322,7 @@ test("command demand continues a capacity-waiting startup before admitting its c
     );
     f.hub.ready = () => resumes > 0;
     await f.database
-      .client`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
-    await f.database.client`INSERT INTO kabiro.runtime_compute_wait(attempt_id,state,reason)
-      VALUES(${f.attemptID},'waiting','compute-capacity')`;
+      .client`UPDATE kabiro.runtime_attempt SET state='starting',compute_wait_reason='compute-capacity' WHERE id=${f.attemptID}`;
     f.hub.connected = () => false;
     await commands.start(f.owner, {
       requestID: crypto.randomUUID(),

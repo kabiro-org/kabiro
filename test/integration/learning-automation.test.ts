@@ -642,8 +642,10 @@ for (const fence of [
         const [policy] = await database.client<
           { version: number; enabled: boolean; automatic: boolean }[]
         >`
-          SELECT version,enabled,automatic_skills AS automatic
-          FROM kabiro.learning_policy WHERE scope_key=${`${value.projectID}:project`}`;
+          SELECT (learning_policy->'project'->>'version')::int AS version,
+            (learning_policy->'project'->>'enabled')::boolean AS enabled,
+            (learning_policy->'project'->>'automaticSkills')::boolean AS automatic
+          FROM kabiro.project WHERE id=${value.projectID}`;
         expect(policy).toEqual({ version: 2, enabled: true, automatic: true });
       }
       if (fence === "cancel") {

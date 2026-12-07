@@ -3,7 +3,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   change as changeModel,
-  projectStagingPreview,
+  project,
   runtimeAttempt,
   stagingPromotion,
   ticket,
@@ -108,14 +108,16 @@ export function createDeliveryPromotion(
         .set({ state: "switching", updatedAt: query`now()` })
         .where(and(eq(stagingPromotion.id, promotion.id), eq(stagingPromotion.state, "starting")));
       await db
-        .update(projectStagingPreview)
+        .update(project)
         .set({
-          state: promotion.replacementAttemptID ? "attached" : "pending",
-          revision: promotion.commitSHA,
-          runtimeAttemptId: promotion.replacementAttemptID,
+          stagingPreview: {
+            state: promotion.replacementAttemptID ? "attached" : "pending",
+            revision: promotion.commitSHA,
+            runtimeAttemptId: promotion.replacementAttemptID,
+          },
           updatedAt: query`now()`,
         })
-        .where(eq(projectStagingPreview.projectId, change.projectID));
+        .where(eq(project.id, change.projectID));
       await db
         .update(stagingPromotion)
         .set({

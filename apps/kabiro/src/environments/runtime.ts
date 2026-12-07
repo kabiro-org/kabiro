@@ -1,12 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   operation as operationTable,
   projectEnvironment,
   runtimeAttempt,
-  runtimeEnvironmentIntent,
   substrateSource,
 } from "#db/schema";
 import {
@@ -49,11 +48,11 @@ export async function freezeRuntimeEnvironment(
   const read = async (): Promise<RuntimeEnvironmentIntent | undefined> => {
     const [row] = await db
       .select({
-        payload: runtimeEnvironmentIntent.payload,
+        payload: runtimeAttempt.environmentIntent,
       })
-      .from(runtimeEnvironmentIntent)
-      .where(eq(runtimeEnvironmentIntent.attemptId, attemptID));
-    if (!row) return undefined;
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.id, attemptID));
+    if (!row?.payload) return undefined;
     const environment = row.payload["environment"];
     const version = row.payload["version"];
     const secretKey = row.payload["secretKey"];
@@ -102,16 +101,16 @@ export async function freezeRuntimeEnvironment(
   const currentVersion = current ? Number(current.version) : 0;
   const currentSecretKey = current?.secretKey ?? null;
   await db
-    .insert(runtimeEnvironmentIntent)
-    .values({
-      attemptId: attemptID,
-      payload: {
+    .update(runtimeAttempt)
+    .set({
+      environmentIntent: {
         environment: attempt.environment,
         version: currentVersion,
         secretKey: currentSecretKey,
       },
+      updatedAt: expression`now()`,
     })
-    .onConflictDoNothing({ target: runtimeEnvironmentIntent.attemptId });
+    .where(and(eq(runtimeAttempt.id, attemptID), isNull(runtimeAttempt.environmentIntent)));
   const intent = await read();
   if (!intent) throw new Error("Runtime Environment intent was not recorded");
   return intent;
@@ -140,20 +139,21 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
         AND ${substrateSource.actorUid}=${attempt.actorUid}
         AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
-      environmentPayload: runtimeEnvironmentIntent.payload,
+      environmentPayload: attempt.environmentIntent,
     })
     .from(attempt)
-    .innerJoin(runtimeEnvironmentIntent, eq(runtimeEnvironmentIntent.attemptId, attempt.id))
     .leftJoin(substrateSource, eq(substrateSource.workspaceId, attempt.workspaceId))
     .where(
       and(
         eq(attempt.id, attemptID),
         inArray(attempt.state, ["create-intended", "starting", "ready"]),
         isNull(attempt.stopIntendedAt),
+        isNotNull(attempt.environmentIntent),
       ),
     )
     .for("share", { of: attempt });
-  return runtime;
+  if (!runtime?.environmentPayload) return undefined;
+  return { ...runtime, environmentPayload: runtime.environmentPayload };
 }
 
 type RuntimeAttemptRow = NonNullable<Awaited<ReturnType<typeof loadRuntimeAttempt>>>;

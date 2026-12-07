@@ -1,7 +1,7 @@
 import { and, eq, exists, sql as expression, isNotNull, isNull, lt, notExists } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { usageEntry, usageOperation, usageReplayCursor } from "#db/schema";
+import { usageEntry, usageOperation } from "#db/schema";
 import {
   estimateUsage,
   unknownCounters,
@@ -37,26 +37,27 @@ type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
 
 export function createUsageJournal(database: Database) {
   async function advanceIn(
-    db: Pick<Database["db"], "insert">,
+    db: Pick<Database["db"], "update">,
     operationID: string,
     sessionID: string,
     sequence: number,
   ) {
     await db
-      .insert(usageReplayCursor)
-      .values({
-        operationId: operationID,
-        sessionId: sessionID,
-        sequence,
-        startSequence: 0,
+      .update(usageOperation)
+      .set({
+        replayCursors: expression`jsonb_set(
+          ${usageOperation.replayCursors},
+          ARRAY[${sessionID}]::text[],
+          jsonb_build_object(
+            'sequence',
+            GREATEST(COALESCE((${usageOperation.replayCursors}->${sessionID}->>'sequence')::bigint, 0), ${sequence}::bigint),
+            'startSequence',
+            COALESCE((${usageOperation.replayCursors}->${sessionID}->>'startSequence')::bigint, 0)
+          ),
+          true
+        )`,
       })
-      .onConflictDoUpdate({
-        target: [usageReplayCursor.operationId, usageReplayCursor.sessionId],
-        set: {
-          sequence: expression`GREATEST(${usageReplayCursor.sequence}, ${sequence})`,
-          updatedAt: expression`now()`,
-        },
-      });
+      .where(eq(usageOperation.id, operationID));
   }
   async function begin(
     input: UsageOperation,
@@ -65,9 +66,18 @@ export function createUsageJournal(database: Database) {
     const value = operation.parse(input);
     if (value.rate && (value.rate.provider !== value.provider || value.rate.model !== value.model))
       throw new Error("Usage rate must name the exact admitted model");
+    const replayCursors: Record<string, { sequence: number; startSequence: number }> = {};
+    for (const baseline of baselines) {
+      identity.parse(baseline.sessionID);
+      z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(baseline.sequence);
+      replayCursors[baseline.sessionID] = {
+        sequence: baseline.sequence,
+        startSequence: baseline.sequence,
+      };
+    }
     await database.client.begin(async (sql) => {
       const db = drizzleTransaction(sql);
-      const inserted = await db
+      await db
         .insert(usageOperation)
         .values({
           id: value.id,
@@ -78,20 +88,9 @@ export function createUsageJournal(database: Database) {
           provider: value.provider,
           model: value.model,
           rate: value.rate,
+          replayCursors,
         })
-        .onConflictDoNothing()
-        .returning({ id: usageOperation.id });
-      if (inserted.length)
-        for (const baseline of baselines) {
-          identity.parse(baseline.sessionID);
-          z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(baseline.sequence);
-          await db.insert(usageReplayCursor).values({
-            operationId: value.id,
-            sessionId: baseline.sessionID,
-            sequence: baseline.sequence,
-            startSequence: baseline.sequence,
-          });
-        }
+        .onConflictDoNothing();
       const [row] = await db
         .select({
           projectId: usageOperation.projectId,
@@ -203,15 +202,11 @@ export function createUsageJournal(database: Database) {
     },
     async cursor(operationID: string, sessionID: string) {
       const [row] = await database.db
-        .select({ sequence: usageReplayCursor.sequence })
-        .from(usageReplayCursor)
-        .where(
-          and(
-            eq(usageReplayCursor.operationId, operationID),
-            eq(usageReplayCursor.sessionId, sessionID),
-          ),
-        );
-      return row ? Number(row.sequence) : 0;
+        .select({ replayCursors: usageOperation.replayCursors })
+        .from(usageOperation)
+        .where(eq(usageOperation.id, operationID));
+      const entry = row?.replayCursors?.[sessionID];
+      return entry ? Number(entry.sequence) : 0;
     },
     async prune(now = new Date()) {
       // PostgreSQL calendar subtraction avoids an approximate 365-day retention window.

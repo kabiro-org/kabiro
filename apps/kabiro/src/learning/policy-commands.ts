@@ -3,8 +3,8 @@ import { drizzleTransaction } from "#db/client";
 import {
   accountAccess,
   learningCase as caseRecord,
-  learningPolicy,
   learningReview,
+  project,
   projectMembership,
 } from "#db/schema";
 import {
@@ -33,36 +33,34 @@ export async function setLearningPolicy(database: LearningDatabase, userId: stri
     const existing = await replayLearningCommand(sql, input.commandId, userId, input);
     if (existing) return existing.result;
     const ownerId = input.scope === "personal" ? userId : null;
+    const slot = ownerId ?? "project";
     const key = policyScopeKey(input.projectId, ownerId);
     await advisoryLock(db, `learning-policy:${key}`);
-    const [current] = await db
-      .select({ version: learningPolicy.version })
-      .from(learningPolicy)
-      .where(eq(learningPolicy.scopeKey, key));
+    const [row] = await db
+      .select({ learningPolicy: project.learningPolicy })
+      .from(project)
+      .where(eq(project.id, input.projectId));
+    const current = row?.learningPolicy?.[slot];
     if ((current?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "Learning settings changed. Reload before saving.");
     const nextVersion = input.expectedVersion + 1;
     await db
-      .insert(learningPolicy)
-      .values({
-        scopeKey: key,
-        projectId: input.projectId,
-        ownerId,
-        enabled: input.enabled,
-        automaticSkills: input.automaticSkills,
-        version: nextVersion,
-        updatedBy: userId,
+      .update(project)
+      .set({
+        learningPolicy: typedSQL`jsonb_set(
+          coalesce(${project.learningPolicy}, '{}'::jsonb),
+          ARRAY[${slot}]::text[],
+          jsonb_build_object(
+            'enabled', ${input.enabled}::boolean,
+            'automaticSkills', ${input.automaticSkills}::boolean,
+            'version', ${nextVersion}::int,
+            'updatedBy', ${userId}::text,
+            'updatedAt', to_jsonb(now())
+          )
+        )`,
+        updatedAt: typedSQL`now()`,
       })
-      .onConflictDoUpdate({
-        target: learningPolicy.scopeKey,
-        set: {
-          enabled: input.enabled,
-          automaticSkills: input.automaticSkills,
-          version: nextVersion,
-          updatedBy: userId,
-          updatedAt: typedSQL`now()`,
-        },
-      });
+      .where(eq(project.id, input.projectId));
     const result = { version: nextVersion };
     await recordLearningCommand(db, input.commandId, input.projectId, userId, input, result);
     return result;

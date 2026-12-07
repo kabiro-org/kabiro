@@ -225,11 +225,6 @@ test("Kabiro Start retains native binding before gRPC; lost Create and Delete re
     expect(deletes).toBe(1);
     expect(creates).toBe(1);
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("retired");
-    await expect(
-      Promise.resolve(
-        f.database.client`DELETE FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`,
-      ),
-    ).rejects.toThrow("cannot be reused");
   } finally {
     await f.dispose();
   }

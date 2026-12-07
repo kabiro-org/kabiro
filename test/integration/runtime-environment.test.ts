@@ -153,8 +153,9 @@ test("runtime environment freezes version, authenticates parent generation, isol
       version: 0,
       variables: [variable("PREVIEW_ONLY", false)],
     });
-    await database.client`INSERT INTO kabiro.project_staging_preview(project_id,state,revision,runtime_attempt_id)
-      VALUES(${owned.projectID},'pending',${"a".repeat(40)},NULL)`;
+    await database.client`UPDATE kabiro.project
+      SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
+      WHERE id=${owned.projectID}`;
     const stagingAttempt = await native.startStaging(owned.userID);
     const stagingToken = native.tokens(stagingAttempt, 1).parent;
     expect(await freezeRuntimeEnvironment(database.client, stagingAttempt)).toMatchObject({
@@ -174,7 +175,9 @@ test("runtime environment freezes version, authenticates parent generation, isol
     expect((await endpoint(request(), developmentAttempt)).status).toBe(401);
     expect((await endpoint(request(owned.attemptID, token, 1), owned.attemptID)).status).toBe(401);
     expect(
-      JSON.stringify(await database.client`SELECT * FROM kabiro.runtime_environment_intent`),
+      JSON.stringify(
+        await database.client`SELECT environment_intent FROM kabiro.runtime_attempt WHERE environment_intent IS NOT NULL`,
+      ),
     ).not.toContain("owned-PRIVATE_DEV");
   } finally {
     try {

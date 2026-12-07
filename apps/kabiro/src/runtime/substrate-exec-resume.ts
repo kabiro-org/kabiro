@@ -1,23 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  and,
-  eq,
-  exists,
-  sql as expression,
-  gt,
-  isNotNull,
-  isNull,
-  notExists,
-  or,
-} from "drizzle-orm";
+import { and, eq, sql as expression, gt, isNotNull, isNull, notExists, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  operation as operationTable,
-  runtimeAttempt,
-  runtimeComputeWait,
-  substrateSource,
-} from "#db/schema";
+import { operation as operationTable, runtimeAttempt, substrateSource } from "#db/schema";
 import {
   type NativeActor,
   nativeSnapshot,
@@ -105,21 +90,7 @@ async function requireCapacityWorkspaceResumeIn(
               ),
             ),
         ),
-        or(
-          expression`NOT ${waiting}`,
-          exists(
-            db
-              .select({ attemptId: runtimeComputeWait.attemptId })
-              .from(runtimeComputeWait)
-              .where(
-                and(
-                  eq(runtimeComputeWait.attemptId, runtimeAttempt.id),
-                  eq(runtimeComputeWait.state, "waiting"),
-                  eq(runtimeComputeWait.reason, "compute-capacity"),
-                ),
-              ),
-          ),
-        ),
+        or(expression`NOT ${waiting}`, eq(runtimeAttempt.computeWaitReason, "compute-capacity")),
       ),
     );
   if (!current)
@@ -327,11 +298,12 @@ async function recordResumeDispatchIn(
       // unknown later reply. Only another confirmed capacity rejection
       // below may publish a new wait for this same dispatch.
       await drizzleTransaction(tx)
-        .delete(runtimeComputeWait)
+        .update(runtimeAttempt)
+        .set({ computeWaitReason: null, updatedAt: expression`now()` })
         .where(
           and(
-            eq(runtimeComputeWait.attemptId, ctx.attemptID),
-            eq(runtimeComputeWait.reason, "compute-capacity"),
+            eq(runtimeAttempt.id, ctx.attemptID),
+            eq(runtimeAttempt.computeWaitReason, "compute-capacity"),
           ),
         );
     } else await requireInitialVerificationResumeIn(ctx, tx, saved, before, operation, userID);
@@ -382,22 +354,13 @@ async function recordCapacityWaitOnExhausted(
         );
       const db = drizzleTransaction(tx);
       await db
-        .insert(runtimeComputeWait)
-        .values({
-          attemptId: ctx.attemptID,
-          state: "waiting",
-          reason: "compute-capacity",
-        })
-        .onConflictDoNothing({ target: runtimeComputeWait.attemptId });
+        .update(runtimeAttempt)
+        .set({ computeWaitReason: "compute-capacity", updatedAt: expression`now()` })
+        .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.computeWaitReason)));
       const [hold] = await db
-        .select({ reason: runtimeComputeWait.reason })
-        .from(runtimeComputeWait)
-        .where(
-          and(
-            eq(runtimeComputeWait.attemptId, ctx.attemptID),
-            eq(runtimeComputeWait.state, "waiting"),
-          ),
-        );
+        .select({ reason: runtimeAttempt.computeWaitReason })
+        .from(runtimeAttempt)
+        .where(eq(runtimeAttempt.id, ctx.attemptID));
       waiting = hold?.reason === "compute-capacity";
     });
   } catch {

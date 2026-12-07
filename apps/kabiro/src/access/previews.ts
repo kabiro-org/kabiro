@@ -1,4 +1,15 @@
-import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql as query,
+} from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
@@ -9,7 +20,6 @@ import {
   project,
   projectMembership,
   projectSetupReadiness,
-  projectStagingPreview,
   runtimeAttempt,
   ticket,
   workspaceShare,
@@ -81,18 +91,23 @@ export function createProjectAppPreviews(
       .select({
         repositoryURL: project.repositoryUrl,
         defaultBranch: project.defaultBranch,
-        revision: projectStagingPreview.revision,
+        revision: query<string | null>`${project.stagingPreview}->>'revision'`,
         attemptID: runtimeAttempt.id,
         state: runtimeAttempt.state,
       })
       .from(project)
-      .leftJoin(projectStagingPreview, eq(projectStagingPreview.projectId, project.id))
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, projectStagingPreview.runtimeAttemptId))
+      .leftJoin(
+        runtimeAttempt,
+        eq(
+          runtimeAttempt.id,
+          query<string>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
+        ),
+      )
       .where(
         and(
           eq(project.id, projectID),
           or(
-            isNotNull(projectStagingPreview.runtimeAttemptId),
+            query<boolean>`(${project.stagingPreview}->>'runtimeAttemptId') IS NOT NULL`,
             exists(
               db
                 .select({ id: projectSetupReadiness.id })

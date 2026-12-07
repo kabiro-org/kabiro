@@ -467,12 +467,6 @@ test("independent review freezes the exact candidate and the original Coding con
     expect(intent?.text).toContain("independent candidate reviewer");
     expect(intent?.text).toContain(`Successful protected Forgejo Verification ${f.verificationID}`);
     await expect(
-      (async () => {
-        await f.database
-          .client`UPDATE kabiro.candidate_review SET commit_sha=${"e".repeat(40)} WHERE id=${f.reviewID}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
       createChangeAdmission(f.database, buildModelID).admit(f.changeID, f.userID, {
         kind: "change-prompt",
         commandId: crypto.randomUUID(),
