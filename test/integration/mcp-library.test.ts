@@ -706,12 +706,6 @@ test("completed private Project turns do not expose personal MCP definitions and
     expect(inspected.connection).not.toHaveProperty("secretKey");
     expect(view.entries.find((entry) => entry.id === personal.libraryId)).toBeUndefined();
     expect(JSON.stringify(view)).not.toContain(personal.revisionId);
-    const proposal = crypto.randomUUID();
-    await library.propose(proposal, personal.revisionId, "project", project, author);
-    expect((await library.view(reader, project)).proposals).toHaveLength(0);
-    expect((await library.view(manager, project)).proposals).toMatchObject([
-      { id: proposal, revision: { id: personal.revisionId, content: personal.content } },
-    ]);
   } finally {
     await handler.close();
     await database.client.end();

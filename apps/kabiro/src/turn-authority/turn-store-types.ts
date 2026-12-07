@@ -33,15 +33,6 @@ export type TurnAuthorityScope =
       authority: ProjectTurnAuthority;
     };
 
-export type CodingPauseReason =
-  | "accounting-incomplete"
-  | "coding-budget-used"
-  | "finish-reserve-used";
-
-export type CodingPauseState =
-  | { kind: "paused"; turnId: string; reason: CodingPauseReason; resumedByTurnId: null }
-  | { kind: "resumed"; turnId: string; resumedByTurnId: string };
-
 export type TurnLeaseCondition =
   | { kind: "live"; ownerToken: string }
   | { kind: "expired-owner"; ownerToken: string }
@@ -104,17 +95,6 @@ export function assertOutcomeSummary(summary: string) {
   if (summary.length > 2_000) throw new Error("Agent outcome summary is too large");
 }
 
-export function assertCodingPauseReason(reason: string | null | undefined): CodingPauseReason {
-  if (
-    reason !== "accounting-incomplete" &&
-    reason !== "coding-budget-used" &&
-    reason !== "finish-reserve-used"
-  ) {
-    throw new Error("Coding allowance denial has no valid pause reason");
-  }
-  return reason;
-}
-
 export function turnLeasePredicate(
   id: string,
   states: AgentTurnState | AgentTurnState[],
@@ -148,12 +128,4 @@ export function turnLeasePredicate(
         ),
       );
   }
-}
-
-export function unresumedCodingPauseWhere(turnID: string) {
-  return and(
-    eq(agentTurn.id, turnID),
-    expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-    expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-  );
 }

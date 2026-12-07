@@ -14,7 +14,6 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   auditEvent,
-  candidateReview,
   changeAgentSession,
   changeCommitOperation,
   change as changeTable,
@@ -39,7 +38,6 @@ import type {
   DrizzleDB,
   ForgeClient,
 } from "./controller-types";
-import { deliveryDelegationIn } from "./coordination";
 
 type ApprovalTx = ReturnType<typeof drizzleTransaction>;
 
@@ -69,17 +67,14 @@ async function verifyDelegatedDeliveryIn(
   tx: ApprovalTx,
   params: {
     changeID: string;
-    projectID: string;
     userID: string;
     monitoringIncidentID: string | undefined;
-    deliveryPolicyID: string | undefined;
   },
 ) {
-  const { changeID, projectID, userID, monitoringIncidentID, deliveryPolicyID } = params;
+  const { changeID, userID, monitoringIncidentID } = params;
   const delegated = monitoringIncidentID
     ? await monitoringChangeAuthorityIn(database, transaction, changeID, monitoringIncidentID)
     : null;
-  if (deliveryPolicyID) await deliveryDelegationIn(transaction, projectID, deliveryPolicyID);
   if (delegated && delegated.userId !== userID)
     throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
   if (delegated) {
@@ -103,19 +98,6 @@ async function verifyDelegatedDeliveryIn(
       throw new CommandError(
         "conflict",
         "A human took over this Change. Automatic Delivery is disabled.",
-      );
-  }
-  if (deliveryPolicyID) {
-    const [human] =
-      await transaction`SELECT change_id FROM kabiro.change_writer WHERE change_id=${changeID}
-      AND state IN ('human','handoff')
-      UNION ALL SELECT scope_id::uuid FROM kabiro.audit_event WHERE kind='access.change_editing_decision'
-        AND scope_type='change' AND scope_id=${changeID}
-        AND payload->>'kind' IN ('takeover','idle-takeover','approve') LIMIT 1`;
-    if (human)
-      throw new CommandError(
-        "conflict",
-        "Human editing requires human Delivery approval for this Change.",
       );
   }
   return delegated;
@@ -229,7 +211,6 @@ export async function approveDelivery(
   changeID: string,
   userID: string,
   monitoringIncidentID?: string,
-  deliveryPolicyID?: string,
 ) {
   const { database, db, forge, coordination, integration, reconcile } = deps;
   const access = deps.access ?? createAccessController(database);
@@ -240,7 +221,7 @@ export async function approveDelivery(
   if (integration)
     await db
       .update(changeTable)
-      .set({ deliveryWaitingSha: null, deliveryWaitingPolicyId: null })
+      .set({ deliveryWaitingSha: null })
       .where(
         and(
           eq(changeTable.id, changeID),
@@ -253,13 +234,6 @@ export async function approveDelivery(
       "conflict",
       "Another Change or its Staging recovery owns Delivery. This candidate stays queued.",
     );
-  if (deliveryPolicyID) {
-    const delegator = await database.client.begin((sql) =>
-      deliveryDelegationIn(sql, change.projectID, deliveryPolicyID),
-    );
-    if (delegator !== userID)
-      throw new CommandError("forbidden", "Use the recorded Delivery delegator.");
-  }
   if (monitoringIncidentID) {
     const delegated = await database.client.begin((sql) =>
       monitoringChangeAuthorityIn(database, sql, changeID, monitoringIncidentID),
@@ -274,7 +248,7 @@ export async function approveDelivery(
     change.branchName,
   );
   const base = await forge.getDefaultBranch(repository);
-  const allowHumanIncomplete = !deliveryPolicyID && !monitoringIncidentID;
+  const allowHumanIncomplete = !monitoringIncidentID;
   const verifications = await database.client<
     Array<{ id: string; actionRunID: string; commitSHA: string; reviewID: string }>
   >`
@@ -304,19 +278,6 @@ export async function approveDelivery(
       AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
   `;
   const verification = verifications[0];
-  if (deliveryPolicyID && verification) {
-    const [eligible] = await db
-      .select({ id: candidateReview.id })
-      .from(candidateReview)
-      .where(
-        and(
-          eq(candidateReview.id, verification.reviewID),
-          query`${candidateReview.result}->>'delivery'='ordinary'`,
-        ),
-      );
-    if (!eligible)
-      throw new CommandError("conflict", "This review requires a human Delivery decision.");
-  }
   if (
     !verification ||
     !pullRequest ||
@@ -326,7 +287,7 @@ export async function approveDelivery(
     if (integration) {
       await db
         .update(changeTable)
-        .set({ deliveryWaitingSha: null, deliveryWaitingPolicyId: null })
+        .set({ deliveryWaitingSha: null })
         .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "active")));
       void reconcile(changeID);
     }
@@ -334,10 +295,9 @@ export async function approveDelivery(
   }
   const approvalID = crypto.randomUUID();
   const mergeID = crypto.randomUUID();
-  const candidateDigest =
-    monitoringIncidentID || deliveryPolicyID
-      ? await monitoringCandidate(forge, repository, change.baseSHA, verification.commitSHA)
-      : null;
+  const candidateDigest = monitoringIncidentID
+    ? await monitoringCandidate(forge, repository, change.baseSHA, verification.commitSHA)
+    : null;
   await database.client.begin(async (transaction) => {
     const tx = drizzleTransaction(transaction);
     await projectDevelopmentAuthorityIn(transaction, userID, change.projectID);
@@ -354,10 +314,8 @@ export async function approveDelivery(
       .for("update", { of: [lockedChange, lockedTicket] });
     const delegated = await verifyDelegatedDeliveryIn(database, transaction, tx, {
       changeID,
-      projectID: change.projectID,
       userID,
       monitoringIncidentID,
-      deliveryPolicyID,
     });
     await verifyChangeReadyForDeliveryIn(transaction, tx, {
       changeID,
@@ -376,7 +334,6 @@ export async function approveDelivery(
         candidateReviewId: verification.reviewID,
         monitoringIncidentId: monitoringIncidentID ?? null,
         monitoringPolicyId: delegated?.policyId ?? null,
-        deliveryPolicyId: deliveryPolicyID ?? null,
       })
       .onConflictDoNothing();
     if (delegated && candidateDigest)
@@ -413,8 +370,7 @@ export async function approveDelivery(
               'commitSha', ${verification.commitSHA}::text,
               'baseSha', ${change.baseSHA}::text,
               'pullRequestNumber', ${pullRequest.number}::bigint,
-              'approvalId', ${deliveryApproval.id}::text,
-              'deliveryPolicyId', ${deliveryPolicyID ?? null}::text
+              'approvalId', ${deliveryApproval.id}::text
             )`.as("payload"),
             result: query<null>`NULL::jsonb`.as("result"),
             error: query<null>`NULL::text`.as("error"),
@@ -432,7 +388,6 @@ export async function approveDelivery(
               eq(deliveryApproval.candidateReviewId, verification.reviewID),
               eq(deliveryApproval.approvedBy, userID),
               query`${deliveryApproval.monitoringPolicyId} IS NOT DISTINCT FROM ${delegated?.policyId ?? null}::uuid`,
-              query`${deliveryApproval.deliveryPolicyId} IS NOT DISTINCT FROM ${deliveryPolicyID ?? null}::uuid`,
               notExists(
                 tx
                   .select({ id: operationTable.id })

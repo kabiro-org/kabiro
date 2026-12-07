@@ -27,7 +27,6 @@ export type MCPDetailInteractionState =
       token: string;
       allowed: string[];
       confirmed: boolean;
-      shareTarget: "project" | "system";
     }
   | {
       kind: "authorizing";
@@ -35,7 +34,6 @@ export type MCPDetailInteractionState =
       token: string;
       allowed: string[];
       confirmed: boolean;
-      shareTarget: "project" | "system";
     };
 
 export const initialMCPActivity = (): MCPActivityState => ({
@@ -52,7 +50,6 @@ export const initialMCPDetailInteraction = (): MCPDetailInteractionState => ({
   token: "",
   allowed: [],
   confirmed: false,
-  shareTarget: "project",
 });
 
 export function isMCPBusy(activity: MCPActivityState) {
@@ -195,12 +192,11 @@ export function clearMCPAuthorization(state: MCPDetailInteractionState): MCPDeta
     token: state.token,
     allowed: state.allowed,
     confirmed: state.confirmed,
-    shareTarget: state.shareTarget,
   };
 }
 
 export function resetMCPDetailInteraction(
-  state: MCPDetailInteractionState,
+  _state: MCPDetailInteractionState,
   allowed: string[] = [],
 ): MCPDetailInteractionState {
   return {
@@ -208,7 +204,6 @@ export function resetMCPDetailInteraction(
     token: "",
     allowed,
     confirmed: false,
-    shareTarget: state.shareTarget,
   };
 }
 
@@ -220,7 +215,6 @@ export function resetMCPDetailOnMonitoringEnter(
     token: "",
     allowed: state.allowed,
     confirmed: false,
-    shareTarget: state.shareTarget,
   };
 }
 
@@ -235,7 +229,6 @@ export function applyMCPConnectResult(
       token: "",
       allowed: [],
       confirmed: false,
-      shareTarget: state.shareTarget,
     };
   }
   return resetMCPDetailInteraction(state, []);

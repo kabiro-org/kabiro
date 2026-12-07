@@ -26,7 +26,6 @@ export function LearningFlow(props: {
   busy?: boolean | undefined;
   onInspect: (detailId: string) => void;
   onOpenHistory?: (() => void) | undefined;
-  onResumeLearning?: (() => void) | undefined;
   onScrollToReviewNow?: (() => void) | undefined;
 }) {
   const id = `learning-flow-${createUniqueId()}`;
@@ -124,7 +123,6 @@ export function LearningFlow(props: {
     if (!already) return;
     if (stage.action === "history") props.onOpenHistory?.();
     else if (stage.action === "review-now") props.onScrollToReviewNow?.();
-    else if (stage.action === "resume") props.onResumeLearning?.();
   }
 
   function handleRecordClick(item: LearningFlowEventItem) {
@@ -134,7 +132,7 @@ export function LearningFlow(props: {
     if (already) props.onInspect(item.record.detailId);
   }
 
-  const loopActive = () => props.view.enabled && !reducedMotion();
+  const loopActive = () => !reducedMotion();
 
   return (
     <section
@@ -212,11 +210,7 @@ export function LearningFlow(props: {
             />
           </div>
 
-          <CenterStatusCore
-            status={centerStatus()}
-            enabled={props.view.enabled}
-            cadenceDays={cadenceDays()}
-          />
+          <CenterStatusCore status={centerStatus()} cadenceDays={cadenceDays()} />
 
           {/* Bottom straight: 04 Adopt ← 03 Review (clockwise visual order) */}
           <div class="grid grid-cols-2 gap-4 max-[640px]:grid-cols-1 max-[640px]:gap-2.5">
@@ -266,7 +260,6 @@ export function LearningFlow(props: {
             onDismissPreview={dismissPreview}
             onInspect={(detailId) => props.onInspect(detailId)}
             onOpenHistory={props.onOpenHistory}
-            onResumeLearning={props.onResumeLearning}
             onScrollToReviewNow={props.onScrollToReviewNow}
           />
         )}

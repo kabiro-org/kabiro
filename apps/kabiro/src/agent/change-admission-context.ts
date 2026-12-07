@@ -34,7 +34,6 @@ export type ChangeAgentInput =
       kind: "change-prompt" | "change-repair";
       commandId: string;
       text: string;
-      resume?: boolean;
       contextId?: string;
     };
 
@@ -88,10 +87,7 @@ export async function replayExistingCommandIn(
       "The Agent command identity was reused with different input",
     );
   }
-  const { resume: _resume, ...replayedInput } = input as ChangeAgentInput & {
-    resume?: boolean;
-  };
-  const command = agentTurnCommandInput.parse({ ...previous.command, ...replayedInput });
+  const command = agentTurnCommandInput.parse({ ...previous.command, ...input });
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, command.projectId);
   else await projectAuthorityIn(sql, userID, command.projectId);

@@ -1,7 +1,6 @@
 import { getRequestEvent } from "@solidjs/web";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
-import type { createWriterService } from "../writer/writer-service";
 import type { createAgentService } from "../agent/service";
 import type { createAttachmentStore } from "../attachments/store";
 import type { Bootstrap } from "../bootstrap/contracts";
@@ -30,6 +29,7 @@ import type { createSystemTopologyController } from "../system-topology/controll
 import type { createUsageService } from "../usage/service";
 import type { createWorkspaceService } from "../workspace/service";
 import type { createWorkspaceSSHGateway } from "../workspace/ssh-gateway";
+import type { createWriterService } from "../writer/writer-service";
 import type { ServerResult } from "./result";
 
 export type KabiroServices = {
@@ -49,10 +49,7 @@ export type KabiroServices = {
   inputs: ReturnType<typeof createInputService>;
   writer: ReturnType<typeof createWriterService>;
   review: ReturnType<typeof createReviewService>;
-  attachments: Pick<
-    ReturnType<typeof createAttachmentStore>,
-    "usage" | "metadata" | "begin" | "retainDraft"
-  >;
+  attachments: Pick<ReturnType<typeof createAttachmentStore>, "usage" | "metadata" | "begin">;
   workspaces: ReturnType<typeof createWorkspaceService>;
   knowledge: ReturnType<typeof createKnowledgeService>;
   tickets: ReturnType<typeof createTicketService>;

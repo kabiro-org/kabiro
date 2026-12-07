@@ -5,12 +5,12 @@ import {
   WriterActivity,
   writerIdleMilliseconds,
 } from "../../apps/kabiro/src/access/writer-activity";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
-import { createWriterService } from "../../apps/kabiro/src/writer/writer-service";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { writerViewSchema } from "../../apps/kabiro/src/agent/contracts";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { createWriterService } from "../../apps/kabiro/src/writer/writer-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   compiledKabiroEndpoint,
@@ -101,26 +101,21 @@ test("shared editing requires a decision, fences the old writer, and never trans
       ]),
     ).rejects.toThrow("active or changed");
     expect(effects).toEqual([]);
-    const requestID = crypto.randomUUID();
-    await native(ben, "requestChangeEditing", [
+    now += writerIdleMilliseconds;
+    await native(owned.userID, "recordChangeEditingActivity", [
       owned.changeID,
-      { commandID: requestID, epoch: first.epoch },
+      { epoch: first.epoch, kind: "heartbeat" },
     ]);
-    await native(ben, "requestChangeEditing", [
-      owned.changeID,
-      { commandID: requestID, epoch: first.epoch },
-    ]);
-    expect((await status(owned.userID)).requests).toMatchObject([
-      { id: requestID, requester: { id: ben, name: "Ben" } },
-    ]);
-    const accepted = writerViewSchema.parse(
-      await native(owned.userID, "approveChangeEditing", [
+    expect((await status(ben)).presence?.idle).toBe(true);
+    expect((await status(owned.userID)).canWrite).toBe(true);
+    const takenByBen = writerViewSchema.parse(
+      await native(ben, "takeOverIdleEditing", [
         owned.changeID,
-        { commandID: crypto.randomUUID(), requestID, epoch: first.epoch },
+        { commandID: crypto.randomUUID(), epoch: first.epoch },
       ]),
     );
-    expect(accepted.canWrite).toBe(false);
-    expect((await status(ben)).canWrite).toBe(true);
+    expect(takenByBen.canWrite).toBe(true);
+    expect((await status(owned.userID)).canWrite).toBe(false);
     expect(effects).toEqual(["source:false", "git:", "stop", expect.stringContaining("git:")]);
     const [workspace] = await owned.database.client<{ id: string }[]>`
       SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`;
@@ -206,7 +201,7 @@ test("shared editing requires a decision, fences the old writer, and never trans
       WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${owned.changeID}
       ORDER BY created_at`;
     expect(decisions.map((row) => row.kind)).toEqual([
-      "approve",
+      "idle-takeover",
       "idle-takeover",
       "release",
       "takeover",

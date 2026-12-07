@@ -100,30 +100,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
     "Verbinde dich im Terminal oder Remote-SSH-Editor mit einem öffentlichen SSH-Schlüssel aus Profil & Sicherheit.",
 
   // Automatic Delivery Settings
-  deliveryTitle: "Automatisch veröffentlichen",
-  deliveryDescription:
-    "Veröffentlicht berechtigte Tickets automatisch, sobald Prüfungen und Auto-Review bestanden sind. Infrastruktur, Migrationen, Upgrades und Richtlinien brauchen weiterhin deine Freigabe.",
-  deliveryOnlyManagerDisable:
-    "Nur eine Projektleitung kann das automatische Veröffentlichen abschalten.",
-  deliveryNeedsDeveloper: "Zum Aktivieren brauchst du Entwickler-Zugriff auf dieses Projekt.",
-  deliveryOnlyManagerDeveloper:
-    "Nur eine Projektleitung mit Entwickler-Zugriff kann das automatische Veröffentlichen aktivieren.",
-  deliveryLoadError: "Einstellungen konnten nicht geladen werden.",
-  deliverySaveUnconfirmed:
-    "Einstellung konnte nicht bestätigt werden. Versuche es einfach noch einmal.",
-  deliverySavedPrefix: "Gespeichert.",
-  deliveryStatusEnabled: "Automatisches Veröffentlichen ist für berechtigte Tickets aktiv.",
-  deliveryStatusInactive:
-    "Die Freigabe zum automatischen Veröffentlichen ist abgelaufen. Erneuere sie, um sie wieder zu aktivieren.",
-  deliveryStatusManual: "Jedes Ticket wartet vor dem Veröffentlichen auf deine Freigabe.",
-  deliveryRevokeDelegation: "Abgelaufene Freigabe widerrufen",
-  deliveryDisable: "Automatisches Veröffentlichen abschalten",
-  deliveryEnable: "Automatisches Veröffentlichen aktivieren",
-  deliveryReload: "Einstellungen neu laden",
-  deliveryLoading: "Einstellungen werden geladen…",
-  deliveryConsentLabel:
-    "Kabiro darf berechtigte, geprüfte Tickets — einschließlich neuer Features — im Rahmen meiner Projektberechtigung automatisch veröffentlichen.",
-  deliveryConfirm: "Automatisches Veröffentlichen aktivieren",
 
   // Agent Configuration Blockers
   agentConfigCheckError:
@@ -211,9 +187,6 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   writerCheckingStatus: "Bearbeitungsstatus wird geprüft…",
   writerSharedEditingAria: "Gemeinsames Bearbeiten",
   writerReleaseEditing: "Bearbeitung freigeben",
-  writerGiveEditingTo: "Bearbeitung an {{ name }} übergeben",
-  writerEditingRequested: "Bearbeitung angefordert",
-  writerRequestEditing: "Bearbeitung anfordern",
   writerTakeOverEditing: "Bearbeitung übernehmen",
   writerContinueRelease: "Freigabe fortsetzen",
   writerConfirmIdleTakeover:

@@ -1,8 +1,7 @@
 import { hydrate } from "@solidjs/web";
 import { hydrateStart, StartClient } from "@tanstack/solid-start/client";
-import { retainAttachmentDraft } from "./server-functions/attachments";
 import { configureKabiroFunctionClient } from "./server-functions/client-transport";
 
-configureKabiroFunctionClient(retainAttachmentDraft);
+configureKabiroFunctionClient();
 const router = await hydrateStart();
 hydrate(() => <StartClient router={router} />, document);

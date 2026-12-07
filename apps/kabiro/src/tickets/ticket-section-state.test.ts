@@ -9,29 +9,13 @@ import {
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 describe("ticket section discriminated states", () => {
-  test("resolves mutually exclusive activity notices", () => {
-    expect(resolveTicketActivityNotice({ computeWait: undefined, codingPause: undefined })).toEqual(
-      {
-        kind: "none",
-      },
-    );
-    expect(
-      resolveTicketActivityNotice({ computeWait: "waiting-for-capacity", codingPause: undefined }),
-    ).toEqual({
+  test("resolves activity notices", () => {
+    expect(resolveTicketActivityNotice({ computeWait: undefined })).toEqual({
+      kind: "none",
+    });
+    expect(resolveTicketActivityNotice({ computeWait: "waiting-for-capacity" })).toEqual({
       kind: "compute-wait",
     });
-    expect(
-      resolveTicketActivityNotice({
-        computeWait: "waiting-for-capacity",
-        codingPause: { reason: "accounting-incomplete", turnID: "turn-1" },
-      }),
-    ).toEqual({ kind: "coding-paused", reason: "accounting-incomplete" });
-    expect(
-      resolveTicketActivityNotice({
-        computeWait: undefined,
-        codingPause: { reason: "budget-limit", turnID: "turn-2" },
-      }),
-    ).toEqual({ kind: "coding-paused", reason: "allowance" });
   });
 
   test("resolves save feedback states with proposal privacy precedence", () => {

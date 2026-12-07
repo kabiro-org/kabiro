@@ -157,7 +157,6 @@ export async function collectTurnEvidence(
       input: typedSQL<Record<string, unknown>>`${agentTurn.input}`,
       authority: typedSQL<Record<string, unknown>>`${agentTurn.authority}`,
       loadedSkillRevisionIds: agentTurn.loadedSkillRevisionIds,
-      learningArtifacts: agentTurn.learningArtifacts,
       ticketId: agentTurn.ticketId,
       conversationId: agentTurn.conversationId,
       createdBy: agentTurn.createdBy,
@@ -211,8 +210,6 @@ export async function collectTurnEvidence(
     1_000,
   );
   collector.add(`turn:${turn.id}:summary`, "outcome", turn.summary);
-
-  const artifacts = [...turn.learningArtifacts].sort((a, b) => a.ordinal - b.ordinal);
 
   if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
 
@@ -274,18 +271,6 @@ export async function collectTurnEvidence(
 
   if (await collectTurnSkills(db, turn.loadedSkillRevisionIds, collector)) ownerId = turn.createdBy;
 
-  // Raw source excerpts are supplementary, not a reason to drop the task,
-  // exact Verification or loaded guidance when the item ceiling is reached.
-  for (const artifact of artifacts) {
-    if (artifact.reference.startsWith("code:")) developerOnly = true;
-    collector.add(
-      `turn:${turn.id}:source:${artifact.ordinal}`,
-      "artifact",
-      `${artifact.reference}\n${artifact.body}`,
-      2_500,
-      artifact.truncated,
-    );
-  }
   // Native tools are added only after the final scope/authority checks.
   // A summary or missing archive never stands in for an observed tool trace.
   return {

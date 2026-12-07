@@ -13,12 +13,11 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { attachment, attachmentDraft, attachmentReference, ticket } from "#db/schema";
+import { attachment, attachmentReference } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { objectStorageConfigured } from "../storage/objects";
-import { retainAttachmentDraftInput } from "./commands";
 import type { AttachmentObjects } from "./objects";
 import {
   type AttachmentDatabase,
@@ -53,56 +52,6 @@ export async function assertMessageAttachmentsIn(
       "conflict",
       "The attachments in this message exceed the configured message size limit.",
     );
-}
-
-export async function retainAttachmentDraft(
-  database: AttachmentDatabase,
-  userID: string,
-  projectID: string,
-  draftID: string,
-  raw: unknown,
-) {
-  const input = retainAttachmentDraftInput.parse(raw);
-  return database.client.begin(async (sql) => {
-    await projectAuthorityIn(sql, userID, projectID);
-    const attachmentIds = [...new Set(input.ids)];
-    for (const id of attachmentIds) {
-      await requireReadyProjectAttachmentIn(
-        sql,
-        userID,
-        projectID,
-        id,
-        "conflict",
-        "A draft file is not ready in this Project.",
-      );
-    }
-    const db = drizzleTransaction(sql);
-    const parsedDraftID = z.uuid().parse(draftID);
-    const [existingTicket] = await db
-      .select({ id: ticket.id })
-      .from(ticket)
-      .where(eq(ticket.id, parsedDraftID));
-    if (existingTicket) return {};
-    await db
-      .insert(attachmentDraft)
-      .values({
-        draftId: parsedDraftID,
-        userId: userID,
-        projectId: projectID,
-        sequence: input.sequence,
-        attachmentIds,
-      })
-      .onConflictDoUpdate({
-        target: [attachmentDraft.draftId, attachmentDraft.userId],
-        set: {
-          sequence: input.sequence,
-          attachmentIds,
-          updatedAt: expression`now()`,
-        },
-        setWhere: expression`${attachmentDraft.projectId} = ${projectID} AND ${attachmentDraft.sequence} < ${input.sequence}`,
-      });
-    return {};
-  });
 }
 
 export async function readAttachmentUsage(
@@ -214,7 +163,7 @@ export async function sweepUnreferencedAttachments(
   objects: AttachmentObjects,
 ) {
   // Accounted bytes are released only after every recorded owned key is deleted.
-  // Never expire a file referenced by a draft, revision, chat or admitted turn.
+  // Never expire a file referenced by a revision, chat or admitted turn.
   const candidates = await database.db
     .select({ id: attachment.id })
     .from(attachment)
@@ -229,19 +178,6 @@ export async function sweepUnreferencedAttachments(
               .select({ id: attachmentReference.attachmentId })
               .from(attachmentReference)
               .where(eq(attachmentReference.attachmentId, attachment.id)),
-          ),
-        ),
-        not(
-          exists(
-            database.db
-              .select({ draftId: attachmentDraft.draftId })
-              .from(attachmentDraft)
-              .where(
-                and(
-                  eq(attachmentDraft.projectId, attachment.projectId),
-                  expression`${attachmentDraft.attachmentIds} ? ${attachment.id}::text`,
-                ),
-              ),
           ),
         ),
       ),
@@ -262,12 +198,6 @@ export async function sweepUnreferencedAttachments(
         .where(eq(attachmentReference.attachmentId, candidate.id))
         .limit(1);
       if (!row || reference) return undefined;
-      const [draft] = await db
-        .select({ draftId: attachmentDraft.draftId })
-        .from(attachmentDraft)
-        .where(expression`${attachmentDraft.attachmentIds} ? ${candidate.id}`)
-        .limit(1);
-      if (draft) return undefined;
       await db.update(attachment).set({ state: "deleting" }).where(eq(attachment.id, candidate.id));
       return row;
     });

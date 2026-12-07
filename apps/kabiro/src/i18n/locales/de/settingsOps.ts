@@ -36,8 +36,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   optionEnable: "Aktivieren",
   optionDisable: "Deaktivieren",
   optionRequired: "Erforderlich",
-  shareWith: "Teilen mit",
-  addToSharedLibrary: "Zur gemeinsamen Bibliothek hinzufügen",
   viewHistory: "Verlauf ansehen",
   fieldName: "Name",
   fieldWhenToUse: "Wann verwenden",
@@ -96,12 +94,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   skillsScopePersonalHint: "Deine persönliche Skill-Auswahl",
   skillsScopeSystemHint: "Installationsweite Standards für alle",
   skillsScopeAria: "Skill-Bereich",
-  skillsProposalsAria: "Freigabe-Warteschlange",
-  skillsProposalsHeading: "Freigabeprüfung · {{ count }}",
-  skillsProposalsEmpty: "Keine Freigabevorschläge warten auf deine Prüfung.",
-  skillsProposalReviewHint:
-    "Prüfe die exakt vorgeschlagene Version, bevor du eine separate gemeinsame Kopie hinzufügst.",
-  skillsInspectProposalBtn: "Vorgeschlagene Version prüfen",
   skillsGalleryAria: "Skill-Galerie",
   skillsEmptyTitle: "Keine passenden Skills",
   skillsEmptyBody:
@@ -130,16 +122,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Nur manuell. Rufe /{{ key }} explizit auf, um ihn zu laden. Änderungen gelten nur für neue Arbeit.",
   skillsHelpAutomatic:
     "Aktivierte Skills stehen bei Bedarf zur Verfügung, werden aber nicht garantiert geladen. Änderungen gelten nur für neue Arbeit.",
-  skillsShareTitle: "Diesen Skill teilen",
-  skillsSharePendingDesc:
-    "Wartet auf Freigabe dieser exakten Version durch eine Verwaltungsperson.",
-  skillsShareProposeDesc: "v{{ version }} als separate gemeinsame Kopie zur Prüfung vorschlagen.",
-  skillsShareProposedBtn: "Teilen vorgeschlagen",
-  skillsShareBtn: "Skill teilen",
-  skillsShareDialogBody:
-    "Schlage v{{ version }} zur Prüfung vor. Bei Annahme wird eine separate gemeinsame Kopie erstellt, ohne deine anderen privaten Versionen zu teilen oder die Kopie zu aktivieren.",
-  skillsShareScopeAria: "Freigabebereich für {{ name }}",
-  skillsProposeSharingBtn: "Teilen vorschlagen",
   skillsVersionHistoryTitle: "Versionsverlauf",
   skillsVersionHistoryDesc:
     "{{ count }} unveränderliche Versionen. Das Ansehen des Verlaufs übernimmt keine Version.",
@@ -257,11 +239,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mcpScopePersonalHint: "Deine persönlichen MCP-Verbindungen",
   mcpScopeSystemHint: "Installationsweite MCP-Standards",
   mcpScopeAria: "MCP-Bereich",
-  mcpProposalsAria: "MCP-Freigabe-Warteschlange",
-  mcpProposalsHeading: "Freigabeprüfung",
-  mcpProposalAcceptDesc:
-    "Bei Annahme wird nur diese Definition kopiert. Zugangsdaten, Verbindungen oder aktivierte Standards werden nicht geteilt.",
-  mcpProposalsEmpty: "Keine Freigabevorschläge warten auf Prüfung.",
   mcpGalleryAria: "MCP-Galerie",
   mcpEmptyTitle: "Keine passenden Verbindungen",
   mcpEmptyBody: "Versuche eine andere Suche oder setze die Filter zurück.",
@@ -343,13 +320,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
     "Änderungen gelten für neue Arbeit. Ein Widerruf des Zugriffs wirkt sofort. Persönliche Ergebnisse, die hier verwendet werden, werden in gemeinsamer Projektarbeit sichtbar.",
   mcpDefinitionHistoryTitle: "Definitionsverlauf",
   mcpVersionCount: "{{ count }} Versionen",
-  mcpShareTitle: "Diese MCP-Definition teilen",
-  mcpShareDesc:
-    "Schlage die angezeigte Version zur Prüfung vor. Deine Zugangsdaten bleiben privat.",
-  mcpShareBtn: "Definition teilen",
-  mcpShareDialogBody:
-    "Schlage die angezeigte Version zur Prüfung vor. Deine Zugangsdaten und andere private Versionen bleiben privat.",
-  mcpProposeSharedDefinitionBtn: "Gemeinsame Definition vorschlagen",
 
   // MCP editor
   mcpEditorSetupHeading: "{{ name }} einrichten",

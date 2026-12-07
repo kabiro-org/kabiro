@@ -13,7 +13,6 @@ import {
 import { isActiveTurnState } from "./ticket-state-helpers";
 
 export type TicketCheckDetails = {
-  deliveryPolicyId?: string | undefined;
   openReviewThreads?: number | undefined;
   checksStopId?: string | undefined;
   checksRetryAttemptId?: string | undefined;
@@ -172,7 +171,6 @@ export function TicketChecks(props: {
   agentEvals?: ProjectAgentEvalSummary | undefined;
   building: boolean;
   preparing?: boolean | undefined;
-  paused?: boolean | undefined;
   unsubmitted?: boolean | undefined;
   inactive?: boolean | undefined;
   fallback?: string | undefined;
@@ -189,11 +187,7 @@ export function TicketChecks(props: {
     props.details?.verificationState === "succeeded" &&
     props.details?.reviewState === "passed";
   const waitingForCapacity = () =>
-    !unsubmitted() &&
-    !props.building &&
-    !props.paused &&
-    !props.inactive &&
-    checksWaitingForCapacity(props.details);
+    !unsubmitted() && !props.building && !props.inactive && checksWaitingForCapacity(props.details);
   const hasPrepFailure = () =>
     !unsubmitted() &&
     ["pending", "runner-starting"].includes(props.details?.verificationState ?? "") &&
@@ -202,7 +196,6 @@ export function TicketChecks(props: {
     if (props.alertsOnly)
       return resolveAlertOnlyLabel(props.details, hasPrepFailure(), waitingForCapacity());
     if (props.details?.checksStopId) return t("tickets.checksPaused");
-    if (props.paused) return t("tickets.checksCodingPaused");
     if (isActiveTurnState(props.details?.correctionState)) return t("tickets.checksAutoCorrection");
     if (!unsubmitted() && ["pending", "running"].includes(props.details?.reviewState ?? ""))
       return t("tickets.checksReviewInProgress");
@@ -213,7 +206,6 @@ export function TicketChecks(props: {
   };
   const busy = () =>
     !props.alertsOnly &&
-    !props.paused &&
     !props.details?.checksStopId &&
     isCheckBusy(props.details, props.building, Boolean(unsubmitted()));
   const outcome = () => {
@@ -309,9 +301,6 @@ export function TicketChecks(props: {
             </Show>
             <Show when={props.details?.reviewSummary}>
               <p>{props.details?.reviewSummary}</p>
-            </Show>
-            <Show when={props.details?.deliveryPolicyId}>
-              <p>{t("tickets.checksDelegationNote")}</p>
             </Show>
             <Show when={formatAgentEvalGateLine(props.agentEvals)}>
               {(gate) => <p class={evalGateToneClass(gate().tone)}>{gate().text}</p>}

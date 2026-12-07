@@ -1,7 +1,7 @@
 import { createAccessController } from "../access/api";
 import type { LearningAccess, LearningDatabase } from "./command-ledger";
-import { requestReviewNow, setLearningPolicy } from "./policy-commands";
 import { decideLearningProposal, rollbackLearningApplication } from "./proposal-commands";
+import { requestReviewNow } from "./requests";
 import { createLearningTargets } from "./targets";
 import { loadLearningView } from "./view-query";
 
@@ -11,9 +11,6 @@ export function createLearningService(database: LearningDatabase, providedAccess
   return {
     get(userId: string, projectId: string | null, personal = false) {
       return loadLearningView(database, targets, userId, projectId, personal, access);
-    },
-    set(userId: string, raw: unknown) {
-      return setLearningPolicy(database, userId, raw);
     },
     reviewNow(userId: string, raw: unknown) {
       return requestReviewNow(database, userId, raw);

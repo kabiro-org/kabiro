@@ -13,9 +13,6 @@ export const changeAgentStartInput = changeAgentCommandInput
     codingReasoning: codingReasoningInput.optional(),
   })
   .strict();
-export const changeAgentResumeInput = changeAgentCommandInput
-  .extend({ pausedTurnId: z.uuid() })
-  .strict();
 export const changeAgentStopConfirmationInput = z.object({ stopId: z.uuid() }).strict();
 export const changeAgentPromptInput = changeAgentCommandInput
   .extend({

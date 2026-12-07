@@ -397,8 +397,6 @@ export const desktopEn = {
   unsentDraft: "Unsent draft",
   copyRetainedDraft: "Copy retained draft",
   returnToActiveCoding: "Return to active Coding",
-  codingPausedNotice:
-    "Coding is paused, and your code is safe. Resume from the ticket once budget is available.",
   branchPendingNotice: "Setting up the ticket branch. Coding will be ready in a moment.",
   ticketReadOnlyNotice: "This ticket is {{ state }}. Coding chat is read-only.",
   stateUnavailable: "unavailable",

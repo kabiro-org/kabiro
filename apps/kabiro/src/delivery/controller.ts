@@ -1,5 +1,4 @@
 import { and, desc, eq, exists, ne, notInArray, sql as query } from "drizzle-orm";
-import type { z } from "zod";
 import { drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   candidateReview,
@@ -7,13 +6,11 @@ import {
   operation as operationTable,
   verification as verificationTable,
 } from "#db/schema";
-import type { deliveryDelegationInput } from "#domain/change/delivery";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { publishWorkspaceCandidate } from "../agent/api";
-import { CommandError } from "../command-error";
 import type { BroadcastPhraser } from "../conversations/api";
 import { approveDelivery } from "./controller-approval";
 import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
@@ -67,7 +64,7 @@ export function createDeliveryController(
     retireBranch,
     options?.broadcastPhraser,
   );
-  const running = new Set<string>();
+  const running = new Map<string, Promise<void>>();
   const dirty = new Set<string>();
   const pending = new Set<Promise<void>>();
   let closed = false;
@@ -89,29 +86,28 @@ export function createDeliveryController(
 
   function reconcile(changeID: string): Promise<void> {
     if (closed) return Promise.resolve();
-    const task = reconcileChange(changeID);
+    const active = running.get(changeID);
+    if (active) {
+      dirty.add(changeID);
+      return active;
+    }
+    const task = (async () => {
+      try {
+        do {
+          dirty.delete(changeID);
+          await reconcilePass(changeID);
+        } while (dirty.delete(changeID) && !closed);
+      } finally {
+        running.delete(changeID);
+      }
+    })();
+    running.set(changeID, task);
     pending.add(task);
     const settled = () => {
       pending.delete(task);
     };
     void task.then(settled, settled);
     return task;
-  }
-
-  async function reconcileChange(changeID: string) {
-    if (running.has(changeID)) {
-      dirty.add(changeID);
-      return;
-    }
-    running.add(changeID);
-    try {
-      do {
-        dirty.delete(changeID);
-        await reconcilePass(changeID);
-      } while (dirty.delete(changeID) && !closed);
-    } finally {
-      running.delete(changeID);
-    }
   }
 
   async function settleInactiveOrDeliveredChange(change: DeliveryChange): Promise<boolean> {
@@ -146,18 +142,8 @@ export function createDeliveryController(
     ) {
       return true;
     }
-    const policy = await coordination.activePolicy(change.projectID);
-    if ((policy?.id ?? null) === change.deliveryWaitingPolicyID) {
-      await coordination.release(change.id);
-      return false;
-    }
-    await db
-      .update(changeTable)
-      .set({ deliveryWaitingSha: null, deliveryWaitingPolicyId: null })
-      .where(
-        and(eq(changeTable.id, change.id), eq(changeTable.deliveryWaitingSha, change.commitSHA)),
-      );
-    return true;
+    await coordination.release(change.id);
+    return false;
   }
 
   async function refreshOpenReviewCandidate(change: DeliveryChange): Promise<void> {
@@ -251,30 +237,6 @@ export function createDeliveryController(
     if (terminal) await coordination.release(change.id);
   }
 
-  async function tryDelegatedApproval(
-    changeID: string,
-    policy: { id: string; userID: string },
-  ): Promise<boolean> {
-    try {
-      await api.approve(changeID, policy.userID, undefined, policy.id);
-      return true;
-    } catch (cause) {
-      if (!(cause instanceof CommandError)) throw cause;
-      const truncatedFailure = cause.message.slice(0, 2000);
-      await db
-        .update(changeTable)
-        .set({ failure: truncatedFailure })
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            eq(changeTable.state, "active"),
-            query`${changeTable.failure} IS DISTINCT FROM ${truncatedFailure}`,
-          ),
-        );
-      return false;
-    }
-  }
-
   async function settleIntegratedReviewOutcome(change: DeliveryChange): Promise<void> {
     const [review] = await db
       .select({ state: candidateReview.state })
@@ -291,19 +253,16 @@ export function createDeliveryController(
       .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
       .limit(1);
     if (review?.state === "passed") {
-      const policy = await coordination.activePolicy(change.projectID);
-      if (policy && (await tryDelegatedApproval(change.id, policy))) return;
       await db
         .update(changeTable)
         .set({
           deliveryWaitingSha: change.commitSHA,
-          deliveryWaitingPolicyId: policy?.id ?? null,
         })
         .where(
           and(
             eq(changeTable.id, change.id),
             eq(changeTable.state, "active"),
-            query`ROW(${changeTable.deliveryWaitingSha},${changeTable.deliveryWaitingPolicyId}) IS DISTINCT FROM ROW(${change.commitSHA}::text,${policy?.id ?? null}::uuid)`,
+            query`${changeTable.deliveryWaitingSha} IS DISTINCT FROM ${change.commitSHA}::text`,
           ),
         );
       await coordination.release(change.id);
@@ -392,12 +351,6 @@ export function createDeliveryController(
   }
 
   const api = {
-    settings: coordination.settings.bind(coordination),
-    configure: (
-      projectID: string,
-      userID: string,
-      input: z.input<typeof deliveryDelegationInput>,
-    ) => coordination.configure(projectID, userID, input),
     async recover() {
       await recoverDeliveryOperations(db);
     },
@@ -407,18 +360,12 @@ export function createDeliveryController(
       closing ??= Promise.allSettled([...pending]).then(() => {});
       return closing;
     },
-    async approve(
-      changeID: string,
-      userID: string,
-      monitoringIncidentID?: string,
-      deliveryPolicyID?: string,
-    ) {
+    async approve(changeID: string, userID: string, monitoringIncidentID?: string) {
       await approveDelivery(
         { database, db, forge, coordination, integration, reconcile, access },
         changeID,
         userID,
         monitoringIncidentID,
-        deliveryPolicyID,
       );
       return this.get(changeID);
     },

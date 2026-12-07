@@ -4,14 +4,13 @@ import type { createSkillController } from "./controller";
 import { createSkillService } from "./service";
 
 test("Skill library serializes validated DTOs rather than PostgreSQL row metadata", async () => {
-  const proposals = Object.assign([], { count: 0, command: "SELECT", statement: "private SQL" });
+  const choices = Object.assign([], { count: 0, command: "SELECT", statement: "private SQL" });
   const service = createSkillService(
     {
       getLibrary: async () => ({
         sharedVersions: [],
         entries: [],
-        choices: [],
-        proposals,
+        choices,
         canManageProject: false,
         canManageSystem: false,
         privateField: "not a DTO",
@@ -20,8 +19,8 @@ test("Skill library serializes validated DTOs rather than PostgreSQL row metadat
     { requireProject: async () => {}, requireSystemManager: async () => {} },
   );
   const value = await service.library(crypto.randomUUID());
-  expect(value.proposals).toEqual([]);
-  expect(Object.keys(value.proposals)).toEqual([]);
+  expect(value.choices).toEqual([]);
+  expect(Object.keys(value.choices)).toEqual([]);
   expect(JSON.stringify(value)).not.toMatch(/SELECT|private/);
 });
 

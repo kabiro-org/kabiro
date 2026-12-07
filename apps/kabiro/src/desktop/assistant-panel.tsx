@@ -34,7 +34,7 @@ export function AssistantPanel(props: {
   const showWriterBar = () => {
     const view = writerView();
     if (!view) return false;
-    return !view.canWrite || view.requests.length > 0 || view.state === "handoff";
+    return !view.canWrite || view.state === "handoff";
   };
 
   const personalCodingSpace = (): "ide" | "system" | "agents" => {

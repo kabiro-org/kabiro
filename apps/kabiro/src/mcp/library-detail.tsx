@@ -255,83 +255,6 @@ function MCPToolReviewSection(props: {
   );
 }
 
-function MCPShareSection(props: {
-  item: MCPEntry;
-  projectId: string | undefined;
-  projectName: string | undefined;
-  busy: boolean;
-  shareTarget: "project" | "system";
-  onShareTargetChange: (target: "project" | "system") => void;
-  onProposeShare: (revisionId: string) => void;
-}) {
-  const [shareOpen, setShareOpen] = createSignal(false);
-  return (
-    <section class="settings-section skill-sharing mx-auto mt-5 w-full max-w-[65ch] [&>:not(summary)]:mt-3">
-      <div class="settings-rows">
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <strong>{t("settingsOps.mcpShareTitle")}</strong>
-            <small>{t("settingsOps.mcpShareDesc")}</small>
-          </div>
-          <div class="settings-row-control">
-            <Show when={!shareOpen()}>
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={props.busy}
-                onClick={() => setShareOpen(true)}
-              >
-                {t("settingsOps.mcpShareBtn")}
-              </button>
-            </Show>
-          </div>
-        </div>
-        <Show when={shareOpen()}>
-          <div class="grid gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-4">
-            <p class="m-0 text-xs text-ink-muted">{t("settingsOps.mcpShareDialogBody")}</p>
-            <div class="control-field">
-              <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
-              <ChoiceSelect
-                aria-label={t("settingsOps.shareWith")}
-                value={props.projectId ? props.shareTarget : "system"}
-                options={[
-                  ...(props.projectId
-                    ? [
-                        {
-                          value: "project",
-                          label: props.projectName ?? t("settingsOps.scopeThisProject"),
-                        },
-                      ]
-                    : []),
-                  { value: "system", label: t("settingsOps.scopeKabiro") },
-                ]}
-                onChange={(value) => props.onShareTargetChange(value as "project" | "system")}
-              />
-            </div>
-            <div class="control-actions justify-end">
-              <button type="button" class="quiet-button" onClick={() => setShareOpen(false)}>
-                {t("common.cancel")}
-              </button>
-              <button
-                type="button"
-                class="primary-button"
-                disabled={props.busy}
-                onClick={() => {
-                  const revision = props.item.revisions[0];
-                  if (revision) props.onProposeShare(revision.id);
-                  setShareOpen(false);
-                }}
-              >
-                {t("settingsOps.mcpProposeSharedDefinitionBtn")}
-              </button>
-            </div>
-          </div>
-        </Show>
-      </div>
-    </section>
-  );
-}
-
 function MCPConnectionSection(props: {
   item: MCPEntry;
   monitoringSetup: boolean;
@@ -437,7 +360,6 @@ export function MCPLibraryDetail(props: {
   allowed: string[];
   confirmed: boolean;
   authorization: string | undefined;
-  shareTarget: "project" | "system";
   onHeadingRef: (element: HTMLHeadingElement) => void;
   onClose: () => void;
   onEdit: (content: MCPDefinition, item: MCPEntry) => void;
@@ -456,8 +378,6 @@ export function MCPLibraryDetail(props: {
   onToggleProjectGrant: (item: MCPEntry) => void;
   onUseForInput: (connectionId: string) => void;
   onChoose: (item: MCPEntry, role: MCPRole, state: MCPChoice["state"]) => void;
-  onShareTargetChange: (target: "project" | "system") => void;
-  onProposeShare: (revisionId: string) => void;
 }) {
   const latest = () => props.item.revisions[0];
   const [historyOpen, setHistoryOpen] = createSignal(false);
@@ -702,21 +622,6 @@ export function MCPLibraryDetail(props: {
             </For>
           </SettingsDialog>
         </section>
-      </Show>
-      <Show
-        when={
-          !props.monitoringSetup && props.item.scope === "personal" && props.scope === "personal"
-        }
-      >
-        <MCPShareSection
-          item={props.item}
-          projectId={props.projectId}
-          projectName={props.projectName}
-          busy={props.busy}
-          shareTarget={props.shareTarget}
-          onShareTargetChange={props.onShareTargetChange}
-          onProposeShare={props.onProposeShare}
-        />
       </Show>
     </section>
   );

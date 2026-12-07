@@ -216,9 +216,7 @@ export function DocumentWindowPanels() {
               onCodingOptions={model.openCodingOptions}
               codingOptionsOpen={Boolean(model.preparingImplementation())}
               implementationAvailable={model.modelRelayConfigured()}
-              codingPause={model.agent().codingPause}
               computeWait={model.agent().computeWait}
-              onResumeCoding={() => void model.resumeCoding()}
               onStopImplementation={() => void model.stopAgent()}
               onCancelImplementation={() => {
                 const order = current().implementationOrder;

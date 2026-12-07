@@ -290,18 +290,14 @@ export function MCPLibrary(props: {
           <MCPLibraryGallery
             hidden={Boolean(entry())}
             monitoringSetup={Boolean(props.monitoringSetup)}
-            scope={scope()}
             hasView={Boolean(view())}
-            proposals={view()?.proposals ?? []}
             entries={entries()}
             hasActiveSearchOrFilters={Boolean(query() || owner() !== "all" || workType() !== "all")}
-            busy={busy()}
             setupBlocked={setupBlocked()}
             hasDraft={Boolean(draft())}
             onGalleryRef={(element) => {
               gallery = element;
             }}
-            onAcceptProposal={commands.acceptProposal}
             onOpenEntry={open}
             onClearFilters={clearFilters}
             onSelectRecommendation={(suggestion) => edit(suggestion)}
@@ -322,7 +318,6 @@ export function MCPLibrary(props: {
                 allowed={detail().allowed}
                 confirmed={detail().confirmed}
                 authorization={state.mcpAuthorizationUrl(detail())}
-                shareTarget={detail().shareTarget}
                 onHeadingRef={(element) => {
                   detailHeading = element;
                 }}
@@ -343,10 +338,6 @@ export function MCPLibrary(props: {
                 onChoose={(targetItem, role, nextState) =>
                   void commands.choose(targetItem, role, nextState)
                 }
-                onShareTargetChange={(shareTarget) =>
-                  setDetail((prev) => ({ ...prev, shareTarget }))
-                }
-                onProposeShare={commands.proposeShare}
               />
             )}
           </Show>

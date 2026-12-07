@@ -3,7 +3,6 @@ import { candidateReviewResultInput } from "#domain/conversation/candidate-revie
 import { optionalEnum, optionalString } from "../optional-values";
 
 export const deliveryViewSchema = z.object({
-  deliveryPolicyId: optionalString,
   monitoringIncidentId: optionalString,
   monitoringState: optionalString,
   monitoringReason: optionalString,

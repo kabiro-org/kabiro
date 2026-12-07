@@ -222,7 +222,6 @@ export function StationCapsule(props: {
 
 export function CenterStatusCore(props: {
   status: CenterStatus;
-  enabled: boolean;
   cadenceDays: readonly CadenceDay[];
 }) {
   return (
@@ -231,10 +230,7 @@ export function CenterStatusCore(props: {
       data-tone={props.status.tone}
     >
       <span class="inline-flex items-center gap-1.5 font-mono text-[10px] font-medium tracking-[0.1em] text-ink-faint uppercase">
-        <span
-          class={`size-1.5 rounded-full ${props.enabled ? "bg-[var(--flow-active)]" : "bg-ink-faint"}`}
-          aria-hidden="true"
-        />
+        <span class="size-1.5 rounded-full bg-[var(--flow-active)]" aria-hidden="true" />
         {props.status.eyebrow}
       </span>
       <p class="m-0 mt-0.5 font-display text-xl leading-[1.15] font-normal italic text-ink">
@@ -328,7 +324,6 @@ export function SelectedDetailBar(props: {
   onDismissPreview: () => void;
   onInspect: (detailId: string) => void;
   onOpenHistory?: (() => void) | undefined;
-  onResumeLearning?: (() => void) | undefined;
   onScrollToReviewNow?: (() => void) | undefined;
 }) {
   const summary = () => summarizeSelectedDetail(props.detail);
@@ -385,16 +380,6 @@ export function SelectedDetailBar(props: {
             onClick={() => props.onScrollToReviewNow?.()}
           >
             {t("knowledge.learningReviewWaitingBatch")}
-          </button>
-        </Show>
-        <Show when={summary().stageAction === "resume" && props.onResumeLearning}>
-          <button
-            type="button"
-            class="primary-button"
-            disabled={props.busy}
-            onClick={() => props.onResumeLearning?.()}
-          >
-            {t("knowledge.learningResumeAction")}
           </button>
         </Show>
         <Show when={summary().stageAction === "history" && props.onOpenHistory}>

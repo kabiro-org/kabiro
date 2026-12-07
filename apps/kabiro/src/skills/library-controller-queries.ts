@@ -1,11 +1,7 @@
-import { and, desc, eq, exists, sql as expression, inArray, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { libraryChoice, libraryShareProposal, skillLibrary, skillRevision } from "#db/schema";
-import {
-  type SkillLibraryView,
-  skillChoiceView,
-  skillLibraryView,
-} from "#domain/conversation/skill-library";
+import { libraryChoice, skillLibrary, skillRevision } from "#db/schema";
+import { type SkillLibraryView, skillChoiceView } from "#domain/conversation/skill-library";
 import { type SkillRevision, skillRevisionInput } from "#domain/conversation/skills";
 import { requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -14,7 +10,6 @@ import { checkSkillSourceUpdate, previewRepositorySkill, previewSkillImport } fr
 import {
   listSkillLibrariesIn,
   NIL_UUID,
-  proposalManagerVisibility,
   sharedTurnSkillExists,
   skillCapabilitiesIn,
   skillRevisionColumns,
@@ -78,28 +73,6 @@ export async function viewSkillLibraryIn(
         ),
       )
   ).map((row) => skillChoiceView.parse(row));
-  const proposals = skillLibraryView.shape.proposals.parse(
-    await db
-      .select({
-        id: libraryShareProposal.id,
-        revisionId: libraryShareProposal.revisionId,
-        target: libraryShareProposal.target,
-        projectId: libraryShareProposal.projectId,
-        name: expression<string>`${skillRevision.content}->>'name'`,
-      })
-      .from(libraryShareProposal)
-      .innerJoin(skillRevision, eq(skillRevision.id, libraryShareProposal.revisionId))
-      .where(
-        and(
-          eq(libraryShareProposal.kind, "skill"),
-          eq(libraryShareProposal.state, "proposed"),
-          or(
-            eq(libraryShareProposal.proposedBy, userId),
-            proposalManagerVisibility(access, projectId),
-          ),
-        ),
-      ),
-  );
   const sharedVersions = (
     await db
       .selectDistinct(skillRevisionColumns)
@@ -117,7 +90,6 @@ export async function viewSkillLibraryIn(
   return {
     ...access,
     sharedVersions,
-    proposals,
     choices: choices.filter((choice) => visible.some((item) => item.id === choice.libraryId)),
     entries: visible.map((library) => ({
       ...library,
@@ -139,7 +111,7 @@ export async function inspectSkillRevisionIn(
   userId: string,
   projectId?: string,
 ): Promise<SkillRevision> {
-  const access = await skillCapabilitiesIn(sql, userId, projectId);
+  await skillCapabilitiesIn(sql, userId, projectId);
   const db = drizzleTransaction(sql);
   const [row] = await db
     .select(skillRevisionColumns)
@@ -153,18 +125,6 @@ export async function inspectSkillRevisionIn(
           eq(skillLibrary.ownerId, userId),
           eq(skillLibrary.projectId, projectId ?? NIL_UUID),
           sharedTurnSkillExists(db, projectId),
-          exists(
-            db
-              .select({ id: libraryShareProposal.id })
-              .from(libraryShareProposal)
-              .where(
-                and(
-                  eq(libraryShareProposal.kind, "skill"),
-                  eq(libraryShareProposal.revisionId, skillRevision.id),
-                  proposalManagerVisibility(access, projectId),
-                ),
-              ),
-          ),
         ),
       ),
     );

@@ -134,7 +134,6 @@ export function buildDocumentWindowModel(
     openCodingOptions: ticketCommands.openCodingOptions,
     modelRelayConfigured: dependencies.runtimeState.modelRelayConfigured,
     agent: agentState.agent,
-    resumeCoding: codingCommands.resumeCoding,
     stopAgent: codingCommands.stopAgent,
     ideTargets: agentState.ideTargets,
     openIDETarget: runtimeNavigation.openIDETarget,

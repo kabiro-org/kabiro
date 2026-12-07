@@ -8,12 +8,10 @@ import {
 } from "#domain/conversation/mcp-library";
 import { plainErrorMessage } from "../command-error";
 import {
-  acceptMCPSharing,
   connectMCP,
   disconnectMCP,
   getMCPLibrary,
   grantMCPProject,
-  proposeMCPSharing,
   reviewMCPAccess,
   saveMCPChoice,
   saveMCPCover,
@@ -32,7 +30,6 @@ import {
   type MCPActivityState,
   type MCPDetailInteractionState,
   type MCPDraftState,
-  resetMCPDetailInteraction,
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
 } from "./library-state";
@@ -292,35 +289,6 @@ export function createMCPLibraryCommands(options: {
     );
   }
 
-  function proposeShare(revisionId: string) {
-    const projectId = options.projectId();
-    const target = projectId ? options.detailState().shareTarget : "system";
-    void mutate(
-      () =>
-        serverCall(
-          proposeMCPSharing({
-            data: [
-              {
-                id: crypto.randomUUID(),
-                revisionId,
-                target,
-                ...(projectId && target === "project" ? { projectId } : {}),
-              },
-            ],
-          }),
-        ),
-      "Definition proposed for manager review. No credentials were shared.",
-    );
-  }
-
-  function acceptProposal(proposalId: string) {
-    void mutate(async () => {
-      const result = await serverCall(acceptMCPSharing({ data: [proposalId] }));
-      options.setSelected(result.libraryId);
-      options.updateDetailState((current) => resetMCPDetailInteraction(current, current.allowed));
-    }, "Definition added to the shared library. Connect it separately.");
-  }
-
   function refreshStatus() {
     void mutate(() => load(options.projectId()), "Connection status refreshed.");
   }
@@ -335,8 +303,6 @@ export function createMCPLibraryCommands(options: {
     disconnect,
     approveTools,
     toggleProjectGrant,
-    proposeShare,
-    acceptProposal,
     refreshStatus,
   };
 }

@@ -108,7 +108,7 @@ export async function claimAgentWriterIn(
     if (activeHolder)
       throw new CommandError(
         "conflict",
-        "Another developer holds editing. Request editing or wait for release before commissioning Coding. Your draft is unchanged.",
+        "Another developer holds editing. Wait for release before commissioning Coding. Your draft is unchanged.",
       );
   }
   let fencePrevious = writer.state === "human";
@@ -116,9 +116,7 @@ export async function claimAgentWriterIn(
     throw new CommandError("conflict", "Wait for editing takeover before starting the Agent");
   if (["agent", "agent-preparing"].includes(writer.state) && writer.turnID !== turnID) {
     const [settled] = await sql<{ requiresFence: boolean | null }[]>`SELECT previous.id,
-        ((session.state='failed' AND previous.state='failed' AND NOT COALESCE(
-          previous.coding_pause->>'state'='paused'
-            AND previous.coding_pause->>'resumedByTurnId' IS NULL, false))
+        ((session.state='failed' AND previous.state='failed')
           OR (session.change_id IS NOT NULL AND intent.runtime_attempt_id IS NULL
             AND previous.state IN ('failed','stopped'))
           OR (session.state='waiting' AND previous.state='completed')) AS "requiresFence"

@@ -2,15 +2,14 @@ import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { change, developmentWorkspace, runtimeAttempt, ticket } from "#db/schema";
-import type { createChangeWriterController } from "../writer/api";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import type { createRuntimeAccess } from "../access/runtime";
 import { workspaceAuthorityIn } from "../access/workspace";
-import { executeEditingCommand } from "../writer/api";
 import { CommandError } from "../command-error";
 import { json, readBoundedJSON } from "../http";
-import type { createRuntimeController } from "../runtime/api";
-import type { RuntimeHub, RuntimeSocketData } from "../runtime/api";
+import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../runtime/api";
+import type { createChangeWriterController } from "../writer/api";
+import { executeEditingCommand } from "../writer/api";
 import type { DeveloperIDEGrant } from "./developer-ide-access";
 import { createWorkspaceLifecycle } from "./lifecycle";
 import { createPersonalGit } from "./personal-git";
@@ -40,7 +39,7 @@ export function createDeveloperIDERuntime(
   access: ReturnType<typeof createRuntimeAccess>,
   writers?: Pick<
     ReturnType<typeof createChangeWriterController>,
-    "view" | "takeOver" | "activity" | "request" | "approve" | "release" | "takeIdle"
+    "view" | "takeOver" | "activity" | "release" | "takeIdle"
   >,
 ) {
   const git = createPersonalGit(database, hub);
@@ -317,7 +316,7 @@ export function createDeveloperIDERuntime(
         return handleGitRoute(gitRoute[1], gitRoute[2], request, authorized.grant.userID);
       }
       const writer = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/writer(?:\/(activity|request|approve|release|idle-takeover))?$/,
+        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/writer(?:\/(activity|release|idle-takeover))?$/,
       );
       if (writer?.[1]) {
         return handleWriterRoute(writer[1], writer[2], request, authorized.grant.userID);

@@ -1,7 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { attachmentInput } from "#domain/conversation/attachments";
-import { retainAttachmentDraftInput } from "../attachments/commands";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -24,23 +23,6 @@ export const beginAttachment = createServerFn({ method: "POST" })
   .handler(async ({ data: [input] }) =>
     kabiroWrite((context) =>
       context.attachments.begin(context.actorID, attachmentInput.parse(input)),
-    ),
-  );
-
-export const retainAttachmentDraft = createServerFn({ method: "POST" })
-  .validator(
-    (
-      args: [projectID: string, draftID: string, input: z.input<typeof retainAttachmentDraftInput>],
-    ) => args,
-  )
-  .handler(async ({ data: [projectID, draftID, input] }) =>
-    kabiroWrite((context) =>
-      context.attachments.retainDraft(
-        context.actorID,
-        z.uuid().parse(projectID),
-        z.uuid().parse(draftID),
-        retainAttachmentDraftInput.parse(input),
-      ),
     ),
   );
 

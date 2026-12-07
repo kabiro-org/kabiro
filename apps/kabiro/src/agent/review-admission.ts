@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -148,22 +148,6 @@ async function persistAdmittedReviewIntentIn(
     commitSha: change.commitSHA,
     comments: evidence,
   });
-  await db
-    .update(agentTurn)
-    .set({
-      codingPause: query`${agentTurn.codingPause} || jsonb_build_object('state', 'resumed', 'resumedByTurnId', ${recordID}::text, 'completedAt', to_jsonb(now()))`,
-    })
-    .from(candidateReview)
-    .where(
-      and(
-        eq(candidateReview.id, query`${change.supersedesID}::uuid`),
-        eq(candidateReview.changeId, changeID),
-        eq(candidateReview.turnId, agentTurn.id),
-        inArray(agentTurn.state, ["failed", "stopped"]),
-        query<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-        query<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-      ),
-    );
   const policy = buildReviewPolicyText(change);
   await db.insert(changeAgentTurnIntent).values({
     turnId: recordID,

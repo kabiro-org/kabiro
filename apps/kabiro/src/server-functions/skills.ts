@@ -3,7 +3,7 @@ import { z } from "zod";
 import { libraryCoverInput } from "#domain/conversation/library-covers";
 import { skillChoiceInput, skillLibrarySaveInput } from "#domain/conversation/skill-library";
 import { type SkillRole, skillRoleInput } from "#domain/conversation/skills";
-import { repositorySkillImportInput, skillImportInput, skillShareInput } from "../skills/commands";
+import { repositorySkillImportInput, skillImportInput } from "../skills/commands";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -56,16 +56,6 @@ export const saveSkillChoice = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof skillChoiceInput>]) => args)
   .handler(async ({ data: [input] }) =>
     kabiroWrite((context) => context.skills.choose(context.actorID, skillChoiceInput.parse(input))),
-  );
-export const proposeSkillSharing = createServerFn({ method: "POST" })
-  .validator((args: [input: z.input<typeof skillShareInput>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) => context.skills.propose(context.actorID, skillShareInput.parse(input))),
-  );
-export const acceptSkillSharing = createServerFn({ method: "POST" })
-  .validator((args: [id: string]) => args)
-  .handler(async ({ data: [id] }) =>
-    kabiroWrite((context) => context.skills.accept(context.actorID, z.uuid().parse(id))),
   );
 export const getSkillRevision = createServerFn({ method: "POST" })
   .validator((args: [id: string, projectID?: string | undefined]) => args)

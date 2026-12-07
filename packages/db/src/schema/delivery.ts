@@ -41,7 +41,6 @@ export const change = kabiroSchema.table(
     failure: text("failure"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
     deliveryWaitingSha: text("delivery_waiting_sha"),
-    deliveryWaitingPolicyId: uuid("delivery_waiting_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     index("change_ticket_id_idx").using("btree", table.ticketId.asc().nullsLast()),
@@ -107,7 +106,6 @@ export const deliveryApproval = kabiroSchema.table(
     candidateReviewId: uuid("candidate_review_id"),
     monitoringIncidentId: uuid("monitoring_incident_id"),
     monitoringPolicyId: uuid("monitoring_policy_id"),
-    deliveryPolicyId: uuid("delivery_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     index("delivery_approval_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
@@ -142,13 +140,7 @@ export const deliveryApproval = kabiroSchema.table(
       name: "delivery_approval_verification_id_change_id_commit_sha_fkey",
     }),
     unique("delivery_approval_exact_basis_key")
-      .on(
-        table.verificationId,
-        table.candidateReviewId,
-        table.approvedBy,
-        table.monitoringPolicyId,
-        table.deliveryPolicyId,
-      )
+      .on(table.verificationId, table.candidateReviewId, table.approvedBy, table.monitoringPolicyId)
       .nullsNotDistinct(),
     check(
       "delivery_approval_commit_sha_check",
@@ -157,10 +149,6 @@ export const deliveryApproval = kabiroSchema.table(
     check(
       "delivery_monitoring_basis",
       sql`(${table.monitoringIncidentId} IS NULL) = (${table.monitoringPolicyId} IS NULL)`,
-    ),
-    check(
-      "delivery_one_delegation",
-      sql`(${table.deliveryPolicyId} IS NULL) OR (${table.monitoringPolicyId} IS NULL)`,
     ),
   ],
 );

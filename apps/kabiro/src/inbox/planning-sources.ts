@@ -162,7 +162,6 @@ export async function collectPlanningSources(
         inArray(agentTurn.projectId, projectIDs),
         inArray(agentTurn.state, ["failed", "uncertain"]),
         or(isNotNull(agentTurn.ticketId), eq(agentTurn.createdBy, userID)),
-        sql<boolean>`NOT COALESCE(${agentTurn.codingPause}->>'state' = 'paused' AND ${agentTurn.codingPause}->>'resumedByTurnId' IS NULL, false)`,
         notExists(
           db
             .select({ id: change.id })

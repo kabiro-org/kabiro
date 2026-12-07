@@ -567,7 +567,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='usage.policy_command' AND scope_type='execution_policy'
               AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
-          await sql`DELETE FROM kabiro.change_editing_request WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind='tickets.implementation_order' AND payload->>'projectId'=${projectID}`;
           await sql`DELETE FROM kabiro.project_environment WHERE project_id=${projectID}`;
@@ -608,7 +607,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
             (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.attachment_draft WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE (kind='mcp.access_decision' AND (payload->>'projectId'=${projectID} OR scope_id IN
               (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})))
@@ -618,7 +616,6 @@ export async function fixture(
             WHERE kind IN ('mcp.secret_write','mcp.token_refresh','mcp.connect','mcp.oauth_flow')
               AND scope_type='connection' AND scope_id IN
                 (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
-          await sql`DELETE FROM kabiro.library_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
           await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
           await sql`DELETE FROM kabiro.mcp_revision WHERE library_id IN
             (SELECT id FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;

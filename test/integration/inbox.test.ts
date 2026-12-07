@@ -800,18 +800,6 @@ test("technical-design and failed Coding attention follows current revisions, pa
     });
     const [history] =
       await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
-    await database.client`UPDATE kabiro.agent_turn
-      SET coding_pause = ${JSON.stringify({ state: "paused", reason: "coding-budget-used", resumedByTurnId: null, completedAt: null })}::jsonb
-      WHERE id=${failure.id}`;
-    const paused = await service.list(owned.userID);
-    expect(paused.items.some((item) => item.id === `turn:${failure.id}`)).toBe(false);
-    expect(paused.items.find((item) => item.id === `pause:${failure.id}`)).toMatchObject({
-      eventId: failure.id,
-      target: "ticket",
-      targetId: null,
-      contextId: null,
-      needsAction: true,
-    });
     await database.client`UPDATE kabiro.ticket SET state='done' WHERE id=${owned.ticketID}`;
     expect(
       (await service.list(owned.userID)).items.some(
@@ -819,21 +807,10 @@ test("technical-design and failed Coding attention follows current revisions, pa
       ),
     ).toBe(false);
     await database.client`UPDATE kabiro.ticket SET state='inbox' WHERE id=${owned.ticketID}`;
-    const replacement = await retainedCodingTurn(
-      owned,
-      "completed",
-      context,
-      "Owned replacement",
-      new Date(2000),
-    );
+    await retainedCodingTurn(owned, "completed", context, "Owned replacement", new Date(2000));
     expect(
-      (await service.list(owned.userID)).items.some(
-        (item) => item.id === `pause:${failure.id}` || item.id === `turn:${failure.id}`,
-      ),
+      (await service.list(owned.userID)).items.some((item) => item.id === `turn:${failure.id}`),
     ).toBe(false);
-    await database.client`UPDATE kabiro.agent_turn
-      SET coding_pause = coding_pause || jsonb_build_object('state','resumed','resumedByTurnId',${replacement.id}::text,'completedAt',to_jsonb(now()))
-      WHERE id=${failure.id}`;
     const [after] =
       await database.client`SELECT id,command_id,project_id,ticket_id,conversation_id,change_id,created_by,input,input_digest,authority,state,outcome_summary FROM kabiro.agent_turn WHERE id=${failure.id}`;
     expect(after).toEqual(history);
@@ -843,7 +820,7 @@ test("technical-design and failed Coding attention follows current revisions, pa
   }
 }, 120_000);
 
-test("review, Verification and editing requests retain exact candidate and writer-epoch selection", async () => {
+test("review and Verification retain exact candidate selection", async () => {
   const host = await kabiroProcess();
   const database = host.connect();
   try {
@@ -907,52 +884,6 @@ test("review, Verification and editing requests retain exact candidate and write
     expect(
       await database.client`SELECT * FROM kabiro.candidate_review WHERE id=${owned.reviewID}`,
     ).toEqual(reviewHistory);
-
-    await database.client`UPDATE kabiro.change_writer SET state='human',user_id=${owned.userID},turn_id=NULL
-      WHERE change_id=${owned.changeID}`;
-    const requestID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.change_editing_request(
-        id,change_id,requester_id,owner_id,writer_epoch,state,created_by)
-      SELECT ${requestID},change_id,${peer},user_id,epoch,'requested',${peer}
-      FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
-    expect(
-      (await service.list(owned.userID)).items.find((item) => item.id === `editing:${requestID}`),
-    ).toMatchObject({
-      eventId: requestID,
-      target: "ticket",
-      targetId: null,
-      contextId: null,
-      needsAction: true,
-    });
-    expect(
-      (await service.list(peer)).items.some((item) => item.id === `editing:${requestID}`),
-    ).toBe(false);
-    await database.client`UPDATE kabiro.change_writer SET epoch=epoch+1 WHERE change_id=${owned.changeID}`;
-    expect(
-      (await service.list(owned.userID)).items.some((item) => item.id === `editing:${requestID}`),
-    ).toBe(false);
-    const [retainedRequest] = await database.client<{ state: string }[]>`
-      SELECT state FROM kabiro.change_editing_request WHERE id=${requestID}`;
-    expect(retainedRequest?.state).toBe("requested");
-    const currentRequest = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.change_editing_request(
-        id,change_id,requester_id,owner_id,writer_epoch,state,created_by)
-      SELECT ${currentRequest},change_id,${peer},user_id,epoch,'requested',${peer}
-      FROM kabiro.change_writer WHERE change_id=${owned.changeID}`;
-    expect(
-      (await service.list(owned.userID)).items.some(
-        (item) => item.id === `editing:${currentRequest}`,
-      ),
-    ).toBe(true);
-    await database.client`UPDATE kabiro.change_editing_request
-      SET state='accepted',decided_by=${owned.userID},decided_at=now(),
-        completed_at=now(),updated_at=now()
-      WHERE id=${currentRequest}`;
-    expect(
-      (await service.list(owned.userID)).items.some(
-        (item) => item.id === `editing:${currentRequest}`,
-      ),
-    ).toBe(false);
   } finally {
     await database.client.end();
     await host.dispose();

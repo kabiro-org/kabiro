@@ -70,7 +70,6 @@ function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): Tick
     onRetryReview: noop,
     onRetryPromotion: noop,
     onResumeChecks: noop,
-    onResumeCoding: noop,
     canDevelop: true,
     ...overrides,
   };
@@ -93,7 +92,6 @@ describe("selectPrimaryHeaderActionId", () => {
       { id: "revision" },
       { id: "retry-review" },
       { id: "resume-checks" },
-      { id: "resume-coding" },
       { id: "retry-promotion" },
       { id: "confirm" },
       { id: "restore" },
@@ -116,22 +114,11 @@ describe("selectPrimaryHeaderActionId", () => {
         all.filter((a) => !["restore", "confirm", "retry-promotion"].includes(a.id)),
         defaultContext,
       ),
-    ).toBe("resume-coding");
-    expect(
-      selectPrimaryHeaderActionId(
-        all.filter(
-          (a) => !["restore", "confirm", "retry-promotion", "resume-coding"].includes(a.id),
-        ),
-        defaultContext,
-      ),
     ).toBe("resume-checks");
     expect(
       selectPrimaryHeaderActionId(
         all.filter(
-          (a) =>
-            !["restore", "confirm", "retry-promotion", "resume-coding", "resume-checks"].includes(
-              a.id,
-            ),
+          (a) => !["restore", "confirm", "retry-promotion", "resume-checks"].includes(a.id),
         ),
         defaultContext,
       ),
@@ -279,7 +266,6 @@ describe("createTicketWorkspaceActions", () => {
             checksStopId: "stop-1",
             reviewState: "incomplete",
           },
-          codingPause: { reason: "budget-limit", turnID: "turn-1" },
         }),
         proposal: () => undefined,
         currentDocument: () => undefined,
@@ -302,7 +288,7 @@ describe("createTicketWorkspaceActions", () => {
       });
 
       const primaries = controller.headerActions().filter((action) => action.primary);
-      expect(primaries.map((action) => action.id)).toEqual(["resume-coding"]);
+      expect(primaries.map((action) => action.id)).toEqual(["resume-checks"]);
       dispose();
     });
   });

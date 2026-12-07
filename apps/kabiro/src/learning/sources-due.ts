@@ -15,7 +15,6 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import {
   operation as operationRecord,
-  project,
   learningCase as savedCase,
   usageOperation,
 } from "#db/schema";
@@ -43,17 +42,6 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
         isNotNull(usageOperation.userId),
         notInArray(usageOperation.purpose, ["probe", "learning"]),
         notLike(usageOperation.id, "wiki:%"),
-        notExists(
-          db
-            .select({ id: project.id })
-            .from(project)
-            .where(
-              and(
-                eq(project.id, usageOperation.projectId),
-                typedSQL<boolean>`(${project.learningPolicy}->'project'->>'enabled')::boolean = false`,
-              ),
-            ),
-        ),
         cursor
           ? typedSQL`(${usageOperation.settledAt},${usageOperation.id}) >
       (${cursor.at}::timestamptz,${cursor.id})`
@@ -86,17 +74,6 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
             eq(wikiGeneration.kind, "knowledge.generation"),
             eq(wikiGeneration.scopeType, "project"),
             gt(wikiGeneration.completedAt, typedSQL`now()-interval '3 days'`),
-            notExists(
-              db
-                .select({ id: project.id })
-                .from(project)
-                .where(
-                  and(
-                    eq(typedSQL<string>`${project.id}::text`, wikiGeneration.scopeId),
-                    typedSQL<boolean>`(${project.learningPolicy}->'project'->>'enabled')::boolean = false`,
-                  ),
-                ),
-            ),
             notExists(
               db
                 .select({ id: savedCase.id })

@@ -15,7 +15,7 @@ DECLARE
 BEGIN
   IF TG_OP='UPDATE' THEN
     IF TG_TABLE_NAME='agent_turn' THEN
-      IF (OLD.state,OLD.outcome_summary,OLD.coding_pause) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary,NEW.coding_pause) THEN RETURN NULL; END IF;
+      IF (OLD.state,OLD.outcome_summary) IS NOT DISTINCT FROM (NEW.state,NEW.outcome_summary) THEN RETURN NULL; END IF;
     ELSIF TG_TABLE_NAME='conversation_context' THEN
       -- Compare lightweight metadata directly instead of serializing multi-MB transcript/archived_session JSONB.
       IF (OLD.conversation_id,OLD.kind,OLD.mode,OLD.ordinal,OLD.title,OLD.change_id,OLD.native_session_id,OLD.previous_context_id,OLD.original)
@@ -76,10 +76,6 @@ BEGIN
     ELSE
       RETURN NULL;
     END IF;
-  END IF;
-  IF TG_TABLE_NAME='change_editing_request' THEN
-    change := (record->>'change_id')::uuid;
-    audience := record->>'owner_id';
   END IF;
   IF TG_TABLE_NAME='operation' THEN
     IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN

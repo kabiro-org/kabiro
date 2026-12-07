@@ -236,16 +236,6 @@ export const learningReviewNowCommand = z
   })
   .strict();
 
-export const learningPolicyCommand = z
-  .object({
-    commandId: z.uuid(),
-    projectId: z.uuid(),
-    scope: learningScope,
-    expectedVersion: z.number().int().nonnegative(),
-    enabled: z.boolean(),
-    automaticSkills: z.boolean().default(false),
-  })
-  .strict();
 export const learningDecisionCommand = z
   .object({
     commandId: z.uuid(),
@@ -289,11 +279,7 @@ export const learningView = z.object({
   projectId: z.uuid().nullable(),
   scope: learningScope,
   detailScope: z.enum(["kabiro", "project", "own"]),
-  enabled: z.boolean(),
-  automaticSkills: z.boolean().default(false),
-  parentEnabled: z.boolean(),
   canManage: z.boolean(),
-  version: z.number().int().nonnegative(),
   waiting: z.number().int().nonnegative().default(0),
   waitingSince: z.iso.datetime().nullable().default(null),
   waitingDeveloperOnly: z.boolean().default(false),
@@ -336,9 +322,6 @@ export const learningView = z.object({
       targetScope: z.enum(["personal", "project", "system"]).nullable().optional(),
       requiresPrivateRelease: z.boolean().optional(),
       targetLabel: z.string().nullable().optional(),
-      comparisonState: z
-        .enum(["untested", "running", "not-demonstrated", "unconfirmed"])
-        .default("untested"),
     }),
   ),
   applications: z
@@ -355,8 +338,6 @@ export const learningView = z.object({
         canRevert: z.boolean().optional(),
         createdAt: z.iso.datetime(),
         revertedAt: z.iso.datetime().nullable(),
-        automatic: z.boolean().default(false),
-        automaticRecovery: z.boolean().default(false),
         targetLabel: z.string().nullable().optional(),
         targetScope: z.enum(["personal", "project", "system"]).nullable().optional(),
         subsequent: z
@@ -376,40 +357,6 @@ export const learningView = z.object({
               .default([]),
           })
           .default({ sampled: 0, reviewed: 0, problems: 0, cases: [] }),
-      }),
-    )
-    .default([]),
-  comparisons: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        proposalId: z.uuid(),
-        phase: z.enum(["adopt", "recover"]),
-        title: z.string(),
-        state: z.enum(["running", "completed", "failed", "uncertain"]),
-        reason: z.string().nullable(),
-        modelId: z.string(),
-        rubric: z.string(),
-        createdAt: z.iso.datetime(),
-        result: z
-          .object({
-            passed: z.boolean(),
-            decision: z.enum(["applied", "reverted", "kept", "blocked"]),
-            cases: learningResult.shape.cases,
-          })
-          .nullable(),
-        candidateFirst: z.boolean(),
-        baselineTarget: learningTarget,
-        before: z.string(),
-        after: z.string(),
-        evidence: z.array(learningCase).max(3),
-        responses: z
-          .array(
-            z.object({
-              answers: z.array(z.object({ caseId: z.string(), body: z.string() })),
-            }),
-          )
-          .max(2),
       }),
     )
     .default([]),

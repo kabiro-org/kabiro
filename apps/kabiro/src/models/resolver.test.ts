@@ -34,7 +34,7 @@ async function withEnvironment<T>(
 }
 
 test.each([
-  { path: "../learning/worker.ts", resolutions: 2 },
+  { path: "../learning/worker.ts", resolutions: 1 },
   { path: "../monitoring/worker-diagnose.ts", resolutions: 1 },
 ])(
   "$path background model resolution explicitly excludes personal configuration",

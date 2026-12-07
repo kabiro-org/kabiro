@@ -4,7 +4,6 @@ import {
   readAttachmentForModel,
   readAttachmentResponse,
   readAttachmentUsage,
-  retainAttachmentDraft,
   sweepUnreferencedAttachments,
 } from "./store-references";
 import {
@@ -32,9 +31,6 @@ export function createAttachmentStore(
   const limits = configuredAttachmentLimits();
   return {
     limits,
-    retainDraft(userID: string, projectID: string, draftID: string, raw: unknown) {
-      return retainAttachmentDraft(database, userID, projectID, draftID, raw);
-    },
     usage(projectID: string, userID: string) {
       return readAttachmentUsage(database, limits, projectID, userID);
     },

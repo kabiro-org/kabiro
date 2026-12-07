@@ -9,7 +9,6 @@ import { attachmentContextIn, createAttachmentTools } from "../attachments/api";
 import { CommandError } from "../command-error";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput } from "../knowledge/contracts";
-import type { LearningSourceArtifact } from "../learning/api";
 import { connectKabiroMCP, mcpDigest, mcpSourceTools } from "../mcp/api";
 import { readResearch, searchResearch } from "./research";
 import { projectStudioTools } from "./studio-tools";
@@ -25,7 +24,6 @@ export type TurnObservationState = {
   codeRead: boolean;
   readCodeSources: Set<string>;
   projectSources: Set<string>;
-  learningArtifacts: LearningSourceArtifact[];
 };
 
 export function createTurnObservationState(
@@ -52,7 +50,6 @@ export function createTurnObservationState(
       ),
     ),
     projectSources,
-    learningArtifacts: [],
   };
 }
 
@@ -150,12 +147,6 @@ function buildCodeResearch(
       const result = await knowledge.code(command.projectId, parsed, command.createdBy);
       state.codeRead = true;
       state.readCodeSources.add(`${parsed.commitSha}:${parsed.path}`);
-      if (state.learningArtifacts.length < 3)
-        state.learningArtifacts.push({
-          reference: `code:${parsed.commitSha}:${parsed.path}:${parsed.startLine}`,
-          body: result.body,
-          truncated: result.truncated,
-        });
       return result;
     },
   };
@@ -196,12 +187,6 @@ export async function assembleTurnTools(
       expectedVersion,
     );
     state.projectSources.add(`${source}:${id}`);
-    if (state.learningArtifacts.length < 3)
-      state.learningArtifacts.push({
-        reference: `${source}:${id}:v${result.version}`,
-        body: result.body,
-        truncated: result.truncated || (offset ?? 0) > 0,
-      });
     await attachmentTools.discover(
       owner.id,
       token,

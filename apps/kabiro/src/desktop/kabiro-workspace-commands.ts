@@ -329,8 +329,6 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     chosenCodingReasoning: agentState.chosenCodingReasoning,
     publishAgentView: agentState.publishAgentView,
     refreshLifecycleState: reads.refreshLifecycleState,
-    delivery: signals.delivery,
-    retryReview: ticketCommands.retryReview,
     conversationMode: presentation.conversationMode,
     agentReadFence: agentState.agentReadFence,
     historicalCoding: presentation.historicalCoding,

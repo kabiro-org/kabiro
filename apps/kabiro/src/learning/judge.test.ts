@@ -4,7 +4,6 @@ import {
   LearningResultRejected,
   validateLearningResult,
 } from "#domain/conversation/learning";
-import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
 import { calibratedResult } from "../../../../test/fixtures/learning";
 import {
   comparisonAfter,
@@ -28,23 +27,8 @@ const target = {
 } as const;
 const edit = { target, before: comparisonBefore, after: comparisonAfter };
 const example = comparisonExample(crypto.randomUUID(), edit);
-const plan = learningComparisonPlan.parse({
-  edit,
-  baselineTarget: target,
-  before: comparisonBefore,
-  after: comparisonAfter,
-  cases: example.cases,
-  problemIds: example.content.caseIds,
-  controlId: fixtureValue(example.cases[2], "example.cases[2]").id,
-  candidateFirst: false,
-  activationVersion: 1,
-});
-const answers = {
-  answers: example.cases.map((item) => ({ caseId: item.id, body: "An actual replay answer." })),
-};
-const cases = comparisonCases(plan, [answers, answers]);
 const input = {
-  cases,
+  cases: example.cases,
   modelId: "model",
   connection: {} as never,
   signal: AbortSignal.timeout(1_000),
@@ -52,9 +36,9 @@ const input = {
   usage: { begin: async () => {}, record: async () => {}, settle: async () => {} },
 };
 
-function gradedWithCrossArmFinding(): LearningResult {
-  return {
-    cases: cases.map((item) => ({
+test("a work review rejects a finding that cites evidence from an unlisted case", async () => {
+  modelResult = {
+    cases: example.cases.map((item) => ({
       caseId: item.id,
       fulfillment: "supported",
       verification: "supported",
@@ -64,39 +48,18 @@ function gradedWithCrossArmFinding(): LearningResult {
     })),
     findings: [
       {
-        caseIds: ["replay:0:0"],
-        // The candidate arm's response belongs to another admitted case.
-        evidenceIds: ["response:0:0", "response:1:0"],
+        caseIds: [fixtureValue(example.cases[0], "first case").id],
+        evidenceIds: ["outcome:0", "outcome:1"],
         dimension: "method",
-        cause: "The baseline used the cached value; the candidate used the pinned source.",
-        observation: "The two arms answered differently for the same task.",
+        cause: "Cited evidence from another case.",
+        observation: "Cross-case evidence without listing that case.",
       },
     ],
     proposals: [],
   };
-}
-
-test("a comparison grades the replayed responses and keeps no finding that cites the other arm", async () => {
-  modelResult = gradedWithCrossArmFinding();
-  const graded = await reviewWork({ ...input, comparison: true });
-  expect(graded.cases).toHaveLength(6);
-  expect(graded.findings).toEqual([]);
-  expect(graded.proposals).toEqual([]);
-});
-
-test("a work review still rejects a finding that cites evidence from an unlisted case", async () => {
-  modelResult = gradedWithCrossArmFinding();
   const rejected = await reviewWork(input).catch((cause: unknown) => cause);
   expect(rejected).toBeInstanceOf(LearningResultRejected);
   expect((rejected as Error).message).toBe("Work review cited unobserved evidence");
-});
-
-test("a comparison still rejects a verdict that cites evidence outside its own case", async () => {
-  modelResult = gradedWithCrossArmFinding();
-  fixtureValue(modelResult.cases[0], "modelResult.cases[0]").evidenceIds = ["response:1:0"];
-  await expect(reviewWork({ ...input, comparison: true })).rejects.toBeInstanceOf(
-    LearningResultRejected,
-  );
 });
 
 test("the judge contract limits findings to observed problems, not healthy confirmations", () => {

@@ -20,7 +20,6 @@ import {
   nativeSkillManifestInput,
   skillAdvertisement,
 } from "../skills/api";
-import type { codingBudgetIn } from "../usage/api";
 import { buildGoalInstructions } from "./build-completion";
 import type {
   AdmissionDatabase,
@@ -32,7 +31,6 @@ import { readTerminalOutcome, type TerminalInput, type TerminalOutcome } from ".
 import type { AgentTurnRecord } from "./turn-record";
 import type { createAgentTurnStore } from "./turn-store";
 
-type CodingBudget = Awaited<ReturnType<typeof codingBudgetIn>>;
 type AdmittedSkills = Awaited<ReturnType<ReturnType<typeof createSkillController>["load"]>>;
 
 export async function recordAdmissionSideEffectsIn(params: {
@@ -42,7 +40,6 @@ export async function recordAdmissionSideEffectsIn(params: {
   userID: string;
   input: ChangeAgentInput;
   current: ChangeContext;
-  budget: CodingBudget;
   admittedSkills: AdmittedSkills;
   requiredSkillRevisionIds: readonly string[];
 }): Promise<void> {
@@ -53,7 +50,6 @@ export async function recordAdmissionSideEffectsIn(params: {
     userID,
     input,
     current,
-    budget,
     admittedSkills,
     requiredSkillRevisionIds,
   } = params;
@@ -65,39 +61,6 @@ export async function recordAdmissionSideEffectsIn(params: {
     .update(change)
     .set({ state: "starting", failure: null, version: query`${change.version}+1` })
     .where(and(eq(change.id, changeID), eq(change.state, "failed")));
-  if (input.kind === "change-repair" && !budget.allowed) {
-    const reason = budget.reason;
-    if (
-      reason !== "accounting-incomplete" &&
-      reason !== "coding-budget-used" &&
-      reason !== "finish-reserve-used"
-    )
-      throw new Error("Coding allowance denial has no valid pause reason");
-    await db
-      .update(agentTurn)
-      .set({
-        codingPause: {
-          state: "paused",
-          reason,
-          resumedByTurnId: null,
-          completedAt: null,
-        },
-      })
-      .where(eq(agentTurn.id, record.id));
-  }
-  if (input.kind === "change-prompt" && input.resume === true)
-    await db
-      .update(agentTurn)
-      .set({
-        codingPause: query`${agentTurn.codingPause} || jsonb_build_object('state', 'resumed', 'resumedByTurnId', ${record.id}::text, 'completedAt', to_jsonb(now()))`,
-      })
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          query<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-          query<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-        ),
-      );
   const userPrompt =
     input.kind === "change-start"
       ? [

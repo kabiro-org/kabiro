@@ -1,5 +1,5 @@
-import { createAgentTurnAuthority } from "../turn-authority/api";
 import { writerActivity } from "../access/api";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import type {
   ChangeWriterControllerOptions,
   HumanTransfer,
@@ -9,13 +9,7 @@ import type {
 import { confirmAgentSource, prepareAgentWriter } from "./writer-fencing";
 import { releaseChangeWriter } from "./writer-release";
 import { takeOverChangeWriter } from "./writer-takeover";
-import {
-  findEditingRequestRequester,
-  findPendingViewContinuation,
-  readWriterView,
-  recordWriterActivity,
-  requestChangeEditing,
-} from "./writer-views";
+import { findPendingViewContinuation, readWriterView, recordWriterActivity } from "./writer-views";
 
 export function createChangeWriterController(options: ChangeWriterControllerOptions) {
   const { database } = options;
@@ -34,25 +28,6 @@ export function createChangeWriterController(options: ChangeWriterControllerOpti
     },
     /** Pure observation: opening the shared chat must never acquire editing. */
     async status(changeID: string, userID: string): Promise<WriterView> {
-      return readWriterView(database, activity, changeID, userID);
-    },
-    async request(changeID: string, userID: string, commandID: string, expectedEpoch: number) {
-      await requestChangeEditing(database, changeID, userID, commandID, expectedEpoch);
-      return readWriterView(database, activity, changeID, userID);
-    },
-    async approve(
-      changeID: string,
-      userID: string,
-      commandID: string,
-      requestID: string,
-      expectedEpoch: number,
-    ) {
-      const requesterID = await findEditingRequestRequester(database, changeID, userID, requestID);
-      await this.takeOver(changeID, requesterID, commandID, undefined, {
-        epoch: expectedEpoch,
-        approverID: userID,
-        requestID,
-      });
       return readWriterView(database, activity, changeID, userID);
     },
     async takeIdle(changeID: string, userID: string, commandID: string, expectedEpoch: number) {

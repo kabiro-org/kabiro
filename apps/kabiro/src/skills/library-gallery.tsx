@@ -4,7 +4,6 @@ import type {
   SkillLibraryView,
   SkillScope,
 } from "#domain/conversation/skill-library";
-import type { SkillRevision } from "#domain/conversation/skills";
 import { t } from "../i18n/client";
 import {
   SettingsAuthorityBadge,
@@ -104,15 +103,10 @@ export function SkillLibraryGallery(props: {
   managing: boolean;
   view: SkillLibraryView | undefined;
   entries: SkillLibraryEntry[];
-  proposals: SkillLibraryView["proposals"];
   scope: SkillScope;
   roleFilter: SkillFilters["role"];
   selectedId: string | undefined;
-  inspected: { proposalId: string; revision: SkillRevision } | undefined;
-  busy: boolean;
   onGalleryRef: (element: HTMLDivElement) => void;
-  onInspectProposal: (proposalId: string, revisionId: string) => void;
-  onAcceptProposal: (proposalId: string) => void;
   onOpenSkill: (id: string) => void;
   onClearFilters: () => void;
 }) {
@@ -123,49 +117,6 @@ export function SkillLibraryGallery(props: {
       hidden={props.hidden}
       ref={props.onGalleryRef}
     >
-      <Show when={props.managing}>
-        <section
-          class="skill-proposals mb-4 border-b border-line-subtle pb-4 [&>p]:mt-2 [&>p]:text-ink-muted"
-          aria-label={t("settingsOps.skillsProposalsAria")}
-        >
-          <h3>{t("settingsOps.skillsProposalsHeading", { count: props.proposals.length })}</h3>
-          <Show when={!props.proposals.length}>
-            <p>{t("settingsOps.skillsProposalsEmpty")}</p>
-          </Show>
-          <For each={props.proposals}>
-            {(proposal) => (
-              <section
-                class="skill-proposal mt-3 grid gap-2 [&_button]:justify-self-start"
-                aria-label={proposal.name}
-              >
-                <h4>{proposal.name}</h4>
-                <p>{t("settingsOps.skillsProposalReviewHint")}</p>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.busy}
-                  onClick={() => props.onInspectProposal(proposal.id, proposal.revisionId)}
-                >
-                  {t("settingsOps.skillsInspectProposalBtn")}
-                </button>
-                <Show when={props.inspected?.proposalId === proposal.id}>
-                  <Show when={props.inspected?.revision}>
-                    {(revision) => <SkillRevisionDetails revision={revision()} expanded />}
-                  </Show>
-                </Show>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.busy || props.inspected?.proposalId !== proposal.id}
-                  onClick={() => props.onAcceptProposal(proposal.id)}
-                >
-                  {t("settingsOps.addToSharedLibrary")}
-                </button>
-              </section>
-            )}
-          </For>
-        </section>
-      </Show>
       <Show when={props.view} fallback={<SettingsGallerySkeleton variant="skills" count={8} />}>
         <section
           class="skill-gallery grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4"

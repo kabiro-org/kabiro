@@ -36,16 +36,6 @@ export type LearningApplicationRecord = {
   revertedAt: string | null;
 };
 
-export type LearningTrialStepRecord = {
-  stage: number;
-  input: unknown;
-  inputDigest: string;
-  state: "running" | "completed" | "uncertain";
-  result: unknown;
-  createdAt: string;
-  completedAt: string | null;
-};
-
 export const learningCase = kabiroSchema.table(
   "learning_case",
   {

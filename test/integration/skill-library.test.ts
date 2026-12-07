@@ -161,13 +161,20 @@ test("product authors keep a private cross-Project library; managers share exact
     expect(
       (await skills.getLibrary(collaborator, project)).sharedVersions.map((item) => item.id),
     ).toEqual([revisionId]);
-    const proposal = crypto.randomUUID();
-    await skills.library.propose(proposal, revisionId, "project", project, author);
-    expect((await skills.library.inspect(revisionId, collaborator, project)).content).toEqual(
-      content,
+    const sharedLibraryId = crypto.randomUUID(),
+      sharedRevisionId = crypto.randomUUID();
+    await skills.library.save(
+      {
+        libraryId: sharedLibraryId,
+        revisionId: sharedRevisionId,
+        expectedRevision: 0,
+        scope: "project",
+        projectId: project,
+        content,
+      },
+      collaborator,
     );
-    const shared = await skills.library.accept(proposal, collaborator);
-    expect(await skills.library.accept(proposal, collaborator)).toEqual(shared);
+    const shared = { libraryId: sharedLibraryId };
     const sharedEntry = fixtureValue(
       (await skills.getLibrary(collaborator, project)).entries.find(
         (entry) => entry.id === shared.libraryId,

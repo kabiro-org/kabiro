@@ -12,8 +12,7 @@ import {
   sql as query,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   change,
@@ -25,27 +24,6 @@ import {
   reviewFeedback,
   ticket,
 } from "#db/schema";
-import { deliveryDelegationInput } from "#domain/change/delivery";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { CommandError } from "../command-error";
-
-export async function deliveryDelegationIn(
-  sql: DatabaseTransaction,
-  projectID: string,
-  policyID: string,
-) {
-  const [row] = await drizzleTransaction(sql)
-    .select({ deliveryPolicy: project.deliveryPolicy })
-    .from(project)
-    .where(eq(project.id, projectID))
-    .for("share");
-  const policy = row?.deliveryPolicy;
-  if (!policy?.active || policy.id !== policyID || !policy.delegatedBy)
-    throw new CommandError("forbidden", "Automatic Delivery delegation is no longer active.");
-  await projectAuthorityIn(sql, policy.delegatedBy, projectID, true);
-  await projectDevelopmentAuthorityIn(sql, policy.delegatedBy, projectID);
-  return policy.delegatedBy;
-}
 
 export function createDeliveryCoordination(database: ReturnType<typeof createDatabase>) {
   // Current-promotion selection stays in the native view. Both queue operations
@@ -185,117 +163,6 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
             ),
           );
       });
-    },
-    async activePolicy(projectID: string) {
-      const [row] = await database.db
-        .select({ deliveryPolicy: project.deliveryPolicy })
-        .from(project)
-        .where(eq(project.id, projectID));
-      const policy = row?.deliveryPolicy;
-      if (!policy?.active || !policy.delegatedBy) return null;
-      try {
-        await database.client.begin((sql) => deliveryDelegationIn(sql, projectID, policy.id));
-        return { id: policy.id, userID: policy.delegatedBy };
-      } catch (cause) {
-        if (cause instanceof CommandError) return null;
-        throw cause;
-      }
-    },
-    async settings(projectID: string, userID: string) {
-      const canManage = await database.client.begin((sql) =>
-        projectAuthorityIn(sql, userID, projectID),
-      );
-      let canDelegate = canManage;
-      try {
-        await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
-      } catch (cause) {
-        if (!(cause instanceof CommandError)) throw cause;
-        canDelegate = false;
-      }
-      const [row] = await database.db
-        .select({ deliveryPolicy: project.deliveryPolicy })
-        .from(project)
-        .where(eq(project.id, projectID));
-      const policy = row?.deliveryPolicy?.active ? row.deliveryPolicy : null;
-      const active = await this.activePolicy(projectID);
-      return {
-        policyId: policy?.id ?? null,
-        enabled: Boolean(active),
-        delegatedBy: policy?.delegatedBy ?? null,
-        canManage,
-        canDelegate,
-      };
-    },
-    async configure(
-      projectID: string,
-      userID: string,
-      raw: z.input<typeof deliveryDelegationInput>,
-    ) {
-      const input = deliveryDelegationInput.parse(raw);
-      await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-policy:${projectID}`}, 0))`;
-        await projectAuthorityIn(sql, userID, projectID, true);
-        if (input.enabled) await projectDevelopmentAuthorityIn(sql, userID, projectID);
-        const [row] = await db
-          .select({
-            deliveryPolicy: project.deliveryPolicy,
-            deliveryPolicyVersion: project.deliveryPolicyVersion,
-          })
-          .from(project)
-          .where(eq(project.id, projectID))
-          .for("update");
-        const current = row?.deliveryPolicy?.active ? row.deliveryPolicy : null;
-        if (input.enabled && current?.id === input.commandId) return;
-        if (
-          !input.enabled &&
-          !current &&
-          input.expectedPolicyId &&
-          row?.deliveryPolicy &&
-          row.deliveryPolicy.id === input.expectedPolicyId &&
-          row.deliveryPolicy.active === false &&
-          row.deliveryPolicy.revokedCommandId === input.commandId &&
-          row.deliveryPolicy.revokedBy === userID
-        )
-          return;
-        if ((current?.id ?? null) !== input.expectedPolicyId)
-          throw new CommandError(
-            "conflict",
-            "Delivery delegation changed. Refresh before changing it.",
-          );
-        if (input.enabled) {
-          await db
-            .update(project)
-            .set({
-              deliveryPolicy: {
-                id: input.commandId,
-                active: true,
-                delegatedBy: userID,
-                createdBy: userID,
-                revokedAt: null,
-                revokedCommandId: null,
-                revokedBy: null,
-              },
-              deliveryPolicyVersion: (row?.deliveryPolicyVersion ?? 0) + 1,
-              updatedAt: query`now()`,
-            })
-            .where(eq(project.id, projectID));
-        } else if (current) {
-          await db
-            .update(project)
-            .set({
-              deliveryPolicy: query`${project.deliveryPolicy} || jsonb_build_object(
-                'active', false,
-                'revokedAt', to_jsonb(now()),
-                'revokedCommandId', ${input.commandId}::text,
-                'revokedBy', ${userID}::text
-              )`,
-              updatedAt: query`now()`,
-            })
-            .where(eq(project.id, projectID));
-        }
-      });
-      return this.settings(projectID, userID);
     },
   };
 }

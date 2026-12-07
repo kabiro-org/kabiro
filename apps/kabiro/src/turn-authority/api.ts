@@ -1,13 +1,6 @@
 export { createAgentTurnAuthority, validateTurnExecutionIn } from "./authority";
+export { currentAuthorityIn, lockTurnChangeIn } from "./turn-store-coding";
 export {
-  currentAuthorityIn,
-  lockTurnChangeIn,
-  notPausedCodingTurn,
-  pauseCodingTurnIn,
-  resumeCodingTurnIn,
-} from "./turn-store-coding";
-export {
-  assertCodingPauseReason,
   assertOutcomeSummary,
   type Database,
   DISPATCHED_TURN_STATES,

@@ -20,7 +20,7 @@ export type LoopStage = {
   target: string;
   tone: "quiet" | "pending" | "applied" | "attention";
   description: string;
-  action?: "review-now" | "resume" | "history" | undefined;
+  action?: "review-now" | "history" | undefined;
   queueFilled?: number | undefined;
 };
 
@@ -226,9 +226,7 @@ function buildAdoptStage(view: LearningView, activeAppliedCount: number): LoopSt
     id: "stage:adopt",
     step: "04",
     isAnchor: false,
-    eyebrow: view.automaticSkills
-      ? t("knowledge.learningFlowAutoAdoptOn")
-      : t("knowledge.learningFlowHumanApproval"),
+    eyebrow: t("knowledge.learningFlowHumanApproval"),
     title: t("knowledge.learningFlowAdoptedChanges"),
     status: resolveAdoptStatus(activeAppliedCount, view.applications.length),
     target: t("knowledge.learningFlowActiveRules"),
@@ -309,13 +307,6 @@ export function buildCenterStatus(view: LearningView): CenterStatus {
       eyebrow: t("knowledge.learningFlowActivePass"),
       headline: t("knowledge.learningFlowReviewingBatch"),
       tone: "pending",
-    };
-  }
-  if (!view.enabled) {
-    return {
-      eyebrow: t("knowledge.learningFlowLoopPaused"),
-      headline: t("knowledge.learningFlowPaused"),
-      tone: "quiet",
     };
   }
   if (view.waiting > 0) {

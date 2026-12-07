@@ -27,7 +27,6 @@ const PRIMARY_ACTION_PRIORITY = [
   "restore",
   "confirm",
   "retry-promotion",
-  "resume-coding",
   "resume-checks",
   "retry-review",
   "revision",

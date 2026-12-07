@@ -150,8 +150,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   draftTitleRequired: "Gib diesem Ticket einen Titel.",
   draftCreateFailed:
     "Das Ticket konnte nicht erstellt werden. Dein Entwurf bleibt sicher erhalten.",
-  draftAttachmentSaveError:
-    "Dein Text bleibt lokal gespeichert, aber Anhänge konnten nicht verknüpft werden. Lass diesen Entwurf geöffnet und erstelle das Ticket, bevor du die Seite verlässt.",
 
   // Ticket workspace, header & sections
   ticketDocumentAria: "Ticket-Dokument",
@@ -180,9 +178,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
     "Dieses Ticket wurde geändert. Dein aktueller Text bleibt sicher — arbeite es erneut aus für einen frischen Vorschlag.",
   computeWaitNotice:
     "Wartet auf einen freien Workspace. Der Build startet automatisch, sobald Platz frei ist — Dateien kannst du trotzdem weiter bearbeiten.",
-  codingPausedAccounting: "Build pausiert, weil Verbrauchs- oder Preisdaten fehlen.",
-  codingPausedAllowance: "Build pausiert — Nutzungslimit erreicht.",
-  codingPausedWithCode: "{{ message }} Dein Code bleibt erhalten.",
   followUpTo: "Folge-Ticket zu {{ title }}",
   docUpdatedSinceImpl: "Konzept nach Build-Start geändert",
   dismissDocUpdate: "Hinweis ausblenden",
@@ -232,7 +227,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   progressInterviewWaiting:
     "Das Interview wartet auf deine Antwort im Assistenten, bevor das Konzept fertiggestellt wird.",
   actionCancelQueuedImplementation: "Vormerkung abbrechen",
-  actionResumeImplementation: "Build fortsetzen",
   actionResumeChecks: "Prüfungen fortsetzen",
   actionRetryChecks: "Prüfungen wiederholen",
   actionRetryReview: "Review wiederholen",
@@ -339,7 +333,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   checksCapacityMessage:
     "Die Prüfungen starten automatisch, sobald Kapazität frei ist. Dein eingereichter Stand bleibt sicher — Veröffentlichen wird freigeschaltet, sobald Prüfungen und Auto-Review bestanden sind.",
   checksPaused: "Prüfungen pausiert",
-  checksCodingPaused: "Build pausiert",
   checksAutoCorrection: "Wird automatisch korrigiert…",
   checksReviewInProgress: "Auto-Review läuft…",
   checksPreparingImpl: "Build wird vorbereitet…",
@@ -380,7 +373,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   checksAgentEvalsFailed: "Agent-Tests: {{ failed }} von {{ total }} fehlgeschlagen",
   checksAgentEvalsPending: "Agent-Tests: {{ pending }} von {{ total }} noch offen",
   checksLastPrepIssue: "Letztes Setup-Problem: {{ issue }}",
-  checksDelegationNote: "Automatisch veröffentlicht gemäß der Auto-Publish-Regel dieses Projekts.",
   checksFindingDefect: "Problem",
   checksFindingSuggestion: "Vorschlag",
   checksMainPreviewState: "Live-App · {{ state }}",

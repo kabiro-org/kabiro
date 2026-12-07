@@ -16,7 +16,6 @@ import {
 import { runtimeModelToken } from "#domain/runtime/identity";
 import { json } from "../http";
 import { createAgentTurnAuthority } from "../turn-authority/api";
-import { codingAllowanceDenial, codingBudgetIn } from "../usage/api";
 import { createModelConnections } from "./connections";
 import { ModelRequestError, readModelRequest } from "./request";
 import { createOpenBaoModelSecrets } from "./secrets";
@@ -31,7 +30,6 @@ type RelayResolvedConnection = {
 };
 type ActiveBuildTurn = {
   id: string;
-  projectID: string;
   ownerToken: string;
   modelId: string;
   modelConnection: ModelConnectionReference | null;
@@ -223,7 +221,6 @@ async function loadActiveBuildTurn(
   const [active] = await database.db
     .select({
       id: agentTurn.id,
-      projectID: agentTurn.projectId,
       ownerToken: expression<string>`${agentTurn.ownerToken}`,
       modelId: expression<string>`${agentTurn.authority}->>'modelId'`,
       modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
@@ -272,31 +269,6 @@ function validateBuildTransport(
   return null;
 }
 
-async function recordCodingPauseIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  turnID: string,
-  reason: string | null | undefined,
-) {
-  if (
-    reason !== "accounting-incomplete" &&
-    reason !== "coding-budget-used" &&
-    reason !== "finish-reserve-used"
-  )
-    throw new Error("Coding allowance denial has no valid pause reason");
-  await db
-    .update(agentTurn)
-    .set({
-      codingPause: {
-        state: "paused",
-        reason,
-        resumedByTurnId: null,
-        completedAt: null,
-      },
-      updatedAt: expression`now()`,
-    })
-    .where(eq(agentTurn.id, turnID));
-}
-
 async function dispatchAdmittedBuildRequest(params: {
   turns: ReturnType<typeof createAgentTurnAuthority>;
   active: ActiveBuildTurn;
@@ -309,7 +281,6 @@ async function dispatchAdmittedBuildRequest(params: {
   signal: AbortSignal;
 }) {
   let upstream: Promise<Response> | undefined;
-  let paused = false;
   const allowed = await params.turns.validateExecution(
     params.active.id,
     params.active.ownerToken,
@@ -339,22 +310,6 @@ async function dispatchAdmittedBuildRequest(params: {
           ),
         );
       if (!current) return;
-      const budget = await codingBudgetIn(sql, params.active.projectID, true);
-      const hold = await db
-        .select({ turnId: agentTurn.id })
-        .from(agentTurn)
-        .where(
-          and(
-            eq(agentTurn.id, params.active.id),
-            expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-            expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-          ),
-        );
-      if (!budget.allowed || hold.length) {
-        paused = true;
-        if (!hold.length) await recordCodingPauseIn(db, params.active.id, budget.reason);
-        return;
-      }
       // Checkpoint and relay dispatch share the Turn lock. Advance the
       // observation epoch before dispatch so a stale native terminal read
       // cannot checkpoint over a request admitted during that observation.
@@ -387,7 +342,7 @@ async function dispatchAdmittedBuildRequest(params: {
       // Release authority locks after dispatch, never wait on provider streaming under them.
     },
   );
-  return { allowed, paused, upstream };
+  return { allowed, upstream };
 }
 
 async function forwardUpstreamBuildResponse(upstream: Promise<Response>): Promise<Response> {
@@ -433,7 +388,7 @@ async function relayBuildTurn(params: {
     if (!resolved.baseURL || !resolved.apiKey)
       return json({ error: "Kabiro model relay is not configured" }, 503);
     await params.drainUsage?.(active.id, params.attemptID, active.sessionID);
-    const { allowed, paused, upstream } = await dispatchAdmittedBuildRequest({
+    const { allowed, upstream } = await dispatchAdmittedBuildRequest({
       turns: params.turns,
       active,
       attemptID: params.attemptID,
@@ -444,7 +399,6 @@ async function relayBuildTurn(params: {
       body: payload.body,
       signal: params.request.signal,
     });
-    if (paused) return json({ error: codingAllowanceDenial }, 403);
     if (!allowed || !upstream)
       return json({ error: "Build authority changed before inference" }, 403);
     return await forwardUpstreamBuildResponse(upstream);

@@ -242,7 +242,7 @@ export function findReviewTicketID(model: AssistantPanelModel): string | undefin
 
 export function isBuildErrorVisible(model: AssistantPanelModel): boolean {
   const agent = model.agent();
-  if (!agent.lastError || agent.codingPause) return false;
+  if (!agent.lastError) return false;
   return !(agent.stopPending && agent.lastError.startsWith("Stop remains unconfirmed."));
 }
 

@@ -207,22 +207,6 @@ test("library covers persist separately, enforce owning-scope authority and neve
       ).rejects.toThrow(/administrator|cannot manage/i);
       await library.cover({ libraryId: kabiroId, key: first, expectedVersion: 1 }, admin);
     }
-
-    const proposal = crypto.randomUUID();
-    await skills.library.propose(proposal, skillSave.revisionId, "project", project, owner);
-    const shared = await skills.library.accept(proposal, manager);
-    expect(
-      (await skills.getLibrary(manager, project)).entries.find(
-        (entry) => entry.id === shared.libraryId,
-      )?.cover?.key,
-    ).toBe(skillCover?.key);
-    const mcpProposal = crypto.randomUUID();
-    await mcp.propose(mcpProposal, mcpSave.revisionId, "project", project, owner);
-    const sharedMCP = await mcp.accept(mcpProposal, manager);
-    expect(
-      (await mcp.view(manager, project)).entries.find((entry) => entry.id === sharedMCP.libraryId)
-        ?.cover?.key,
-    ).toBe(mcpCover?.key);
   } finally {
     await database.client.end();
     await fixture.dispose();

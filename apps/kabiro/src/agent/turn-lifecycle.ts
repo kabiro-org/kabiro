@@ -1,5 +1,3 @@
-import { and, eq, sql as expression, type SQL, type SQLWrapper } from "drizzle-orm";
-import { agentTurn } from "#db/schema";
 import type {
   AgentActivity,
   AgentAdmission,
@@ -90,12 +88,4 @@ export async function connectTurnBrowserAndSources(params: {
   await connectOpenCodeBrowser(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
   if (!isReview)
     await connectOpenCodeSources(client, browserGrant.runtimeEndpoint, browserGrant.runtimeBearer);
-}
-
-export function activeCodingPausePredicate(turnId?: string | SQL | SQLWrapper) {
-  return and(
-    turnId !== undefined ? eq(agentTurn.id, turnId) : undefined,
-    expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-    expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-  );
 }

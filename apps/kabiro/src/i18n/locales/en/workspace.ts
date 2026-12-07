@@ -96,27 +96,6 @@ export const workspaceEn = {
     "Connect from your terminal or any remote-SSH editor using an SSH public key saved in Profile & Security settings.",
 
   // Automatic Delivery Settings
-  deliveryTitle: "Auto-publish",
-  deliveryDescription:
-    "Automatically publish eligible tickets once fresh checks and auto-review pass. Infrastructure, migrations, upgrades, and policy changes still require your approval.",
-  deliveryOnlyManagerDisable: "Only a project manager can turn off auto-publish.",
-  deliveryNeedsDeveloper: "Enabling auto-publish requires developer access to this project.",
-  deliveryOnlyManagerDeveloper:
-    "Only a project manager with developer access can enable auto-publish.",
-  deliveryLoadError: "Could not load auto-publish settings.",
-  deliverySaveUnconfirmed: "Could not confirm this change. Try saving again.",
-  deliverySavedPrefix: "Saved.",
-  deliveryStatusEnabled: "Auto-publish is on for eligible tickets.",
-  deliveryStatusInactive: "Auto-publish permission expired. Renew it to re-enable.",
-  deliveryStatusManual: "Every ticket requires manual approval before publishing.",
-  deliveryRevokeDelegation: "Revoke expired permission",
-  deliveryDisable: "Turn off auto-publish",
-  deliveryEnable: "Turn on auto-publish",
-  deliveryReload: "Reload settings",
-  deliveryLoading: "Loading auto-publish settings…",
-  deliveryConsentLabel:
-    "Allow Kabiro to automatically publish eligible approved tickets — including new features — under my project authority.",
-  deliveryConfirm: "Enable auto-publish",
 
   // Agent Configuration Blockers
   agentConfigCheckError:
@@ -202,9 +181,6 @@ export const workspaceEn = {
   writerCheckingStatus: "Checking editing status…",
   writerSharedEditingAria: "Shared editing",
   writerReleaseEditing: "Release editing",
-  writerGiveEditingTo: "Give editing to {{ name }}",
-  writerEditingRequested: "Editing requested",
-  writerRequestEditing: "Request editing",
   writerTakeOverEditing: "Take over editing",
   writerContinueRelease: "Continue release",
   writerConfirmIdleTakeover:

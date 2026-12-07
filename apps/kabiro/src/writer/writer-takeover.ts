@@ -1,12 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  auditEvent,
-  change,
-  changeEditingRequest,
-  changeWriter,
-  monitoringIncident,
-} from "#db/schema";
+import { auditEvent, change, changeWriter, monitoringIncident } from "#db/schema";
 import { forgeUsername } from "#forge/access";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -17,7 +11,6 @@ import {
   changeEditingDecisionDedupeKey,
   type HumanTransfer,
   recordEditingDecision,
-  supersedeEditingRequests,
   type WriterContext,
   type WriterView,
   withExclusiveWriter,
@@ -61,70 +54,26 @@ async function verifyContinuingHumanTransferIn(
         eq(auditEvent.scopeType, "change"),
         eq(auditEvent.scopeId, changeID),
         eq(query<string | null>`${auditEvent.payload}->>'targetUserId'`, userID),
-        eq(auditEvent.actorId, humanTransfer.approverID ?? userID),
+        eq(auditEvent.actorId, userID),
         eq(
           query`(${auditEvent.payload}->>'fromEpoch')::bigint`,
           query`${humanTransfer.epoch}::bigint`,
         ),
-        eq(
-          query<string>`${auditEvent.payload}->>'kind'`,
-          humanTransfer.approverID ? "approve" : "idle-takeover",
-        ),
-        query`(${auditEvent.payload}->>'requestId') IS NOT DISTINCT FROM ${humanTransfer.requestID ?? null}::text`,
+        eq(query<string>`${auditEvent.payload}->>'kind'`, "idle-takeover"),
       ),
     );
   if (!decision) throw new CommandError("conflict", "The editing decision changed input.");
 }
 
-async function authorizeHumanTransferIn(
-  sql: DatabaseTransaction,
-  db: WriterTransactionDB,
+function authorizeHumanTransfer(
   activity: WriterContext["activity"],
   changeID: string,
-  userID: string,
   writer: LockedChangeWriter,
   humanTransfer: HumanTransfer | undefined,
 ) {
   if (!humanTransfer || writer.epoch !== String(humanTransfer.epoch) || !writer.userID)
     return false;
-  if (humanTransfer.approverID && humanTransfer.requestID) {
-    await projectDevelopmentAuthorityIn(sql, humanTransfer.approverID, writer.projectID);
-    const [request] = await db
-      .select({ id: changeEditingRequest.id })
-      .from(changeEditingRequest)
-      .where(
-        and(
-          eq(changeEditingRequest.id, humanTransfer.requestID),
-          eq(changeEditingRequest.changeId, changeID),
-          eq(changeEditingRequest.requesterId, userID),
-          eq(changeEditingRequest.ownerId, humanTransfer.approverID),
-          eq(changeEditingRequest.ownerId, writer.userID),
-          eq(changeEditingRequest.writerEpoch, Number(writer.epoch)),
-          eq(changeEditingRequest.state, "requested"),
-        ),
-      )
-      .for("update");
-    if (!request) throw new CommandError("conflict", "This editing request is no longer current.");
-    return true;
-  }
   return activity.snapshot(changeID, writer.userID, writer.epoch).idle;
-}
-
-async function acceptEditingRequestIn(
-  db: WriterTransactionDB,
-  requestID: string,
-  decidedBy: string,
-) {
-  await db
-    .update(changeEditingRequest)
-    .set({
-      state: "accepted",
-      decidedBy,
-      decidedAt: query`now()`,
-      completedAt: query`now()`,
-      updatedAt: query`now()`,
-    })
-    .where(eq(changeEditingRequest.id, requestID));
 }
 
 async function validateHumanWriterTakeoverIn(
@@ -137,29 +86,18 @@ async function validateHumanWriterTakeoverIn(
   writer: LockedChangeWriter,
   humanTransfer: HumanTransfer | undefined,
 ) {
-  const authorizedTransfer = await authorizeHumanTransferIn(
-    sql,
-    db,
-    activity,
-    changeID,
-    userID,
-    writer,
-    humanTransfer,
-  );
+  const authorizedTransfer = authorizeHumanTransfer(activity, changeID, writer, humanTransfer);
   if (humanTransfer && !authorizedTransfer)
-    throw new CommandError("conflict", "The writer is active or changed. Request editing instead.");
+    throw new CommandError("conflict", "The writer is active or changed.");
   if (authorizedTransfer) {
     await recordEditingDecision(db, {
       commandID,
       changeID,
-      actorID: humanTransfer?.approverID ?? userID,
-      kind: humanTransfer?.approverID ? "approve" : "idle-takeover",
+      actorID: userID,
+      kind: "idle-takeover",
       fromEpoch: Number(writer.epoch),
       targetUserID: userID,
-      requestID: humanTransfer?.requestID ?? null,
     });
-    if (humanTransfer?.requestID)
-      await acceptEditingRequestIn(db, humanTransfer.requestID, humanTransfer.approverID ?? userID);
   }
   const holderActive = await hasActiveDevelopmentAuthorityIn(
     sql,
@@ -206,7 +144,6 @@ async function resolveExistingHandoffIn(
       kind: "takeover",
       fromEpoch: Number(writer.epoch),
       targetUserID: userID,
-      requestID: null,
     });
     await db
       .update(changeWriter)
@@ -307,7 +244,6 @@ async function intendTakeoverIn(
         kind: "takeover",
         fromEpoch: Number(writer.epoch),
         targetUserID: userID,
-        requestID: null,
       });
     }
     await beginWriterHandoff(db, changeID, "takeover", userID, commandID);
@@ -351,7 +287,6 @@ async function confirmTakeoverIn(
         updatedAt: query`now()`,
       })
       .where(eq(changeWriter.changeId, changeID));
-    await supersedeEditingRequests(db, changeID);
   });
 }
 

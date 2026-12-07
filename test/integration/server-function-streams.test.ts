@@ -261,7 +261,6 @@ test("compiled Coding observations recheck current sessions and membership, reco
         return snapshot() as never;
       },
       start: unused,
-      resume: unused,
       stop: unused,
       recheckStop: unused,
       newConversation: unused,

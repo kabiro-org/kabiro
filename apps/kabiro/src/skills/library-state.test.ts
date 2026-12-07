@@ -20,7 +20,6 @@ import {
   resolveManagementScope,
   resolveSkillScope,
   selectSkillEntry,
-  setInspectedSkillProposal,
   setSkillManageTarget,
   skillActivityBusy,
   skillActivityLoading,
@@ -95,13 +94,12 @@ describe("skill library surface state machine", () => {
 });
 
 describe("skill library view mode and activity state machines", () => {
-  test("tracks management target and inspected proposal only in manage mode", () => {
+  test("tracks management target only in manage mode", () => {
     const view: SkillLibraryView = {
       canManageProject: true,
       canManageSystem: true,
       entries: [],
       choices: [],
-      proposals: [],
       sharedVersions: [],
     };
     const browse = initialSkillViewMode();
@@ -114,13 +112,7 @@ describe("skill library view mode and activity state machines", () => {
     const sysManage = setSkillManageTarget(manage, "system");
     expect(resolveSkillScope(view, "proj-1", sysManage)).toBe("system");
 
-    const withInspected = setInspectedSkillProposal(sysManage, {
-      proposalId: "prop-1",
-      revision: sampleRevision,
-    });
-    expect(withInspected.kind === "manage" && withInspected.inspected?.proposalId).toBe("prop-1");
-
-    const exited = exitSkillManageMode(withInspected);
+    const exited = exitSkillManageMode(sysManage);
     expect(exited).toEqual({ kind: "browse", lastTarget: "system" });
     expect(resolveManagementScope(view, "proj-1", enterSkillManageMode(exited))).toBe("system");
   });

@@ -52,9 +52,8 @@ export function createChangeAdmission(
       input,
       current,
     });
-    const { resume: _resume, ...commandInput } = input as ChangeAgentInput & { resume?: boolean };
     const command = {
-      ...commandInput,
+      ...input,
       projectId: current.projectID,
       ticketId: current.ticketID,
       conversationId: current.conversationID,
@@ -86,7 +85,6 @@ export function createChangeAdmission(
           userID,
           input,
           current,
-          budget: policy.budget,
           admittedSkills: policy.admittedSkills,
           requiredSkillRevisionIds: policy.assignedSkills.requiredRevisionIds,
         }),

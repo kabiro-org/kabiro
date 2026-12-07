@@ -1,8 +1,8 @@
 import { eq } from "drizzle-orm";
 import type { z } from "zod";
-import type { AgentTurnCommand, agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn } from "#db/schema";
+import type { AgentTurnCommand, agentTurnAuthorityInput } from "#domain/conversation/agent-turn";
 import { type Database, toTurnRecord, validateTurnExecutionIn } from "../turn-authority/api";
 import type { AgentTurnRecord } from "./turn-record";
 import { admitTurnIn } from "./turn-store-admission";
@@ -20,7 +20,6 @@ import {
   failRevokedPendingPreparationTurn,
   failUnboundStartupTurn,
   markTurnRunning,
-  resumePendingTurnIn,
   settleTurn,
 } from "./turn-store-settlement";
 
@@ -54,10 +53,6 @@ export function createAgentTurnStore(database: Database) {
 
   return {
     admitIn,
-
-    resumePendingIn(sql: DatabaseTransaction, id: string) {
-      return resumePendingTurnIn(database, sql, id);
-    },
 
     admit(
       command: AgentTurnCommand,

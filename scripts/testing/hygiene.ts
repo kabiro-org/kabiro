@@ -594,7 +594,7 @@ async function checkAppRootBoundary(violations: string[]) {
   }
 }
 
-const MAX_NATIVE_SQL_LINES = 830;
+const MAX_NATIVE_SQL_LINES = 805;
 
 async function checkDatabaseHygiene(violations: string[]) {
   let nativeLines = 0;

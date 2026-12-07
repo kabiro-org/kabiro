@@ -10,11 +10,8 @@ import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {
   type BuildTurnAuthority,
   type BuildTurnCommand,
-  type CodingPauseReason,
-  type CodingPauseState,
   classifyTurnScope,
   type Database,
-  unresumedCodingPauseWhere,
 } from "./turn-store-types";
 
 export async function lockTurnChangeIn(sql: DatabaseTransaction, id: string) {
@@ -199,44 +196,4 @@ export async function currentAuthorityIn(
     return current?.mode === authority.mode && current.version === authority.conversationVersion;
   }
   return validateBuildAuthorityIn(sql, record, scope.command, scope.authority, renewingPreparation);
-}
-
-export async function pauseCodingTurnIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  turnID: string,
-  reason: CodingPauseReason,
-): Promise<Extract<CodingPauseState, { kind: "paused" }>> {
-  await db
-    .update(agentTurn)
-    .set({
-      codingPause: {
-        state: "paused",
-        reason,
-        resumedByTurnId: null,
-        completedAt: null,
-      },
-      ownerToken: null,
-      ownerExpiresAt: null,
-      updatedAt: expression`now()`,
-    })
-    .where(eq(agentTurn.id, turnID));
-  return { kind: "paused", turnId: turnID, reason, resumedByTurnId: null };
-}
-
-export async function resumeCodingTurnIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  turnID: string,
-): Promise<Extract<CodingPauseState, { kind: "resumed" }>> {
-  await db
-    .update(agentTurn)
-    .set({
-      codingPause: expression`${agentTurn.codingPause} || jsonb_build_object('state', 'resumed', 'resumedByTurnId', ${turnID}::text, 'completedAt', to_jsonb(now()))`,
-      updatedAt: expression`now()`,
-    })
-    .where(unresumedCodingPauseWhere(turnID));
-  return { kind: "resumed", turnId: turnID, resumedByTurnId: turnID };
-}
-
-export function notPausedCodingTurn(_database: Database, _turnID: string) {
-  return expression<boolean>`NOT COALESCE(${agentTurn.codingPause}->>'state' = 'paused' AND ${agentTurn.codingPause}->>'resumedByTurnId' IS NULL, false)`;
 }

@@ -53,31 +53,6 @@ type AdmissionPolicyParams = {
   current: ChangeContext;
 };
 
-async function assertCodingNotPausedIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  changeID: string,
-  contextID: string | null,
-  input: ChangeAgentInput,
-  isResumePrompt: boolean,
-) {
-  const paused = await db
-    .select({ turnID: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        query<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-        query<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-        eq(agentTurn.changeId, changeID),
-        query`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${contextID}`,
-      ),
-    );
-  if (paused.length && input.kind !== "change-repair" && !isResumePrompt)
-    throw new CommandError(
-      "conflict",
-      "Coding is paused. Resume the retained work from the Ticket.",
-    );
-}
-
 function validateCodingReasoning(
   input: ChangeAgentInput,
   firstTurn: { modelId: string; authority: unknown } | undefined,
@@ -183,12 +158,7 @@ async function assertSessionReadyForAdmissionIn(
 export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
   const { database, sql, skills, changeID, userID, input, current } = params;
   const db = drizzleTransaction(sql);
-  const isResumePrompt = input.kind === "change-prompt" && input.resume === true;
-  if (
-    (input.contextId ?? null) !== current.contextID &&
-    input.kind !== "change-repair" &&
-    !isResumePrompt
-  )
+  if ((input.contextId ?? null) !== current.contextID && input.kind !== "change-repair")
     throw new CommandError(
       "conflict",
       "The active Coding conversation changed. Keep your draft and return to the active conversation.",
@@ -208,13 +178,8 @@ export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
   else await projectAuthorityIn(sql, userID, current.projectID);
-  await assertCodingNotPausedIn(db, changeID, current.contextID, input, isResumePrompt);
-  const budget = await codingBudgetIn(
-    sql,
-    current.projectID,
-    input.kind === "change-repair" || isResumePrompt,
-  );
-  if (!budget.allowed && input.kind !== "change-repair")
+  const budget = await codingBudgetIn(sql, current.projectID, input.kind === "change-repair");
+  if (!budget.allowed)
     throw new CommandError(
       "conflict",
       budget.reason === "accounting-incomplete"

@@ -7,7 +7,6 @@ import {
   learningEvidence,
   validateLearningResult,
 } from "#domain/conversation/learning";
-import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
 import {
   comparisonAfter,
   comparisonBefore,
@@ -372,28 +371,31 @@ test.each([
   );
 });
 
-function comparisonPacket() {
+function sharedEvidencePacket(): LearningCase[] {
   const edit = { target, before: comparisonBefore, after: comparisonAfter };
   const example = comparisonExample("10000000-0000-4000-8000-000000000001", edit);
-  const plan = learningComparisonPlan.parse({
-    edit,
-    baselineTarget: target,
-    before: comparisonBefore,
-    after: comparisonAfter,
-    cases: example.cases,
-    problemIds: example.content.caseIds,
-    controlId: fixtureValue(example.cases[2], "comparison control").id,
-    candidateFirst: false,
-    activationVersion: 1,
-  });
-  const answers = {
-    answers: example.cases.map((item) => ({ caseId: item.id, body: "An observed replay answer." })),
-  };
-  return comparisonCases(plan, [answers, answers]);
+  return [0, 1].flatMap((arm) =>
+    example.cases.map((item, index) => ({
+      ...item,
+      id: `batch:${arm}:${index}`,
+      targets: [],
+      evidence: [
+        ...item.evidence.filter(
+          (source) => !source.truncated && (source.kind === "task" || source.kind === "artifact"),
+        ),
+        {
+          id: `response:${arm}:${index}`,
+          kind: "outcome" as const,
+          body: "An observed answer.",
+          truncated: false,
+        },
+      ],
+    })),
+  );
 }
 
-test("maps an existing six-case comparison in input order, including shared evidence identities", () => {
-  const packet = comparisonPacket();
+test("maps a six-case batch in input order, including shared evidence identities", () => {
+  const packet = sharedEvidencePacket();
   const contract = createWorkReviewOutput(packet);
   const output = modelOutput(packet);
   for (const [index, item] of contract.cases.entries())
@@ -548,34 +550,29 @@ try {
   expect(generations).toBe(2);
   expect(settlements).toEqual(["completed", "failed"]);
 
-  const comparison = ${JSON.stringify(comparisonPacket())};
+  const batch = ${JSON.stringify(sharedEvidencePacket())};
   generate.mockImplementation(async (prompt, options) => {
     generations++;
     const packet = JSON.parse(prompt).cases;
     expect(z.toJSONSchema(options.structuredOutput.schema).properties.cases.required)
       .toEqual(["c0", "c1", "c2", "c3", "c4", "c5"]);
-    const replayOutput = {
+    const batchOutput = {
       cases: Object.fromEntries(packet.map(item => [item.id, {
         ...${JSON.stringify(unknownVerdict)}, fulfillment: "supported",
         evidenceIds: [item.evidence.at(-1).id],
       }]).reverse()),
-      findings: [{
-        caseIds: ["c0"],
-        evidenceIds: [packet[0].evidence.at(-1).id, packet[3].evidence.at(-1).id],
-        dimension: "method", cause: "The replay arms differ.", observation: "Both responses were observed.",
-        relatedProposalId: null,
-      }],
+      findings: [],
       proposals: [],
     };
-    expect(options.structuredOutput.schema.safeParse(replayOutput).success).toBe(true);
-    return { object: replayOutput };
+    expect(options.structuredOutput.schema.safeParse(batchOutput).success).toBe(true);
+    return { object: batchOutput };
   });
-  const replayResult = await reviewWork({ ...input, cases: comparison, comparison: true });
-  expect(replayResult.cases.map(item => item.caseId)).toEqual(comparison.map(item => item.id));
-  expect(replayResult.cases.map(item => item.evidenceIds))
-    .toEqual(comparison.map(item => [item.evidence.at(-1).id]));
-  expect(replayResult.findings).toEqual([]);
-  expect(replayResult.proposals).toEqual([]);
+  const batchResult = await reviewWork({ ...input, cases: batch });
+  expect(batchResult.cases.map(item => item.caseId)).toEqual(batch.map(item => item.id));
+  expect(batchResult.cases.map(item => item.evidenceIds))
+    .toEqual(batch.map(item => [item.evidence.at(-1).id]));
+  expect(batchResult.findings).toEqual([]);
+  expect(batchResult.proposals).toEqual([]);
   expect(generations).toBe(3);
 } finally {
   generate.mockRestore();

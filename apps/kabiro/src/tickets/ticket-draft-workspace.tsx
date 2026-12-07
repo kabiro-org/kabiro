@@ -1,6 +1,4 @@
 import { createEffect, createSignal, Show } from "solid-js";
-import { attachmentIDs } from "#domain/conversation/attachments";
-import { useAttachmentProject } from "../attachments/ui";
 import type { PersonalTicketDraft } from "../change/contracts";
 import {
   type DocumentBlock,
@@ -18,8 +16,6 @@ import {
 } from "../editor/document-editor-popovers";
 import { RichDocumentSurface } from "../editor/rich-document-surface";
 import { t } from "../i18n/client";
-import { retainAttachmentDraft } from "../server-functions/attachments";
-import { serverCall } from "../server-functions/result";
 import { Textarea } from "../ui/input";
 import { TicketActionBar } from "../ui/ticket-action-bar";
 
@@ -32,8 +28,6 @@ export function TicketDraftWorkspace(props: {
 }) {
   const [draft, setDraft] = createSignal(props.initial);
   const [error, setError] = createSignal("");
-  const attachmentProject = useAttachmentProject();
-  let attachmentKey = attachmentIDs(props.initial.description).join(",");
   const [menu, setMenu] = createSignal<{ query: string; range: Range; length: number }>();
   const [index, setIndex] = createSignal(0);
   const [selection, setSelection] = createSignal<{ range: Range }>();
@@ -51,8 +45,6 @@ export function TicketDraftWorkspace(props: {
       setMenu(undefined);
       setSelection(undefined);
       setLinkOpen(false);
-      attachmentKey = "";
-      if (attachmentIDs(props.initial.description).length) retain({});
     },
   );
 
@@ -145,28 +137,6 @@ export function TicketDraftWorkspace(props: {
       localStorage.setItem(props.storageKey, JSON.stringify(value));
     } catch {
       /* Memory retains this draft. */
-    }
-    const ids = attachmentIDs(value.description);
-    if (ids.join(",") !== attachmentKey) {
-      attachmentKey = ids.join(",");
-      const projectID = attachmentProject();
-      const storageKey = props.storageKey;
-      if (projectID)
-        void serverCall(
-          retainAttachmentDraft({
-            data: [
-              projectID,
-              value.id,
-              {
-                sequence: value.attachmentSequence,
-                ids,
-              },
-            ],
-          }),
-        ).catch(() => {
-          if (props.storageKey !== storageKey || draft().id !== value.id) return;
-          setError(t("tickets.draftAttachmentSaveError"));
-        });
     }
   }
 

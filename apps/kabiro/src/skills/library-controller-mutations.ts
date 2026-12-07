@@ -1,29 +1,20 @@
-import { createHash } from "node:crypto";
 import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { libraryChoice, libraryShareProposal, skillLibrary, skillRevision } from "#db/schema";
+import { libraryChoice, skillLibrary } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   resolveLibraryChoice,
   skillChoiceInput,
   skillLibrarySaveInput,
-  skillScopeInput,
 } from "#domain/conversation/skill-library";
-import { skillContentInput } from "#domain/conversation/skills";
 import { CommandError } from "../command-error";
-import {
-  initializeLibraryCoverIn,
-  libraryCoversIn,
-  saveLibraryCoverIn,
-} from "../library-covers/api";
+import { initializeLibraryCoverIn, saveLibraryCoverIn } from "../library-covers/api";
 import { viewSkillLibraryIn } from "./library-controller-queries";
 import {
   authorizeSkillScopeIn,
   listSkillLibrariesIn,
   lockSkillsIn,
   NIL_UUID,
-  type SkillLibraryRecord,
-  skillCapabilitiesIn,
   writeSkillRevisionIn,
 } from "./library-controller-store";
 
@@ -156,129 +147,4 @@ export async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, us
       },
     });
   return { saved: true };
-}
-
-export async function proposeSkillSharingIn(
-  sql: DatabaseTransaction,
-  id: string,
-  revisionId: string,
-  target: "project" | "system",
-  projectId: string | undefined,
-  userId: string,
-) {
-  await lockSkillsIn(sql);
-  await skillCapabilitiesIn(sql, userId, projectId);
-  if (target === "project" && !projectId)
-    throw new CommandError("conflict", "Select a Project to share with");
-  const db = drizzleTransaction(sql);
-  const [owned] = await db
-    .select({ revisionId: skillRevision.id })
-    .from(skillRevision)
-    .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(and(eq(skillRevision.id, revisionId), eq(skillLibrary.ownerId, userId)));
-  if (!owned) throw new CommandError("not-found", "Personal skill version not found");
-  const targetProjectId = target === "project" ? (projectId ?? null) : null;
-  const [existing] = await db
-    .select({
-      kind: libraryShareProposal.kind,
-      revisionId: libraryShareProposal.revisionId,
-      proposedBy: libraryShareProposal.proposedBy,
-      target: libraryShareProposal.target,
-      projectId: libraryShareProposal.projectId,
-    })
-    .from(libraryShareProposal)
-    .where(eq(libraryShareProposal.id, id));
-  if (existing) {
-    if (
-      existing.kind !== "skill" ||
-      existing.revisionId !== revisionId ||
-      existing.proposedBy !== userId ||
-      existing.target !== target ||
-      existing.projectId !== targetProjectId
-    )
-      throw new CommandError("conflict", "Sharing identity reused with different input");
-    return { id };
-  }
-  await db
-    .insert(libraryShareProposal)
-    .values({
-      id,
-      kind: "skill",
-      revisionId,
-      target,
-      projectId: targetProjectId,
-      state: "proposed",
-      proposedBy: userId,
-    })
-    .onConflictDoNothing();
-  return { id };
-}
-
-export async function acceptSkillSharingIn(
-  sql: DatabaseTransaction,
-  proposalId: string,
-  userId: string,
-) {
-  await lockSkillsIn(sql);
-  const db = drizzleTransaction(sql);
-  const [proposal] = await db
-    .select({
-      revisionId: libraryShareProposal.revisionId,
-      target: libraryShareProposal.target,
-      projectId: libraryShareProposal.projectId,
-      accepted: libraryShareProposal.acceptedLibraryId,
-      content: skillRevision.content,
-      sourceLibraryId: skillRevision.libraryId,
-    })
-    .from(libraryShareProposal)
-    .innerJoin(skillRevision, eq(skillRevision.id, libraryShareProposal.revisionId))
-    .where(and(eq(libraryShareProposal.id, proposalId), eq(libraryShareProposal.kind, "skill")));
-  if (!proposal) throw new CommandError("not-found", "Sharing proposal not found");
-  const target = skillScopeInput.extract(["system", "project"]).parse(proposal.target);
-  await authorizeSkillScopeIn(sql, userId, target, proposal.projectId ?? undefined);
-  if (proposal.accepted) return { libraryId: proposal.accepted };
-  const library: SkillLibraryRecord = {
-    id: proposalId,
-    storageKey: `shared-${proposalId}`,
-    scope: target,
-    ownerId: null,
-    projectId: proposal.projectId,
-  };
-  await db.insert(skillLibrary).values(library);
-  const cover = proposal.sourceLibraryId
-    ? (await libraryCoversIn(sql, "skill", [proposal.sourceLibraryId])).get(
-        proposal.sourceLibraryId,
-      )
-    : undefined;
-  await initializeLibraryCoverIn(
-    sql,
-    "skill",
-    library.id,
-    cover?.key ?? defaultLibraryCover(library.id),
-    userId,
-  );
-  // Deterministic copy identity, isolated from the author's mutable future versions.
-  const identity = createHash("md5").update(`shared-revision:${proposalId}`).digest("hex");
-  const revisionId = `${identity.slice(0, 8)}-${identity.slice(8, 12)}-4${identity.slice(13, 16)}-8${identity.slice(17, 20)}-${identity.slice(20)}`;
-  await writeSkillRevisionIn(
-    sql,
-    library,
-    revisionId,
-    0,
-    skillContentInput.parse(proposal.content),
-    userId,
-    proposal.revisionId,
-  );
-  await db
-    .update(libraryShareProposal)
-    .set({
-      state: "accepted",
-      acceptedLibraryId: library.id,
-      acceptedBy: userId,
-      acceptedAt: expression<Date>`now()`,
-      updatedAt: expression<Date>`now()`,
-      completedAt: expression<Date>`now()`,
-    })
-    .where(and(eq(libraryShareProposal.id, proposalId), eq(libraryShareProposal.kind, "skill")));
-  return { libraryId: library.id };
 }

@@ -1,8 +1,8 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { writerViewSchema } from "#domain/workspace/writer";
-import { CommandError } from "../command-error";
 import type { createAccessController } from "../access/api";
-import { editingCommand, writerActivityCommand, writerTakeoverCommand } from "./writer-command";
+import { CommandError } from "../command-error";
+import { editingCommand, writerActivityCommand } from "./writer-command";
 import type { createChangeWriterController } from "./writer-controller";
 
 function confirmed(value: unknown) {
@@ -18,7 +18,7 @@ function confirmed(value: unknown) {
 export function createWriterService(
   writers: Pick<
     ReturnType<typeof createChangeWriterController>,
-    "status" | "view" | "takeOver" | "request" | "approve" | "release" | "takeIdle" | "activity"
+    "status" | "view" | "takeOver" | "release" | "takeIdle" | "activity"
   >,
   access: Pick<ReturnType<typeof createAccessController>, "requireChange">,
 ) {
@@ -34,9 +34,9 @@ export function createWriterService(
       // Browser cancellation must not interrupt that existing lifecycle.
       return confirmed(await writers.view(changeID, userID));
     },
-    async takeOver(userID: string, changeID: string, raw: z.input<typeof writerTakeoverCommand>) {
+    async takeOver(userID: string, changeID: string, raw: z.input<typeof editingCommand>) {
       await project(userID, changeID);
-      const input = writerTakeoverCommand.parse(raw);
+      const input = editingCommand.parse(raw);
       return confirmed(
         await writers.takeOver(
           changeID,
@@ -44,24 +44,6 @@ export function createWriterService(
           input.commandID,
           undefined,
           undefined,
-          input.epoch,
-        ),
-      );
-    },
-    async request(userID: string, changeID: string, raw: z.input<typeof editingCommand>) {
-      await project(userID, changeID);
-      const input = editingCommand.parse(raw);
-      return confirmed(await writers.request(changeID, userID, input.commandID, input.epoch));
-    },
-    async approve(userID: string, changeID: string, raw: z.input<typeof editingCommand>) {
-      await project(userID, changeID);
-      const input = editingCommand.parse(raw);
-      return confirmed(
-        await writers.approve(
-          changeID,
-          userID,
-          input.commandID,
-          z.uuid().parse(input.requestID),
           input.epoch,
         ),
       );

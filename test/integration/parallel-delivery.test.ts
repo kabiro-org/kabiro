@@ -6,10 +6,7 @@ import { createChangeController } from "../../apps/kabiro/src/change/controller"
 import { createImplementationOrders } from "../../apps/kabiro/src/change/implementation-orders";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
-import {
-  createDeliveryCoordination,
-  deliveryDelegationIn,
-} from "../../apps/kabiro/src/delivery/coordination";
+import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/runtime/hub";
 import { candidateReviewFixture as sharedCandidateReviewFixture } from "../fixtures/candidate-review";
@@ -72,7 +69,7 @@ async function candidateReviewFixture(
   }
 }
 
-async function passingReview(f: Fixture, delivery: "ordinary" | "human-required" = "ordinary") {
+async function passingReview(f: Fixture) {
   const turn = await f.activeReview();
   await f.turns.settle(
     turn.id,
@@ -82,7 +79,7 @@ async function passingReview(f: Fixture, delivery: "ordinary" | "human-required"
     async (sql) => {
       await sql`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({
         verdict: "passed",
-        delivery,
+        delivery: "ordinary",
         summary: "Exact application behavior checked",
         criteria: [{ criterion: 1, status: "passed", evidence: "Owned exact source observation" }],
         findings: [],
@@ -91,18 +88,6 @@ async function passingReview(f: Fixture, delivery: "ordinary" | "human-required"
       await sql`UPDATE kabiro.change_agent_session SET state='committed' WHERE change_id=${f.changeID}`;
     },
   );
-}
-async function enable(f: Fixture) {
-  await f.database.client`UPDATE kabiro.project_membership SET manage_project=true
-    WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-  const queue = createDeliveryCoordination(f.database);
-  const policyId = crypto.randomUUID();
-  await queue.configure(f.projectID, f.userID, {
-    commandId: policyId,
-    expectedPolicyId: null,
-    enabled: true,
-  });
-  return { queue, policyId };
 }
 function delivery(
   f: Fixture,
@@ -271,7 +256,7 @@ test("Delivery slot release rechecks a merge intent after waiting for its row lo
           ${`delivery.merge:owned-release-race:${f.changeID}`},${`delivery.merge:${f.changeID}`},'pending',
           jsonb_build_object(
             'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-            'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
+            'pullRequestNumber',1,'approvalId',${approvalID}::text
           ),${f.userID})`;
     });
     await release;
@@ -427,7 +412,7 @@ async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = 
       ${`delivery.merge:owned-merge:${f.changeID}`},NULL,'succeeded',
       jsonb_build_object(
         'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-        'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
+        'pullRequestNumber',1,'approvalId',${approvalID}::text
       ),
       jsonb_build_object('mergeSha',${f.commit}::text),${f.userID},now())`;
   await f.database.client`INSERT INTO kabiro.staging_promotion(
@@ -440,79 +425,6 @@ async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = 
   if (promotion === "succeeded")
     await f.database.client`UPDATE kabiro.ticket SET state='done' WHERE id=${f.ticketID}`;
 }
-
-test("Delivery delegation requires manager and development authority and is fenced by revocation", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    const queue = createDeliveryCoordination(f.database);
-    await expect(
-      queue.configure(f.projectID, f.userID, {
-        commandId: crypto.randomUUID(),
-        expectedPolicyId: null,
-        enabled: true,
-      }),
-    ).rejects.toThrow("Manager");
-    const { policyId } = await enable(f);
-    await f.writers.view(f.changeID, f.userID);
-    const [writer] = await f.database.client<
-      { state: string }[]
-    >`SELECT state FROM kabiro.change_writer WHERE change_id=${f.changeID}`;
-    expect(writer?.state).toBe("agent");
-    expect((await queue.activePolicy(f.projectID))?.id).toBe(policyId);
-    await queue.configure(f.projectID, f.userID, {
-      commandId: crypto.randomUUID(),
-      expectedPolicyId: policyId,
-      enabled: false,
-    });
-    expect(await queue.activePolicy(f.projectID)).toBeNull();
-    await expect(
-      f.database.client.begin((sql) => deliveryDelegationIn(sql, f.projectID, policyId)),
-    ).rejects.toThrow("no longer active");
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
-
-test("automatic Delivery records its real delegation and never merges after revocation", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    await passingReview(f);
-    const { queue, policyId } = await enable(f);
-    const d = delivery(f);
-    await d.controller.approve(f.changeID, f.userID, undefined, policyId);
-    const [approval] = await f.database.client<
-      { policy: string; review: string }[]
-    >`SELECT delivery_policy_id AS policy,
-      candidate_review_id AS review FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(approval).toEqual({ policy: policyId, review: f.reviewID });
-    await queue.configure(f.projectID, f.userID, {
-      commandId: crypto.randomUUID(),
-      expectedPolicyId: policyId,
-      enabled: false,
-    });
-    await d.controller.reconcile(f.changeID);
-    expect(d.merges()).toBe(0);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
-
-test("a passing quality review marked human-required cannot authorize automatic Delivery", async () => {
-  const f = await candidateReviewFixture();
-  try {
-    await passingReview(f, "human-required");
-    const { policyId } = await enable(f);
-    await expect(
-      delivery(f).controller.approve(f.changeID, f.userID, undefined, policyId),
-    ).rejects.toThrow("human Delivery");
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-    ).toHaveLength(0);
-  } finally {
-    await f.dispose();
-  }
-}, 60_000);
 
 test("lost integration acknowledgement observes the exact operation instead of repeating Git writes", async () => {
   const f = await candidateReviewFixture();
@@ -910,7 +822,7 @@ test("a candidate awaiting human Delivery does not reclaim the queue ahead of in
   }
 }, 60_000);
 
-test("ordinary delegated Delivery merges the reviewed commit and keeps healthy Staging until its replacement is ready", async () => {
+test("human-approved Delivery merges the reviewed commit and keeps healthy Staging until its replacement is ready", async () => {
   const owned = await candidateReviewFixture();
   const database = owned.database;
   let native: Awaited<ReturnType<typeof nativeJobsFixture>> | undefined;
@@ -922,7 +834,7 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
     native = jobs;
     await passingReview(f);
     await retainedPR(f);
-    const { queue } = await enable(f);
+    const queue = createDeliveryCoordination(f.database);
     await database.client`UPDATE kabiro.project
       SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::jsonb
       WHERE id=${f.projectID}`;
@@ -949,7 +861,7 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
       },
     });
     controller = d.controller;
-    await d.controller.reconcile(f.changeID);
+    await d.controller.approve(f.changeID, f.userID);
     await d.controller.reconcile(f.changeID);
     expect(d.merges()).toBe(1);
     const [promotion] = await f.database.client<
@@ -1027,61 +939,6 @@ test("a cold Ticket Sandbox waits without marking undispatched integration as an
   }
 }, 60_000);
 
-test("renewing a revoked delegation creates a new approval and merge intent without rewriting the failed attempt", async () => {
-  const f = await candidateReviewFixture();
-  const reached = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  try {
-    await passingReview(f);
-    await retainedPR(f);
-    const { queue, policyId } = await enable(f);
-    const d = delivery(f, false, async () => {
-      reached.resolve();
-      await release.promise;
-    });
-    await d.controller.approve(f.changeID, f.userID, undefined, policyId);
-    await reached.promise;
-    await queue.configure(f.projectID, f.userID, {
-      commandId: crypto.randomUUID(),
-      expectedPolicyId: policyId,
-      enabled: false,
-    });
-    release.resolve();
-    await eventually(
-      async () => {
-        const [row] = await f.database.client<
-          { state: string }[]
-        >`SELECT state FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`;
-        return row?.state;
-      },
-      (state) => state === "failed",
-      "Revoked Delivery did not settle without merging",
-    );
-    const renewed = crypto.randomUUID();
-    await queue.configure(f.projectID, f.userID, {
-      commandId: renewed,
-      expectedPolicyId: null,
-      enabled: true,
-    });
-    await d.controller.approve(f.changeID, f.userID, undefined, renewed);
-    await eventually(
-      async () => f.database.client<{ state: string }[]>`SELECT state FROM kabiro.operation
-      WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID} ORDER BY created_at,id`,
-      (rows) => rows.length === 2 && rows[1]?.state === "succeeded",
-      "Renewed Delivery did not retain both merge outcomes",
-    );
-    const approvals = await f.database.client<
-      { policy: string }[]
-    >`SELECT delivery_policy_id AS policy FROM kabiro.delivery_approval
-      WHERE change_id=${f.changeID} ORDER BY approved_at,id`;
-    expect(approvals.map((row) => row.policy)).toEqual([policyId, renewed]);
-    expect(d.merges()).toBe(1);
-  } finally {
-    release.resolve();
-    await f.dispose();
-  }
-}, 60_000);
-
 test("a second Kabiro process cannot reconcile through another process's Project Delivery command", async () => {
   const f = await candidateReviewFixture(),
     owner = f.database.coordination();
@@ -1109,45 +966,6 @@ test("a second Kabiro process cannot reconcile through another process's Project
   }
 }, 60_000);
 
-test("revocation cannot turn a previously unconfirmed merge into proof that it never happened", async () => {
-  const f = await candidateReviewFixture(),
-    other = await additionalTicket(f, true);
-  try {
-    await passingReview(f);
-    await retainedPR(f);
-    const { queue, policyId } = await enable(f);
-    const approvalID = crypto.randomUUID();
-    await f.database
-      .client`INSERT INTO kabiro.delivery_approval(id,change_id,verification_id,commit_sha,approved_by,candidate_review_id,delivery_policy_id)
-      VALUES(${approvalID},${f.changeID},${f.verificationID},${f.commit},${f.userID},${f.reviewID},${policyId})`;
-    await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'delivery.merge','change',${f.changeID},
-        ${`delivery.merge:uncertain:${f.changeID}`},${`delivery.merge:${f.changeID}`},'ambiguous',
-        jsonb_build_object(
-          'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-          'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',${policyId}::text
-        ),${f.userID})`;
-    await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
-    await queue.configure(f.projectID, f.userID, {
-      commandId: crypto.randomUUID(),
-      expectedPolicyId: policyId,
-      enabled: false,
-    });
-    const d = delivery(f);
-    await d.controller.reconcile(f.changeID);
-    const [row] = await f.database.client<
-      { state: string }[]
-    >`SELECT state FROM kabiro.operation WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.changeID}`;
-    expect(row?.state).toBe("ambiguous");
-    expect(d.merges()).toBe(0);
-    expect(await queue.claim(f.projectID, other.changeID)).toBe(false);
-  } finally {
-    await other.dispose();
-    await f.dispose();
-  }
-}, 60_000);
-
 test("an unconfirmed merge remains fenced when the default branch moves beyond its exact candidate", async () => {
   const f = await candidateReviewFixture(),
     other = await additionalTicket(f, true);
@@ -1164,7 +982,7 @@ test("an unconfirmed merge remains fenced when the default branch moves beyond i
           ${`delivery.merge:uncertain:${f.changeID}`},${`delivery.merge:${f.changeID}`},'ambiguous',
           jsonb_build_object(
             'changeId',${f.changeID}::text,'commitSha',${f.commit}::text,'baseSha',${"a".repeat(40)}::text,
-            'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
+            'pullRequestNumber',1,'approvalId',${approvalID}::text
           ),${f.userID})`;
     await f.database.client`UPDATE kabiro.change SET state='delivering' WHERE id=${f.changeID}`;
     const forge = {

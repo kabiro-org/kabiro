@@ -1,29 +1,12 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { deliveryDelegationInput, promotionRetryInput } from "#domain/change/delivery";
+import { promotionRetryInput } from "#domain/change/delivery";
 import {
   candidateReviewRetryInput,
   verificationResumeInput,
 } from "#domain/conversation/candidate-review";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
-
-export const getDeliverySettings = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string]) => args)
-  .handler(async ({ data: [projectID] }) =>
-    kabiroRead((context) => context.delivery.settings(context.actorID, z.uuid().parse(projectID))),
-  );
-export const configureDelivery = createServerFn({ method: "POST" })
-  .validator((args: [projectID: string, input: z.input<typeof deliveryDelegationInput>]) => args)
-  .handler(async ({ data: [projectID, input] }) =>
-    kabiroWrite((context) =>
-      context.delivery.configure(
-        context.actorID,
-        z.uuid().parse(projectID),
-        deliveryDelegationInput.parse(input),
-      ),
-    ),
-  );
 
 export const getDelivery = createServerFn({ method: "POST" })
   .validator((args: [changeID: string]) => args)
@@ -69,4 +52,4 @@ export const resumeVerification = createServerFn({ method: "POST" })
     ),
   );
 
-registerSharedReads(getDeliverySettings, getDelivery);
+registerSharedReads(getDelivery);

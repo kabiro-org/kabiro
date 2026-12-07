@@ -1,18 +1,11 @@
 import { and, eq, inArray, notExists, notInArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import {
-  agentTurn,
-  authUser,
-  change,
-  changeEditingRequest,
-  changeWriter,
-  reviewFeedback,
-} from "#db/schema";
+import { change, reviewFeedback } from "#db/schema";
 import type { AttentionCapability } from "#domain/ticket/attention";
 import { type AttentionSource, type InboxQueryContext, plainPreview } from "./attention-types";
 
 export async function collectChangeSources(context: InboxQueryContext): Promise<AttentionSource[]> {
-  const { db, userID, projectIDs } = context;
+  const { db, projectIDs } = context;
   const sources: AttentionSource[] = [];
 
   const newerChange = alias(change, "newer_change");
@@ -48,42 +41,6 @@ export async function collectChangeSources(context: InboxQueryContext): Promise<
     );
   for (const row of changes) sources.push(plainPreview(row));
 
-  const newerTurn = alias(agentTurn, "newer_turn");
-  const pauses = await db
-    .select({
-      id: sql<string>`'pause:'||${agentTurn.id}::text`,
-      eventId: agentTurn.id,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      title: sql<string>`'Coding is paused'`,
-      preview: sql<string>`${agentTurn.codingPause}->>'reason'`,
-      createdAt: agentTurn.updatedAt,
-      target: sql<AttentionSource["target"]>`'ticket'`,
-      capability: sql<AttentionCapability>`'contribute'`,
-    })
-    .from(agentTurn)
-    .innerJoin(change, eq(change.id, agentTurn.changeId))
-    .where(
-      and(
-        sql<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-        sql<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-        inArray(change.projectId, projectIDs),
-        notInArray(change.state, ["cancelled", "delivered"]),
-        notExists(
-          db
-            .select({ id: newerTurn.id })
-            .from(newerTurn)
-            .where(
-              and(
-                eq(newerTurn.changeId, change.id),
-                sql<boolean>`(${newerTurn.createdAt},${newerTurn.id})>(${agentTurn.createdAt},${agentTurn.id})`,
-              ),
-            ),
-        ),
-      ),
-    );
-  for (const row of pauses) sources.push(plainPreview(row));
-
   const feedback = await db
     .select({
       id: sql<string>`'recheck:'||${reviewFeedback.id}::text`,
@@ -109,35 +66,6 @@ export async function collectChangeSources(context: InboxQueryContext): Promise<
       ),
     );
   sources.push(...feedback);
-
-  const editing = await db
-    .select({
-      id: sql<string>`'editing:'||${changeEditingRequest.id}::text`,
-      eventId: changeEditingRequest.id,
-      projectId: change.projectId,
-      ticketId: change.ticketId,
-      title: sql<string>`'Editing transfer requested'`,
-      preview: sql<string>`${authUser.name}||' would like to edit this Ticket Workspace.'`,
-      createdAt: changeEditingRequest.createdAt,
-      target: sql<AttentionSource["target"]>`'ticket'`,
-      capability: sql<AttentionCapability>`'develop'`,
-      addressedTo: changeEditingRequest.ownerId,
-    })
-    .from(changeEditingRequest)
-    .innerJoin(change, eq(change.id, changeEditingRequest.changeId))
-    .innerJoin(changeWriter, eq(changeWriter.changeId, change.id))
-    .innerJoin(authUser, eq(authUser.id, changeEditingRequest.requesterId))
-    .where(
-      and(
-        inArray(change.projectId, projectIDs),
-        eq(changeEditingRequest.state, "requested"),
-        eq(changeEditingRequest.ownerId, userID),
-        eq(changeWriter.userId, changeEditingRequest.ownerId),
-        eq(changeWriter.epoch, changeEditingRequest.writerEpoch),
-        eq(changeWriter.state, "human"),
-      ),
-    );
-  sources.push(...editing);
 
   return sources;
 }

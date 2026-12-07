@@ -51,22 +51,5 @@ BEGIN
     actor := NEW.author_id; reference_kind := 'feedback'; target := NEW.id; content := NEW.body;
   END IF;
   PERFORM kabiro.bind_attachment_references(project,actor,reference_kind,target,content,shared);
-  IF TG_TABLE_NAME='ticket' THEN
-    DELETE FROM kabiro.attachment_draft
-      WHERE draft_id=NEW.id AND user_id=NEW.created_by AND project_id=NEW.project_id;
-  END IF;
-  RETURN NEW;
-END $$;
-
-CREATE FUNCTION kabiro.protect_attachment_identity() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  IF ROW(NEW.id,NEW.project_id,NEW.owner_id,NEW.draft_id,NEW.name,NEW.media_type,NEW.sha256,NEW.byte_length)
-    IS DISTINCT FROM ROW(OLD.id,OLD.project_id,OLD.owner_id,OLD.draft_id,OLD.name,OLD.media_type,OLD.sha256,OLD.byte_length)
-    OR (OLD.completed_at IS NOT NULL AND ROW(NEW.objects,NEW.text_content,NEW.reserved_bytes,NEW.completed_at)
-      IS DISTINCT FROM ROW(OLD.objects,OLD.text_content,OLD.reserved_bytes,OLD.completed_at)) THEN
-    RAISE EXCEPTION 'Attachment content and ownership are immutable';
-  END IF;
   RETURN NEW;
 END $$;

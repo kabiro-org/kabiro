@@ -16,10 +16,7 @@ export type TicketSaveFeedbackState =
   | { kind: "proposal-private" }
   | { kind: "standard"; state: "saving" | "error" | "dirty" | "saved" | "idle" };
 
-export type TicketActivityNoticeState =
-  | { kind: "none" }
-  | { kind: "compute-wait" }
-  | { kind: "coding-paused"; reason: "accounting-incomplete" | "allowance" };
+export type TicketActivityNoticeState = { kind: "none" } | { kind: "compute-wait" };
 
 export type TicketProgressBannerState =
   | { kind: "hidden" }
@@ -89,17 +86,8 @@ export function resolveTicketSaveFeedback(options: {
 }
 
 export function resolveTicketActivityNotice(
-  workspace: Pick<TicketWorkspaceProps, "computeWait" | "codingPause">,
+  workspace: Pick<TicketWorkspaceProps, "computeWait">,
 ): TicketActivityNoticeState {
-  if (workspace.codingPause) {
-    return {
-      kind: "coding-paused",
-      reason:
-        workspace.codingPause.reason === "accounting-incomplete"
-          ? "accounting-incomplete"
-          : "allowance",
-    };
-  }
   if (workspace.computeWait) return { kind: "compute-wait" };
   return { kind: "none" };
 }
@@ -119,7 +107,6 @@ export function resolveTicketProgressBanner(options: {
   const { workspace } = options;
   if (
     workspace.computeWait ||
-    workspace.codingPause ||
     workspace.current.ticket.trashedAt ||
     workspace.current.ticket.convertedToEpicId
   )
@@ -256,9 +243,8 @@ export function resolveTicketChecksFlags(options: {
 }) {
   const { workspace, implementationBusy, implementationPreparing } = options;
   return {
-    building: implementationBusy && !workspace.computeWait && !workspace.codingPause,
+    building: implementationBusy && !workspace.computeWait,
     preparing: implementationPreparing,
-    paused: Boolean(workspace.codingPause),
     inactive:
       workspace.change?.state !== "active" ||
       workspace.current.ticket.state === "cancelled" ||
@@ -315,7 +301,6 @@ export function hasSuppressedTicketCheckAlert(
   details: TicketCheckAlertDetails | undefined,
   flags: {
     building: boolean;
-    paused?: boolean | undefined;
     unsubmitted?: boolean | undefined;
     inactive?: boolean | undefined;
   },
@@ -327,11 +312,7 @@ export function hasSuppressedTicketCheckAlert(
     !details.reviewCurrent &&
     Boolean(details.verificationState);
   const waitingForCapacity =
-    !unsubmitted &&
-    !flags.building &&
-    !flags.paused &&
-    !flags.inactive &&
-    checksWaitingForCapacity(details);
+    !unsubmitted && !flags.building && !flags.inactive && checksWaitingForCapacity(details);
   const prepFailure =
     !unsubmitted &&
     ["pending", "runner-starting"].includes(details.verificationState ?? "") &&

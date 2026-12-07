@@ -174,11 +174,6 @@ export function createAgentController(
       return views.get(changeID, accepted.turn.id);
     },
 
-    async resume(changeID: string, userID: string, commandID: string, pausedTurnID: string) {
-      const turnID = await dispatcher.resume(changeID, userID, commandID, pausedTurnID);
-      return views.get(changeID, turnID);
-    },
-
     admitStartIn(
       sql: DatabaseTransaction,
       changeID: string,

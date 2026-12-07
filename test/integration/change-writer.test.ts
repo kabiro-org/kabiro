@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import {
   claimAgentWriterIn,
-  lockChangeWriterIn,
   workspaceWriteAuthorityIn,
 } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
@@ -45,109 +44,6 @@ test("Agent writer claim shares rollback and increments the native epoch without
     expect(await read()).toEqual(before);
     expect(owned.requests()).toBe(0);
   } finally {
-    await owned.dispose();
-  }
-}, 30_000);
-
-test("editing approval rechecks its exact request epoch after real Change lock contention", async () => {
-  const owned = await fixture();
-  const requesterID = crypto.randomUUID();
-  const release = Promise.withResolvers<void>();
-  let holder: Promise<unknown> | undefined;
-  let contender: Promise<unknown> | undefined;
-  let grants = 0;
-  const writers = createChangeWriterController({
-    database: owned.database,
-    agentUsername: "owned-control",
-    runtime: { stop: async () => {}, get: async () => ({ state: "stopped" }) },
-    stopAgent: async () => {},
-    protect: async (_changeID, users) => {
-      if (users.length) grants++;
-    },
-  });
-  try {
-    await owned.database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${requesterID},'Owned requester',${`writer-${requesterID}@kabiro.local`},true)`;
-    await owned.database
-      .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-      VALUES(${owned.projectID},${requesterID},'developer',${owned.userID})`;
-    const human = await writers.takeOver(owned.changeID, owned.userID, crypto.randomUUID());
-    const requestID = crypto.randomUUID();
-    await writers.request(owned.changeID, requesterID, requestID, human.epoch);
-    await writers.request(owned.changeID, requesterID, crypto.randomUUID(), human.epoch);
-    expect((await writers.status(owned.changeID, owned.userID)).requests).toHaveLength(1);
-    const entered = Promise.withResolvers<number>();
-    holder = owned.database.client.begin(async (sql) => {
-      await lockChangeWriterIn(sql, owned.changeID);
-      const [connection] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
-      if (!connection) throw new Error("Owned writer lock connection missing");
-      await sql`UPDATE kabiro.change_writer SET epoch=epoch+1 WHERE change_id=${owned.changeID}`;
-      entered.resolve(connection.pid);
-      await release.promise;
-    });
-    const holderPID = await entered.promise;
-    const commandID = crypto.randomUUID();
-    contender = writers.approve(owned.changeID, owned.userID, commandID, requestID, human.epoch);
-    const rejected = contender.then(
-      () => {
-        throw new Error("Stale editing approval succeeded");
-      },
-      (cause: unknown) => cause,
-    );
-    try {
-      await eventually(
-        async () => {
-          const [wait] = await owned.database.client<{ blocked: boolean }[]>`
-          SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-            WHERE ${holderPID} = ANY(pg_blocking_pids(pid))) AS blocked`;
-          return wait?.blocked;
-        },
-        (blocked) => blocked === true,
-        "Editing approval did not contend on the actual Change lock",
-      );
-    } finally {
-      release.resolve();
-    }
-    await holder;
-    expect(await rejected).toMatchObject({
-      message: expect.stringContaining("writer is active or changed"),
-    });
-    expect(grants).toBe(1);
-    const [stale] = await owned.database.client`SELECT id AS command_id FROM kabiro.audit_event
-      WHERE kind='access.change_editing_decision' AND id=${commandID}`;
-    expect(stale).toBeUndefined();
-    expect(await writers.status(owned.changeID, owned.userID)).toMatchObject({
-      state: "human",
-      epoch: human.epoch + 1,
-      canWrite: true,
-    });
-    const currentRequestID = crypto.randomUUID();
-    await writers.request(owned.changeID, requesterID, currentRequestID, human.epoch + 1);
-    const transferred = await writers.approve(
-      owned.changeID,
-      owned.userID,
-      crypto.randomUUID(),
-      currentRequestID,
-      human.epoch + 1,
-    );
-    expect(transferred).toMatchObject({
-      state: "human",
-      epoch: human.epoch + 3,
-      canWrite: false,
-      actor: { user: { id: requesterID } },
-    });
-    const requests = await owned.database.client`SELECT id,state FROM kabiro.change_editing_request
-      WHERE change_id=${owned.changeID}
-      ORDER BY writer_epoch`;
-    expect([...requests]).toEqual([
-      { id: requestID, state: "superseded" },
-      { id: currentRequestID, state: "accepted" },
-    ]);
-    expect(grants).toBe(2);
-    expect(owned.requests()).toBe(0);
-  } finally {
-    release.resolve();
-    await Promise.allSettled([holder, contender]);
     await owned.dispose();
   }
 }, 30_000);

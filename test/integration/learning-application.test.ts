@@ -427,60 +427,6 @@ test("work review retains a reverted proposal's exact edit separately from a dif
   }
 }, 60_000);
 
-test("concurrent Learning policy saves retain one version and exact immutable command input", async () => {
-  const host = await kabiroProcess(),
-    database = host.connect();
-  try {
-    const owned = await fixture(undefined, undefined, database);
-    await database.client`UPDATE kabiro.project_membership SET manage_project=true
-      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-    const service = createLearningService(database);
-    const commands = [false, true].map((enabled) => ({
-      commandId: crypto.randomUUID(),
-      projectId: owned.projectID,
-      scope: "project",
-      expectedVersion: 0,
-      enabled,
-      automaticSkills: !enabled,
-    }));
-    const results = await Promise.allSettled(
-      commands.map((command) => service.set(owned.userID, command)),
-    );
-    const winningIndex = results.findIndex((result) => result.status === "fulfilled");
-    const winner = fixtureValue(commands[winningIndex], "winning policy command");
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
-    expect(await service.set(owned.userID, winner)).toEqual({ version: 1 });
-    await expect(
-      service.set(owned.userID, { ...winner, enabled: !winner.enabled }),
-    ).rejects.toThrow("identity was reused");
-    const [policy] = await database.client<
-      { enabled: boolean; automatic: boolean; version: number }[]
-    >`
-      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,
-        (learning_policy->'project'->>'automaticSkills')::boolean AS automatic,
-        (learning_policy->'project'->>'version')::int AS version
-      FROM kabiro.project
-      WHERE id=${owned.projectID}`;
-    expect(policy).toEqual({
-      enabled: winner.enabled,
-      automatic: winner.automaticSkills,
-      version: 1,
-    });
-    const saved = await database.client<{ input: unknown; result: unknown }[]>`
-      SELECT payload->'input' AS input,payload->'result' AS result
-      FROM kabiro.audit_event
-      WHERE kind='learning.command' AND id=ANY(${commands.map((command) => command.commandId)}::uuid[])`;
-    expect([...saved]).toEqual([{ input: winner, result: { version: 1 } }]);
-    expect(
-      await database.client`SELECT id FROM kabiro.usage_operation WHERE purpose='learning'`,
-    ).toHaveLength(0);
-  } finally {
-    await database.client.end({ timeout: 2 });
-    await host.dispose();
-  }
-}, 60_000);
-
 test("contended Drizzle decisions replay one exact command without duplicating the applied revision", async () => {
   const host = await kabiroProcess(),
     database = host.connect();

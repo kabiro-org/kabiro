@@ -1,15 +1,14 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { auditEvent, changeWriter } from "#db/schema";
-import { CommandError } from "../command-error";
-import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { lockChangeWriterIn } from "../access/api";
+import { projectDevelopmentAuthorityIn } from "../access/authority";
+import { CommandError } from "../command-error";
 import {
   beginWriterHandoff,
   CHANGE_EDITING_DECISION_KIND,
   changeEditingDecisionDedupeKey,
   recordEditingDecision,
-  supersedeEditingRequests,
   type WriterContext,
   type WriterView,
   withExclusiveWriter,
@@ -77,7 +76,6 @@ export async function releaseChangeWriter(
         kind: "release",
         fromEpoch: Number(writer.epoch),
         targetUserID: null,
-        requestID: null,
       });
       await beginWriterHandoff(db, changeID, "release", userID, commandID);
       return lockChangeWriterIn(sql, changeID);
@@ -113,7 +111,6 @@ export async function releaseChangeWriter(
           updatedAt: query`now()`,
         })
         .where(eq(changeWriter.changeId, changeID));
-      await supersedeEditingRequests(db, changeID);
     });
     activity.clear(changeID);
     return readWriterView(database, activity, changeID, userID);

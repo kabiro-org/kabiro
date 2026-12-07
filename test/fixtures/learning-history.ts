@@ -58,26 +58,6 @@ export function learningHistoryFixture(): LearningView {
     version: 3,
     field: "instructions" as const,
   };
-  view.comparisons = [
-    {
-      id: id(60),
-      proposalId: id(34),
-      title: "Shorten source citations",
-      phase: "adopt",
-      state: "completed",
-      reason: "Both claimed baseline failures did not reproduce. The current revision is kept.",
-      modelId: "Synthetic model",
-      rubric: "planning-text-replay/v1",
-      createdAt: "2026-10-24T10:00:00Z",
-      candidateFirst: false,
-      baselineTarget: { ...target, version: 2 },
-      before: "Cite the exact source for each material claim.",
-      after: "Shorten repeated source references.",
-      evidence: [],
-      responses: [],
-      result: { passed: false, decision: "kept", cases: [] },
-    },
-  ];
   const edit = {
     target,
     before: "Ask again when the request leaves out a value.",
@@ -96,8 +76,6 @@ export function learningHistoryFixture(): LearningView {
       canRevert: true,
       createdAt: "2026-10-26T10:00:00Z",
       revertedAt: null,
-      automatic: true,
-      automaticRecovery: false,
       targetLabel: "Source-backed research",
       targetScope: "project",
       subsequent: { sampled: 3, reviewed: 2, problems: 0, cases: [] },

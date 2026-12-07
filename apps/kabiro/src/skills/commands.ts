@@ -29,11 +29,3 @@ export const repositorySkillImportInput = z
       .refine((path) => !path.split("/").some((part) => part === "." || part === "..")),
   })
   .strict();
-export const skillShareInput = z
-  .object({
-    id: z.uuid(),
-    revisionId: z.uuid(),
-    target: z.enum(["project", "system"]),
-    projectId: z.uuid().optional(),
-  })
-  .strict();

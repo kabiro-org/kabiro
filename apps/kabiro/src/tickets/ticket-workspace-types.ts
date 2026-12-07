@@ -128,9 +128,7 @@ export type TicketWorkspaceProps = {
   onCodingOptions(revisionID: string): void;
   codingOptionsOpen: boolean;
   implementationAvailable: boolean;
-  codingPause?: { reason: string; turnID: string } | null | undefined;
   computeWait?: string | null | undefined;
-  onResumeCoding?(): void;
   onStopImplementation(): void;
   onCancelImplementation?(): void;
   onOpenIDE(): void;

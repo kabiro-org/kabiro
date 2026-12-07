@@ -21,7 +21,6 @@ import {
   readCurrentChange,
 } from "./controller-types";
 import { installNativeSkills, prepareReviewApps } from "./dispatch-preparation";
-import { resumePausedTurn } from "./dispatch-resume";
 import {
   markTurnSessionRunning,
   openOrCreateTurnSession,
@@ -35,7 +34,6 @@ import {
   readOpenCodeWorkspace,
 } from "./opencode-adapter";
 import {
-  activeCodingPausePredicate,
   connectTurnBrowserAndSources,
   startExecutionRenewal,
   syncOpenCodeTurnGuidance,
@@ -58,12 +56,6 @@ export type AgentDispatchDeps = {
 
 export function createAgentDispatcher(deps: AgentDispatchDeps): {
   execute: ExecuteTurn;
-  resume(
-    changeID: string,
-    userID: string,
-    commandID: string,
-    pausedTurnID: string,
-  ): Promise<string>;
   isStarting(turnID: string): boolean;
 } {
   const {
@@ -86,14 +78,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       .select({ id: runtimeAttempt.id })
       .from(runtimeAttempt)
       .where(and(eq(runtimeAttempt.id, attemptID), isNotNull(runtimeAttempt.computeWaitReason)));
-    return rows.length > 0;
-  }
-
-  async function hasActiveCodingPause(turnID: string) {
-    const rows = await database.db
-      .select({ turnId: agentTurn.id })
-      .from(agentTurn)
-      .where(activeCodingPausePredicate(turnID));
     return rows.length > 0;
   }
 
@@ -191,7 +175,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
       throw new CommandError("unavailable", "Change writer enforcement is not configured");
     await writers.confirmSource(changeID, turnID, ownerToken, attemptID, intent.sessionID);
     if (!(await turns.beginDispatch(turnID, ownerToken))) {
-      if (await hasActiveCodingPause(turnID)) return;
       throw new CommandError("conflict", "Build authority changed before dispatch");
     }
     markDispatched();
@@ -310,14 +293,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
 
   return {
     execute,
-    resume: (changeID, userID, commandID, pausedTurnID) =>
-      resumePausedTurn(
-        { database, hub, turns, admission, activity, execute },
-        changeID,
-        userID,
-        commandID,
-        pausedTurnID,
-      ),
     isStarting: (turnID: string) => starters.has(turnID),
   };
 }

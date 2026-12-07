@@ -1,12 +1,6 @@
-import type { SkillRevision } from "#domain/conversation/skills";
 import type { createDatabase, DatabaseTransaction } from "#db/client";
-import {
-  acceptSkillSharingIn,
-  chooseSkillIn,
-  proposeSkillSharingIn,
-  saveSkillCoverIn,
-  saveSkillIn,
-} from "./library-controller-mutations";
+import type { SkillRevision } from "#domain/conversation/skills";
+import { chooseSkillIn, saveSkillCoverIn, saveSkillIn } from "./library-controller-mutations";
 import {
   checkSkillSourceForUser,
   inspectSkillRevisionIn,
@@ -43,20 +37,6 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     },
     async choose(value: unknown, userId: string) {
       return database.client.begin((sql) => chooseSkillIn(sql, value, userId));
-    },
-    async propose(
-      id: string,
-      revisionId: string,
-      target: "project" | "system",
-      projectId: string | undefined,
-      userId: string,
-    ) {
-      return database.client.begin((sql) =>
-        proposeSkillSharingIn(sql, id, revisionId, target, projectId, userId),
-      );
-    },
-    async accept(proposalId: string, userId: string) {
-      return database.client.begin((sql) => acceptSkillSharingIn(sql, proposalId, userId));
     },
     async inspect(revisionId: string, userId: string, projectId?: string): Promise<SkillRevision> {
       return database.client.begin((sql) =>

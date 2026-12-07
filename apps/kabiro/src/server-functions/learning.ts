@@ -2,7 +2,6 @@ import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import {
   learningDecisionCommand,
-  learningPolicyCommand,
   learningReviewNowCommand,
   learningRollbackCommand,
   learningView,
@@ -21,13 +20,6 @@ export const getLearning = createServerFn({ method: "POST" })
           z.boolean().parse(personal),
         ),
       ),
-    ),
-  );
-export const saveLearning = createServerFn({ method: "POST", strict: { output: false } })
-  .validator((args: [input: z.input<typeof learningPolicyCommand>]) => args)
-  .handler(async ({ data: [input] }) =>
-    kabiroFreshWrite((context) =>
-      context.learning.set(context.actorID, learningPolicyCommand.parse(input)),
     ),
   );
 export const decideLearning = createServerFn({ method: "POST", strict: { output: false } })

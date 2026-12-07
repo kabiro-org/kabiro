@@ -8,7 +8,6 @@ import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../apps/kabiro/src/access/controller";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
-import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
 import { createDeliveryService } from "../../apps/kabiro/src/delivery/service";
@@ -952,48 +951,3 @@ test("automatic correction retains every compact finding rather than cutting fee
     await f.dispose();
   }
 });
-
-test.each(["failed", "stopped"] as const)(
-  "resuming a budget-paused %s reviewer never acquires implementation authority",
-  async (state) => {
-    const f = await setup();
-    const agent = createAgentController(
-      f.database,
-      f.hub,
-      { startPersisted: async () => null },
-      undefined,
-      f.writers,
-    );
-    try {
-      const turn = await f.activeReview();
-      await f.database.client`UPDATE kabiro.agent_turn
-        SET coding_pause = ${JSON.stringify({ state: "paused", reason: "finish-reserve-used", resumedByTurnId: null, completedAt: null })}::jsonb
-        WHERE id=${turn.id}`;
-      if (state === "failed") {
-        await f.turns.settle(
-          turn.id,
-          turn.ownerToken,
-          "failed",
-          "Coding allowance reached during review",
-        );
-        await f.database
-          .client`UPDATE kabiro.change_agent_session SET state='failed' WHERE change_id=${f.changeID}`;
-      } else await agent.stop(f.changeID);
-      await expect(
-        agent.resume(f.changeID, f.userID, crypto.randomUUID(), turn.id),
-      ).rejects.toMatchObject({ code: "conflict" });
-      await f.controller.retryReview(f.changeID, f.userID, crypto.randomUUID(), f.reviewID);
-      const [pause] = await f.database.client<
-        { resumed: string | null }[]
-      >`SELECT coding_pause->>'resumedByTurnId' AS resumed FROM kabiro.agent_turn WHERE id=${turn.id}`;
-      expect(pause?.resumed).toBe(f.reviews[0]);
-      const fresh = await f.turns.get(fixtureValue(f.reviews[0], "f.reviews[0]"));
-      expect(fresh?.command.kind).toBe("change-review");
-      expect(fresh?.authority).toMatchObject({ mode: "build", review: { commitSha: f.commit } });
-      expect(f.requests()).toBe(0);
-    } finally {
-      await agent.shutdown();
-      await f.dispose();
-    }
-  },
-);

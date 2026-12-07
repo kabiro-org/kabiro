@@ -162,14 +162,6 @@ export const mcpLibraryView = z.object({
     }),
   ),
   choices: z.array(mcpChoice),
-  proposals: z.array(
-    z.object({
-      id: z.uuid(),
-      revision: mcpRevision,
-      target: z.enum(["project", "system"]),
-      projectId: z.uuid().nullable(),
-    }),
-  ),
 });
 export const mcpConnectInput = z
   .object({

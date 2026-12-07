@@ -7,7 +7,7 @@ import {
   listMCPTurnAssignments,
   reviewMCPConnection,
 } from "./controller-admission";
-import { acceptMCPShare, chooseMCPDefault, proposeMCPShare } from "./controller-choices";
+import { chooseMCPDefault } from "./controller-choices";
 import { saveMCPLibraryCover, saveMCPLibraryEntry, viewMCPLibraryIn } from "./controller-library";
 import {
   authorizeIn,
@@ -29,14 +29,6 @@ export function createMCPLibrary(database: MCPDatabase) {
     save: (value: unknown, userId: string) => saveMCPLibraryEntry(database, value, userId),
     cover: (value: unknown, userId: string) => saveMCPLibraryCover(database, value, userId),
     choose: (value: unknown, userId: string) => chooseMCPDefault(database, value, userId),
-    propose: (
-      id: string,
-      revisionId: string,
-      target: "project" | "system",
-      projectId: string | undefined,
-      userId: string,
-    ) => proposeMCPShare(database, id, revisionId, target, projectId, userId),
-    accept: (id: string, userId: string) => acceptMCPShare(database, id, userId),
     review: (
       id: string,
       userId: string,

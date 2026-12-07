@@ -3,7 +3,7 @@ import type {
   SkillLibraryView,
   SkillScope,
 } from "#domain/conversation/skill-library";
-import type { SkillContent, SkillRevision } from "#domain/conversation/skills";
+import type { SkillContent } from "#domain/conversation/skills";
 import { matchesSkill, type SkillFilters } from "./gallery-state";
 
 export type SkillEditorDraft = {
@@ -17,7 +17,6 @@ export type SkillViewMode =
   | {
       kind: "manage";
       target: "project" | "system";
-      inspected?: { proposalId: string; revision: SkillRevision };
     };
 
 export type SkillSurfaceState =
@@ -181,16 +180,6 @@ export function setSkillManageTarget(
     : { kind: "browse", lastTarget: target };
 }
 
-export function setInspectedSkillProposal(
-  mode: SkillViewMode,
-  inspected: { proposalId: string; revision: SkillRevision } | undefined,
-): SkillViewMode {
-  if (mode.kind !== "manage") return mode;
-  return inspected
-    ? { kind: "manage", target: mode.target, inspected }
-    : { kind: "manage", target: mode.target };
-}
-
 export function canManageSkills(view: SkillLibraryView | undefined) {
   return Boolean(view?.canManageProject || view?.canManageSystem);
 }
@@ -241,14 +230,6 @@ export function visibleSkillEntries(
     .toSorted((a, b) =>
       (a.revisions[0]?.content.name ?? "").localeCompare(b.revisions[0]?.content.name ?? ""),
     );
-}
-
-export function visibleSkillProposals(view: SkillLibraryView | undefined, scope: SkillScope) {
-  return (view?.proposals ?? []).filter(
-    (proposal) =>
-      proposal.target === scope &&
-      (proposal.target === "system" ? view?.canManageSystem : view?.canManageProject),
-  );
 }
 
 export function skillActivityBusy(activity: SkillActivityState) {

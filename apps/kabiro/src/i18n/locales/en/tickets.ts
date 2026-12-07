@@ -144,8 +144,6 @@ export const ticketsEn = {
   draftDescriptionPlaceholder: "Describe the problem or desired outcome… Type / for blocks.",
   draftTitleRequired: "Give this ticket a title.",
   draftCreateFailed: "Could not create the ticket. Your draft is safe.",
-  draftAttachmentSaveError:
-    "Your text is saved locally, but file links could not be attached. Keep this draft open and create the ticket before leaving.",
 
   // Ticket workspace, header & sections
   ticketDocumentAria: "Ticket document",
@@ -174,9 +172,6 @@ export const ticketsEn = {
     "This ticket was updated. Your current text is safe — refine again for a fresh proposal.",
   computeWaitNotice:
     "Waiting for a free workspace slot. The build will start automatically as soon as capacity opens up — you can still edit files in the meantime.",
-  codingPausedAccounting: "Build paused because usage or pricing data is incomplete.",
-  codingPausedAllowance: "Build paused — usage limit reached.",
-  codingPausedWithCode: "{{ message }} Your code is safe.",
   followUpTo: "Follow-up to {{ title }}",
   docUpdatedSinceImpl: "Spec updated since build started",
   dismissDocUpdate: "Dismiss notice",
@@ -225,7 +220,6 @@ export const ticketsEn = {
   progressInterviewWaiting:
     "The interview is waiting for your answer in the Assistant before the spec is ready.",
   actionCancelQueuedImplementation: "Cancel queued build",
-  actionResumeImplementation: "Resume build",
   actionResumeChecks: "Resume checks",
   actionRetryChecks: "Retry checks",
   actionRetryReview: "Retry review",
@@ -330,7 +324,6 @@ export const ticketsEn = {
   checksCapacityMessage:
     "Checks will start automatically as soon as capacity opens up. Your submitted version is safe, and publishing stays locked until checks and auto-review pass.",
   checksPaused: "Checks paused",
-  checksCodingPaused: "Build paused",
   checksAutoCorrection: "Fixing automatically…",
   checksReviewInProgress: "Auto-review running…",
   checksPreparingImpl: "Preparing build…",
@@ -370,7 +363,6 @@ export const ticketsEn = {
   checksAgentEvalsFailed: "Agent tests: {{ failed }} of {{ total }} failed",
   checksAgentEvalsPending: "Agent tests: {{ pending }} of {{ total }} not run yet",
   checksLastPrepIssue: "Last setup issue: {{ issue }}",
-  checksDelegationNote: "Published automatically under your project's auto-publish policy.",
   checksFindingDefect: "Issue",
   checksFindingSuggestion: "Suggestion",
   checksMainPreviewState: "Live app · {{ state }}",

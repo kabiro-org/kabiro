@@ -5,7 +5,6 @@ import {
   auditEvent,
   authUser,
   changeAgentSession,
-  changeEditingRequest,
   changeWriter,
   runtimeAttempt,
 } from "#db/schema";
@@ -19,32 +18,6 @@ import {
   type WriterDatabase,
   type WriterView,
 } from "./writer-decisions";
-
-function readPendingEditingRequestsIn(
-  db: ReturnType<typeof drizzleTransaction>,
-  changeID: string,
-  writerEpoch: number,
-  userID: string,
-) {
-  return db
-    .select({
-      id: changeEditingRequest.id,
-      userID: authUser.id,
-      name: query<string>`left(${authUser.name},160)`,
-      epoch: changeEditingRequest.writerEpoch,
-    })
-    .from(changeEditingRequest)
-    .innerJoin(authUser, eq(authUser.id, changeEditingRequest.requesterId))
-    .where(
-      and(
-        eq(changeEditingRequest.changeId, changeID),
-        eq(changeEditingRequest.writerEpoch, writerEpoch),
-        eq(changeEditingRequest.state, "requested"),
-        or(eq(changeEditingRequest.ownerId, userID), eq(changeEditingRequest.requesterId, userID)),
-      ),
-    )
-    .orderBy(changeEditingRequest.createdAt, changeEditingRequest.id);
-}
 
 function buildWriterActorView(
   writerState: WriterView["state"],
@@ -96,10 +69,6 @@ export async function readWriterView(
         ? activity.snapshot(changeID, writer.userID, writer.epoch)
         : null;
     if (writer.state !== "human") activity.clear(changeID);
-    const requests =
-      writer.state === "human"
-        ? await readPendingEditingRequestsIn(db, changeID, Number(writer.epoch), userID)
-        : [];
     return {
       state: writer.state,
       epoch: Number(writer.epoch),
@@ -115,11 +84,6 @@ export async function readWriterView(
       requester: requester ?? null,
       presence,
       handoffKind: writer.handoffKind,
-      requests: requests.map((request) => ({
-        id: request.id,
-        requester: { id: request.userID, name: request.name },
-        epoch: request.epoch,
-      })),
     };
   });
 }
@@ -148,84 +112,6 @@ export async function recordWriterActivity(
       );
     activity.observe(changeID, shared ? (writer.userID ?? userID) : userID, writer.epoch, kind);
   });
-}
-
-export async function requestChangeEditing(
-  database: WriterDatabase,
-  changeID: string,
-  userID: string,
-  commandID: string,
-  expectedEpoch: number,
-) {
-  await database.client.begin(async (sql) => {
-    const writer = await lockChangeWriterIn(sql, changeID);
-    await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
-    const db = drizzleTransaction(sql);
-    const [previous] = await db
-      .select({
-        changeID: changeEditingRequest.changeId,
-        userID: changeEditingRequest.requesterId,
-        epoch: changeEditingRequest.writerEpoch,
-      })
-      .from(changeEditingRequest)
-      .where(eq(changeEditingRequest.id, commandID));
-    if (previous) {
-      if (
-        previous.changeID !== changeID ||
-        previous.userID !== userID ||
-        previous.epoch !== expectedEpoch
-      )
-        throw new CommandError("conflict", "This editing request identity has different input.");
-      return;
-    }
-    if (
-      !writer.available ||
-      writer.state !== "human" ||
-      writer.userID === userID ||
-      writer.epoch !== String(expectedEpoch) ||
-      !writer.userID
-    )
-      throw new CommandError("conflict", "The writer changed. Check the current editing status.");
-    await db
-      .insert(changeEditingRequest)
-      .values({
-        id: commandID,
-        changeId: changeID,
-        requesterId: userID,
-        ownerId: writer.userID,
-        writerEpoch: expectedEpoch,
-        state: "requested",
-        createdBy: userID,
-      })
-      .onConflictDoNothing({
-        target: [
-          changeEditingRequest.changeId,
-          changeEditingRequest.requesterId,
-          changeEditingRequest.writerEpoch,
-        ],
-        where: query`${changeEditingRequest.completedAt} IS NULL`,
-      });
-  });
-}
-
-export async function findEditingRequestRequester(
-  database: WriterDatabase,
-  changeID: string,
-  userID: string,
-  requestID: string,
-): Promise<string> {
-  const [request] = await database.db
-    .select({ requesterID: changeEditingRequest.requesterId })
-    .from(changeEditingRequest)
-    .where(
-      and(
-        eq(changeEditingRequest.id, requestID),
-        eq(changeEditingRequest.changeId, changeID),
-        eq(changeEditingRequest.ownerId, userID),
-      ),
-    );
-  if (!request) throw new CommandError("not-found", "Editing request not found.");
-  return request.requesterID;
 }
 
 export async function findPendingViewContinuation(

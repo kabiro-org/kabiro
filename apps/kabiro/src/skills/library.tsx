@@ -33,10 +33,6 @@ export function SkillLibrary(props: {
   const [activity, setActivity] = createSignal(state.initialSkillActivity());
 
   const managing = () => mode().kind === "manage";
-  const inspected = () => {
-    const current = mode();
-    return current.kind === "manage" ? current.inspected : undefined;
-  };
   const canManage = () => state.canManageSkills(view());
   const managementScope = () => state.resolveManagementScope(view(), props.projectId, mode());
   const scope = () => state.resolveSkillScope(view(), props.projectId, mode());
@@ -45,7 +41,6 @@ export function SkillLibrary(props: {
   const loading = () => state.skillActivityLoading(activity());
   const selectedEntry = () => view()?.entries.find((entry) => entry.id === surface().selectedId);
   const entries = () => state.visibleSkillEntries(view(), mode(), scope(), filters());
-  const proposals = () => state.visibleSkillProposals(view(), scope());
 
   let sequence = 0;
   let detailHeading: HTMLHeadingElement | undefined;
@@ -118,8 +113,6 @@ export function SkillLibrary(props: {
     mutate,
     onOpenSourceUpdate: setSurface,
     onFocusEditor: () => focusWorkflow(".skill-editor h3"),
-    onInspected: (next) => setMode((current) => state.setInspectedSkillProposal(current, next)),
-    onAccepted: (libraryId) => setSurface((current) => state.selectSkillEntry(current, libraryId)),
   });
 
   createEffect(
@@ -286,17 +279,12 @@ export function SkillLibrary(props: {
             managing={managing()}
             view={view()}
             entries={entries()}
-            proposals={proposals()}
             scope={scope()}
             roleFilter={filters().role}
             selectedId={surface().selectedId}
-            inspected={inspected()}
-            busy={busy()}
             onGalleryRef={(element) => {
               galleryScroll = element;
             }}
-            onInspectProposal={commands.inspectProposal}
-            onAcceptProposal={commands.acceptProposal}
             onOpenSkill={openSkill}
             onClearFilters={() => setFilters(state.initialSkillFilters())}
           />
@@ -316,7 +304,6 @@ export function SkillLibrary(props: {
                     onChoose={commands.choose}
                     onClose={closeSkill}
                     onEdit={edit}
-                    onShare={commands.share}
                     onCheckSource={commands.checkSource}
                     onCover={(key, expectedVersion) =>
                       commands.saveCover(entry().id, key, expectedVersion)

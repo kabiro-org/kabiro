@@ -87,7 +87,6 @@ export async function readDeliveryChange(db: DrizzleDB, changeID: string) {
       commitSHA: commit.commitSHA,
       runtimeAttemptID: changeTable.runtimeAttemptId,
       deliveryWaitingSHA: changeTable.deliveryWaitingSha,
-      deliveryWaitingPolicyID: changeTable.deliveryWaitingPolicyId,
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
@@ -261,7 +260,6 @@ export async function getDeliveryView(database: Database, changeID: string) {
         WHERE change_id=change.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
       approval.approved_at AS "approvedAt",
       approval.monitoring_policy_id AS "monitoringPolicyId",
-      approval.delivery_policy_id AS "deliveryPolicyId",
       autofix.id AS "monitoringIncidentId",autofix.state AS "monitoringState",
       autofix.reason AS "monitoringReason",
       merge.state AS "mergeState", merge.result->>'mergeSha' AS "mergedCommitSha",

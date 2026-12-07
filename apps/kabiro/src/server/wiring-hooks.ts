@@ -1,11 +1,11 @@
 import type { DatabaseTransaction } from "#db/client";
-import type { createChangeWriterController } from "../writer/writer-controller";
 import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
+import type { createChangeWriterController } from "../writer/writer-controller";
 
 export type WriterAccess = Pick<
   ReturnType<typeof createChangeWriterController>,
-  "view" | "takeOver" | "activity" | "request" | "release" | "approve" | "takeIdle"
+  "view" | "takeOver" | "activity" | "release" | "takeIdle"
 >;
 
 export type AdmitTechnicalInput = {
@@ -90,9 +90,7 @@ export function createWiringHooks() {
     takeOver: (...args) => writerAccessSlot.get().takeOver(...args),
     activity: (changeID, userID, epoch, kind) =>
       writerAccessSlot.get().activity(changeID, userID, epoch, kind),
-    request: (...args) => writerAccessSlot.get().request(...args),
     release: (...args) => writerAccessSlot.get().release(...args),
-    approve: (...args) => writerAccessSlot.get().approve(...args),
     takeIdle: (...args) => writerAccessSlot.get().takeIdle(...args),
   };
 

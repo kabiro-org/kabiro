@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { SystemTopologyIncidentRef } from "#domain/project/system-topology";
-import { DeliverySettings } from "../delivery/settings";
 import { formatTime, t } from "../i18n/client";
 import { MonitoringSettings } from "../monitoring/settings";
 import { serverCall } from "../server-functions/result";
@@ -48,7 +47,6 @@ export function SystemSignalsPanel(props: {
       project={{ id: props.projectID, name: props.projectName }}
       onOpenMCP={props.onOpenMCP}
       onOpenTicket={props.onOpenTicket}
-      footer={(projectID) => <DeliverySettings projectID={projectID} active={props.active} />}
       topContent={
         <Show when={incidents().length > 0}>
           <section class="grid border-b border-line-subtle">

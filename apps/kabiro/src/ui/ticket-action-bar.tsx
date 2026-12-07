@@ -22,7 +22,6 @@ const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   "Confirm product spec": "tickets.actionConfirmProductSpec",
   "Confirm answers": "tickets.actionConfirmAnswers",
   "Cancel queued implementation": "tickets.actionCancelQueuedImplementation",
-  "Resume implementation": "tickets.actionResumeImplementation",
   "Resume checks": "tickets.actionResumeChecks",
   "Retry checks": "tickets.actionRetryChecks",
   "Retry review": "tickets.actionRetryReview",

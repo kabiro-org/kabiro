@@ -2,7 +2,6 @@ import { and, asc, desc, eq, max, or } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   libraryChoice,
-  libraryShareProposal,
   type MCPProjectGrantRecord,
   mcpLibrary,
   mcpRevision as mcpRevisionTable,
@@ -136,34 +135,10 @@ export async function viewMCPLibraryIn(
         ),
       ),
     );
-  const proposals = await db
-    .select({
-      id: libraryShareProposal.id,
-      target: libraryShareProposal.target,
-      projectId: libraryShareProposal.projectId,
-      revision: mcpRevisionFields,
-    })
-    .from(libraryShareProposal)
-    .innerJoin(mcpRevisionTable, eq(mcpRevisionTable.id, libraryShareProposal.revisionId))
-    .where(
-      and(
-        eq(libraryShareProposal.kind, "mcp"),
-        eq(libraryShareProposal.state, "proposed"),
-        or(
-          eq(libraryShareProposal.proposedBy, userId),
-          access.canManageSystem ? eq(libraryShareProposal.target, "system") : undefined,
-          projectId && access.canManageProject
-            ? eq(libraryShareProposal.projectId, projectId)
-            : undefined,
-        ),
-      ),
-    )
-    .orderBy(asc(libraryShareProposal.id));
   return mcpLibraryView.parse({
     ...access,
     entries: result,
     choices: choices.filter((choice) => entries.some((entry) => entry.id === choice.libraryId)),
-    proposals,
   });
 }
 

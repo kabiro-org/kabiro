@@ -1,10 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import type {
-  editingCommand,
-  writerActivityCommand,
-  writerTakeoverCommand,
-} from "../writer/writer-command";
+import type { editingCommand, writerActivityCommand } from "../writer/writer-command";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -14,24 +10,10 @@ export const getChangeWriterStatus = createServerFn({ method: "POST" })
     kabiroRead((context) => context.writer.status(context.actorID, z.uuid().parse(changeID))),
   );
 export const takeOverChangeEditing = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string, input: z.input<typeof writerTakeoverCommand>]) => args)
+  .validator((args: [changeID: string, input: z.input<typeof editingCommand>]) => args)
   .handler(async ({ data: [changeID, input] }) =>
     kabiroWrite((context) =>
       context.writer.takeOver(context.actorID, z.uuid().parse(changeID), input),
-    ),
-  );
-export const requestChangeEditing = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string, input: z.input<typeof editingCommand>]) => args)
-  .handler(async ({ data: [changeID, input] }) =>
-    kabiroWrite((context) =>
-      context.writer.request(context.actorID, z.uuid().parse(changeID), input),
-    ),
-  );
-export const approveChangeEditing = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string, input: z.input<typeof editingCommand>]) => args)
-  .handler(async ({ data: [changeID, input] }) =>
-    kabiroWrite((context) =>
-      context.writer.approve(context.actorID, z.uuid().parse(changeID), input),
     ),
   );
 export const releaseChangeEditing = createServerFn({ method: "POST" })

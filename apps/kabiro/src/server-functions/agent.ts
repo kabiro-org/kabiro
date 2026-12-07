@@ -1,10 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import {
-  changeAgentPromptInput,
-  changeAgentResumeInput,
-  changeAgentStartInput,
-} from "#domain/conversation/agent-turn";
+import { changeAgentPromptInput, changeAgentStartInput } from "#domain/conversation/agent-turn";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -35,17 +31,6 @@ export const startCoding = createServerFn({ method: "POST" })
         context.actorID,
         z.uuid().parse(changeID),
         changeAgentStartInput.parse(input),
-      ),
-    ),
-  );
-export const resumeCoding = createServerFn({ method: "POST" })
-  .validator((args: [changeID: string, input: z.input<typeof changeAgentResumeInput>]) => args)
-  .handler(async ({ data: [changeID, input] }) =>
-    kabiroWrite((context) =>
-      context.agent.resume(
-        context.actorID,
-        z.uuid().parse(changeID),
-        changeAgentResumeInput.parse(input),
       ),
     ),
   );

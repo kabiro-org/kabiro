@@ -407,8 +407,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   unsentDraft: "Nicht gesendeter Entwurf",
   copyRetainedDraft: "Gespeicherten Entwurf kopieren",
   returnToActiveCoding: "Zurück zum aktiven Coding",
-  codingPausedNotice:
-    "Coding ist pausiert und dein Code ist sicher. Setze im Ticket fort, sobald wieder Budget verfügbar ist.",
   branchPendingNotice: "Ticket-Branch wird eingerichtet. Coding ist gleich bereit.",
   ticketReadOnlyNotice:
     "Dieses Ticket hat den Status {{ state }}. Der Coding-Chat ist schreibgeschützt.",

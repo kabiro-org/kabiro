@@ -5,7 +5,6 @@ import { candidateReviewResultInput } from "#domain/conversation/candidate-revie
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
-import { codingAllowanceDenial } from "../usage/api";
 import { createChangeAgentTransport } from "./change-transport";
 import {
   type AgentActivity,
@@ -168,24 +167,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     activeInboxID: string | null,
     error: unknown,
   ) {
-    const pause = await database.db
-      .select({ turnId: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.id, turnID),
-          expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-          expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-        ),
-      );
-    await usageJournal.settle(
-      turnID,
-      "failed",
-      Boolean(pause.length) && readableError(error).includes(codingAllowanceDenial),
-    );
-    const summary = pause.length
-      ? "Coding paused at its allowance. Existing code is retained. Resume explicitly after reset or an allowance increase."
-      : bounded(readableError(error), 2_000);
+    await usageJournal.settle(turnID, "failed");
+    const summary = bounded(readableError(error), 2_000);
     await turns.settle(turnID, ownerToken, "failed", summary);
     await database.db
       .update(changeAgentSession)

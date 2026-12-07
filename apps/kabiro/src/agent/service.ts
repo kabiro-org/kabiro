@@ -1,7 +1,6 @@
 import type { z } from "zod";
 import type {
   changeAgentPromptInput,
-  changeAgentResumeInput,
   changeAgentStartInput,
   changeAgentStopConfirmationInput,
 } from "#domain/conversation/agent-turn";
@@ -19,14 +18,7 @@ export function createAgentService(options: {
   >;
   controller: Pick<
     ReturnType<typeof createAgentController>,
-    | "get"
-    | "start"
-    | "resume"
-    | "stop"
-    | "recheckStop"
-    | "newConversation"
-    | "prompt"
-    | "subscribeActivity"
+    "get" | "start" | "stop" | "recheckStop" | "newConversation" | "prompt" | "subscribeActivity"
   >;
 }) {
   const { access, controller } = options;
@@ -79,14 +71,6 @@ export function createAgentService(options: {
           input.codingReasoning,
           input.contextId,
         ),
-      );
-    },
-    async resume(userID: string, changeID: string, input: z.output<typeof changeAgentResumeInput>) {
-      await access.requireChange(userID, changeID);
-      return navigation(
-        userID,
-        changeID,
-        await controller.resume(changeID, userID, input.commandId, input.pausedTurnId),
       );
     },
     async stop(userID: string, changeID: string) {

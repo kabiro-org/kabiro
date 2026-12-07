@@ -5,12 +5,10 @@ import {
   check,
   foreignKey,
   index,
-  integer,
   type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -132,88 +130,5 @@ export const userSSHKey = kabiroSchema.table(
       name: "user_ssh_key_user_id_fkey",
     }).onDelete("cascade"),
     unique("user_ssh_key_fingerprint_key").on(table.fingerprint),
-  ],
-);
-
-export const changeEditingRequest = kabiroSchema.table(
-  "change_editing_request",
-  {
-    id: uuid("id").primaryKey().defaultRandom().notNull(),
-    changeId: uuid("change_id").notNull(),
-    requesterId: uuid("requester_id").notNull(),
-    ownerId: uuid("owner_id").notNull(),
-    writerEpoch: integer("writer_epoch").notNull(),
-    state: text("state")
-      .$type<"requested" | "accepted" | "superseded">()
-      .default("requested")
-      .notNull(),
-    decidedBy: uuid("decided_by"),
-    decidedAt: timestamp("decided_at", { withTimezone: true }),
-    createdBy: uuid("created_by"),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("change_editing_request_active_uidx")
-      .using(
-        "btree",
-        table.changeId.asc().nullsLast(),
-        table.requesterId.asc().nullsLast(),
-        table.writerEpoch.asc().nullsLast(),
-      )
-      .where(sql`${table.completedAt} IS NULL`),
-    index("change_editing_request_change_id_idx").using(
-      "btree",
-      table.changeId.asc().nullsLast(),
-      table.createdAt.asc().nullsLast(),
-    ),
-    index("change_editing_request_requester_id_idx").using(
-      "btree",
-      table.requesterId.asc().nullsLast(),
-    ),
-    index("change_editing_request_owner_id_idx").using("btree", table.ownerId.asc().nullsLast()),
-    index("change_editing_request_decided_by_idx").using(
-      "btree",
-      table.decidedBy.asc().nullsLast(),
-    ),
-    index("change_editing_request_created_by_idx").using(
-      "btree",
-      table.createdBy.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.changeId],
-      foreignColumns: [change.id],
-      name: "change_editing_request_change_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.requesterId],
-      foreignColumns: [authUser.id],
-      name: "change_editing_request_requester_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.ownerId],
-      foreignColumns: [authUser.id],
-      name: "change_editing_request_owner_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.decidedBy],
-      foreignColumns: [authUser.id],
-      name: "change_editing_request_decided_by_fkey",
-    }).onDelete("set null"),
-    foreignKey({
-      columns: [table.createdBy],
-      foreignColumns: [authUser.id],
-      name: "change_editing_request_created_by_fkey",
-    }).onDelete("set null"),
-    check(
-      "change_editing_request_state_check",
-      sql`${table.state} = ANY (ARRAY['requested'::text, 'accepted'::text, 'superseded'::text])`,
-    ),
-    check("change_editing_request_writer_epoch_check", sql`${table.writerEpoch} > 0`),
-    check(
-      "change_editing_request_completed_check",
-      sql`(${table.state} = 'requested'::text) = (${table.completedAt} IS NULL)`,
-    ),
   ],
 );

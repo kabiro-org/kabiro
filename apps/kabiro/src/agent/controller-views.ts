@@ -1,20 +1,8 @@
-import {
-  and,
-  desc,
-  eq,
-  sql as expression,
-  gt,
-  inArray,
-  isNotNull,
-  isNull,
-  notExists,
-  or,
-} from "drizzle-orm";
+import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   agentTurn,
-  changeAgentSession,
   changeAgentTurnIntent,
   changeCommitOperation,
   change as changeTable,
@@ -143,7 +131,6 @@ function projectAdmittedMessages(intents: TurnIntentRow[]) {
 function buildMissingSessionView(params: {
   turn: TurnObservation;
   admittedMessages: ReturnType<typeof projectAdmittedMessages>;
-  pause: { reason: string; turnID: string } | null;
   computeWait:
     | "compute-capacity"
     | "accounting-incomplete"
@@ -152,7 +139,7 @@ function buildMissingSessionView(params: {
     | null;
   transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>;
 }) {
-  const { turn, admittedMessages, pause, computeWait, transcriptArchive } = params;
+  const { turn, admittedMessages, computeWait, transcriptArchive } = params;
   return {
     state: resolveNoSessionState(turn),
     turn,
@@ -165,7 +152,6 @@ function buildMissingSessionView(params: {
     runtimeConnected: false,
     stopPending: false,
     stopId: null,
-    codingPause: pause,
     computeWait,
     transcriptArchive,
   };
@@ -177,7 +163,6 @@ function buildSessionView(params: {
   displayRuntimeState: string;
   activityAttemptID: string;
   runtimeConnected: boolean;
-  pause: { reason: string; turnID: string } | null;
   computeWait:
     | "compute-capacity"
     | "accounting-incomplete"
@@ -203,7 +188,6 @@ function buildSessionView(params: {
     turn,
     displayRuntimeState,
     runtimeConnected,
-    pause,
     computeWait,
     transcriptArchive,
     commitSHA,
@@ -220,7 +204,6 @@ function buildSessionView(params: {
       (turn.state === "pending" || turn.state === "dispatching"),
   );
   return {
-    codingPause: pause,
     computeWait,
     transcriptArchive,
     state: resolveSessionViewState(session, turn, preparingNewTurn, failed),
@@ -373,40 +356,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
       )
       .orderBy(desc(changeAgentTurnIntent.createdAt), desc(changeAgentTurnIntent.turnId))
       .limit(100);
-  }
-
-  async function readActiveCodingPause(changeID: string) {
-    const [pause] = await database.db
-      .select({
-        reason: expression<string>`${agentTurn.codingPause}->>'reason'`,
-        turnID: agentTurn.id,
-      })
-      .from(agentTurn)
-      .where(
-        and(
-          expression<boolean>`${agentTurn.codingPause}->>'state' = 'paused'`,
-          expression<boolean>`${agentTurn.codingPause}->>'resumedByTurnId' IS NULL`,
-          eq(agentTurn.changeId, changeID),
-          inArray(agentTurn.state, ["pending", "dispatching", "running", "failed"]),
-          notExists(
-            database.db
-              .select({ id: changeAgentSession.changeId })
-              .from(changeAgentSession)
-              .where(
-                and(
-                  eq(changeAgentSession.changeId, changeID),
-                  or(
-                    eq(changeAgentSession.stopPending, true),
-                    eq(changeAgentSession.state, "stopped"),
-                  ),
-                ),
-              ),
-          ),
-        ),
-      )
-      .orderBy(desc(agentTurn.updatedAt))
-      .limit(1);
-    return pause ?? null;
   }
 
   async function readSessionSnapshot(changeID: string, turn: TurnObservation) {
@@ -620,7 +569,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
       turn?.state === "pending" || turn?.state === "dispatching" ? waitingReason : null;
     const intents = history ? await readHistoryIntents(changeID) : [];
     const admittedMessages = projectAdmittedMessages(intents);
-    const pause = await readActiveCodingPause(changeID);
     const { session, operations, pendingCommits, emptyCommit } = await readSessionSnapshot(
       changeID,
       turn,
@@ -633,7 +581,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
       return buildMissingSessionView({
         turn,
         admittedMessages,
-        pause,
         computeWait,
         transcriptArchive,
       });
@@ -659,7 +606,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
       displayRuntimeState,
       activityAttemptID,
       runtimeConnected: hub.connected(activityAttemptID),
-      pause,
       computeWait,
       transcriptArchive,
       commitSHA: operations[0]?.commitSHA ?? null,

@@ -1,29 +1,24 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, Show } from "solid-js";
 import type { WriterView } from "../agent/contracts";
-import { APIRequestError } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import {
-  approveChangeEditing,
   getChangeWriterStatus,
   releaseChangeEditing,
-  requestChangeEditing,
   takeOverIdleEditing,
 } from "../server-functions/writer";
 import { observeKabiroRead } from "../zero/reads";
 import { writerStatusText } from "./writer-status-label";
 
-type WriterAction = "request" | "release" | "approve" | "idle-takeover";
+type WriterAction = "release" | "idle-takeover";
 
 function dispatchWriterAction(
   action: WriterAction,
   id: string,
-  input: { epoch: number; commandID: string; requestID?: string },
+  input: { epoch: number; commandID: string },
 ): Promise<WriterView> {
-  if (action === "request") return serverCall(requestChangeEditing({ data: [id, input] }));
   if (action === "release") return serverCall(releaseChangeEditing({ data: [id, input] }));
-  if (action === "approve") return serverCall(approveChangeEditing({ data: [id, input] }));
   return serverCall(takeOverIdleEditing({ data: [id, input] }));
 }
 
@@ -39,20 +34,17 @@ export function ChangeWriterStatus(props: {
   const [error, setError] = createSignal("");
   let generation = 0;
   let readFence = 0;
-  let pendingRequest: { changeID: string; epoch: number; commandID: string } | undefined;
   const [confirmation, setConfirmation] = createSignal<{
     changeID: string;
     epoch: number;
-    action: "release" | "idle-takeover" | "approve";
+    action: WriterAction;
     commandID: string;
-    requestID?: string;
   }>();
   createEffect(
     () => [props.changeID, props.active] as const,
     ([id, active]) => {
       const scope = ++generation;
       readFence++;
-      pendingRequest = undefined;
       setView(undefined);
       setUnavailable(false);
       setConfirmation(undefined);
@@ -99,7 +91,7 @@ export function ChangeWriterStatus(props: {
     },
   );
 
-  // Zero reactivity: instant updates whenever change_writer, editing requests, or decisions change!
+  // Zero reactivity: instant updates whenever change_writer or decisions change!
   observeKabiroRead(
     () =>
       props.active && props.projectID && props.changeID
@@ -122,15 +114,6 @@ export function ChangeWriterStatus(props: {
       }
     },
   );
-  function resolveCommandID(action: WriterAction, id: string, epoch: number, commandID?: string) {
-    if (commandID) return commandID;
-    if (action !== "request") return crypto.randomUUID();
-    if (!pendingRequest || pendingRequest.changeID !== id || pendingRequest.epoch !== epoch) {
-      pendingRequest = { changeID: id, epoch, commandID: crypto.randomUUID() };
-    }
-    return pendingRequest.commandID;
-  }
-
   function isCurrentScope(id: string, scope: number) {
     return props.changeID === id && scope === generation;
   }
@@ -139,30 +122,26 @@ export function ChangeWriterStatus(props: {
     action: WriterAction,
     epoch: number,
     commandID?: string,
-    requestID?: string,
     changeID = props.changeID,
   ) {
     const id = changeID;
     if (!id || id !== props.changeID || busy()) return;
     const scope = generation;
     readFence++;
-    const resolvedCommandID = resolveCommandID(action, id, epoch, commandID);
+    const resolvedCommandID = commandID ?? crypto.randomUUID();
     setBusy(true);
     setError("");
     try {
-      const input = { epoch, commandID: resolvedCommandID, ...(requestID ? { requestID } : {}) };
+      const input = { epoch, commandID: resolvedCommandID };
       const current = await dispatchWriterAction(action, id, input);
       if (!isCurrentScope(id, scope)) return;
       readFence++;
-      if (action === "request") pendingRequest = undefined;
       setView(current);
       props.onStatus?.(id, current);
       setConfirmation(undefined);
     } catch (cause) {
       if (!isCurrentScope(id, scope)) return;
       readFence++;
-      if (action === "request" && cause instanceof APIRequestError && cause.status < 500)
-        pendingRequest = undefined;
       setError(
         cause instanceof Error
           ? plainErrorMessage(cause.message)
@@ -172,18 +151,13 @@ export function ChangeWriterStatus(props: {
       if (isCurrentScope(id, scope)) setBusy(false);
     }
   }
-  function confirm(
-    action: "release" | "idle-takeover" | "approve",
-    epoch: number,
-    requestID?: string,
-  ) {
+  function confirm(action: WriterAction, epoch: number) {
     if (!props.changeID) return;
     setConfirmation({
       changeID: props.changeID,
       epoch,
       action,
       commandID: crypto.randomUUID(),
-      ...(requestID ? { requestID } : {}),
     });
   }
   const status = () => {
@@ -213,33 +187,8 @@ export function ChangeWriterStatus(props: {
                 >
                   {t("workspace.writerReleaseEditing")}
                 </button>
-                <For each={current().requests}>
-                  {(request) => (
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy()}
-                      onClick={() => confirm("approve", request.epoch, request.id)}
-                    >
-                      {t("workspace.writerGiveEditingTo", { name: request.requester.name })}
-                    </button>
-                  )}
-                </For>
               </Show>
               <Show when={current().state === "human" && !current().canWrite}>
-                <Show
-                  when={!current().requests.length}
-                  fallback={<span>{t("workspace.writerEditingRequested")}</span>}
-                >
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={busy()}
-                    onClick={() => void command("request", current().epoch)}
-                  >
-                    {t("workspace.writerRequestEditing")}
-                  </button>
-                </Show>
                 <Show when={current().presence?.idle}>
                   <button
                     type="button"
@@ -292,7 +241,6 @@ export function ChangeWriterStatus(props: {
                     target().action,
                     target().epoch,
                     target().commandID,
-                    target().requestID,
                     target().changeID,
                   )
                 }

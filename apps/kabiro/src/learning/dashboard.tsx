@@ -72,8 +72,7 @@ function pendingCardTitle(proposedCount: number, reviewRunning: boolean): string
     : t("knowledge.learningQueuedForReview");
 }
 
-function waitingStatusText(enabled: boolean, waitingSince: string | null): string {
-  if (!enabled) return t("knowledge.learningWaitingPaused");
+function waitingStatusText(waitingSince: string | null): string {
   return waitingSince ? waitingClock(waitingSince) : t("knowledge.learningWaitingDefault");
 }
 
@@ -166,14 +165,11 @@ function ProposalEvidenceDialog(props: {
   );
 }
 
-function AutomationPolicyCard(props: {
+function ReviewStatusCard(props: {
   view: LearningView;
-  busy?: boolean | undefined;
   observed: number;
   selected: number;
   reviewed: number;
-  onToggle?: (() => void) | undefined;
-  onAutomaticToggle?: (() => void) | undefined;
   onOpenMethod: () => void;
   onOpenHistory: () => void;
 }) {
@@ -182,7 +178,7 @@ function AutomationPolicyCard(props: {
     <SettingsCard
       title={t("knowledge.learningPolicyTitle")}
       titleId="work-learning-title"
-      description={t("knowledge.learningPolicyDesc")}
+      description={t("knowledge.learningBatchCadenceHint")}
       footerHint={
         <span data-calibration={showCalibration() ? props.view.calibration.state : undefined}>
           {showCalibration()
@@ -211,63 +207,11 @@ function AutomationPolicyCard(props: {
         <div class="settings-row">
           <div class="settings-row-copy">
             <span class="work-learning-inline inline-flex items-center gap-2">
-              <span
-                class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
-                data-enabled={props.view.enabled ? "true" : "false"}
-              />
-              <strong>
-                {props.view.enabled
-                  ? t("knowledge.learningAutoReviewOn")
-                  : t("knowledge.learningPaused")}
-              </strong>
+              <span class="work-state-dot size-[7px] rounded-pill bg-success" data-enabled="true" />
+              <strong>{t("knowledge.learningAutoReviewOn")}</strong>
             </span>
-            <small>
-              {!props.view.parentEnabled && props.view.scope === "personal"
-                ? t("knowledge.learningParentPausedHint")
-                : t("knowledge.learningBatchCadenceHint")}
-            </small>
+            <small>{t("knowledge.learningBatchCadenceHint")}</small>
           </div>
-          <Show when={props.view.canManage}>
-            <div class="settings-row-control">
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={
-                  props.busy || (!props.view.parentEnabled && props.view.scope === "personal")
-                }
-                onClick={props.onToggle}
-              >
-                {props.view.enabled
-                  ? t("knowledge.learningPauseAction")
-                  : t("knowledge.learningResumeAction")}
-              </button>
-            </div>
-          </Show>
-        </div>
-
-        <div class="settings-row">
-          <div class="settings-row-copy">
-            <strong>
-              {props.view.automaticSkills
-                ? t("knowledge.learningAutoSkillsAllowed")
-                : t("knowledge.learningAutoSkillsOff")}
-            </strong>
-            <small>{t("knowledge.learningAutoSkillsDesc")}</small>
-          </div>
-          <Show when={props.view.canManage}>
-            <div class="settings-row-control">
-              <button
-                type="button"
-                class="quiet-button"
-                disabled={props.busy || (!props.view.enabled && !props.view.automaticSkills)}
-                onClick={props.onAutomaticToggle}
-              >
-                {props.view.automaticSkills
-                  ? t("knowledge.learningStopAutoSkills")
-                  : t("knowledge.learningAllowAutoSkills")}
-              </button>
-            </div>
-          </Show>
         </div>
       </div>
     </SettingsCard>
@@ -279,8 +223,6 @@ export function LearningDashboard(props: {
   busy?: boolean;
   refreshBusy?: boolean;
   onRefresh?: (() => void) | undefined;
-  onToggle?: (() => void) | undefined;
-  onAutomaticToggle?: (() => void) | undefined;
   onDecide?: LearningDecision | undefined;
   onRollback?: ((id: string, revisionId: string) => void) | undefined;
   onReviewNow?: LearningReviewNow | undefined;
@@ -292,7 +234,6 @@ export function LearningDashboard(props: {
   const [methodOpen, setMethodOpen] = createSignal(false);
   const [evidenceProposalId, setEvidenceProposalId] = createSignal<string | undefined>();
   const [focusedReviewId, setFocusedReviewId] = createSignal<string | undefined>();
-  const [focusedComparisonId, setFocusedComparisonId] = createSignal<string | undefined>();
 
   const total = (key: Parameters<typeof sum>[1]) => sum(props.view.days, key);
   const knownCost = () =>
@@ -303,19 +244,14 @@ export function LearningDashboard(props: {
       ? props.view.proposals.find((item) => item.id === evidenceProposalId())
       : undefined;
 
-  function openHistory(reviewId?: string, comparisonId?: string) {
+  function openHistory(reviewId?: string) {
     setFocusedReviewId(reviewId);
-    setFocusedComparisonId(comparisonId);
     setHistoryOpen(true);
   }
 
   function inspectRecord(id: string) {
     if (id.startsWith("work-review-")) {
-      openHistory(id.slice("work-review-".length), undefined);
-      return;
-    }
-    if (id.startsWith("work-comparison-")) {
-      openHistory(undefined, id.slice("work-comparison-".length));
+      openHistory(id.slice("work-review-".length));
       return;
     }
     setHistoryOpen(false);
@@ -328,7 +264,7 @@ export function LearningDashboard(props: {
 
   function inspectSource(reviewId: string, reference: string, kind: "case" | "evidence") {
     setEvidenceProposalId(undefined);
-    openHistory(reviewId, undefined);
+    openHistory(reviewId);
     const review = props.view.reviews.find((item) => item.id === reviewId);
     if (!review) return;
     let targetId: string | undefined;
@@ -361,9 +297,6 @@ export function LearningDashboard(props: {
             busy={props.busy}
             onInspect={inspectRecord}
             onOpenHistory={() => openHistory()}
-            onResumeLearning={
-              props.view.canManage && !props.view.enabled ? props.onToggle : undefined
-            }
             onScrollToReviewNow={() => {
               reviewNowAnchor?.scrollIntoView({ block: "center", behavior: "smooth" });
               reviewNowAnchor?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -402,9 +335,9 @@ export function LearningDashboard(props: {
                   },
                   { count: formatNumber(props.view.waiting) },
                 )}{" "}
-                {waitingStatusText(props.view.enabled, props.view.waitingSince)}
+                {waitingStatusText(props.view.waitingSince)}
               </p>
-              <Show when={props.view.canManage && props.view.enabled}>
+              <Show when={props.view.canManage}>
                 <ReviewNow view={props.view} busy={props.busy} onReviewNow={props.onReviewNow} />
               </Show>
             </div>
@@ -481,16 +414,13 @@ export function LearningDashboard(props: {
         </SettingsCard>
       </Show>
 
-      {/* 3. Automation Policy Card (Vercel-style rows + footer) */}
+      {/* 3. Review Status & History */}
       <Show when={props.view.projectId}>
-        <AutomationPolicyCard
+        <ReviewStatusCard
           view={props.view}
-          busy={props.busy}
           observed={total("observed")}
           selected={total("selected")}
           reviewed={total("reviewed")}
-          onToggle={props.onToggle}
-          onAutomaticToggle={props.onAutomaticToggle}
           onOpenMethod={() => setMethodOpen(true)}
           onOpenHistory={() => openHistory()}
         />
@@ -645,11 +575,7 @@ export function LearningDashboard(props: {
             </button>
           }
         >
-          <LearningEvidenceDetails
-            view={props.view}
-            selectedReviewId={focusedReviewId()}
-            selectedComparisonId={focusedComparisonId()}
-          />
+          <LearningEvidenceDetails view={props.view} selectedReviewId={focusedReviewId()} />
         </SettingsDialog>
       </Show>
     </section>

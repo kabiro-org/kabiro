@@ -10,13 +10,13 @@ describe("retained learning flow", () => {
     const records = learningFlowRecords(view);
     expect(records.map((item) => item.status)).toEqual([
       "Ticket created",
-      "Kept current",
       "Proposed",
-      "Adopted v4",
+      "Proposed",
+      "Applied v4",
     ]);
     expect(records.map((item) => item.dateLabel)).toEqual([
       "Source review",
-      "Comparison started",
+      "Source review",
       "Source review",
       "Applied",
     ]);
@@ -24,7 +24,7 @@ describe("retained learning flow", () => {
     expect(records.at(-1)?.description).toContain("not causal proof");
     expect(records[0]?.description).toContain("normal approvals");
     expect(records[1]?.detailId).toBe(
-      `work-comparison-${fixtureValue(view.comparisons[0], "view.comparisons[0]").id}`,
+      `work-proposal-${fixtureValue(view.proposals[1], "view.proposals[1]").id}`,
     );
     expect(records[2]?.detailId).toBe(
       `work-proposal-${fixtureValue(view.proposals[2], "view.proposals[2]").id}`,
@@ -54,54 +54,9 @@ describe("retained learning flow", () => {
     fixtureValue(view.reviews[0], "view.reviews[0]").state = "running";
     expect(learningFlowRecords(view)[0]?.status).toBe("Review running");
   });
-  test("a passed comparison is not evidence that a revision is currently active", () => {
-    const view = learningHistoryFixture();
-    fixtureValue(view.comparisons[0], "view.comparisons[0]").result = {
-      passed: true,
-      decision: "applied",
-      cases: [],
-    };
-    const record = fixtureValue(
-      learningFlowRecords(view).find((item) => item.target === "Adoption comparison"),
-      'learningFlowRecords(view).find((item) => item.target === "Adoption comparison")',
-    );
-    expect(record.status).toBe("Comparison passed");
-    expect(record.mark).not.toBe("filled");
-    expect(record.description).not.toContain("currently active");
-    fixtureValue(view.comparisons[0], "view.comparisons[0]").reason = null;
-    expect(learningFlowRecords(view).find((item) => item.id === record.id)?.description).toContain(
-      "No applied revision is included",
-    );
-  });
-  test("unknown, failed and blocked comparisons retain uncertainty", () => {
-    for (const state of ["running", "uncertain", "failed"] as const) {
-      const view = learningHistoryFixture();
-      fixtureValue(view.comparisons[0], "view.comparisons[0]").state = state;
-      fixtureValue(view.comparisons[0], "view.comparisons[0]").result = null;
-      const record = fixtureValue(
-        learningFlowRecords(view).find((item) => item.target === "Adoption comparison"),
-        'learningFlowRecords(view).find( (item) => item.target === "Adoption comparison", )',
-      );
-      expect(record.status).toBe(
-        { running: "Comparing", uncertain: "Unconfirmed", failed: "Comparison failed" }[state],
-      );
-      expect(record.mark).not.toBe("filled");
-      expect(record.tone).toBe(state === "running" ? "pending" : "attention");
-    }
-    const view = learningHistoryFixture();
-    fixtureValue(view.comparisons[0], "view.comparisons[0]").result = {
-      passed: true,
-      decision: "blocked",
-      cases: [],
-    };
-    expect(
-      learningFlowRecords(view).find((item) => item.target === "Adoption comparison")?.status,
-    ).toBe("Adoption blocked");
-  });
   test("manual application, dismissal and protected reversion keep their actual meaning", () => {
     const view = learningHistoryFixture();
     fixtureValue(view.proposals[2], "view.proposals[2]").state = "dismissed";
-    fixtureValue(view.applications[0], "view.applications[0]").automatic = false;
     const applied = fixtureValue(
       learningFlowRecords(view).at(-1),
       "learningFlowRecords(view).at(-1)",
@@ -113,7 +68,6 @@ describe("retained learning flow", () => {
     ).toBe("Dismissed");
     fixtureValue(view.applications[0], "view.applications[0]").state = "reverted";
     fixtureValue(view.applications[0], "view.applications[0]").revertedAt = "2026-10-27T12:00:00Z";
-    fixtureValue(view.applications[0], "view.applications[0]").automaticRecovery = true;
     const reverted = fixtureValue(
       learningFlowRecords(view).at(-1),
       "learningFlowRecords(view).at(-1)",
@@ -122,13 +76,13 @@ describe("retained learning flow", () => {
     expect(reverted.status).toBe("Reverted");
     expect(reverted.dateLabel).toBe("Reverted");
     expect(reverted.at).toBe("2026-10-27T12:00:00Z");
-    expect(reverted.description).toContain("matched recovery comparison");
+    expect(reverted.description).toContain("explicit decision");
     expect(reverted.mark).not.toBe("filled");
   });
   test("retention windows cannot invent no-change decisions or an applied revision", () => {
     const view = learningHistoryFixture();
     view.proposals = [];
-    expect(learningFlowRecords(view).some((item) => item.status === "Adopted v4")).toBe(true);
+    expect(learningFlowRecords(view).some((item) => item.status === "Applied v4")).toBe(true);
     const empty = learningFixture();
     fixtureValue(
       fixtureValue(empty.reviews[0], "empty.reviews[0]").result,
@@ -143,12 +97,11 @@ describe("retained learning flow", () => {
       `work-review-${fixtureValue(missing.proposals[3], "missing.proposals[3]").reviewId}`,
     );
   });
-  test("history is read-only and has no dependency on current pause or management rights", () => {
+  test("history is read-only and has no dependency on current management rights", () => {
     const view = learningHistoryFixture();
     const before = structuredClone(view);
     const records = learningFlowRecords(view);
     expect(view).toEqual(before);
-    view.enabled = false;
     view.canManage = false;
     expect(learningFlowRecords(view)).toEqual(records);
     const privateView = learningFixture(true);
@@ -247,10 +200,5 @@ describe("learning flow geometry", () => {
       "3 / 6 waiting",
     );
     expect(waitingPipeline[1]?.kind === "anchor" && waitingPipeline[1].action).toBe("review-now");
-
-    const paused = { ...empty, enabled: false, canManage: true };
-    const pausedPipeline = learningFlowPipelineItems(paused, []);
-    expect(pausedPipeline[1]?.kind === "anchor" && pausedPipeline[1].title).toBe("Learning paused");
-    expect(pausedPipeline[1]?.kind === "anchor" && pausedPipeline[1].action).toBe("resume");
   });
 });

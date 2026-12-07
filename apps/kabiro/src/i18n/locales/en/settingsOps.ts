@@ -33,8 +33,6 @@ export const settingsOpsEn = {
   optionEnable: "Enable",
   optionDisable: "Disable",
   optionRequired: "Required",
-  shareWith: "Share with",
-  addToSharedLibrary: "Add to shared library",
   viewHistory: "View history",
   fieldName: "Name",
   fieldWhenToUse: "When to use",
@@ -91,12 +89,6 @@ export const settingsOpsEn = {
   skillsScopePersonalHint: "Your personal skill choices",
   skillsScopeSystemHint: "Installation-wide defaults for everyone",
   skillsScopeAria: "Skill scope",
-  skillsProposalsAria: "Sharing review queue",
-  skillsProposalsHeading: "Sharing review · {{ count }}",
-  skillsProposalsEmpty: "No sharing proposals awaiting your review.",
-  skillsProposalReviewHint:
-    "Review the exact proposed version before adding a separate shared copy.",
-  skillsInspectProposalBtn: "Inspect proposed version",
   skillsGalleryAria: "Skill gallery",
   skillsEmptyTitle: "No matching skills",
   skillsEmptyBody:
@@ -124,15 +116,6 @@ export const settingsOpsEn = {
     "Manual only. Invoke /{{ key }} explicitly to load it. Changes apply to new work only.",
   skillsHelpAutomatic:
     "Enabled skills are available when relevant, not guaranteed to load. Changes apply to new work only.",
-  skillsShareTitle: "Share this skill",
-  skillsSharePendingDesc: "Awaiting manager review of this exact version.",
-  skillsShareProposeDesc: "Propose v{{ version }} for manager review as a separate shared copy.",
-  skillsShareProposedBtn: "Sharing proposed",
-  skillsShareBtn: "Share skill",
-  skillsShareDialogBody:
-    "Propose v{{ version }} for manager review. Acceptance creates a separate shared copy, without sharing your other private versions or enabling the copy.",
-  skillsShareScopeAria: "{{ name }} sharing scope",
-  skillsProposeSharingBtn: "Propose sharing",
   skillsVersionHistoryTitle: "Version history",
   skillsVersionHistoryDesc:
     "{{ count }} immutable versions. Viewing history never adopts a version.",
@@ -248,11 +231,6 @@ export const settingsOpsEn = {
   mcpScopePersonalHint: "Your personal MCP connections",
   mcpScopeSystemHint: "Installation-wide MCP defaults",
   mcpScopeAria: "MCP scope",
-  mcpProposalsAria: "MCP sharing review queue",
-  mcpProposalsHeading: "Sharing review",
-  mcpProposalAcceptDesc:
-    "Acceptance copies only this definition. No credentials, connection or enabled defaults are shared.",
-  mcpProposalsEmpty: "No sharing proposals awaiting review.",
   mcpGalleryAria: "MCP gallery",
   mcpEmptyTitle: "No matching connections",
   mcpEmptyBody: "Try another search or clear the filters.",
@@ -329,12 +307,6 @@ export const settingsOpsEn = {
     "Choices apply to new work. Access revocation takes effect immediately. Personal results used here become visible in shared Project work.",
   mcpDefinitionHistoryTitle: "Definition history",
   mcpVersionCount: "{{ count }} versions",
-  mcpShareTitle: "Share this MCP definition",
-  mcpShareDesc: "Propose the displayed version for manager review. Your credentials stay private.",
-  mcpShareBtn: "Share definition",
-  mcpShareDialogBody:
-    "Propose the displayed version for manager review. Your credentials and other private versions stay private.",
-  mcpProposeSharedDefinitionBtn: "Propose shared definition",
 
   // MCP editor
   mcpEditorSetupHeading: "Set up {{ name }}",

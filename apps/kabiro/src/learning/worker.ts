@@ -6,20 +6,20 @@ import {
   exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lt,
   ne,
   or,
   sql as typedSQL,
-  isNotNull,
 } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   learningCase as caseTable,
   learningProposal,
   learningReview,
   projectMembership,
-  accountAccess,
 } from "#db/schema";
 import {
   type LearningCase,
@@ -41,8 +41,7 @@ import { knownModelRejection } from "../models/execution-policy";
 import { installationPlanningConnection } from "../models/resolver";
 import { createUsageJournal } from "../usage/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
-import { learningAuthorityIn, learningEnabledIn } from "./authority";
-import { createLearningAutomation } from "./automation";
+import { learningAuthorityIn } from "./authority";
 import { calibrationCases, calibrationPassed } from "./calibration";
 import { reviewWork } from "./judge";
 import { workReviewInstructions } from "./judge-contract";
@@ -52,7 +51,6 @@ import {
   validateWorkReviewResult,
 } from "./prior-proposals";
 import { learningRejectionReason } from "./rejection-reason";
-import type { replayPlanning } from "./replay";
 import { pendingReviewRequests, type ReviewRequest } from "./requests";
 import { collectLearningCases, type LearningSourceCursor } from "./sources";
 
@@ -277,7 +275,6 @@ async function admitInTransaction(params: {
   const key = `${scope.projectId}:${scope.ownerId ?? "project"}:${scope.developerOnly}`;
   await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`learning:${key}`}, 0))`;
   const db = drizzleTransaction(sql);
-  if (!(await learningEnabledIn(sql, scope.projectId, scope.ownerId))) return null;
   if (await hasRunningReviewForGroup(db, scope)) return null;
   const rows = await loadPendingCasesForGroup(db, scope, request?.cases ?? learningBatchSize);
   const cases = rows.map((row) => learningCase.parse(row.snapshot));
@@ -389,7 +386,6 @@ export function createLearningWorker(
   input: {
     signingKey: string;
     review?: typeof reviewWork;
-    replay?: typeof replayPlanning;
   },
 ) {
   const models = createModelSettingsController(database);
@@ -407,41 +403,8 @@ export function createLearningWorker(
   let closed = false;
   let groupCursor = "";
   let sourceCursor: LearningSourceCursor | null = null;
-  const automation = createLearningAutomation(database, {
-    async modelIn(sql, scope, actorId) {
-      const modelId = await models.resolve("planning", sql, {
-        projectID: scope.projectId,
-        userID: actorId,
-        personal: false,
-      });
-      const reference = await connections.reference("planning", sql);
-      const fallback = reference ? null : installationPlanningConnection();
-      return {
-        modelId,
-        reference: reference ?? null,
-        fallback,
-        judgeKey: hash({
-          modelId,
-          reference,
-          endpoint: fallback?.baseURL ?? null,
-          rubric: learningRubric,
-          instructions: workReviewInstructions,
-          calibration: calibrationCases,
-        }),
-      };
-    },
-    connect: async (model) => {
-      if (model.reference)
-        return connections.resolve(model.reference.connectionID, model.reference.version);
-      if (!model.fallback)
-        throw new CommandError("unavailable", "The admitted review model is unavailable");
-      return model.fallback;
-    },
-    ...(input.review ? { review: input.review } : {}),
-    ...(input.replay ? { replay: input.replay } : {}),
-  });
 
-  // An explicit request keeps every rule of the automatic batch: current authority, pause,
+  // An explicit request keeps every rule of the automatic batch: current authority,
   // calibration, input bound and one running review per group. It only waives the batch trigger,
   // and it can never admit more cases than the requester was shown.
   async function admit(scope: Group, request?: ReviewRequest) {
@@ -457,8 +420,6 @@ export function createLearningWorker(
       controller.signal.throwIfAborted();
       await database.client.begin(async (sql) => {
         await learningAuthorityIn(sql, admitted.actorId, admitted);
-        if (!(await learningEnabledIn(sql, admitted.projectId, admitted.ownerId)))
-          throw new CommandError("forbidden", "Learning is paused");
         const [owned] = await drizzleTransaction(sql)
           .update(learningReview)
           .set({ ownerExpiresAt: typedSQL`now()+interval '2 minutes'` })
@@ -511,8 +472,6 @@ export function createLearningWorker(
       );
       await database.client.begin(async (sql) => {
         await learningAuthorityIn(sql, admitted.actorId, admitted);
-        if (!(await learningEnabledIn(sql, admitted.projectId, admitted.ownerId)))
-          throw new CommandError("forbidden", "Learning is paused");
         const db = drizzleTransaction(sql);
         const [owned] = await db
           .update(learningReview)
@@ -623,8 +582,7 @@ export function createLearningWorker(
       // Deferred source settlement cannot hide later completed work forever.
       // The scan position is ephemeral; case identity/deduplication is durable.
       sourceCursor = await collectLearningCases(database, sourceCursor);
-      // One bounded comparison or one review per sweep, never parallel fan-out.
-      if (await automation.sweep()) return;
+      // One bounded review per sweep, never parallel fan-out.
       if (await runPendingReviewRequests()) return;
       await runPendingCaseGroups();
     } finally {
@@ -635,7 +593,6 @@ export function createLearningWorker(
     sweep,
     close() {
       closed = true;
-      automation.close();
       for (const controller of running) controller.abort();
     },
   };

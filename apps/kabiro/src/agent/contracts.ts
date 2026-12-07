@@ -3,8 +3,8 @@ import { type AgentMessage, agentMessageSchema } from "#domain/conversation/agen
 import { turnObservationInput } from "#domain/conversation/turn-observation";
 import { optionalString } from "../optional-values";
 
-export { type AgentMessage, agentMessageSchema };
 export { type WriterView, writerViewSchema } from "#domain/workspace/writer";
+export { type AgentMessage, agentMessageSchema };
 
 export type ActivityEvent<T> = { type: "snapshot"; view: T } | { type: "heartbeat" };
 
@@ -32,7 +32,6 @@ export const agentViewSchema = z.object({
       recovery: z.string().max(2000),
     })
     .optional(),
-  codingPause: z.object({ reason: z.string(), turnID: z.uuid() }).nullable().optional(),
   state: z.enum(["idle", "starting", "working", "waiting", "stopped", "failed", "committed"]),
   runtimeState: optionalString,
   lastError: optionalString,

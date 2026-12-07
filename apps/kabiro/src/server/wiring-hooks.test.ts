@@ -110,9 +110,7 @@ describe("createWiringHooks", () => {
       },
       takeOver: async () => ({}) as Awaited<ReturnType<WriterAccess["takeOver"]>>,
       activity: async () => {},
-      request: async () => ({}) as Awaited<ReturnType<WriterAccess["request"]>>,
       release: async () => ({}) as Awaited<ReturnType<WriterAccess["release"]>>,
-      approve: async () => ({}) as Awaited<ReturnType<WriterAccess["approve"]>>,
       takeIdle: async () => ({}) as Awaited<ReturnType<WriterAccess["takeIdle"]>>,
     };
 

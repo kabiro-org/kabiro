@@ -27,15 +27,6 @@ export const writerViewSchema = z.object({
     .nullable()
     .default(null),
   handoffKind: z.enum(["takeover", "release"]).default("takeover"),
-  requests: z
-    .array(
-      z.object({
-        id: z.uuid(),
-        requester: writerPersonSchema,
-        epoch: z.number().int().positive(),
-      }),
-    )
-    .default([]),
 });
 
 export type WriterView = z.infer<typeof writerViewSchema>;

@@ -4,13 +4,11 @@ import type { AgentView } from "../agent/contracts";
 import type { createAgentCommandIds } from "../agent-command-ids";
 import { readAttachmentContent } from "../attachments/composer";
 import type { Change } from "../change/contracts";
-import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
 import type { ConversationView } from "../project-agent/contracts";
 import {
   getAgentView,
   requestCodingChanges,
-  resumeCoding as requestCodingResume,
   sendCodingPrompt,
   startCoding,
   stopCoding,
@@ -48,8 +46,6 @@ interface CodingCommandsDependencies {
     historyRequested?: boolean,
   ) => void;
   refreshLifecycleState: () => Promise<void>;
-  delivery: Accessor<DeliveryView | undefined>;
-  retryReview: (changeID: string, explicitReviewID?: string) => Promise<void>;
   conversationMode: () => ConversationMode;
   agentReadFence: {
     beginRead: () => { revision: number; read: number };
@@ -101,30 +97,6 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
       dependencies.acknowledgeCommand(scope, commandId);
       if (dependencies.selectedChange()?.id === change.id)
         dependencies.publishAgentView(change.id, value);
-      await dependencies.refreshLifecycleState();
-    });
-  }
-
-  async function resumeCoding() {
-    const change = dependencies.selectedChange(),
-      pause = dependencies.agent().codingPause;
-    if (!change || !pause) return;
-    if (
-      dependencies.agent().turn?.id === pause.turnID &&
-      dependencies.agent().turn?.purpose === "review" &&
-      dependencies.agent().turn?.state === "failed" &&
-      dependencies.delivery()?.reviewId
-    )
-      return dependencies.retryReview(change.id, dependencies.delivery()?.reviewId ?? undefined);
-    const scope = `coding-resume:${change.id}:${pause.turnID}`;
-    await dependencies.mutate(async () => {
-      const commandId = dependencies.agentCommandIds.forInput(scope, pause.turnID);
-      const result = await serverCall(
-        requestCodingResume({ data: [change.id, { commandId, pausedTurnId: pause.turnID }] }),
-      );
-      dependencies.acknowledgeCommand(scope, commandId);
-      if (dependencies.selectedChange()?.id === change.id)
-        dependencies.publishAgentView(change.id, result);
       await dependencies.refreshLifecycleState();
     });
   }
@@ -236,7 +208,6 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
 
   return {
     startAgent,
-    resumeCoding,
     stopAgent,
     checkStopStatus,
     promptAgent,

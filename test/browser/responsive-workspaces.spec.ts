@@ -74,7 +74,6 @@ for (const touch of [false, true]) {
           "answerConversationQuestion",
           "implementTicket",
           "startCoding",
-          "resumeCoding",
           "sendCodingPrompt",
           "startPersonalWorkspace",
           "startTicketWorkspace",

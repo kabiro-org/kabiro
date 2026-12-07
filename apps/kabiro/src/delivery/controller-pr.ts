@@ -34,7 +34,6 @@ import {
   type ForgeClient,
   failureMessage,
 } from "./controller-types";
-import { deliveryDelegationIn } from "./coordination";
 import { verificationWorkflowPath } from "./verification";
 
 const DELIVERY_PULL_REQUEST_KIND = "delivery.pull_request";
@@ -222,7 +221,6 @@ export async function reconcileMerge(
       baseSHA: query<string>`${operationTable.payload}->>'baseSha'`,
       pullRequestNumber: query<string>`${operationTable.payload}->>'pullRequestNumber'`,
       monitoringIncidentID: deliveryApproval.monitoringIncidentId,
-      deliveryPolicyID: deliveryApproval.deliveryPolicyId,
     })
     .from(operationTable)
     .innerJoin(
@@ -398,7 +396,6 @@ export async function reconcileMerge(
   try {
     const pullRequestNumber = operation.pullRequestNumber;
     const commitSHA = operation.commitSHA;
-    const deliveryPolicyID = operation.deliveryPolicyID;
     const monitoringIncidentID = operation.monitoringIncidentID;
     async function performMerge() {
       return forge.mergeFastForward(
@@ -418,8 +415,7 @@ export async function reconcileMerge(
             .from(changeTable)
             .where(eq(changeTable.id, change.id))
             .for("update");
-          if (deliveryPolicyID) await deliveryDelegationIn(sql, change.projectID, deliveryPolicyID);
-          else if (monitoringIncidentID)
+          if (monitoringIncidentID)
             await monitoringChangeAuthorityIn(database, sql, change.id, monitoringIncidentID);
           return performMerge();
         }),
@@ -428,7 +424,7 @@ export async function reconcileMerge(
     const merged =
       base.headSha === operation.commitSHA
         ? { headSha: base.headSha }
-        : operation.monitoringIncidentID || operation.deliveryPolicyID
+        : operation.monitoringIncidentID
           ? await delegatedMerge()
           : await performMerge();
     await database.client.begin(async (transaction) => {
@@ -458,11 +454,7 @@ export async function reconcileMerge(
     });
   } catch (cause) {
     const message = failureMessage(cause, "Merge failed");
-    if (
-      cause instanceof CommandError &&
-      (operation.monitoringIncidentID || operation.deliveryPolicyID) &&
-      !outcomeUnknown
-    ) {
+    if (cause instanceof CommandError && operation.monitoringIncidentID && !outcomeUnknown) {
       await db
         .update(operationTable)
         .set({

@@ -35,15 +35,10 @@ export function learningFixture(empty = false): LearningView {
   const reviewId = "10000000-0000-4000-8000-000000000002";
   return {
     applications: [],
-    comparisons: [],
-    automaticSkills: false,
     projectId,
     scope: "project",
     detailScope: "project",
-    enabled: true,
-    parentEnabled: true,
     canManage: true,
-    version: 0,
     waiting: empty ? 0 : 2,
     waitingSince: empty ? null : "2026-10-28T11:52:00.000Z",
     waitingDeveloperOnly: false,
@@ -98,7 +93,6 @@ export function learningFixture(empty = false): LearningView {
             state: "proposed",
             ticketId: null,
             private: false,
-            comparisonState: "untested",
             content: {
               title: "Stop rebuilding the app for documentation-only changes",
               target: "ci",

@@ -145,7 +145,7 @@ async function deliveryFixture() {
             ${state},
             jsonb_build_object(
               'changeId',${owned.changeID}::text,'commitSha',${sha}::text,'baseSha',${"a".repeat(40)}::text,
-              'pullRequestNumber',1,'approvalId',${approval}::text,'deliveryPolicyId',NULL::text
+              'pullRequestNumber',1,'approvalId',${approval}::text
             ),
             CASE WHEN ${state}='succeeded' THEN jsonb_build_object('mergeSha',${sha}::text) ELSE NULL END,
             ${owned.userID},

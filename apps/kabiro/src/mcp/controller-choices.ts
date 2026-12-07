@@ -1,26 +1,16 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  libraryChoice,
-  libraryShareProposal,
-  mcpLibrary,
-  mcpRevision as mcpRevisionTable,
-} from "#db/schema";
-import { defaultLibraryCover } from "#domain/conversation/library-covers";
+import { libraryChoice } from "#db/schema";
 import { mcpChoiceInput } from "#domain/conversation/mcp-library";
-import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { initializeLibraryCoverIn, libraryCoversIn } from "../library-covers/api";
 import { viewMCPLibraryIn } from "./controller-library";
 import {
-  authorizeIn,
   capabilitiesIn,
   connectionIn,
   hasScopeManagerAccess,
   lockMCPKeyIn,
   type MCPDatabase,
   NIL_UUID,
-  revisionIn,
   usableIn,
 } from "./controller-types";
 
@@ -119,119 +109,5 @@ export async function chooseMCPDefault(database: MCPDatabase, value: unknown, us
         },
       });
     return { saved: true };
-  });
-}
-
-export async function proposeMCPShare(
-  database: MCPDatabase,
-  id: string,
-  revisionId: string,
-  target: "project" | "system",
-  projectId: string | undefined,
-  userId: string,
-) {
-  await database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    await requireActiveAccountIn(sql, userId);
-    const revision = await revisionIn(sql, revisionId);
-    const entry = await authorizeIn(sql, revision.libraryId, userId);
-    if (entry.scope !== "personal")
-      throw new CommandError("conflict", "Only personal definitions need sharing review");
-    if (target === "project") {
-      if (!projectId) throw new CommandError("conflict", "Choose a Project for sharing");
-      await projectAuthorityIn(sql, userId, projectId);
-    }
-    const targetProjectId = target === "project" ? (projectId ?? null) : null;
-    const [previous] = await db
-      .select({
-        kind: libraryShareProposal.kind,
-        revisionId: libraryShareProposal.revisionId,
-        target: libraryShareProposal.target,
-        projectId: libraryShareProposal.projectId,
-        proposedBy: libraryShareProposal.proposedBy,
-      })
-      .from(libraryShareProposal)
-      .where(eq(libraryShareProposal.id, id));
-    if (previous) {
-      if (
-        previous.kind !== "mcp" ||
-        previous.revisionId !== revisionId ||
-        previous.target !== target ||
-        previous.projectId !== targetProjectId ||
-        previous.proposedBy !== userId
-      )
-        throw new CommandError("conflict", "Sharing identity was reused");
-      return;
-    }
-    await db.insert(libraryShareProposal).values({
-      id,
-      kind: "mcp",
-      revisionId,
-      target,
-      projectId: targetProjectId,
-      state: "proposed",
-      proposedBy: userId,
-    });
-  });
-  return { saved: true };
-}
-
-export async function acceptMCPShare(database: MCPDatabase, id: string, userId: string) {
-  return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const [proposal] = await db
-      .select({
-        revisionId: libraryShareProposal.revisionId,
-        target: libraryShareProposal.target,
-        projectId: libraryShareProposal.projectId,
-        accepted: libraryShareProposal.acceptedLibraryId,
-      })
-      .from(libraryShareProposal)
-      .where(and(eq(libraryShareProposal.id, id), eq(libraryShareProposal.kind, "mcp")))
-      .for("update");
-    if (!proposal) throw new CommandError("not-found", "MCP sharing proposal not found");
-    const access = await capabilitiesIn(sql, userId, proposal.projectId ?? undefined);
-    if (!hasScopeManagerAccess(access, proposal.target, proposal.projectId ?? undefined))
-      throw new CommandError(
-        "forbidden",
-        "Manager access is required to accept shared definitions",
-      );
-    if (proposal.accepted) return { libraryId: proposal.accepted };
-    const revision = await revisionIn(sql, proposal.revisionId);
-    const libraryId = crypto.randomUUID();
-    await db.insert(mcpLibrary).values({
-      id: libraryId,
-      scope: proposal.target,
-      projectId: proposal.projectId,
-    });
-    const cover = (await libraryCoversIn(sql, "mcp", [revision.libraryId])).get(revision.libraryId);
-    if (cover || revision.content.provider === "custom")
-      await initializeLibraryCoverIn(
-        sql,
-        "mcp",
-        libraryId,
-        cover?.key ?? defaultLibraryCover(libraryId),
-        userId,
-      );
-    await db.insert(mcpRevisionTable).values({
-      id: crypto.randomUUID(),
-      libraryId,
-      revision: 1,
-      content: revision.content,
-      digest: revision.digest,
-      createdBy: userId,
-    });
-    await db
-      .update(libraryShareProposal)
-      .set({
-        state: "accepted",
-        acceptedLibraryId: libraryId,
-        acceptedBy: userId,
-        acceptedAt: expression<Date>`now()`,
-        updatedAt: expression<Date>`now()`,
-        completedAt: expression<Date>`now()`,
-      })
-      .where(and(eq(libraryShareProposal.id, id), eq(libraryShareProposal.kind, "mcp")));
-    return { libraryId };
   });
 }

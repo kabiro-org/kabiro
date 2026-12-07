@@ -50,11 +50,6 @@ function BuildStatusNotices(props: { model: AssistantPanelModel }) {
           {props.model.agent().lastError}
         </p>
       </Show>
-      <Show when={props.model.agent().codingPause}>
-        <p class="agent-activity-notice m-0 py-1.5 px-0 text-ink-muted text-xs" role="status">
-          {t("desktop.codingPausedNotice")}
-        </p>
-      </Show>
       <Show when={props.model.agentViewLoaded() && !props.model.agentCanRun()}>
         <p class="agent-unavailable m-1 py-2 px-3 border-0 rounded-xs text-ink-muted bg-metadata text-sm">
           {props.model.threadChange()?.state === "branch-pending"
@@ -202,7 +197,7 @@ export function BuildComposerSection(props: { model: AssistantPanelModel }) {
   return (
     <>
       <BuildStatusNotices model={props.model} />
-      <Show when={props.model.agentCanRun() && !props.model.agent().codingPause}>
+      <Show when={props.model.agentCanRun()}>
         <form
           class={`agent-composer build-composer ${COMPOSER_FORM_CLASS}`}
           data-drop-target={drop.dropTarget() ? "true" : undefined}

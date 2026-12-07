@@ -1,14 +1,7 @@
 import { createHash } from "node:crypto";
-import { and, eq, exists, sql as expression, isNotNull, or } from "drizzle-orm";
+import { and, eq, exists, sql as expression, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  agentTurn,
-  libraryChoice,
-  libraryShareProposal,
-  skillLibrary,
-  skillRevision,
-} from "#db/schema";
+import { accountAccess, agentTurn, libraryChoice, skillLibrary, skillRevision } from "#db/schema";
 import { skillScopeInput } from "#domain/conversation/skill-library";
 import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
@@ -107,19 +100,6 @@ export function sharedTurnSkillExists(
           expression`${agentTurn.authority}->'skillRevisionIds' ? ${skillRevision.id}::text`,
         ),
       ),
-  );
-}
-
-export function proposalManagerVisibility(
-  access: SkillCapabilities,
-  projectId: string | undefined,
-) {
-  return or(
-    and(eq(libraryShareProposal.target, "system"), expression`${access.canManageSystem}`),
-    and(
-      eq(libraryShareProposal.projectId, projectId ?? NIL_UUID),
-      expression`${access.canManageProject}`,
-    ),
   );
 }
 

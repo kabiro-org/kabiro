@@ -149,14 +149,9 @@ test("native publication parses the feature corpus and rejects private, unpublis
     await expect(
       sql`UPDATE kabiro.requirement_revision SET canonical_content='rewritten' WHERE id=${revision}`,
     ).rejects.toThrow("immutable");
-    for (const update of [
-      sql`UPDATE kabiro.attachment SET owner_id=${f.otherID} WHERE id=${file.id}`,
-      sql`UPDATE kabiro.attachment SET text_content='rewritten' WHERE id=${file.id}`,
-      sql`UPDATE kabiro.attachment SET objects='[]'::jsonb WHERE id=${file.id}`,
-      sql`UPDATE kabiro.attachment SET reserved_bytes=reserved_bytes+1 WHERE id=${file.id}`,
+    await expect(
       sql`DELETE FROM kabiro.attachment_reference WHERE reference_id=${revision}`,
-    ])
-      await expect(update).rejects.toThrow("immutable");
+    ).rejects.toThrow("immutable");
     await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.otherID}`;
     await expect(f.store.metadata(f.otherID, file.id)).rejects.toMatchObject({ status: 404 });
   } finally {
@@ -164,7 +159,7 @@ test("native publication parses the feature corpus and rejects private, unpublis
   }
 });
 
-test("store intent and draft CAS retain exact identity, empty arrays and Project binding", async () => {
+test("store intent retains exact identity and Project binding", async () => {
   const f = await realPostgres();
   const sql = f.database.client;
   try {
@@ -184,33 +179,6 @@ test("store intent and draft CAS retain exact identity, empty arrays and Project
         status: 409,
       });
     await f.store.upload(f.userID, item.file.id, item.bytes);
-    const draft = crypto.randomUUID();
-    await f.store.retainDraft(f.userID, f.projectID, draft, {
-      sequence: 4,
-      ids: [item.file.id, item.file.id],
-    });
-    await f.store.retainDraft(f.userID, f.projectID, draft, { sequence: 3, ids: [] });
-    await f.store.retainDraft(f.userID, f.projectID, draft, { sequence: 4, ids: [] });
-    await f.store.retainDraft(f.userID, f.otherProjectID, draft, { sequence: 5, ids: [] });
-    expect([
-      ...(await sql`SELECT sequence::float8 AS sequence,attachment_ids AS ids,project_id AS project
-        FROM kabiro.attachment_draft WHERE draft_id=${draft}`),
-    ]).toEqual([{ sequence: 4, ids: [item.file.id], project: f.projectID }]);
-    await f.store.retainDraft(f.userID, f.projectID, draft, {
-      sequence: Number.MAX_SAFE_INTEGER,
-      ids: [],
-    });
-    expect([
-      ...(await sql`SELECT sequence::float8 AS sequence,attachment_ids AS ids
-        FROM kabiro.attachment_draft WHERE draft_id=${draft}`),
-    ]).toEqual([{ sequence: Number.MAX_SAFE_INTEGER, ids: [] }]);
-    await f.store.retainDraft(f.userID, f.projectID, f.ticketID, {
-      sequence: 1,
-      ids: [item.file.id],
-    });
-    expect(
-      await sql`SELECT draft_id FROM kabiro.attachment_draft WHERE draft_id=${f.ticketID}`,
-    ).toHaveLength(0);
     await sql.begin((transaction) =>
       assertMessageAttachmentsIn(transaction, f.projectID, f.userID, attachmentMarkdown(item.file)),
     );
@@ -362,22 +330,18 @@ test("a protected read rechecks SQL authority after object I/O without holding a
   }
 });
 
-test("sweep retains native references, drafts and active leases and accounts uncertain deletion until retry", async () => {
+test("sweep retains native references, recent uploads and active leases and accounts uncertain deletion until retry", async () => {
   const f = await realPostgres();
   const sql = f.database.client;
   let rejectDelete = true;
   try {
-    const retained = await f.upload("Draft"),
+    const recent = await f.upload("Recent"),
       published = await f.upload("Published"),
       deleted = await f.upload("Delete");
     const leased = f.input("Lease");
     await f.store.begin(f.userID, leased.file);
-    await f.store.retainDraft(f.userID, f.projectID, crypto.randomUUID(), {
-      sequence: 1,
-      ids: [retained.file.id],
-    });
     await sql`SELECT kabiro.bind_attachment_references(${f.projectID},${f.userID},'ticket',${f.ticketID},${attachmentMarkdown(published.file)},true)`;
-    await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days'`;
+    await sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id<>${recent.file.id}`;
     await sql`UPDATE kabiro.attachment SET upload_token=${crypto.randomUUID()},upload_expires_at=now()+interval '1 day' WHERE id=${leased.file.id}`;
     const store = createAttachmentStore(f.database, {
       ...f.objects,
@@ -397,7 +361,7 @@ test("sweep retains native references, drafts and active leases and accounts unc
     expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(
       before - deleted.bytes.length * 2,
     );
-    expect(await store.metadata(f.userID, retained.file.id)).toMatchObject({ state: "ready" });
+    expect(await store.metadata(f.userID, recent.file.id)).toMatchObject({ state: "ready" });
     expect(await store.metadata(f.userID, published.file.id)).toMatchObject({ state: "ready" });
     expect(await store.metadata(f.userID, leased.file.id)).toMatchObject({ state: "uploading" });
     await expect(store.metadata(f.userID, deleted.file.id)).rejects.toMatchObject({ status: 404 });

@@ -109,11 +109,7 @@ function resolveTicketWorkflowSteps(options: {
     const correcting = ["pending", "dispatching", "running"].includes(
       workspace.delivery?.correctionState ?? "",
     );
-    const inBuild =
-      implementationBusy ||
-      Boolean(workspace.codingPause) ||
-      correcting ||
-      change.implementationState !== "committed";
+    const inBuild = implementationBusy || correcting || change.implementationState !== "committed";
     currentIndex = inBuild ? 1 : 2;
   }
   return WORKFLOW_STEPS.map((step, index) => ({
@@ -225,13 +221,6 @@ export function TicketDocumentHeader(props: {
   const visibleProgressBanner = () => {
     const banner = progressBanner();
     return banner.kind === "hidden" ? undefined : banner;
-  };
-  const codingPausedMessage = () => {
-    const notice = activityNotice();
-    if (notice.kind !== "coding-paused") return undefined;
-    return notice.reason === "accounting-incomplete"
-      ? t("tickets.codingPausedAccounting")
-      : t("tickets.codingPausedAllowance");
   };
   const progressBannerActionable = (kind: string) =>
     kind === "blocked" ||
@@ -526,20 +515,11 @@ export function TicketDocumentHeader(props: {
           </span>
         </Show>
       </div>
-      <Switch>
-        <Match when={activityNotice().kind === "compute-wait"}>
-          <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
-            {t("tickets.computeWaitNotice")}
-          </p>
-        </Match>
-        <Match when={codingPausedMessage()}>
-          {(message) => (
-            <div class="agent-activity-notice coding-pause-notice" role="status">
-              <span>{t("tickets.codingPausedWithCode", { message: message() })}</span>
-            </div>
-          )}
-        </Match>
-      </Switch>
+      <Show when={activityNotice().kind === "compute-wait"}>
+        <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
+          {t("tickets.computeWaitNotice")}
+        </p>
+      </Show>
       <Show when={props.workspace.current.origin}>
         {(origin) => (
           <button

@@ -2,45 +2,15 @@ import { and, eq, sql as expression, notExists } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, changeAgentSession } from "#db/schema";
 import { CommandError } from "../command-error";
-import { codingBudgetIn } from "../usage/api";
 import {
-  assertCodingPauseReason,
   assertOutcomeSummary,
   currentAuthorityIn,
   type Database,
   DISPATCHED_TURN_STATES,
   lockTurnChangeIn,
-  pauseCodingTurnIn,
-  resumeCodingTurnIn,
   toTurnRecord,
   turnLeasePredicate,
 } from "../turn-authority/api";
-
-export async function resumePendingTurnIn(
-  database: Database,
-  sql: DatabaseTransaction,
-  id: string,
-) {
-  await lockTurnChangeIn(sql, id);
-  const db = drizzleTransaction(sql);
-  const [row] = await db
-    .select()
-    .from(agentTurn)
-    .where(and(eq(agentTurn.id, id), eq(agentTurn.state, "pending")))
-    .for("update");
-  if (!row || !(await currentAuthorityIn(database, sql, toTurnRecord(row)))) {
-    throw new CommandError("conflict", "Paused work no longer has execution authority");
-  }
-  const budget = await codingBudgetIn(sql, toTurnRecord(row).command.projectId, true);
-  if (!budget.allowed) {
-    throw new CommandError(
-      "conflict",
-      "Increase the Coding allowance or wait for its monthly reset before resuming",
-    );
-  }
-  await resumeCodingTurnIn(db, id);
-  return id;
-}
 
 export async function beginTurnDispatch(database: Database, id: string, ownerToken: string) {
   return database.client.begin(async (sql) => {
@@ -50,14 +20,6 @@ export async function beginTurnDispatch(database: Database, id: string, ownerTok
     const owned = await db.select().from(agentTurn).where(livePending).for("update");
     if (!owned[0] || !(await currentAuthorityIn(database, sql, toTurnRecord(owned[0])))) {
       return null;
-    }
-    const record = toTurnRecord(owned[0]);
-    if (record.authority.mode === "build") {
-      const budget = await codingBudgetIn(sql, record.command.projectId, true);
-      if (!budget.allowed) {
-        await pauseCodingTurnIn(db, id, assertCodingPauseReason(budget.reason));
-        return null;
-      }
     }
     const rows = await db
       .update(agentTurn)

@@ -8,7 +8,7 @@ import {
 import { type SkillRole, skillInvocationViewInput } from "#domain/conversation/skills";
 import type { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
-import type { repositorySkillImportInput, skillImportInput, skillShareInput } from "./commands";
+import type { repositorySkillImportInput, skillImportInput } from "./commands";
 import type { createSkillController } from "./controller";
 
 export function createSkillService(
@@ -57,18 +57,6 @@ export function createSkillService(
     },
     choose(userID: string, input: z.output<typeof skillChoiceInput>) {
       return skills.chooseLibrary(input, userID, input.projectId);
-    },
-    propose(userID: string, input: z.output<typeof skillShareInput>) {
-      return skills.library.propose(
-        input.id,
-        input.revisionId,
-        input.target,
-        input.projectId,
-        userID,
-      );
-    },
-    accept(userID: string, id: string) {
-      return skills.library.accept(id, userID);
     },
     revision(userID: string, id: string, projectID?: string) {
       return skills.library.inspect(id, userID, projectID);

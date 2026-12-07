@@ -7,8 +7,8 @@ import type {
 } from "#domain/conversation/skill-library";
 import type { SkillRole } from "#domain/conversation/skills";
 import { t } from "../i18n/client";
-import { ChoiceSelect } from "../ui/select";
 import { LibraryCoverPicker } from "../library-covers/picker";
+import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import { type ChooseSkill, SkillChoiceControls } from "./choice-controls";
@@ -61,17 +61,12 @@ export function SkillGalleryDetail(props: {
   onClose: () => void;
   onEdit: (entry: SkillLibraryEntry) => void;
   onCheckSource: (entry: SkillLibraryEntry) => void;
-  onShare: (entry: SkillLibraryEntry, target: "project" | "system") => void;
   onHeading: (element: HTMLHeadingElement) => void;
   onCover: (key: LibraryCoverKey, expectedVersion: number) => Promise<boolean>;
 }) {
   const [reading, setReading] = createSignal<SkillRole>(
     untrack(() => (props.preferredRole === "build" ? "build" : "planning")),
   );
-  const [target, setTarget] = createSignal<"project" | "system">(
-    untrack(() => (props.projectId ? "project" : "system")),
-  );
-  const [shareOpen, setShareOpen] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const roles = () =>
     (["planning", "build"] as const).filter(
@@ -80,10 +75,6 @@ export function SkillGalleryDetail(props: {
   const readingRole = () => (roles().includes(reading()) ? reading() : (roles()[0] ?? "build"));
   const state = () =>
     skillAvailability(props.entry, props.view.choices, props.scope, readingRole());
-  const pending = () =>
-    props.view.proposals.some(
-      (proposal) => proposal.revisionId === state().latest?.id && proposal.target === target(),
-    );
   const canEdit = () => props.entry.editable;
   return (
     <section
@@ -259,92 +250,6 @@ export function SkillGalleryDetail(props: {
         <p class="skill-help mt-4 text-ink-muted">
           {t("settingsOps.skillsEditDraftBlockedAnother")}
         </p>
-      </Show>
-      <Show when={props.entry.scope === "personal" && props.scope === "personal"}>
-        <section class="settings-section skill-sharing mx-auto mt-5 w-full max-w-[65ch] [&>:not(summary)]:mt-3">
-          <div class="settings-rows">
-            <div class="settings-row">
-              <div class="settings-row-copy">
-                <strong>{t("settingsOps.skillsShareTitle")}</strong>
-                <small>
-                  {pending()
-                    ? t("settingsOps.skillsSharePendingDesc")
-                    : t("settingsOps.skillsShareProposeDesc", {
-                        version: state().latest?.revision ?? "",
-                      })}
-                </small>
-              </div>
-              <div class="settings-row-control">
-                <Show when={!shareOpen()}>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={props.busy}
-                    onClick={() => setShareOpen(true)}
-                  >
-                    {pending()
-                      ? t("settingsOps.skillsShareProposedBtn")
-                      : t("settingsOps.skillsShareBtn")}
-                  </button>
-                </Show>
-              </div>
-            </div>
-            <Show when={shareOpen()}>
-              <div class="grid gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-4">
-                <p class="m-0 text-xs text-ink-muted">
-                  {t("settingsOps.skillsShareDialogBody", {
-                    version: state().latest?.revision ?? "",
-                  })}
-                </p>
-                <div class="control-field">
-                  <span class="text-sm font-medium">{t("settingsOps.shareWith")}</span>
-                  <ChoiceSelect
-                    aria-label={t("settingsOps.skillsShareScopeAria", {
-                      name: state().latest?.content.name ?? "",
-                    })}
-                    value={target()}
-                    disabled={props.busy}
-                    options={[
-                      ...(props.projectId
-                        ? [
-                            {
-                              value: "project",
-                              label: props.projectName ?? t("settingsOps.scopeThisProject"),
-                            },
-                          ]
-                        : []),
-                      { value: "system", label: t("settingsOps.scopeKabiro") },
-                    ]}
-                    onChange={(value) => setTarget(value as "project" | "system")}
-                  />
-                </div>
-                <Show when={pending()}>
-                  <p class="m-0 text-xs text-ink-muted">
-                    {t("settingsOps.skillsSharePendingDesc")}
-                  </p>
-                </Show>
-                <div class="control-actions justify-end">
-                  <button type="button" class="quiet-button" onClick={() => setShareOpen(false)}>
-                    {t("common.cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    class="primary-button"
-                    disabled={props.busy || pending()}
-                    onClick={() => {
-                      props.onShare(props.entry, target());
-                      setShareOpen(false);
-                    }}
-                  >
-                    {pending()
-                      ? t("settingsOps.skillsShareProposedBtn")
-                      : t("settingsOps.skillsProposeSharingBtn")}
-                  </button>
-                </div>
-              </div>
-            </Show>
-          </div>
-        </section>
       </Show>
       <Show when={props.entry.revisions.length > 1}>
         <section class="settings-section skill-version-history mx-auto mt-5 w-full max-w-[65ch] [&_section]:mt-3">

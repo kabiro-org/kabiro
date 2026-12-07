@@ -16,7 +16,6 @@ export type LearningFlowRecord = {
 type LearningProposal = LearningView["proposals"][number];
 type LearningReview = LearningView["reviews"][number];
 type LearningApplication = LearningView["applications"][number];
-type LearningComparison = LearningView["comparisons"][number];
 
 const learningTargetLabels = {
   skill: "Skill",
@@ -33,27 +32,21 @@ const newest = <T extends { createdAt: string }>(items: T[]) =>
 
 function applicationDescription(application: LearningApplication, reverted: boolean): string {
   if (reverted) {
-    return application.automaticRecovery
-      ? "Reverted after a matched recovery comparison. The accepted edit and original revision remain in the record."
-      : "Reverted by an explicit decision. The accepted edit and original revision remain in the record.";
+    return "Reverted by an explicit decision. The accepted edit and original revision remain in the record.";
   }
-  const lead = application.automatic
-    ? "Adopted under saved permission after a matched text comparison."
-    : "Applied by an explicit human decision.";
-  return `${lead} Later use: ${application.subsequent.reviewed} of ${application.subsequent.sampled} sampled cases reviewed, ${application.subsequent.problems} with problems. These observations are not causal proof.`;
+  return `Applied by an explicit human decision. Later use: ${application.subsequent.reviewed} of ${application.subsequent.sampled} sampled cases reviewed, ${application.subsequent.problems} with problems. These observations are not causal proof.`;
 }
 
 function applicationFlowRecord(id: string, application: LearningApplication): LearningFlowRecord {
   const reverted = application.state === "reverted";
   const targetLabel = application.targetLabel ?? learningTargetLabels[application.target.kind];
-  const appliedAction = application.automatic ? "Adopted" : "Applied";
   return {
     id: `proposal:${id}`,
     title: application.title,
     at: application.revertedAt ?? application.createdAt,
     dateLabel: application.revertedAt ? "Reverted" : "Applied",
     target: `${targetLabel} · v${application.appliedVersion}`,
-    status: reverted ? "Reverted" : `${appliedAction} v${application.appliedVersion}`,
+    status: reverted ? "Reverted" : `Applied v${application.appliedVersion}`,
     tone: reverted ? "quiet" : "applied",
     mark: reverted ? "square" : "filled",
     description: applicationDescription(application, reverted),
@@ -83,60 +76,8 @@ function closedProposalFlowRecord(
   };
 }
 
-function comparisonStatus(comparison: LearningComparison, kept: boolean, passed: boolean): string {
-  if (comparison.state === "running") return "Comparing";
-  if (comparison.state === "uncertain") return "Unconfirmed";
-  if (comparison.state === "failed") return "Comparison failed";
-  if (kept) return "Kept current";
-  if (comparison.result?.decision === "blocked") return "Adoption blocked";
-  if (passed) return "Comparison passed";
-  return "Not demonstrated";
-}
-
-function comparisonDescription(
-  comparison: LearningComparison,
-  kept: boolean,
-  passed: boolean,
-): string {
-  if (comparison.reason) return comparison.reason;
-  if (kept) {
-    return "The comparison kept the current revision. The actual responses and verdicts are retained.";
-  }
-  if (passed) {
-    return "The comparison recorded a passing result. No applied revision is included in this view; inspect the exact result before assuming a change is active.";
-  }
-  return "A comparison alone is not an adopted change. Inspect its retained responses and decision.";
-}
-
-function comparisonFlowRecord(id: string, comparison: LearningComparison): LearningFlowRecord {
-  const result = comparison.result;
-  const kept = comparison.state === "completed" && result?.decision === "kept";
-  const passed =
-    comparison.state === "completed" &&
-    Boolean(result?.passed) &&
-    !kept &&
-    result?.decision !== "blocked";
-  const tone = comparison.state === "running" ? "pending" : kept || passed ? "quiet" : "attention";
-  return {
-    id: `proposal:${id}`,
-    title: comparison.title,
-    at: comparison.createdAt,
-    dateLabel: "Comparison started",
-    target: `${comparison.phase === "recover" ? "Recovery" : "Adoption"} comparison`,
-    status: comparisonStatus(comparison, kept, passed),
-    tone,
-    mark: kept ? "diamond" : "circle",
-    description: comparisonDescription(comparison, kept, passed),
-    detailId: `work-comparison-${comparison.id}`,
-  };
-}
-
 function openProposalStatus(proposal: LearningProposal): string {
   if (proposal.state === "applied") return "Revision unavailable";
-  const state = proposal.comparisonState;
-  if (state === "running") return "Comparing";
-  if (state === "unconfirmed") return "Unconfirmed";
-  if (state === "not-demonstrated") return "Not demonstrated";
   return "Proposed";
 }
 
@@ -153,7 +94,7 @@ function openProposalFlowRecord(
     dateLabel: "Source review",
     target: proposal.targetLabel ?? learningTargetLabels[proposal.content.target],
     status: openProposalStatus(proposal),
-    tone: proposal.comparisonState === "unconfirmed" || applied ? "attention" : "pending",
+    tone: applied ? "attention" : "pending",
     mark: "circle",
     description: applied
       ? "The proposal records an applied decision, but its exact applied revision is not included in this view."
@@ -174,8 +115,6 @@ function proposalFlowRecord(
   if (proposal?.state === "dismissed" || proposal?.state === "ticket-created") {
     return review ? closedProposalFlowRecord(id, proposal, review) : undefined;
   }
-  const comparison = newest(view.comparisons.filter((item) => item.proposalId === id));
-  if (comparison) return comparisonFlowRecord(id, comparison);
   if (proposal && review) return openProposalFlowRecord(id, proposal, review);
   return undefined;
 }
@@ -226,11 +165,7 @@ export function learningFlowRecords(view: LearningView): LearningFlowRecord[] {
   const records: LearningFlowRecord[] = [];
   const proposals = new Map(view.proposals.map((proposal) => [proposal.id, proposal]));
   const reviewIds = new Set(view.proposals.map((proposal) => proposal.reviewId));
-  const ids = new Set([
-    ...proposals.keys(),
-    ...view.applications.map((item) => item.proposalId),
-    ...view.comparisons.map((item) => item.proposalId),
-  ]);
+  const ids = new Set([...proposals.keys(), ...view.applications.map((item) => item.proposalId)]);
   for (const id of ids) {
     const record = proposalFlowRecord(id, view, proposals);
     if (record) records.push(record);
@@ -260,7 +195,7 @@ export type LearningFlowPipelineItem =
       mark: "circle" | "diamond" | "square" | "filled";
       description: string;
       livePulse?: boolean | undefined;
-      action?: "review-now" | "resume" | "history" | undefined;
+      action?: "review-now" | "history" | undefined;
     };
 
 function observedPipelineAnchor(view: LearningView): LearningFlowPipelineItem {
@@ -285,37 +220,18 @@ function observedPipelineAnchor(view: LearningView): LearningFlowPipelineItem {
 
 function waitingLiveAnchor(view: LearningView): LearningFlowPipelineItem {
   const casePhrase = view.waiting === 1 ? "case is" : "cases are";
-  const action = view.canManage ? (view.enabled ? "review-now" : "resume") : undefined;
+  const action = view.canManage ? "review-now" : undefined;
   return {
     kind: "anchor",
     id: "anchor:live",
     title: "Next review batch",
-    target: view.enabled ? "Queued" : "Paused",
+    target: "Queued",
     status: `${view.waiting} / 6 waiting`,
-    tone: view.enabled ? "pending" : "quiet",
-    mark: view.enabled ? "filled" : "square",
-    livePulse: view.enabled,
-    description: view.enabled
-      ? `${view.waiting} selected ${casePhrase} queued. Starts automatically at 6 cases or after 24 hours.`
-      : `${view.waiting} selected ${casePhrase} waiting, but learning is paused.`,
+    tone: "pending",
+    mark: "filled",
+    livePulse: true,
+    description: `${view.waiting} selected ${casePhrase} queued. Starts automatically at 6 cases or after 24 hours.`,
     action,
-  };
-}
-
-function pausedLiveAnchor(view: LearningView): LearningFlowPipelineItem {
-  const blockedByParent = !view.parentEnabled && view.scope === "personal";
-  return {
-    kind: "anchor",
-    id: "anchor:live",
-    title: "Learning paused",
-    target: "Policy",
-    status: "Paused",
-    tone: "quiet",
-    mark: "square",
-    description: blockedByParent
-      ? "Project learning is paused. Resume project learning to re-enable personal reviews."
-      : "Automatic reviews are paused. Existing history and applied edits remain retained.",
-    action: view.canManage && !blockedByParent ? "resume" : undefined,
   };
 }
 
@@ -335,7 +251,6 @@ function livePipelineAnchor(view: LearningView): LearningFlowPipelineItem {
     };
   }
   if (view.waiting > 0) return waitingLiveAnchor(view);
-  if (!view.enabled) return pausedLiveAnchor(view);
   return {
     kind: "anchor",
     id: "anchor:live",

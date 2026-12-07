@@ -539,7 +539,7 @@ test("native failed steps distinguish local allowance denial from unknown provid
   }
 }, 120_000);
 
-test("native paused Coding resumes only explicitly and journals one retained Session without replay", async () => {
+test("native Coding journals one retained Session across turns and auxiliary compaction without replay", async () => {
   const native = await pinnedOpenCode();
   const processFixture = await kabiroProcess();
   const database = processFixture.connect();
@@ -558,7 +558,7 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     await native.control("/tool", "POST");
     await native.client.session.create({
       id: owned.sessionID,
-      title: "Owned paused Coding",
+      title: "Owned retained Coding",
       location: { directory: "/workspace/project" },
       model: { providerID: "kabiro", id: buildModelID },
     });
@@ -587,16 +587,12 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     if (!turn) throw new Error("Owned native turn missing");
     await database.client`INSERT INTO kabiro.execution_policy(scope,version,policy,timezone,updated_by)
       VALUES('kabiro',1,${JSON.stringify({ ...defaultExecutionPolicy(), codingUSD: 0 })}::jsonb,'UTC',${owned.userID})`;
-    await database.client`UPDATE kabiro.agent_turn
-      SET coding_pause = ${JSON.stringify({ state: "paused", reason: "finish-reserve-used", resumedByTurnId: null, completedAt: null })}::jsonb
-      WHERE id=${turn.id}`;
     await native.control("/deny", "POST");
     await native.control("/release", "POST");
     await observe(
       () => owned.turn(commandID),
       (value) => value?.state === "failed",
     );
-    expect((await controller.get(owned.changeID)).codingPause?.turnID).toBe(turn.id);
     const read = async () => [
       ...(await database.client`SELECT event_id,source,counters FROM kabiro.usage_entry WHERE operation_id=${`turn:${turn.id}`} ORDER BY event_id`),
     ];
@@ -615,16 +611,16 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     });
     const calls = (await native.control()).providerRequests;
     await expect(
-      controller.resume(owned.changeID, owned.userID, crypto.randomUUID(), turn.id),
+      controller.prompt(owned.changeID, "Continue work", owned.userID, crypto.randomUUID()),
     ).rejects.toMatchObject({ code: "conflict" });
     await database.client`UPDATE kabiro.execution_policy SET policy=${JSON.stringify(defaultExecutionPolicy())}::jsonb WHERE scope='kabiro'`;
     await native.control("/clear", "POST");
     await native.control("/hold", "POST");
     expect((await native.control()).providerRequests).toBe(calls);
-    const resumeID = crypto.randomUUID();
+    const followUpID = crypto.randomUUID();
     await Promise.all([
-      controller.resume(owned.changeID, owned.userID, resumeID, turn.id),
-      controller.resume(owned.changeID, owned.userID, resumeID, turn.id),
+      controller.prompt(owned.changeID, "Continue retained work", owned.userID, followUpID),
+      controller.prompt(owned.changeID, "Continue retained work", owned.userID, followUpID),
     ]);
     await observe(
       () => native.control(),
@@ -633,28 +629,27 @@ test("native paused Coding resumes only explicitly and journals one retained Ses
     expect((await native.control()).providerRequests).toBe(calls + 1);
     await native.control("/release", "POST");
     await observe(
-      () => owned.turn(resumeID),
+      () => owned.turn(followUpID),
       (value) => value?.state === "completed",
     );
     expect(await read()).toEqual(before);
     expect(
       await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${owned.changeID}`,
     ).toHaveLength(2);
-    const resumed = await owned.turn(resumeID);
+    const followUp = await owned.turn(followUpID);
     await observe(
       async () =>
-        database.client`SELECT settled_at FROM kabiro.usage_operation WHERE id=${`turn:${resumed?.id}`}`,
+        database.client`SELECT settled_at FROM kabiro.usage_operation WHERE id=${`turn:${followUp?.id}`}`,
       (operations) => Boolean(operations[0]?.["settled_at"]),
-      "Resumed native usage did not finish settlement",
+      "Follow-up native usage did not finish settlement",
     );
-    const resumedEntries = await observe(
+    const followUpEntries = await observe(
       async () =>
-        database.client`SELECT event_id FROM kabiro.usage_entry WHERE operation_id=${`turn:${resumed?.id}`}`,
+        database.client`SELECT event_id FROM kabiro.usage_entry WHERE operation_id=${`turn:${followUp?.id}`}`,
       (entries) => entries.length > 0,
-      "Resumed native usage did not settle",
+      "Follow-up native usage did not settle",
     );
-    expect(resumedEntries).toHaveLength(1);
-    expect((await controller.get(owned.changeID)).codingPause).toBeNull();
+    expect(followUpEntries).toHaveLength(1);
     // Native auxiliary consumption can arrive after the turn's terminal outcome.
     const afterResume = (await native.control()).providerRequests;
     await native.client.session.compact({ sessionID: owned.sessionID });

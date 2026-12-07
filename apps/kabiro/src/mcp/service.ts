@@ -8,7 +8,7 @@ import {
   mcpSaveInput,
 } from "#domain/conversation/mcp-library";
 import { CommandError } from "../command-error";
-import { mcpGrantInput, mcpSharingInput } from "./commands";
+import { mcpGrantInput } from "./commands";
 import type { createMCPConnections } from "./connections";
 
 function command<T>(input: unknown, schema: z.ZodType<T>): T {
@@ -41,13 +41,6 @@ export function createMCPService(
     },
     choose(userID: string, input: z.input<typeof mcpChoiceInput>) {
       return library.choose(command(input, mcpChoiceInput), userID);
-    },
-    propose(userID: string, input: z.input<typeof mcpSharingInput>) {
-      const value = command(input, mcpSharingInput);
-      return library.propose(value.id, value.revisionId, value.target, value.projectId, userID);
-    },
-    accept(userID: string, id: string) {
-      return library.accept(id, userID);
     },
     connect(userID: string, id: string, input: z.input<typeof mcpConnectInput>) {
       // An admitted credential exchange is not owned by a browser request.

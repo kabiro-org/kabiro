@@ -9,7 +9,6 @@ import {
   leaseDuration,
   leaseExpirySql,
   lockTurnChangeIn,
-  notPausedCodingTurn,
   RECOVERABLE_TURN_STATES,
   toTurnRecord,
   turnLeasePredicate,
@@ -45,12 +44,7 @@ export async function claimPendingTurn(database: Database, id: string, milliseco
       ownerExpiresAt: leaseExpirySql(duration),
       updatedAt: expression`now()`,
     })
-    .where(
-      and(
-        turnLeasePredicate(id, "pending", { kind: "claimable" }),
-        notPausedCodingTurn(database, id),
-      ),
-    )
+    .where(turnLeasePredicate(id, "pending", { kind: "claimable" }))
     .returning();
   return rows[0] ? toTurnRecord(rows[0]) : null;
 }

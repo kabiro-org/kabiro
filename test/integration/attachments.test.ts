@@ -46,7 +46,7 @@ function memoryObjects() {
   return { blobs, objects };
 }
 
-test("native Attachment functions preserve private upload identity, draft sequence, publication and current SQL authority", async () => {
+test("native Attachment functions preserve private upload identity, publication and current SQL authority", async () => {
   const f = await fixture();
   const other = crypto.randomUUID(),
     draft = crypto.randomUUID(),
@@ -107,13 +107,6 @@ test("native Attachment functions preserve private upload identity, draft sequen
       f.userID,
     );
     expect(await fixtureValue(upload, "upload").json()).toMatchObject({ id, state: "ready" });
-    await native("retainAttachmentDraft", [f.projectID, draft, { sequence: 3, ids: [id, id] }]);
-    await native("retainAttachmentDraft", [f.projectID, draft, { sequence: 2, ids: [] }]);
-    const [retained] = await f.database.client<{ sequence: number; ids: string[] }[]>`
-      SELECT sequence::float8 AS sequence,attachment_ids AS ids
-      FROM kabiro.attachment_draft
-      WHERE draft_id=${draft} AND user_id=${f.userID}`;
-    expect(retained).toEqual({ sequence: 3, ids: [id] });
     expect(await native("getAttachmentUsage", [f.projectID])).toMatchObject({
       usedBytes: bytes.byteLength * 2,
     });
@@ -236,12 +229,6 @@ test("private uploads, publication, exact Build snapshots and retained history u
     expect(continuedContext).toContain(chatInput.id);
     expect(continuedContext).toContain("Explain the reference without changing source.");
     expect(await (await store.read(otherUser, input.id)).text()).toContain("7319");
-    await expect(
-      Promise.resolve(
-        owned.database
-          .client`UPDATE kabiro.attachment SET sha256=${"f".repeat(64)} WHERE id=${input.id}`,
-      ),
-    ).rejects.toThrow("immutable");
     await owned.database
       .client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id=${input.id}`;
     await store.sweep();
@@ -626,7 +613,7 @@ test.each(["agent", "integration"] as const)(
   30000,
 );
 
-test("cumulative storage does not block concurrent uploads and cleanup retains drafts and uncertain bytes", async () => {
+test("cumulative storage does not block concurrent uploads and cleanup retains recent and uncertain bytes", async () => {
   const f = await fixture();
   const memory = memoryObjects();
   let failDelete = false;
@@ -664,15 +651,9 @@ test("cumulative storage does not block concurrent uploads and cleanup retains d
       SELECT gen_random_uuid(),${f.projectID},${f.userID},'existing-upload.txt','text/plain',
         ${"a".repeat(64)},${store.limits.fileBytes},${store.limits.fileBytes},'uploading'
       FROM generate_series(1,256)`;
-    const retained = make(60);
-    await store.begin(f.userID, retained.input);
-    await store.upload(f.userID, retained.input.id, retained.bytes);
-    const draft = crypto.randomUUID();
-    await store.retainDraft(f.userID, f.projectID, draft, {
-      sequence: 2,
-      ids: [retained.input.id],
-    });
-    await store.retainDraft(f.userID, f.projectID, draft, { sequence: 1, ids: [] });
+    const recent = make(60);
+    await store.begin(f.userID, recent.input);
+    await store.upload(f.userID, recent.input.id, recent.bytes);
     const contenders = [make(30), make(30)];
     const outcomes = await Promise.allSettled(
       contenders.map((item) => store.begin(f.userID, item.input)),
@@ -680,16 +661,12 @@ test("cumulative storage does not block concurrent uploads and cleanup retains d
     expect(outcomes.filter((result) => result.status === "fulfilled")).toHaveLength(2);
     expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(historicalBytes + 120);
     await f.database.client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days'
-        WHERE id IN ${f.database.client([retained.input.id, ...contenders.map((item) => item.input.id)])}`;
+        WHERE id IN ${f.database.client(contenders.map((item) => item.input.id))}`;
     await store.sweep();
     expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(historicalBytes + 60);
-    expect((await store.metadata(f.userID, retained.input.id)).state).toBe("ready");
-    await store.retainDraft(f.userID, f.projectID, draft, { sequence: 3, ids: [] });
-    const [cleared] = await f.database.client<{ sequence: number; ids: string[] }[]>`
-      SELECT sequence::float8 AS sequence,attachment_ids AS ids
-      FROM kabiro.attachment_draft
-      WHERE draft_id=${draft} AND user_id=${f.userID}`;
-    expect(cleared).toEqual({ sequence: 3, ids: [] });
+    expect((await store.metadata(f.userID, recent.input.id)).state).toBe("ready");
+    await f.database.client`UPDATE kabiro.attachment SET created_at=now()-interval '2 days'
+        WHERE id=${recent.input.id}`;
     failDelete = true;
     await expect(store.sweep()).rejects.toThrow("uncertain deletion");
     expect((await store.usage(f.projectID, f.userID)).usedBytes).toBe(historicalBytes + 60);

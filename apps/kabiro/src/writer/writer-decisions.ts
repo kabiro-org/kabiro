@@ -1,12 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "#db/client";
-import {
-  auditEvent,
-  change,
-  changeEditingRequest,
-  changeWriter,
-  developmentWorkspace,
-} from "#db/schema";
+import { auditEvent, change, changeWriter, developmentWorkspace } from "#db/schema";
 import type { SourceRoleFence, WriterActivity } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
@@ -46,7 +40,6 @@ export type WriterView = {
     connected: boolean;
   } | null;
   handoffKind: "takeover" | "release";
-  requests: { id: string; requester: { id: string; name: string }; epoch: number }[];
 };
 
 export type WriterRuntimeBoundary = {
@@ -77,8 +70,6 @@ export type WriterContext = ChangeWriterControllerOptions & {
 
 export type HumanTransfer = {
   epoch: number;
-  approverID?: string;
-  requestID?: string;
 };
 
 export async function withExclusiveWriter<T>(
@@ -105,10 +96,9 @@ export async function recordEditingDecision(
     commandID: string;
     changeID: string;
     actorID: string;
-    kind: "release" | "takeover" | "approve" | "idle-takeover";
+    kind: "release" | "takeover" | "idle-takeover";
     fromEpoch: number;
     targetUserID: string | null;
-    requestID: string | null;
   },
 ) {
   await db.insert(auditEvent).values({
@@ -124,7 +114,6 @@ export async function recordEditingDecision(
       fromEpoch: input.fromEpoch,
       toEpoch: input.fromEpoch + 1,
       targetUserId: input.targetUserID,
-      requestId: input.requestID,
     },
   });
 }
@@ -151,18 +140,4 @@ export async function beginWriterHandoff(
       updatedAt: query`now()`,
     })
     .where(eq(changeWriter.changeId, changeID));
-}
-
-export async function supersedeEditingRequests(db: WriterTransactionDB, changeID: string) {
-  await db
-    .update(changeEditingRequest)
-    .set({
-      state: "superseded",
-      decidedAt: query`now()`,
-      completedAt: query`now()`,
-      updatedAt: query`now()`,
-    })
-    .where(
-      and(eq(changeEditingRequest.changeId, changeID), eq(changeEditingRequest.state, "requested")),
-    );
 }

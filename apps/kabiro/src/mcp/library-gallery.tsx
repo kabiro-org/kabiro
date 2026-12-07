@@ -1,10 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
-import {
-  type MCPDefinition,
-  type MCPLibraryView,
-  recommendedMCPs,
-} from "#domain/conversation/mcp-library";
+import { type MCPDefinition, recommendedMCPs } from "#domain/conversation/mcp-library";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Input } from "../ui/input";
@@ -249,16 +245,12 @@ export function MCPLibraryScopeContext(props: {
 export function MCPLibraryGallery(props: {
   hidden: boolean;
   monitoringSetup: boolean;
-  scope: MCPScope;
   hasView: boolean;
-  proposals: MCPLibraryView["proposals"];
   entries: MCPEntry[];
   hasActiveSearchOrFilters: boolean;
-  busy: boolean;
   setupBlocked: boolean;
   hasDraft: boolean;
   onGalleryRef: (element: HTMLDivElement) => void;
-  onAcceptProposal: (proposalId: string) => void;
   onOpenEntry: (item: MCPEntry) => void;
   onClearFilters: () => void;
   onSelectRecommendation: (suggestion: MCPDefinition) => void;
@@ -269,39 +261,6 @@ export function MCPLibraryGallery(props: {
       hidden={props.hidden}
       ref={props.onGalleryRef}
     >
-      <Show when={!props.monitoringSetup && props.scope !== "personal"}>
-        <section
-          class="skill-proposals mb-4 border-b border-line-subtle pb-4 [&>p]:mt-2 [&>p]:text-ink-muted"
-          aria-label={t("settingsOps.mcpProposalsAria")}
-        >
-          <h3>{t("settingsOps.mcpProposalsHeading")}</h3>
-          <For each={props.proposals.filter((proposal) => proposal.target === props.scope)}>
-            {(proposal) => (
-              <section class="skill-proposal mt-3 grid gap-2 [&_button]:justify-self-start">
-                <h4>
-                  {proposal.revision.content.name} · v{proposal.revision.revision}
-                </h4>
-                <p>{proposal.revision.content.description}</p>
-                <p class="mcp-endpoint text-ink-muted [overflow-wrap:anywhere]">
-                  {proposal.revision.content.endpoint}
-                </p>
-                <p>{t("settingsOps.mcpProposalAcceptDesc")}</p>
-                <button
-                  type="button"
-                  class="quiet-button"
-                  disabled={props.busy || props.setupBlocked}
-                  onClick={() => props.onAcceptProposal(proposal.id)}
-                >
-                  {t("settingsOps.addToSharedLibrary")}
-                </button>
-              </section>
-            )}
-          </For>
-          <Show when={!props.proposals.some((proposal) => proposal.target === props.scope)}>
-            <p>{t("settingsOps.mcpProposalsEmpty")}</p>
-          </Show>
-        </section>
-      </Show>
       <Show when={props.hasView} fallback={<SettingsGallerySkeleton variant="mcp" count={6} />}>
         <section
           class="skill-gallery mcp-gallery grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1"

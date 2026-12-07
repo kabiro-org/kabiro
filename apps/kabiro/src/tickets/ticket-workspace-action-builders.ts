@@ -26,7 +26,6 @@ export type HeaderActionContext = {
 
 const IDE_HIDDEN_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
 const RETRY_REVIEW_STATES = new Set(["incomplete", "failed", "stopped"]);
-const RESUME_CODING_BUSY_STATES = new Set(["dispatching", "running"]);
 
 function buildInterviewAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (!ctx.canInterview || ctx.props.clarificationAction.status) return undefined;
@@ -187,17 +186,6 @@ function buildCancelImplementationAction(ctx: HeaderActionContext): TicketHeader
   };
 }
 
-function buildResumeCodingAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  if (ctx.ticket.trashedAt || !ctx.props.codingPause) return undefined;
-  return {
-    id: "resume-coding",
-    label: "Resume implementation",
-    disabled:
-      ctx.props.pending || RESUME_CODING_BUSY_STATES.has(ctx.props.change?.buildTurnState ?? ""),
-    run: () => ctx.props.onResumeCoding?.(),
-  };
-}
-
 function buildResumeChecksAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   const delivery = ctx.props.delivery;
   if (ctx.ticket.trashedAt || !ctx.props.canDevelop || !ctx.props.onResumeChecks) return undefined;
@@ -220,7 +208,7 @@ function canRetryReviewChange(change: TicketWorkspaceProps["change"]): boolean {
 
 function buildRetryReviewAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (ctx.ticket.trashedAt || ctx.canDeliver || ctx.implementationBusy) return undefined;
-  if (ctx.props.codingPause || !ctx.props.onRetryReview) return undefined;
+  if (!ctx.props.onRetryReview) return undefined;
   if (!canRetryReviewChange(ctx.props.change)) return undefined;
   if (!RETRY_REVIEW_STATES.has(ctx.props.delivery?.reviewState ?? "")) return undefined;
   return {
@@ -273,7 +261,6 @@ const ACTION_BUILDERS: ReadonlyArray<(ctx: HeaderActionContext) => TicketHeaderA
     buildIncompleteImplementAction,
     buildImplementAction,
     buildCancelImplementationAction,
-    buildResumeCodingAction,
     buildResumeChecksAction,
     buildRetryReviewAction,
     buildRevisionAction,

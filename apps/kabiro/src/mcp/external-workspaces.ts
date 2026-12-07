@@ -6,20 +6,20 @@ import {
   exists,
   sql as expression,
   inArray,
+  isNotNull,
   isNull,
   or,
-  isNotNull,
 } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   change,
   developmentWorkspace,
   projectMembership,
   runtimeAttempt,
   ticket,
   workspaceShare,
-  accountAccess,
 } from "#db/schema";
 import { workspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -128,7 +128,7 @@ export function registerWorkspaceTools(
 
   tool(
     "takeOverTicketEditing",
-    "Deliberately take over the exact observed Ticket writer epoch through Kabiro's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Kabiro's request/release rules.",
+    "Deliberately take over the exact observed Ticket writer epoch through Kabiro's existing handoff. This stops and fences previous Agent work, but grants no requirements or Delivery approval and starts no inference. Active human editing still follows Kabiro's release rules.",
     workspaceInput.extend({
       requestID: z.uuid(),
       epoch: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

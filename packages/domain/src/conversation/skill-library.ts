@@ -50,15 +50,6 @@ export const skillLibraryView = z.object({
   choices: z.array(skillChoiceView),
   canManageProject: z.boolean(),
   canManageSystem: z.boolean(),
-  proposals: z.array(
-    z.object({
-      id: z.uuid(),
-      revisionId: z.uuid(),
-      target: z.enum(["project", "system"]),
-      projectId: z.uuid().nullable(),
-      name: z.string(),
-    }),
-  ),
 });
 export type SkillLibraryView = z.infer<typeof skillLibraryView>;
 

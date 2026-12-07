@@ -319,7 +319,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Prüfe belegte Vorschläge, bevor du sie übernimmst oder als Ticket teilst.",
   learningWaitingCaseOne: "{{ count }} ausgewählter Fall wartet auf eine Prüfung.",
   learningWaitingCaseOther: "{{ count }} ausgewählte Fälle warten auf eine Prüfung.",
-  learningWaitingPaused: "Pausiert, solange Lernen deaktiviert ist.",
   learningWaitingDefault: "Startet bei 6 ausgewählten Fällen oder nach 24 Stunden.",
   learningReviewRunning: "Eine Prüfung dieser Arbeit läuft gerade.",
   learningWhyThisChange: "Warum diese Änderung",
@@ -327,24 +326,12 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningCreateTicket: "Ticket erstellen",
   learningDismissProposal: "Verwerfen",
   learningPolicyTitle: "Lernrichtlinie",
-  learningPolicyDesc: "Steuere automatische Hintergrundprüfungen und verglichene Skill-Updates.",
   learningPolicyCounts:
     "{{ observed }} beobachtet · {{ selected }} ausgewählt · {{ reviewed }} geprüft",
   learningHowReviewsWork: "So funktionieren Prüfungen",
   learningHistoryEvidenceCount: "Verlauf & Belege ({{ count }})",
   learningAutoReviewOn: "Automatische Prüfung aktiv",
-  learningPaused: "Lernen pausiert",
-  learningParentPausedHint:
-    "Das Projekt-Lernen ist pausiert. Deine persönliche Einstellung kann das nicht überschreiben.",
   learningBatchCadenceHint: "Gebündelte Prüfung nach 6 ausgewählten Fällen oder 24 Stunden.",
-  learningPauseAction: "Lernen pausieren",
-  learningResumeAction: "Lernen fortsetzen",
-  learningAutoSkillsAllowed: "Automatische Skill-Updates · Erlaubt",
-  learningAutoSkillsOff: "Automatische Skill-Updates · Aus",
-  learningAutoSkillsDesc:
-    "Kleine verglichene Anpassungen an aktiven Planungs-Skills nach isolierten Replays und bestandener Bewertung.",
-  learningStopAutoSkills: "Automatische Skill-Updates stoppen",
-  learningAllowAutoSkills: "Verglichene Skill-Updates erlauben",
   learningWorkQualityCost: "Arbeit, Qualität & Kosten",
   learningWorkSummaryPersonal: "Letzte 28 Tage deiner privaten Arbeit.",
   learningWorkSummaryShared: "Letzte 28 Tage abgeschlossener Arbeit und Prüfabdeckung.",
@@ -394,14 +381,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningBefore: "Vorher",
   learningProposedPassage: "Vorgeschlagener Abschnitt",
   learningAfter: "Nachher",
-  learningComparisonNotDemonstrated:
-    "Der verglichene Text-Replay hat keine Verbesserung gezeigt. Die manuelle Übernahme bleibt deine Entscheidung.",
-  learningComparisonRunning:
-    "Ein verglichener Text-Replay läuft gerade. Wenn du jetzt übernimmst, triffst du stattdessen eine ausdrückliche menschliche Entscheidung.",
-  learningComparisonUnconfirmed:
-    "Der Vergleich hat kein Ergebnis geliefert und wird nicht automatisch wiederholt. Die manuelle Übernahme bleibt deine Entscheidung.",
-  learningComparisonNotBenchmarked:
-    "Diese Änderung wurde nicht gebenchmarkt. Die Übernahme protokolliert deine ausdrückliche Entscheidung, keine nachgewiesene Verbesserung.",
   learningEditEffectSkill:
     "Neue Arbeit übernimmt die Version des zuständigen Bereichs. Bereits laufende Durchläufe behalten ihre exakten Skill-Revisionen.",
   learningEditEffectKnowledge:
@@ -456,7 +435,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Eine gebündelte Prüfung bewertet gespeicherte Fälle anhand fester Kalibrierungsregeln.",
   learningFlowReviewDesc:
     "Gebündelte Prüfungen bewerten gespeicherte Belege und schlagen nur bei klarer Grundlage exakte, prüfbare Änderungen vor.",
-  learningFlowAutoAdoptOn: "Auto-Übernahme aktiv",
   learningFlowHumanApproval: "Manuelle Freigabe",
   learningFlowAdoptedChanges: "Übernommene Änderungen",
   learningFlowActiveCount: "{{ count }} aktiv",
@@ -471,8 +449,6 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
     "Freigegebene oder geprüfte Verbesserungen greifen sauber in künftigen Sitzungen mit Ein-Klick-Rückgängig.",
   learningFlowActivePass: "Aktiver Durchlauf",
   learningFlowReviewingBatch: "Batch wird geprüft",
-  learningFlowLoopPaused: "Schleife pausiert",
-  learningFlowPaused: "Pausiert",
   learningFlowBatchQueued: "Batch vorgemerkt",
   learningFlowQueuedOf: "{{ count }} von {{ total }} vorgemerkt",
   learningFlowClosedLoopActive: "Regelkreis aktiv",
@@ -493,10 +469,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningStateReverted: "Zurückgesetzt",
   learningStateApplied: "Übernommen",
   learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · Version {{ version }} · {{ date }}",
-  learningAdoptedAuto:
-    "Auf Grundlage gespeicherter Freigabe nach verglichenem Text-Replay übernommen.",
   learningAppliedHuman: "Durch ausdrückliche menschliche Entscheidung übernommen.",
-  learningRevertedRecovery: "Nach einem verglichenen Wiederherstellungs-Replay zurückgesetzt.",
   learningLaterUse:
     "Spätere Nutzung: {{ sampled }} erfasst · {{ reviewed }} geprüft · {{ problems }} mit Problemen.",
   learningInspectEditUses: "Änderung & Stichproben prüfen",
@@ -519,23 +492,7 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningCreatedTicketsAria: "Erstellte Verbesserungs-Tickets",
   learningImprovementTickets: "Verbesserungs-Tickets",
   learningTicketCreatedApproval: "Ticket erstellt · Freigabe weiterhin erforderlich",
-  learningComparedChanges: "Verglichene Änderungen",
-  learningComparedChangesCount: "Verglichene Änderungen · {{ count }}",
-  learningComparedChangesDesc:
-    "Verglichene, werkzeugfreie Text-Replays mit festem Modell und fester Rubrik. Dies prüft das beobachtete Anweisungsproblem, nicht die gesamte Kabiro-Qualität oder Live-Tool-Verhalten.",
-  learningPhaseRecovery: "Wiederherstellung",
-  learningPhaseAdoption: "Übernahme",
-  learningHideDetails: "Details ausblenden",
   learningInspect: "Prüfen",
-  learningSkillPersonal: "Persönlicher Skill",
-  learningSkillProject: "Projekt-Skill",
-  learningBaselineVersion: "Basisversion {{ version }}",
-  learningBaselineInstruction: "Basis-Anweisung",
-  learningCandidateInstruction: "Kandidaten-Anweisung",
-  learningTaskNumber: "Aufgabe {{ number }}",
-  learningCandidateResponse: "Kandidaten-Antwort",
-  learningBaselineResponse: "Basis-Antwort",
-  learningNotJudged: "Nicht bewertet",
   learningReviewHistoryAria: "Prüfverlauf und Belege",
   learningReviewHistoryCount: "Prüfverlauf & Belege · {{ count }}",
   learningNoReviewYet:

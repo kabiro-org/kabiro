@@ -1,13 +1,9 @@
 import type { Accessor } from "solid-js";
 import type { LibraryCoverKey } from "#domain/conversation/library-covers";
 import type { SkillLibraryEntry, SkillLibraryView } from "#domain/conversation/skill-library";
-import type { SkillRevision } from "#domain/conversation/skills";
 import { serverCall } from "../server-functions/result";
 import {
-  acceptSkillSharing,
   checkSkillSourceUpdate,
-  getSkillRevision,
-  proposeSkillSharing,
   saveSkillChoice,
   saveSkillCover,
 } from "../server-functions/skills";
@@ -22,8 +18,6 @@ export function createSkillLibraryCommands(options: {
   mutate: (action: () => Promise<unknown>, message: string) => Promise<boolean>;
   onOpenSourceUpdate: (updater: (surface: SkillSurfaceState) => SkillSurfaceState) => void;
   onFocusEditor: () => void;
-  onInspected: (inspected: { proposalId: string; revision: SkillRevision } | undefined) => void;
-  onAccepted: (libraryId: string) => void;
 }) {
   const choose: ChooseSkill = (entry, target, selectedRole, state, revisionId) => {
     const current = skillAvailability(entry, options.view()?.choices ?? [], target, selectedRole);
@@ -79,48 +73,6 @@ export function createSkillLibraryCommands(options: {
     }, "Source check complete");
   }
 
-  function share(entry: SkillLibraryEntry, target: "project" | "system") {
-    const revision = entry.revisions[0];
-    if (!revision) return;
-    const projectId = options.projectId();
-    void options.mutate(
-      () =>
-        serverCall(
-          proposeSkillSharing({
-            data: [
-              {
-                id: crypto.randomUUID(),
-                revisionId: revision.id,
-                target,
-                ...(target === "project" ? { projectId } : {}),
-              },
-            ],
-          }),
-        ),
-      "Exact version proposed for sharing",
-    );
-  }
-
-  function inspectProposal(proposalId: string, revisionId: string) {
-    const projectId = options.projectId();
-    void options.mutate(async () => {
-      const revision = await serverCall(
-        projectId
-          ? getSkillRevision({ data: [revisionId, projectId] })
-          : getSkillRevision({ data: [revisionId] }),
-      );
-      options.onInspected({ proposalId, revision });
-    }, "Proposed version opened");
-  }
-
-  function acceptProposal(proposalId: string) {
-    void options.mutate(async () => {
-      const result = await serverCall(acceptSkillSharing({ data: [proposalId] }));
-      options.onAccepted(result.libraryId);
-      options.onInspected(undefined);
-    }, "Version added to the shared library. Enable it for new work.");
-  }
-
   function saveCover(libraryId: string, key: LibraryCoverKey, expectedVersion: number) {
     return options.mutate(
       () => serverCall(saveSkillCover({ data: [{ libraryId, key, expectedVersion }] })),
@@ -128,5 +80,5 @@ export function createSkillLibraryCommands(options: {
     );
   }
 
-  return { choose, checkSource, share, inspectProposal, acceptProposal, saveCover };
+  return { choose, checkSource, saveCover };
 }
