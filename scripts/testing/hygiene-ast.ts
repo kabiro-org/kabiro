@@ -16,7 +16,14 @@ export function findSignalPropBagViolations(file: string, source: string): strin
     let count = 0;
     for (const member of members) {
       if (!ts.isPropertySignature(member) || !member.type) continue;
-      if (/\b(?:Source)?Accessor\s*</.test(member.type.getText(syntax))) count += 1;
+      if (/\b(?:Source)?Accessor\s*</.test(member.type.getText(syntax))) {
+        count += 1;
+      } else if (ts.isFunctionTypeNode(member.type) && member.type.parameters.length === 0) {
+        const returnType = member.type.type.getText(syntax).trim();
+        if (returnType !== "void" && !returnType.startsWith("Promise<")) {
+          count += 1;
+        }
+      }
     }
     return count;
   }

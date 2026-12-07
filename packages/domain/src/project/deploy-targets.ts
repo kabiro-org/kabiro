@@ -106,6 +106,7 @@ export const deployTargetSaveInput = z
     /** Advanced (optional): external secret store names referenced by enterprise IaC. */
     externalSecretRefs: z.array(z.string().trim().min(1).max(160)).max(64).optional(),
   })
+  .strict()
   .superRefine((val, ctx) => {
     if (val.authMode === "oidc" && !providerSupportsOidc(val.provider)) {
       ctx.addIssue({
@@ -359,14 +360,16 @@ export function summarizeDeployPlan(
   return summary;
 }
 
-export const deployTargetVerifyDraftInput = z.object({
-  name: z.string().trim().min(1).max(80).default("Target"),
-  provider: deployTargetProvider,
-  environment: deployTargetEnvironment,
-  authMode: deployTargetAuthMode.default("token"),
-  oidcRoleArn: z.string().trim().max(300).optional(),
-  providerToken: z.string().max(65_536).optional(),
-});
+export const deployTargetVerifyDraftInput = z
+  .object({
+    name: z.string().trim().min(1).max(80).default("Target"),
+    provider: deployTargetProvider,
+    environment: deployTargetEnvironment,
+    authMode: deployTargetAuthMode.default("token"),
+    oidcRoleArn: z.string().trim().max(300).optional(),
+    providerToken: z.string().max(65_536).optional(),
+  })
+  .strict();
 export type DeployTargetVerifyDraftInput = z.input<typeof deployTargetVerifyDraftInput>;
 
 export type DeployTargetConnectionTestResult = {

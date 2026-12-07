@@ -80,17 +80,24 @@ function extractReturnedUrl(value: unknown): string | null {
   return typeof value["url"] === "string" ? value["url"] : null;
 }
 
+export function isSessionPolicyDisallowed(
+  session: { readonly loginMethod: string; readonly authenticatedAt: Date },
+  userId: string,
+  policy: IdentityPolicy,
+): boolean {
+  if (session.loginMethod === "identity-test") return true;
+  if (policy.emergencyOnly && userId !== emergencyAdministratorID) return true;
+  return (
+    session.loginMethod === "sso" &&
+    Date.now() - session.authenticatedAt.getTime() > SSO_SESSION_MAX_AGE_MS
+  );
+}
+
 function isDisallowedSession(result: unknown, policy: IdentityPolicy): boolean {
   if (!isRecord(result) || !("session" in result)) return false;
   const parsed = sessionPolicyFields.safeParse(result["session"]);
   if (!parsed.success) return false;
-  if (parsed.data.loginMethod === "identity-test") return true;
-  if (policy.emergencyOnly && extractReturnedUserId(result) !== emergencyAdministratorID)
-    return true;
-  return (
-    parsed.data.loginMethod === "sso" &&
-    Date.now() - parsed.data.authenticatedAt.getTime() > SSO_SESSION_MAX_AGE_MS
-  );
+  return isSessionPolicyDisallowed(parsed.data, extractReturnedUserId(result) ?? "", policy);
 }
 
 async function prepareSsoSignInContext(

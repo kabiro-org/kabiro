@@ -218,7 +218,7 @@ export function WorkspaceSharingDialog(props: {
                   <span>{member().name}</span>
                   <ChoiceSelect
                     aria-label={t("workspace.sharingAccessForMember", { name: member().name })}
-                    data-member-id={member().userID}
+                    triggerDataAttributes={{ "data-member-id": member().userID }}
                     value={member().permission ?? "private"}
                     disabled={props.busy}
                     options={[

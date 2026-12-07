@@ -62,6 +62,16 @@ interface StudioViewModelDependencies {
   >;
 }
 
+interface DesktopRuntimeSignals {
+  epicProposals: SourceAccessor<Record<string, EpicProposal>>;
+  detail: Accessor<TicketDetail | undefined>;
+  delivery: Accessor<DeliveryView | undefined>;
+  changes: Accessor<Change[]>;
+  attempts: Accessor<RuntimeAttempt[]>;
+  appPreviews: Accessor<AppPreview[]>;
+  modelRelayConfigured: SourceAccessor<boolean>;
+}
+
 export interface KabiroViewModelsDependencies {
   bootstrap: KabiroDesktopProps;
   userProfile?: Accessor<UserProfileSnapshot>;
@@ -104,13 +114,7 @@ export interface KabiroViewModelsDependencies {
   setChatThreadTicketID: Setter<string | undefined>;
   assistantContextLoading: () => boolean;
   assistantPending: () => boolean;
-  epicProposals: SourceAccessor<Record<string, EpicProposal>>;
-  detail: Accessor<TicketDetail | undefined>;
-  delivery: Accessor<DeliveryView | undefined>;
-  changes: Accessor<Change[]>;
-  attempts: Accessor<RuntimeAttempt[]>;
-  appPreviews: Accessor<AppPreview[]>;
-  modelRelayConfigured: SourceAccessor<boolean>;
+  runtimeState: DesktopRuntimeSignals;
   refreshModelAvailability: () => Promise<void>;
   browserRepository: () => string | undefined;
   canDevelopProject: () => boolean;

@@ -37,34 +37,38 @@ const projectAgentRevisionSchema = z.object({
 });
 export type ProjectAgentRevision = z.infer<typeof projectAgentRevisionSchema>;
 
-export const projectAgentCreateInput = z.object({
-  name: z.string().trim().min(1).max(120),
-  slug: z.string().trim().min(1).max(80).optional(),
-  description: z.string().trim().max(500).default(""),
-  instructions: z.string().max(50_000).default(""),
-  modelId: z.string().trim().min(1).max(160).nullable().optional(),
-  temperature: z.number().min(0).max(2).nullable().optional(),
-  memoryEnabled: z.boolean().default(true),
-  mcpConnectionIds: z.array(z.uuid()).max(20).default([]),
-  subAgentIds: z.array(z.uuid()).max(20).default([]),
-  skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).default([]),
-  capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
-});
+export const projectAgentCreateInput = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    slug: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(500).default(""),
+    instructions: z.string().max(50_000).default(""),
+    modelId: z.string().trim().min(1).max(160).nullable().optional(),
+    temperature: z.number().min(0).max(2).nullable().optional(),
+    memoryEnabled: z.boolean().default(true),
+    mcpConnectionIds: z.array(z.uuid()).max(20).default([]),
+    subAgentIds: z.array(z.uuid()).max(20).default([]),
+    skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).default([]),
+    capabilities: projectAgentCapabilitiesSchema.default(DEFAULT_AGENT_CAPABILITIES),
+  })
+  .strict();
 export type ProjectAgentCreate = z.input<typeof projectAgentCreateInput>;
 
-export const projectAgentUpdateInput = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  description: z.string().trim().max(500).optional(),
-  instructions: z.string().max(50_000).optional(),
-  modelId: z.string().trim().min(1).max(160).nullable().optional(),
-  temperature: z.number().min(0).max(2).nullable().optional(),
-  memoryEnabled: z.boolean().optional(),
-  mcpConnectionIds: z.array(z.uuid()).max(20).optional(),
-  subAgentIds: z.array(z.uuid()).max(20).optional(),
-  skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).optional(),
-  capabilities: projectAgentCapabilitiesSchema.optional(),
-  recordRevision: z.boolean().optional(),
-});
+export const projectAgentUpdateInput = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    description: z.string().trim().max(500).optional(),
+    instructions: z.string().max(50_000).optional(),
+    modelId: z.string().trim().min(1).max(160).nullable().optional(),
+    temperature: z.number().min(0).max(2).nullable().optional(),
+    memoryEnabled: z.boolean().optional(),
+    mcpConnectionIds: z.array(z.uuid()).max(20).optional(),
+    subAgentIds: z.array(z.uuid()).max(20).optional(),
+    skills: z.array(projectAgentSkillSchema).max(PROJECT_AGENT_MAX_SKILLS).optional(),
+    capabilities: projectAgentCapabilitiesSchema.optional(),
+    recordRevision: z.boolean().optional(),
+  })
+  .strict();
 export type ProjectAgentUpdate = z.input<typeof projectAgentUpdateInput>;
 
 const projectAgentViewSchema = z.object({
@@ -91,11 +95,13 @@ const projectAgentViewSchema = z.object({
 });
 export type ProjectAgentView = z.infer<typeof projectAgentViewSchema>;
 
-export const projectAgentEvalCreateInput = z.object({
-  name: z.string().trim().min(1).max(120),
-  prompt: z.string().trim().min(1).max(4000),
-  expected: z.string().trim().min(1).max(4000),
-});
+export const projectAgentEvalCreateInput = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    prompt: z.string().trim().min(1).max(4000),
+    expected: z.string().trim().min(1).max(4000),
+  })
+  .strict();
 export type ProjectAgentEvalCreate = z.input<typeof projectAgentEvalCreateInput>;
 
 const projectAgentEvalViewSchema = z.object({
@@ -159,18 +165,22 @@ const projectAgentChatMessageInput = z.object({
 });
 export type ProjectAgentChatMessage = z.infer<typeof projectAgentChatMessageInput>;
 
-export const projectAgentChatRequestInput = z.object({
-  threadId: z.string().trim().min(1).max(120).optional(),
-  message: z.string().trim().min(1).max(20_000),
-  history: z.array(projectAgentChatMessageInput).max(40).default([]),
-});
+export const projectAgentChatRequestInput = z
+  .object({
+    threadId: z.string().trim().min(1).max(120).optional(),
+    message: z.string().trim().min(1).max(20_000),
+    history: z.array(projectAgentChatMessageInput).max(40).default([]),
+  })
+  .strict();
 export type ProjectAgentChatRequest = z.input<typeof projectAgentChatRequestInput>;
 
-export const projectAgentKnowledgeUploadInput = z.object({
-  fileName: z.string().trim().min(1).max(180),
-  mediaType: z.string().trim().min(1).max(160),
-  base64: z.string().min(1).max(14_000_000),
-});
+export const projectAgentKnowledgeUploadInput = z
+  .object({
+    fileName: z.string().trim().min(1).max(180),
+    mediaType: z.string().trim().min(1).max(160),
+    base64: z.string().min(1).max(14_000_000),
+  })
+  .strict();
 export type ProjectAgentKnowledgeUpload = z.input<typeof projectAgentKnowledgeUploadInput>;
 
 const repoWorkflowNodeSchema = z.object({

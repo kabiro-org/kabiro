@@ -213,8 +213,13 @@ func (manager *Manager) wait(command *workspaceCommand, process *exec.Cmd) {
 	command.process = nil
 	manager.completed = append(manager.completed, command.view.ID)
 	if len(manager.completed) > 128 {
-		oldest := manager.commands[manager.completed[0]]
-		oldest.stdout.data, oldest.stderr.data = nil, nil
+		oldest := manager.commands[manager.completed[len(manager.completed)-129]]
+		if oldest != nil {
+			oldest.stdout.data, oldest.stderr.data = nil, nil
+		}
+	}
+	if len(manager.completed) > 512 {
+		delete(manager.commands, manager.completed[0])
 		manager.completed = manager.completed[1:]
 	}
 	view := manager.snapshot(command, protocol.CommandRead{})

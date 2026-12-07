@@ -35,7 +35,7 @@ export function buildAssistantPanelModel(
     consumeComposerRequest: composerRequests.consumeComposerRequest,
     nextInboxItem: inboxState.nextInboxItem,
     preparingImplementation: presentation.preparingImplementation,
-    detail: dependencies.detail,
+    detail: dependencies.runtimeState.detail,
     collapseTicketChat: () => {
       if (windowState.narrowViewport()) windowState.setNarrowSplitPane("primary");
       else {
@@ -46,7 +46,7 @@ export function buildAssistantPanelModel(
     openTicketThread: (ticketID: string) => void spaceActions.openTicketThread(ticketID),
     returnToOrchestrator: () => void spaceActions.returnToOrchestrator(),
     needsYouItems: shared.needsYouItems,
-    changes: dependencies.changes,
+    changes: dependencies.runtimeState.changes,
     threadChange: presentation.threadChange,
     completedReceipts: dependencies.completedReceipts,
     recordCompletedReceipt: dependencies.recordCompletedReceipt,
@@ -92,7 +92,7 @@ export function buildAssistantPanelModel(
     setAgentOpen: windowState.setAgentOpen,
     answerInterview: conversationCommands.answerInterview,
     submitInterviewAnswer: conversationCommands.submitInterviewAnswer,
-    epicProposals: dependencies.epicProposals,
+    epicProposals: dependencies.runtimeState.epicProposals,
     openWorkspaceTab: workspaceActions.openWorkspaceTab,
     selectTicket: workspaceActions.selectTicket,
     setError: dependencies.setError,
@@ -117,7 +117,7 @@ export function buildAssistantPanelModel(
     startAgent: codingCommands.startAgent,
     promptAgent: codingCommands.promptAgent,
     restoreMessageDraft: agentState.restoreMessageDraft,
-    modelRelayConfigured: dependencies.modelRelayConfigured,
+    modelRelayConfigured: dependencies.runtimeState.modelRelayConfigured,
     blockersFor: board.blockersFor,
     selectedTicketID: dependencies.selectedTicketID,
     sendConversationMessage: conversationCommands.sendConversationMessage,

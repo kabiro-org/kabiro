@@ -90,7 +90,7 @@ export function ChoiceSelect(props: {
   "aria-describedby"?: string | undefined;
   "aria-invalid"?: "true" | "false" | undefined;
   title?: string | undefined;
-  "data-member-id"?: string | undefined;
+  triggerDataAttributes?: Readonly<Record<`data-${string}`, string>> | undefined;
 }) {
   const items = () =>
     props.options.map((option) => ({
@@ -128,9 +128,7 @@ export function ChoiceSelect(props: {
           : {})}
         {...(props["aria-invalid"] !== undefined ? { "aria-invalid": props["aria-invalid"] } : {})}
         {...(props.title !== undefined ? { title: props.title } : {})}
-        {...(props["data-member-id"] !== undefined
-          ? { "data-member-id": props["data-member-id"] }
-          : {})}
+        {...(props.triggerDataAttributes ?? {})}
       >
         <span class="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
           {selectedLabel()}

@@ -11,6 +11,7 @@ import {
   checkPasswordChange,
   emergencyAdministratorID,
   type IdentityPolicy,
+  isSessionPolicyDisallowed,
   PasswordChangeError,
   passwordChangeMessage,
 } from "./policy";
@@ -249,10 +250,14 @@ export function createSessionAccessHelpers(deps: {
       const session = await auth.api.getSession({ headers: request.headers });
       if (!session) return null;
       if (
-        session.session.loginMethod === "identity-test" ||
-        (policy.emergencyOnly && session.user.id !== administratorID) ||
-        (session.session.loginMethod === "sso" &&
-          Date.now() - new Date(session.session.authenticatedAt).getTime() > 24 * 60 * 60_000)
+        isSessionPolicyDisallowed(
+          {
+            loginMethod: session.session.loginMethod,
+            authenticatedAt: new Date(session.session.authenticatedAt),
+          },
+          session.user.id,
+          policy,
+        )
       )
         return null;
       const prohibited = await db

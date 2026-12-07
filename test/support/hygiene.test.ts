@@ -458,4 +458,15 @@ describe("Kabiro hygiene checks", () => {
       findAdvisoryLock32BitViolations("apps/kabiro/src/demo/controller.ts", source),
     ).toHaveLength(expected);
   });
+
+  test("flags signal prop bags using () => T getters to evade Accessor<T> cap", () => {
+    const members = [
+      ...Array.from({ length: 10 }, (_, i) => `a${i}: Accessor<string>;`),
+      ...Array.from({ length: 6 }, (_, i) => `b${i}: () => number;`),
+      `action: () => void;`,
+      `save: () => Promise<void>;`,
+    ].join("\n  ");
+    const source = `export interface BigBag {\n  ${members}\n}`;
+    expect(findSignalPropBagViolations("apps/kabiro/src/demo/bag.ts", source)).toHaveLength(1);
+  });
 });

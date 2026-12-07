@@ -44,7 +44,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
   const runningBuildCount = createMemo(() => {
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return 0;
-    return dependencies
+    return dependencies.runtimeState
       .changes()
       .filter(
         (change) =>
@@ -235,7 +235,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       return;
     }
 
-    if (input.autoSend && trimmed && dependencies.modelRelayConfigured()) {
+    if (input.autoSend && trimmed && dependencies.runtimeState.modelRelayConfigured()) {
       await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, input.focus);
       dependencies.studio?.setActiveStudioFocus?.(undefined);
       return;

@@ -45,7 +45,7 @@ export function buildProjectBoardModel(
     selectTicket: workspaceActions.selectTicket,
     openTicketBeside: shared.openTicketBeside,
     openTicketThread: (ticketID: string) => void spaceActions.openTicketThread(ticketID),
-    changes: dependencies.changes,
+    changes: dependencies.runtimeState.changes,
     trashTicket: async (ticket: Ticket) => {
       await ticketCommands.ticketTrashCommand(ticket.id, "trash");
     },

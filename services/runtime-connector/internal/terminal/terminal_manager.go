@@ -278,10 +278,14 @@ func (manager *Manager) read(session *terminalSession) {
 		manager.completed[session.id] = view
 		manager.closedIDs = append(manager.closedIDs, session.id)
 		if len(manager.closedIDs) > 128 {
-			old := manager.completed[manager.closedIDs[0]]
-			old.Stdout = nil
-			old.StdoutFrom = old.StdoutNext
-			manager.completed[old.ID] = old
+			if old, ok := manager.completed[manager.closedIDs[len(manager.closedIDs)-129]]; ok {
+				old.Stdout = nil
+				old.StdoutFrom = old.StdoutNext
+				manager.completed[old.ID] = old
+			}
+		}
+		if len(manager.closedIDs) > 512 {
+			delete(manager.completed, manager.closedIDs[0])
 			manager.closedIDs = manager.closedIDs[1:]
 		}
 		final = &view

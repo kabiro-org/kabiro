@@ -6,7 +6,7 @@ import { jwt } from "better-auth/plugins";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { kabiroMCPRegistration, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
-import { emergencyAdministratorID, type IdentityPolicy } from "./policy";
+import { emergencyAdministratorID, type IdentityPolicy, isSessionPolicyDisallowed } from "./policy";
 
 export const forgeClientID = "kabiro-forgejo";
 const issuerSession = z.object({
@@ -66,9 +66,7 @@ export function kabiroForgeIssuer(
               if (!session) return;
               const fields = issuerSession.parse(session.session);
               if (
-                fields.loginMethod === "identity-test" ||
-                (fields.loginMethod === "sso" &&
-                  Date.now() - fields.authenticatedAt.getTime() > 24 * 60 * 60_000) ||
+                isSessionPolicyDisallowed(fields, session.user.id, policy) ||
                 (policy.provider &&
                   fields.loginMethod === "password" &&
                   session.user.id !== emergencyAdministratorID)

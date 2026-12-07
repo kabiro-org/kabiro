@@ -335,7 +335,10 @@ async function checkTSProductHygiene(violations: string[]) {
       for (const match of clean.matchAll(/\b(?:export\s+)?const\s+([A-Z0-9_]+_TRANSITIONS)\b/g)) {
         if (match[1]) declaredTransitions.push({ file, name: match[1] });
       }
-      if (file.startsWith("apps/kabiro/src/") && source.includes("Accessor")) {
+      if (
+        file.startsWith("apps/kabiro/src/") &&
+        (source.includes("Accessor") || source.includes("() =>"))
+      ) {
         violations.push(...findSignalPropBagViolations(file, source));
       }
       violations.push(...findEmptyCatchViolations(file, source));
