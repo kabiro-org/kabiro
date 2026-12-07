@@ -3,7 +3,7 @@ import { studioFocusInput } from "#domain/conversation/conversation";
 import { StudioFocusChip } from "../desktop/studio-focus-chip";
 import { markdownHTML } from "../editor/client";
 import { formatTime, t } from "../i18n/client";
-import type { ConversationEntry } from "../project-agent/contracts";
+import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
 import { splitInlineCode } from "./interview-options";

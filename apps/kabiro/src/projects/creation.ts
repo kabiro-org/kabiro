@@ -1,6 +1,6 @@
-import { and, count, eq, exists, or } from "drizzle-orm";
+import { and, count, eq, exists, or, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, project, projectMembership } from "#db/schema";
+import { project, projectMembership, accountAccess } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface/background";
 
 export const projectFields = {
@@ -32,9 +32,14 @@ export async function createProjectIn(
       or(
         exists(
           db
-            .select({ userId: administrator.userId })
-            .from(administrator)
-            .where(eq(administrator.userId, input.createdBy)),
+            .select({ userId: accountAccess.userId })
+            .from(accountAccess)
+            .where(
+              and(
+                eq(accountAccess.userId, input.createdBy),
+                isNotNull(accountAccess.administratorSince),
+              ),
+            ),
         ),
         exists(
           db

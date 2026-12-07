@@ -42,7 +42,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
   try {
     for (const id of [manager, contributor])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned monitoring account',${`${id}@monitoring.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     for (const id of [project, foreign])
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`monitoring-${id}`},'Owned monitoring Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;

@@ -319,7 +319,7 @@ DECLARE targets uuid[]; notify_id uuid;
 BEGIN
   IF TG_TABLE_NAME = 'project' THEN
     SELECT ARRAY(
-      SELECT user_id FROM kabiro.administrator
+      SELECT user_id FROM kabiro.account_access WHERE administrator_since IS NOT NULL
       UNION SELECT user_id FROM kabiro.project_membership WHERE project_id=NEW.id
     ) INTO targets;
     notify_id := NEW.id;
@@ -1224,7 +1224,7 @@ BEGIN
           AND project.actor_template_path=NEW.intent->>'actorTemplatePath')
         OR NOT EXISTS(SELECT 1 FROM auth."user" principal WHERE principal.id::text=NEW.intent->>'createdBy'
           AND (EXISTS(SELECT 1 FROM kabiro.project_membership member WHERE member.user_id=principal.id AND member.project_id=NEW.project_id)
-            OR EXISTS(SELECT 1 FROM kabiro.administrator administrator WHERE administrator.user_id=principal.id)))
+            OR EXISTS(SELECT 1 FROM kabiro.account_access account_access WHERE account_access.user_id=principal.id AND account_access.administrator_since IS NOT NULL)))
         OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=NEW.runtime_attempt_id)
         THEN RAISE EXCEPTION 'Native isolated provisioning requires deterministic fresh product intent'; END IF;
       IF NEW.kind='publication' THEN
@@ -1390,12 +1390,12 @@ BEGIN
   END IF;
   record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
 
-  IF TG_TABLE_NAME IN ('account_access','administrator') THEN
+  IF TG_TABLE_NAME = 'account_access' THEN
     person := (record->>'user_id')::uuid;
     FOR project IN
       SELECT id FROM kabiro.project WHERE EXISTS(
         SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
-        OR EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=person)
+        OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
       ORDER BY id
     LOOP
       PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);
@@ -1427,7 +1427,7 @@ BEGIN
       FOR project IN
         SELECT id FROM kabiro.project WHERE EXISTS(
           SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
-          OR EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=person)
+          OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
         ORDER BY id
       LOOP
         PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);
@@ -1658,12 +1658,8 @@ CREATE TABLE "kabiro"."account_access" (
 	"disabled_at" timestamp with time zone,
 	"directory_disabled_at" timestamp with time zone,
 	"disabled_by" uuid,
+	"administrator_since" timestamp with time zone,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
-
-CREATE TABLE "kabiro"."administrator" (
-	"user_id" uuid PRIMARY KEY NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE "kabiro"."agent_turn" (
@@ -3297,7 +3293,6 @@ CREATE TABLE "kabiro"."workspace_shared_document" (
 
 ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."account_access" ADD CONSTRAINT "account_access_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."administrator" ADD CONSTRAINT "administrator_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -3510,6 +3505,7 @@ ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_granted_b
 ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_share" ADD CONSTRAINT "workspace_share_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."workspace_shared_document" ADD CONSTRAINT "workspace_shared_document_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE no action ON UPDATE no action;
+CREATE INDEX "account_access_administrator_idx" ON "kabiro"."account_access" USING btree ("user_id") WHERE "kabiro"."account_access"."administrator_since" IS NOT NULL;
 CREATE INDEX "agent_turn_change_id_idx" ON "kabiro"."agent_turn" USING btree ("change_id");
 CREATE INDEX "agent_turn_conversation_id_idx" ON "kabiro"."agent_turn" USING btree ("conversation_id");
 CREATE INDEX "agent_turn_ticket_id_idx" ON "kabiro"."agent_turn" USING btree ("ticket_id");
@@ -3778,8 +3774,6 @@ CREATE TRIGGER knowledge_page_outline AFTER INSERT OR DELETE OR UPDATE ON kabiro
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.account_access DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.administrator DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT ON kabiro.audit_event DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((NEW.kind = 'tickets.responsibility_event' AND NEW.scope_type = 'ticket') OR (NEW.kind = 'access.change_editing_decision' AND NEW.scope_type = 'change') OR (NEW.kind = 'review.feedback_message' AND NEW.scope_type = 'review_feedback')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
@@ -3932,5 +3926,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'ecaae0e5df57171527ce9258bef9bd0d0bf584e2f157be7dff60532c6e59bf95');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'c2ae7bcc1a5db6a29fb2233c5b178504359ce34597eb7390e9e0a3027f0c6bf7');
 COMMIT;

@@ -73,7 +73,7 @@ test("authenticated setup persists its own Project identity and recovers exact S
     restoreStarterCatalog = await installControlledStarterCatalog(process.nativeConfiguration);
     for (const id of [manager, outsider])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned user',${`${id}@native-setup.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const initial = createProjectSetupController(options);
     const draft = await initial.begin(manager);
     if (!draft) throw new Error("Missing setup");
@@ -150,7 +150,7 @@ test("independent setup drafts allocate different Project identities without ado
   try {
     for (const id of [manager, otherManager]) {
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned manager',${`${id}@native-setup.test`})`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${id})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${id}`;
     }
     await database.client`INSERT INTO kabiro.project(id,name,slug,repository_url,default_branch,actor_template_path,created_by) VALUES(${projectID},'Retained','retained','https://git.native.test/owned/retained','main','.kabiro/actor-template.json',${manager})`;
     const controller = createProjectSetupController(options);

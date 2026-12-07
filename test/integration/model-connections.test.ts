@@ -43,7 +43,7 @@ test("role probes are admitted once, replay without inference and fence delayed 
   );
   try {
     await database.client`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${manager}, 'Owned manager', ${`${manager}@provider.test`}, true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES (${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await controller.save(manager, {
       commandID: crypto.randomUUID(),
       connectionID,
@@ -137,7 +137,7 @@ test("provider saves persist intent before OpenBao, recover response loss, mask 
   };
   try {
     await database.client`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${manager}, 'Owned manager', 'manager@provider.test', true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES (${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await database.client`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${outsider}, 'Owned provider test', ${`${outsider}@provider.test`}, true)`;
     const controller = createModelConnections(database, secrets, "owned-provider-fingerprint-key");
     const input = {
@@ -233,7 +233,7 @@ test("restart recovers stored provider write without resubmitting or losing acti
   };
   try {
     await database.client`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${manager}, 'Owned manager', 'manager@provider.test', true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES (${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const controller = createModelConnections(database, secrets, "owned-provider-key");
     const input = {
       commandID: crypto.randomUUID(),
@@ -284,7 +284,7 @@ test("probe recovery retains exact model attribution, settles only expired usage
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${manager},'Owned recovery',${`${manager}@model.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await controller.save(manager, {
       commandID: crypto.randomUUID(),
       connectionID,
@@ -410,7 +410,7 @@ test("Coding model and reasoning adopt atomically after the exact probe and fenc
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES (${manager},'Owned manager',${`${manager}@reasoning.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES (${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const connection = await controller.save(manager, {
       commandID: crypto.randomUUID(),
       connectionID: crypto.randomUUID(),

@@ -1,10 +1,10 @@
-import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
-import { CommandError } from "../command-error";
 import {
   type ConversationStreamEvent,
   type ConversationView,
   conversationStreamEventSchema,
-} from "./contracts";
+} from "#domain/conversation/conversation-view";
+import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
+import { CommandError } from "../command-error";
 
 // Consume one admitted command. Only read-only observations may reconnect.
 export async function streamConversation(

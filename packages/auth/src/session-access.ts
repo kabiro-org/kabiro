@@ -1,9 +1,9 @@
 import { APIError } from "better-auth";
 import { parseCookies } from "better-auth/cookies";
 import { constantTimeEqual, makeSignature } from "better-auth/crypto";
-import { and, DrizzleQueryError, eq, sql as expression, isNotNull, ne, or } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, sql as expression, ne } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { accountAccess, administrator, authAccount, authSession, authUser } from "#db/schema";
+import { accountAccess, authAccount, authSession, authUser } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import type { KabiroBetterAuth } from "./auth-instance";
 import { developmentAdministratorPassword } from "./database-hooks";
@@ -129,10 +129,16 @@ export function createSessionAccessHelpers(deps: {
             await context.password.hash(password),
           );
       }
+      const targetUserId = existing?.user.id ?? administratorID;
       await db
-        .insert(administrator)
-        .values({ userId: existing?.user.id ?? administratorID })
-        .onConflictDoNothing();
+        .insert(accountAccess)
+        .values({ userId: targetUserId, administratorSince: new Date() })
+        .onConflictDoUpdate({
+          target: accountAccess.userId,
+          set: {
+            administratorSince: expression`COALESCE(${accountAccess.administratorSince}, now())`,
+          },
+        });
     },
 
     async createManagedUser(input: { name: string; email: string; password: string }) {
@@ -260,21 +266,16 @@ export function createSessionAccessHelpers(deps: {
         )
       )
         return null;
-      const prohibited = await db
-        .select({ userID: accountAccess.userId })
+      const [access] = await db
+        .select({
+          disabledAt: accountAccess.disabledAt,
+          directoryDisabledAt: accountAccess.directoryDisabledAt,
+          administratorSince: accountAccess.administratorSince,
+        })
         .from(accountAccess)
-        .where(
-          and(
-            eq(accountAccess.userId, session.user.id),
-            or(isNotNull(accountAccess.disabledAt), isNotNull(accountAccess.directoryDisabledAt)),
-          ),
-        );
-      if (prohibited.length) return null;
-      const administrators = await db
-        .select({ userID: administrator.userId })
-        .from(administrator)
-        .where(eq(administrator.userId, session.user.id));
-      return { ...session, systemManager: Boolean(administrators[0]) };
+        .where(eq(accountAccess.userId, session.user.id));
+      if (access?.disabledAt || access?.directoryDisabledAt) return null;
+      return { ...session, systemManager: Boolean(access?.administratorSince) };
     },
   };
 }

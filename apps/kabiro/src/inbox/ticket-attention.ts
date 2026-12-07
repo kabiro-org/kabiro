@@ -4,7 +4,6 @@ import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   accountAccess,
-  administrator,
   agentTurn,
   auditEvent,
   authUser,
@@ -23,8 +22,8 @@ import { type InboxTicket, type InboxTransactionDB, upsertOperation } from "./at
 import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
 
 const memberCapabilities = {
-  develop: sql<boolean>`${projectMembership.role}='developer' OR ${administrator.userId} IS NOT NULL`,
-  manage: sql<boolean>`${projectMembership.manageProject} OR ${administrator.userId} IS NOT NULL`,
+  develop: sql<boolean>`${projectMembership.role}='developer' OR ${accountAccess.administratorSince} IS NOT NULL`,
+  manage: sql<boolean>`${projectMembership.manageProject} OR ${accountAccess.administratorSince} IS NOT NULL`,
 };
 
 export async function peopleIn(
@@ -40,7 +39,6 @@ export async function peopleIn(
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
-    .leftJoin(administrator, eq(administrator.userId, authUser.id))
     .where(
       and(
         eq(projectMembership.projectId, projectID),
@@ -64,7 +62,6 @@ export async function responsibleMembersIn(
     })
     .from(projectMembership)
     .innerJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
-    .leftJoin(administrator, eq(administrator.userId, projectMembership.userId))
     .where(
       and(
         inArray(projectMembership.userId, responsibleIDs),

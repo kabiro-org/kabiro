@@ -1,6 +1,6 @@
 import { createMemo, Match, Switch } from "solid-js";
 import type { InterviewAnswer, InterviewQuestion } from "#domain/conversation/conversation";
-import type { ConversationEntry } from "../project-agent/contracts";
+import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import { ConversationMessageBubble, MARKDOWN_BODY_CLASS } from "./conversation-message-parts";
 import { ConversationProposalCard } from "./conversation-proposal-card";
 import type { SpecProposalSnapshot } from "./conversation-proposal-diff";

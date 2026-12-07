@@ -1,6 +1,6 @@
-import { and, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { administrator, operation, projectMembership } from "#db/schema";
+import { operation, projectMembership, accountAccess } from "#db/schema";
 import { isStarterProjectKind } from "#domain/project/setup";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
@@ -106,9 +106,11 @@ export function createRepositoryRegistration(options: {
       const tx = drizzleTransaction(transaction);
       await transaction`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
       const [manager] = await tx
-        .select({ userID: administrator.userId })
-        .from(administrator)
-        .where(eq(administrator.userId, row.userID))
+        .select({ userID: accountAccess.userId })
+        .from(accountAccess)
+        .where(
+          and(eq(accountAccess.userId, row.userID), isNotNull(accountAccess.administratorSince)),
+        )
         .for("share");
       if (!manager) throw new CommandError("forbidden", "System Manager access required");
       const [locked] = await tx

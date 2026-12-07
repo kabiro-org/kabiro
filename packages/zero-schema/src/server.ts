@@ -33,8 +33,8 @@ export const zeroServerMutators = defineMutators({
       const db = drizzleTransaction(tx);
       await requireProjectAccess(db, ctx.userId, args.projectId);
       const managers = await db.execute<{ allowed: boolean }>(sql`
-        WITH administrator AS (SELECT user_id FROM kabiro.administrator
-          WHERE user_id=${ctx.userId}::uuid FOR SHARE)
+        WITH administrator AS (SELECT user_id FROM kabiro.account_access
+          WHERE user_id=${ctx.userId}::uuid AND administrator_since IS NOT NULL FOR SHARE)
         SELECT EXISTS(SELECT 1 FROM administrator) OR EXISTS(
           SELECT 1 FROM kabiro.project_membership
           WHERE project_id=${args.projectId}::uuid AND user_id=${ctx.userId}::uuid

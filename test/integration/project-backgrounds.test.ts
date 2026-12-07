@@ -21,7 +21,7 @@ test("new Projects spread persistent backgrounds across the catalogue, including
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${manager},'Project manager',${`${manager}@background.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const service = createProjectService({
       database,
       localRepositoryOrigin: "https://forge.test",
@@ -123,7 +123,7 @@ test("only active Project managers can change a shared background and unrelated 
     for (const user of [manager, developer, outsider, administrator])
       await database.client`INSERT INTO auth."user"(id,name,email)
         VALUES(${user},'Background member',${`${user}@background.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${administrator})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${administrator}`;
     for (const id of [projectId, otherProjectId])
       await database.client`INSERT INTO kabiro.project(
         id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)

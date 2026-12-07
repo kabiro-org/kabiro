@@ -33,7 +33,7 @@ test("chat Skill discovery follows eligible guidance and freezes an existing Cha
   const revisionID = crypto.randomUUID();
   const libraryID = crypto.randomUUID();
   const [administrator] = await owned.database.client<{ id: string }[]>`
-    SELECT user_id AS id FROM kabiro.administrator LIMIT 1`;
+    SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
   if (!administrator) throw new Error("Owned Skill administrator missing");
   try {
     await skills.library.save(

@@ -3,7 +3,7 @@ import { and, eq, exists, sql as expression, isNotNull, or } from "drizzle-orm";
 import { skillScopeInput } from "#domain/conversation/skill-library";
 import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, agentTurn, operation, skillLibrary, skillRevision } from "#db/schema";
+import { agentTurn, operation, skillLibrary, skillRevision, accountAccess } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { starterSkills } from "./starters";
@@ -46,9 +46,9 @@ export async function skillCapabilitiesIn(
 ): Promise<SkillCapabilities> {
   await requireActiveAccountIn(sql, userId);
   const [admin] = await drizzleTransaction(sql)
-    .select({ userId: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userId))
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
     .for("share");
   return {
     canManageSystem: Boolean(admin),
@@ -173,9 +173,10 @@ export async function writeSkillRevisionIn(
 export async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
   const db = drizzleTransaction(sql);
   const [admin] = await db
-    .select({ id: administrator.userId })
-    .from(administrator)
-    .orderBy(administrator.userId)
+    .select({ id: accountAccess.userId })
+    .from(accountAccess)
+    .where(isNotNull(accountAccess.administratorSince))
+    .orderBy(accountAccess.userId)
     .limit(1);
   for (const starter of starterSkills) {
     const [existing] = await db

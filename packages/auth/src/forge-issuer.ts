@@ -29,7 +29,7 @@ export function kabiroForgeIssuer(
     const [allowed] = await database.client`
       SELECT access.user_id FROM kabiro.account_access access
       WHERE access.user_id=${userID} AND disabled_at IS NULL AND directory_disabled_at IS NULL
-        AND (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=${userID})
+        AND (access.administrator_since IS NOT NULL
           OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer'))`;
     if (!allowed) throw new APIError("FORBIDDEN", { message: "Developer access required" });
   }
@@ -108,7 +108,7 @@ export function kabiroForgeIssuer(
       )
         return false;
       const [manager] =
-        await database.client`SELECT user_id FROM kabiro.administrator WHERE user_id=${user.id}`;
+        await database.client`SELECT user_id FROM kabiro.account_access WHERE user_id=${user.id} AND administrator_since IS NOT NULL`;
       return Boolean(manager);
     },
     customIdTokenClaims: async ({ user }) => {

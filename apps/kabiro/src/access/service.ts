@@ -2,7 +2,7 @@ import { and, asc, eq, exists, isNotNull, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import type { createDatabase } from "#db/client";
-import { accountAccess, administrator, authAccount, authUser, projectMembership } from "#db/schema";
+import { accountAccess, authAccount, authUser, projectMembership } from "#db/schema";
 import { CommandError } from "../command-error";
 import { createAccountCommands } from "./accounts";
 import type {
@@ -130,9 +130,14 @@ export function createAccessService(options: {
           directoryDisabled: query<boolean>`${accountAccess.directoryDisabledAt} IS NOT NULL`,
           systemManager: query<boolean>`${exists(
             database.db
-              .select({ userId: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, authUser.id)),
+              .select({ userId: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(
+                  eq(accountAccess.userId, authUser.id),
+                  isNotNull(accountAccess.administratorSince),
+                ),
+              ),
           )}`,
         })
         .from(authUser)

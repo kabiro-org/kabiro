@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
-import { eq, sql as expression } from "drizzle-orm";
+import { eq, sql as expression, isNotNull, and } from "drizzle-orm";
 import { type MCPTool, mcpRevision } from "#domain/conversation/mcp-library";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   auditEvent,
   type MCPProjectGrantRecord,
   mcpConnection,
   mcpLibrary,
   mcpRevision as mcpRevisionTable,
+  accountAccess,
 } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -102,9 +102,9 @@ export async function lockMCPKeyIn(sql: DatabaseTransaction, key: string) {
 
 async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
   const [admin] = await drizzleTransaction(sql)
-    .select({ userId: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userId))
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
     .for("share");
   return Boolean(admin);
 }

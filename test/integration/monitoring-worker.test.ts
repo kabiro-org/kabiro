@@ -58,7 +58,8 @@ test("Inputs prepare one unapproved Ticket automatically without development aut
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${f.projectId},${f.userId},'product-contributor',true,${f.userId})`;
-    await f.database.client`DELETE FROM kabiro.administrator WHERE user_id=${f.userId}`;
+    await f.database
+      .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${f.userId}`;
     const hookId = crypto.randomUUID();
     const task = "Prepare actionable product feedback. Never start implementation.";
     const saved = await f.controller.save(f.projectId, f.userId, {

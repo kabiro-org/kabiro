@@ -1,14 +1,25 @@
-import { and, asc, desc, eq, exists, sql as expression, inArray, isNull, or } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  sql as expression,
+  inArray,
+  isNull,
+  or,
+  isNotNull,
+} from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   change,
   developmentWorkspace,
   projectMembership,
   runtimeAttempt,
   ticket,
   workspaceShare,
+  accountAccess,
 } from "#db/schema";
 import { workspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -176,9 +187,14 @@ export function registerWorkspaceTools(
             or(
               exists(
                 db
-                  .select({ userID: administrator.userId })
-                  .from(administrator)
-                  .where(eq(administrator.userId, userID)),
+                  .select({ userID: accountAccess.userId })
+                  .from(accountAccess)
+                  .where(
+                    and(
+                      eq(accountAccess.userId, userID),
+                      isNotNull(accountAccess.administratorSince),
+                    ),
+                  ),
               ),
               exists(
                 db

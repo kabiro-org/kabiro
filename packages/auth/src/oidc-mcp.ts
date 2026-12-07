@@ -1,9 +1,9 @@
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { APIError } from "better-auth";
-import { and, eq, sql as expression } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { administrator, oauthClient, operation } from "#db/schema";
+import { accountAccess, oauthClient, operation } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
 import type { KabiroBetterAuth } from "./auth-instance";
 import { forgeBackchannelMetadata } from "./backchannel";
@@ -167,9 +167,14 @@ export function createOidcMcpHelpers(deps: {
     async ensureForgeClient(headers: Headers, redirectURI: string) {
       const session = await requireFresh(new Request(baseURL, { headers }));
       const [manager] = await db
-        .select({ userID: administrator.userId })
-        .from(administrator)
-        .where(eq(administrator.userId, session.user.id));
+        .select({ userID: accountAccess.userId })
+        .from(accountAccess)
+        .where(
+          and(
+            eq(accountAccess.userId, session.user.id),
+            isNotNull(accountAccess.administratorSince),
+          ),
+        );
       if (!manager) throw new APIError("FORBIDDEN");
       const identityKey = `forge.identity:${forgeClientID}`;
       await client.begin(async (sql) => {

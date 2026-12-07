@@ -62,7 +62,7 @@ test.each([true, false])(
     const revisionId = crypto.randomUUID();
     const [manager] = await f.database.client<
       Array<{ id: string }>
-    >`SELECT user_id AS id FROM kabiro.administrator LIMIT 1`;
+    >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
     if (!manager) throw new Error("Owned fixture manager missing");
     const handler = createMcpHandler(() => {
       const server = new McpServer({ name: "Owned admission source", version: "1" });

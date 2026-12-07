@@ -60,7 +60,7 @@ for (const phase of ["initialize", "tools/list", "tools/call"] as const) {
     try {
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
         VALUES(${userId},'Owned cancellation manager',${`${userId}@cancellation.test`},true)`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userId})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectId},${`owned-cancellation-${projectId}`},'Owned cancellation Project',
           'https://forge.example/owned/cancellation.git','main','.kabiro/actor-template.json',${userId})`;

@@ -12,7 +12,7 @@ test("local repository registration persists configuration intent before prepari
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${manager},'Local repository owner',${`${manager}@kabiro.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const dependencies = {
       database,
       localRepositoryOrigin: "https://forge.test",

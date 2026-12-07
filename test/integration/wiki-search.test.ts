@@ -34,7 +34,7 @@ test("Wiki search combines active pages and source documents without repeating e
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES(${userID},'Owned Wiki administrator',${`wiki-admin-${projectID}@kabiro.local`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectID},${`wiki-search-${projectID}`},'Wiki search',${`${configuration.KABIRO_FORGEJO_PUBLIC_URL}/${owner}/wiki.git`},'main','.kabiro/actor-template.json',${userID})`;
     for (const state of ["active", "archived"] as const) {
@@ -75,7 +75,7 @@ test("Wiki search combines active pages and source documents without repeating e
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID}`;
     await database.client`DELETE FROM auth."user" WHERE email=${`wiki-reader-${projectID}@kabiro.local`}`;
     await database.client`DELETE FROM kabiro.project WHERE id=${projectID}`;
-    await database.client`DELETE FROM kabiro.administrator WHERE user_id=${userID}`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
     await database.client`DELETE FROM auth."user" WHERE id=${userID}`;
     await database.client.end();
     await host.dispose();

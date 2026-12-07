@@ -86,7 +86,7 @@ test("retained setup and ambiguous import recover without duplicate repositories
   try {
     for (const id of [manager, contributor])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned user',${`${id}@setup.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await expect(controller.begin(contributor)).rejects.toThrow("System Manager");
     const draft = await controller.begin(manager);
     expect(draft?.state).toBe("draft");
@@ -263,7 +263,7 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${manager},'Owned CAS',${`${manager}@setup.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const draft = await controller.begin(manager);
     if (!draft) throw new Error("Owned draft missing");
     await database.client`UPDATE kabiro.operation SET updated_at='2001-01-01' WHERE kind='projects.setup_draft'`;
@@ -392,7 +392,7 @@ test("a rejected private import can start another setup without discarding or re
   try {
     for (const id of [manager, contributor])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned user',${`${id}@setup.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const first = await controller.begin(manager);
     if (!first) throw new Error("Missing draft");
     await expect(controller.startAnother(contributor, first.id)).rejects.toThrow("System Manager");
@@ -494,7 +494,7 @@ test("an import URL outside the approved hosts is refused with its reason and ke
   });
   try {
     await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${manager},'Owned user',${`${manager}@setup.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const draft = await controller.begin(manager);
     if (!draft) throw new Error("Missing draft");
     for (const sourceURL of [

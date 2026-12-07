@@ -1,10 +1,10 @@
 import { createHmac } from "node:crypto";
-import { and, count, desc, eq, inArray, ne, or, sql as typedSQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, ne, or, sql as typedSQL, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import type { IdentityPolicy } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, authSession, operation } from "#db/schema";
+import { authSession, operation, accountAccess } from "#db/schema";
 import {
   type IdentityConfiguration,
   identityConfiguration,
@@ -98,9 +98,9 @@ export function createIdentityConfiguration(
   async function manager(sql: DatabaseTransaction, userID: string) {
     await requireActiveAccountIn(sql, userID);
     const [row] = await drizzleTransaction(sql)
-      .select({ userId: administrator.userId })
-      .from(administrator)
-      .where(eq(administrator.userId, userID))
+      .select({ userId: accountAccess.userId })
+      .from(accountAccess)
+      .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
       .for("share");
     if (!row) throw new CommandError("forbidden", "System Manager access required");
   }

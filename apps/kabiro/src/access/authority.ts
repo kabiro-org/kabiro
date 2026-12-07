@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { accountAccess, administrator, authUser, project, projectMembership } from "#db/schema";
+import { accountAccess, authUser, project, projectMembership } from "#db/schema";
 import { projectCapabilities } from "#domain/project/access";
 import { CommandError } from "../command-error";
 
@@ -11,6 +11,7 @@ export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: s
       id: authUser.id,
       disabledAt: accountAccess.disabledAt,
       directoryDisabledAt: accountAccess.directoryDisabledAt,
+      administratorSince: accountAccess.administratorSince,
     })
     .from(authUser)
     .innerJoin(accountAccess, eq(accountAccess.userId, authUser.id))
@@ -18,13 +19,14 @@ export async function requireActiveAccountIn(sql: DatabaseTransaction, userID: s
     .for("share");
   if (!account || account.disabledAt || account.directoryDisabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
+  return { systemManager: Boolean(account.administratorSince) };
 }
 
 export async function administratorIn(sql: DatabaseTransaction, userID: string) {
   const [row] = await drizzleTransaction(sql)
-    .select({ userId: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userID))
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
     .for("share");
   return Boolean(row);
 }
@@ -34,20 +36,19 @@ export async function requireSystemManagerIn(
   userID: string,
   message = "System Manager access required",
 ) {
-  await requireActiveAccountIn(sql, userID);
-  if (!(await administratorIn(sql, userID))) throw new CommandError("forbidden", message);
+  const { systemManager } = await requireActiveAccountIn(sql, userID);
+  if (!systemManager) throw new CommandError("forbidden", message);
 }
 
 export async function projectAccessIn(sql: DatabaseTransaction, userID: string, projectID: string) {
-  await requireActiveAccountIn(sql, userID);
+  const { systemManager } = await requireActiveAccountIn(sql, userID);
   const db = drizzleTransaction(sql);
-  const [[member], systemManager, [row]] = await Promise.all([
+  const [[member], [row]] = await Promise.all([
     db
       .select({ role: projectMembership.role, manageProject: projectMembership.manageProject })
       .from(projectMembership)
       .where(and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, userID)))
       .for("share"),
-    administratorIn(sql, userID),
     db.select({ id: project.id }).from(project).where(eq(project.id, projectID)),
   ]);
   if (!row || (!member && !systemManager)) throw new CommandError("not-found", "Project not found");

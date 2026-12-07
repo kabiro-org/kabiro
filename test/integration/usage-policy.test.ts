@@ -106,7 +106,7 @@ test("policy commands serialize versions, replay exact intent and enforce Projec
     await database.client.begin(async (sql) => {
       for (const user of [manager, member, outsider])
         await sql`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${user},'Owned usage',${`${user}@kabiro.local`},true)`;
-      await sql`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+      await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
       await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${project},${`owned-usage-${project.slice(0, 8)}`},'Owned usage','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
       await sql`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${project},${member},'product-contributor',false,${manager})`;

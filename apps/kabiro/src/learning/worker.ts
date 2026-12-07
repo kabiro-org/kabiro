@@ -11,14 +11,15 @@ import {
   ne,
   or,
   sql as typedSQL,
+  isNotNull,
 } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   learningCase as caseTable,
   learningProposal,
   learningReview,
   projectMembership,
+  accountAccess,
 } from "#db/schema";
 import {
   type LearningCase,
@@ -91,9 +92,14 @@ async function loadPendingCasesForGroup(db: WorkerDrizzle, scope: Group, limit: 
           ),
           exists(
             db
-              .select({ userId: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, caseTable.reviewerId)),
+              .select({ userId: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(
+                  eq(accountAccess.userId, caseTable.reviewerId),
+                  isNotNull(accountAccess.administratorSince),
+                ),
+              ),
           ),
         ),
       ),

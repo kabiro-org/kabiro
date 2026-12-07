@@ -19,7 +19,7 @@ DECLARE targets uuid[]; notify_id uuid;
 BEGIN
   IF TG_TABLE_NAME = 'project' THEN
     SELECT ARRAY(
-      SELECT user_id FROM kabiro.administrator
+      SELECT user_id FROM kabiro.account_access WHERE administrator_since IS NOT NULL
       UNION SELECT user_id FROM kabiro.project_membership WHERE project_id=NEW.id
     ) INTO targets;
     notify_id := NEW.id;

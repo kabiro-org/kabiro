@@ -477,7 +477,7 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
         await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
         VALUES(${owned.projectID},${id},${role},${owned.userID})`;
     }
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${admin})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
     expect(
       (await service.people(admin, owned.projectID)).some((person) => person.id === admin),
     ).toBe(false);

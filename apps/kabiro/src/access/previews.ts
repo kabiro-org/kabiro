@@ -1,9 +1,8 @@
-import { and, desc, eq, exists, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNull, ne, or, sql, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   authUser,
   change,
   developmentWorkspace,
@@ -13,6 +12,7 @@ import {
   runtimeAttempt,
   ticket,
   workspaceShare,
+  accountAccess,
 } from "#db/schema";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createForgejoClient } from "#forge/forge";
@@ -161,9 +161,14 @@ export function createProjectAppPreviews(
               or(
                 exists(
                   db
-                    .select({ userID: administrator.userId })
-                    .from(administrator)
-                    .where(eq(administrator.userId, userID)),
+                    .select({ userID: accountAccess.userId })
+                    .from(accountAccess)
+                    .where(
+                      and(
+                        eq(accountAccess.userId, userID),
+                        isNotNull(accountAccess.administratorSince),
+                      ),
+                    ),
                 ),
                 exists(
                   db

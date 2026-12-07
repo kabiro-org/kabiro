@@ -40,7 +40,7 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES(${userId},'Owned transaction manager',${`${userId}@transaction.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userId})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${projectId},${`transaction-${projectId}`},'Owned transaction Project',
         'https://example.invalid/owned.git','main','.kabiro/actor-template.json',${userId})`;
@@ -318,7 +318,7 @@ test("MCP library keeps private definitions private, grants exact read tools and
   try {
     for (const id of [manager, author, other])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned MCP account',${`${id}@mcp.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     for (const id of [project, foreign]) {
       await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`mcp-${id}`},'Owned MCP Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;

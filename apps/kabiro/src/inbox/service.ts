@@ -1,7 +1,7 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, operation, project, projectMembership } from "#db/schema";
+import { operation, project, projectMembership, accountAccess } from "#db/schema";
 import { receivesAttention } from "#domain/ticket/attention";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -69,9 +69,9 @@ async function listIn(transaction: DatabaseTransaction, userID: string): Promise
   const db = drizzleTransaction(transaction);
   await requireActiveAccountIn(transaction, userID);
   const [admin] = await db
-    .select({ userId: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userID))
+    .select({ userId: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
     .for("share");
   const memberships = await db
     .select({

@@ -59,7 +59,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
     await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
     const [administrator] = await database.client<
       { id: string }[]
-    >`SELECT user_id AS id FROM kabiro.administrator`;
+    >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!administrator) throw new Error("Owned Inbox administrator is missing");
     const projects = [crypto.randomUUID(), crypto.randomUUID()];
     const tickets = [crypto.randomUUID(), crypto.randomUUID()];

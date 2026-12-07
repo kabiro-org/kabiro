@@ -28,7 +28,7 @@ test("native registration admits the actual non-main default and persists its Ac
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${userID},'Native Project manager',${`${userID}@registration.invalid`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
     const service = createProjectService({
       database,
       localRepositoryOrigin: "https://forge.invalid",
@@ -89,7 +89,7 @@ test("registration rejects a repository-name/slug mismatch without persisting ro
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${userID},'Owned registration manager',${`${userID}@registration.invalid`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
     const service = createProjectService({
       database,
       localRepositoryOrigin: "https://forge.invalid",
@@ -147,7 +147,7 @@ test.each(["mismatched", "unavailable"] as const)(
     try {
       await database.client`INSERT INTO auth."user"(id,name,email)
         VALUES(${userID},'Owned branch manager',${`${userID}@registration.invalid`})`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
       const service = createProjectService({
         database,
         localRepositoryOrigin: "https://forge.invalid",
@@ -213,7 +213,7 @@ test.each(["manager", "account"] as const)(
     try {
       await database.client`INSERT INTO auth."user"(id,name,email)
         VALUES(${userID},'Owned branch manager',${`${userID}@registration.invalid`})`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
       const service = createProjectService({
         database,
         localRepositoryOrigin: "https://forge.invalid",
@@ -249,7 +249,7 @@ test.each(["manager", "account"] as const)(
           SELECT pg_try_advisory_xact_lock(hashtextextended('kabiro-account-policy',0)) AS acquired`;
         expect(lock?.acquired).toBe(true);
         if (revocation === "manager")
-          await sql`DELETE FROM kabiro.administrator WHERE user_id=${userID}`;
+          await sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
         else await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${userID}`;
       });
       finished.resolve();
@@ -299,7 +299,7 @@ test.each(["manager", "account", "directory"] as const)(
     try {
       await database.client`INSERT INTO auth."user"(id,name,email)
         VALUES(${userID},'Owned manager',${`${userID}@registration.invalid`})`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userID})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userID}`;
       const service = createProjectService({
         database,
         localRepositoryOrigin: "https://forge.invalid",
@@ -320,7 +320,7 @@ test.each(["manager", "account", "directory"] as const)(
         entered.resolve();
         await finished.promise;
         if (revocation === "manager")
-          await sql`DELETE FROM kabiro.administrator WHERE user_id=${userID}`;
+          await sql`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
         else if (revocation === "account")
           await sql`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${userID}`;
         else

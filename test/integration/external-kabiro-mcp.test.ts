@@ -703,7 +703,8 @@ test("MCP retained lists keep personal privacy and current Project grants separa
     const personalID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
     await f.database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${guest},'Owned list guest',${`${guest}@kabiro.invalid`})`;
-    await f.database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${guest})`;
+    await f.database
+      .client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${guest}`;
     await f.database
       .client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${personalID},${f.projectID},'personal',${f.userID},'main',${"a".repeat(40)},${f.userID})`;
@@ -759,7 +760,8 @@ test("MCP retained lists keep personal privacy and current Project grants separa
     expect((await list()).map((row: { workspaceID: string }) => row.workspaceID).sort()).toEqual(
       [personalID, f.workspaceID].sort(),
     );
-    await f.database.client`DELETE FROM kabiro.administrator WHERE user_id=${guest}`;
+    await f.database
+      .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${guest},'product-contributor',${f.userID})`;

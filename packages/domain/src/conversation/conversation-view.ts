@@ -1,15 +1,16 @@
 import { z } from "zod";
-import { agentMessageSchema } from "#domain/conversation/agent-message";
+import { agentMessageSchema } from "./agent-message";
 import {
   conversationModeInput,
   nonTicketConversationSpaceInput,
   sourceCitationInput,
-} from "#domain/conversation/conversation";
-import {
-  projectAgentProgressInput,
-  turnObservationInput,
-} from "#domain/conversation/turn-observation";
-import { optionalString } from "../optional-values";
+} from "./conversation";
+import { projectAgentProgressInput, turnObservationInput } from "./turn-observation";
+
+const optionalString = z.preprocess(
+  (value) => (value === null ? undefined : value),
+  z.string().optional(),
+);
 
 const conversationEntrySchema = z.object({
   id: z.string(),

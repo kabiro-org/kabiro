@@ -1,7 +1,17 @@
-import { and, DrizzleQueryError, desc, eq, exists, notExists, or, sql } from "drizzle-orm";
+import {
+  and,
+  DrizzleQueryError,
+  desc,
+  eq,
+  exists,
+  notExists,
+  or,
+  sql,
+  isNotNull,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { administrator, operation, project, projectMembership } from "#db/schema";
+import { operation, project, projectMembership, accountAccess } from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -87,9 +97,14 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
           or(
             exists(
               db
-                .select({ userId: administrator.userId })
-                .from(administrator)
-                .where(eq(administrator.userId, userID)),
+                .select({ userId: accountAccess.userId })
+                .from(accountAccess)
+                .where(
+                  and(
+                    eq(accountAccess.userId, userID),
+                    isNotNull(accountAccess.administratorSince),
+                  ),
+                ),
             ),
             exists(
               db

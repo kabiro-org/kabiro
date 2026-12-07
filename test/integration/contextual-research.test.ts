@@ -45,7 +45,7 @@ test("Ticket detail hides unconfirmed code-derived proposals from Contributors a
       serverCall(callKabiroFunction(process.base, "getTicketDetail", [owned.ticketID], { cookie }));
     expect((await read()).proposal).toMatchObject({ id: entryID });
     await db.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${owned.projectID},${actor},'product-contributor',${actor})`;
-    await db.client`DELETE FROM kabiro.administrator WHERE user_id=${actor}`;
+    await db.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${actor}`;
     expect((await read()).proposal).toBeNull();
     await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${owned.projectID} AND user_id=${actor}`;
     expect((await read()).proposal).toMatchObject({ id: entryID });

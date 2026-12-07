@@ -1,11 +1,21 @@
-import { and, asc, desc, eq, exists, sql as expression, inArray, isNull } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  sql as expression,
+  inArray,
+  isNull,
+  isNotNull,
+} from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import {
-  administrator,
   operation,
   projectMembership,
   project as projectTable,
   usageOperation,
+  accountAccess,
 } from "#db/schema";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
@@ -223,9 +233,10 @@ export function createKnowledgeController(
         .orderBy(asc(projectMembership.userId))
         .limit(1);
       const admin = db
-        .select({ userId: administrator.userId })
-        .from(administrator)
-        .orderBy(asc(administrator.userId))
+        .select({ userId: accountAccess.userId })
+        .from(accountAccess)
+        .where(isNotNull(accountAccess.administratorSince))
+        .orderBy(asc(accountAccess.userId))
         .limit(1);
       const projects = await db
         .select({

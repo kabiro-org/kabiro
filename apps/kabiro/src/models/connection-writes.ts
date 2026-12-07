@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
-import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, isNotNull } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, modelConnectionVersion, operation as operationTable } from "#db/schema";
+import { modelConnectionVersion, operation as operationTable, accountAccess } from "#db/schema";
 import {
   type ModelConnectionView,
   type ModelConnectionWrite,
@@ -47,9 +47,9 @@ export function connectionConflict(): CommandError {
 
 export async function requireSystemManager(sql: DatabaseTransaction, userID: string) {
   const [row] = await drizzleTransaction(sql)
-    .select({ userID: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userID))
+    .select({ userID: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
     .for("share");
   if (!row) throw new CommandError("forbidden", "System Manager access required");
 }

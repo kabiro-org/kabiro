@@ -42,7 +42,7 @@ test("retained turn projections keep exact context, pinned provider and Skill or
       (id,project_id,ticket_id,mode,created_by)
       VALUES(${conversationID},${owned.projectID},${owned.ticketID},'build',${owned.userID})`;
     const [manager] = await owned.database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.administrator LIMIT 1`;
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1`;
     if (!manager) throw new Error("Owned model manager missing");
     const secrets = new Map<string, StoredModelConnection>();
     const models = createModelConnections(

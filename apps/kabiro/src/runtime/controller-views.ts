@@ -13,13 +13,13 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import {
-  administrator,
   developmentWorkspace,
   operation as operationTable,
   projectMembership,
   runtimeAttempt,
   substrateProvision,
   workspaceShare,
+  accountAccess,
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
@@ -149,9 +149,11 @@ export async function listRuntimeAttempts(
         or(
           exists(
             database.db
-              .select({ id: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, userID)),
+              .select({ id: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+              ),
           ),
           exists(
             database.db

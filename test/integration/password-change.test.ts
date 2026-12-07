@@ -245,7 +245,9 @@ test("managed account creation is atomic and Kabiro session reads recheck accoun
   try {
     await identity.bootstrap();
     await identity.bootstrap();
-    expect(await database.client`SELECT user_id FROM kabiro.administrator`).toHaveLength(1);
+    expect(
+      await database.client`SELECT user_id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`,
+    ).toHaveLength(1);
     await database.client`CREATE FUNCTION kabiro.reject_owned_account_insert() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned credential insert failed'; END $$`;
     await database.client`CREATE TRIGGER reject_owned_account_insert BEFORE INSERT ON auth.account
@@ -287,9 +289,9 @@ test("managed account creation is atomic and Kabiro session reads recheck accoun
       .join("; ");
     const request = new Request(fixture.base, { headers: { cookie } });
     expect(await identity.session(request)).toMatchObject({ systemManager: false });
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${person.id})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${person.id}`;
     expect(await identity.session(request)).toMatchObject({ systemManager: true });
-    await database.client`DELETE FROM kabiro.administrator WHERE user_id=${person.id}`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${person.id}`;
     expect(await identity.session(request)).toMatchObject({ systemManager: false });
 
     const observed = await nativeGetSession({ headers: request.headers });

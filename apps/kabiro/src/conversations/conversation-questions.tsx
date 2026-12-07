@@ -6,7 +6,7 @@ import {
 } from "#domain/conversation/conversation";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
-import type { ConversationEntry } from "../project-agent/contracts";
+import type { ConversationEntry } from "#domain/conversation/conversation-view";
 import {
   conversationCitationRefs,
   delegateCitationClick,

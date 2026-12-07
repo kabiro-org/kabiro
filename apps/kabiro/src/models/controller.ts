@@ -1,4 +1,4 @@
-import { and, sql as drizzleSQL, eq } from "drizzle-orm";
+import { and, sql as drizzleSQL, eq, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import { modelProvider } from "#domain/conversation/model-connection";
 import {
@@ -19,7 +19,7 @@ import {
   modelRulesInput,
 } from "#domain/conversation/model-settings";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { administrator, modelConnectionVersion, modelSettings } from "#db/schema";
+import { modelConnectionVersion, modelSettings, accountAccess } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { providerCatalogue } from "./native";
@@ -415,9 +415,9 @@ export function createModelSettingsController(
         await lock(sql, true);
         const db = drizzleTransaction(sql);
         const [manager] = await db
-          .select({ userId: administrator.userId })
-          .from(administrator)
-          .where(eq(administrator.userId, userID))
+          .select({ userId: accountAccess.userId })
+          .from(accountAccess)
+          .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
           .for("share");
         if (!manager) throw new CommandError("forbidden", "System Manager access required");
         const current = await get(sql);

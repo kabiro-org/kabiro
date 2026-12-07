@@ -14,7 +14,7 @@ test("native Forge connection confirms independently while failed account reconc
   let clientCalls = 0;
   try {
     await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned connection manager',${`${id}@company.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${id})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${id}`;
     const route = createForgeIdentityRoutes({
       database,
       identity: {
@@ -245,7 +245,7 @@ test("new Projects commit access reconciliation for existing System Managers and
   const projectID = crypto.randomUUID();
   try {
     await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${managerID},'Owned manager',${`${managerID}@company.test`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${managerID})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${managerID}`;
     await database.client.begin(async (sql) => {
       await sql`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${projectID},${`owned-${projectID}`},'Owned new Project','https://forge.test/kabiro/product','main','.kabiro/actor-template.json',${managerID})`;

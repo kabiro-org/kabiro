@@ -97,7 +97,7 @@ test("compiled MCP and Input commands enforce current SQL authority, exact revis
     for (const id of [manager, member, outsider])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
         VALUES(${id},'Owned native SQL account',${`${id}@owned-native.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${project},${`native-${project}`},'Owned native SQL Project','https://example.invalid/owned.git','main','.kabiro/actor-template.json',${manager})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)

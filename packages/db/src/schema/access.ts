@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   foreignKey,
+  index,
   type PgTableExtraConfigValue,
   text,
   timestamp,
@@ -21,9 +22,13 @@ export const accountAccess = kabiroSchema.table(
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
     directoryDisabledAt: timestamp("directory_disabled_at", { withTimezone: true }),
     disabledBy: uuid("disabled_by"),
+    administratorSince: timestamp("administrator_since", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
+    index("account_access_administrator_idx")
+      .using("btree", table.userId.asc().nullsLast())
+      .where(sql`${table.administratorSince} IS NOT NULL`),
     foreignKey({
       columns: [table.disabledBy],
       foreignColumns: [authUser.id],
@@ -33,21 +38,6 @@ export const accountAccess = kabiroSchema.table(
       columns: [table.userId],
       foreignColumns: [authUser.id],
       name: "account_access_user_id_fkey",
-    }).onDelete("cascade"),
-  ],
-);
-
-export const administrator = kabiroSchema.table(
-  "administrator",
-  {
-    userId: uuid("user_id").primaryKey().notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "administrator_user_id_fkey",
     }).onDelete("cascade"),
   ],
 );

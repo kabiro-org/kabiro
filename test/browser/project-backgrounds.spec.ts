@@ -106,7 +106,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await expect(picker(page)).toHaveCount(0);
     await page.keyboard.press("Escape");
     const [administrator] = await database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.administrator`;
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!administrator) throw new Error("Owned administrator missing");
     for (const [id, slug, name, background] of [
       [projectId, "coastal-studio", "Coastal Studio", "seaport-at-sunrise"],

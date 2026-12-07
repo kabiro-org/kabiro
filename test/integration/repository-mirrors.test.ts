@@ -80,7 +80,7 @@ test("repository mirrors retain secret-free command intent, admin authority, exa
   try {
     for (const id of [actor, outsider])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${id},'Owned mirror user',${`${id}@mirror.invalid`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${actor})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${actor}`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
       VALUES(${projectID},'owned-mirror','Owned mirror Project','https://forge.kabiro.test/kabiro/source','main','.kabiro/actor-template.json',${actor},'seaport-at-sunrise')`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
@@ -170,7 +170,7 @@ test("repository mirrors retain secret-free command intent, admin authority, exa
     await expect(
       controller.create(actor, projectID, { ...input, commandID: crypto.randomUUID() }),
     ).rejects.toThrow("unconfirmed");
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${outsider})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${outsider}`;
     await expect(controller.create(outsider, projectID, unconfirmed)).rejects.toThrow(
       "different input",
     );

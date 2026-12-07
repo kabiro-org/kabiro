@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql as typedSQL } from "drizzle-orm";
+import { and, eq, sql as typedSQL, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import {
@@ -12,13 +12,13 @@ import type { LibraryChoice } from "#domain/conversation/skill-library";
 import { skillContentInput } from "#domain/conversation/skills";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   knowledgePage,
   knowledgeRevision,
   monitoringHook,
   monitoringPolicy,
   skillLibrary,
   skillRevision,
+  accountAccess,
 } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -77,9 +77,9 @@ export function createLearningTargets(database: Database) {
       if (entry.scope === "system") {
         await requireActiveAccountIn(sql, userId);
         const [admin] = await db
-          .select({ userId: administrator.userId })
-          .from(administrator)
-          .where(eq(administrator.userId, userId))
+          .select({ userId: accountAccess.userId })
+          .from(accountAccess)
+          .where(and(eq(accountAccess.userId, userId), isNotNull(accountAccess.administratorSince)))
           .for("share");
         if (!admin)
           throw new CommandError(

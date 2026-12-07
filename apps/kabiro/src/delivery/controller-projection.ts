@@ -246,8 +246,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
               AND access.disabled_at IS NULL AND access.directory_disabled_at IS NULL
               AND (EXISTS(SELECT 1 FROM kabiro.project_membership membership
                 WHERE membership.project_id=change.project_id AND membership.user_id=principal.id)
-                OR EXISTS(SELECT 1 FROM kabiro.administrator administrator
-                  WHERE administrator.user_id=principal.id)))
+                OR access.administrator_since IS NOT NULL))
           AND EXISTS(SELECT 1 FROM kabiro.ticket WHERE id=change.ticket_id
             AND state<>'cancelled' AND trashed_at IS NULL)) AS "verificationComputeWait",
       CASE WHEN failed_verification.id IS NOT NULL THEN 'execution-failed'

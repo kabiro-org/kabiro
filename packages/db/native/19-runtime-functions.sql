@@ -338,7 +338,7 @@ BEGIN
           AND project.actor_template_path=NEW.intent->>'actorTemplatePath')
         OR NOT EXISTS(SELECT 1 FROM auth."user" principal WHERE principal.id::text=NEW.intent->>'createdBy'
           AND (EXISTS(SELECT 1 FROM kabiro.project_membership member WHERE member.user_id=principal.id AND member.project_id=NEW.project_id)
-            OR EXISTS(SELECT 1 FROM kabiro.administrator administrator WHERE administrator.user_id=principal.id)))
+            OR EXISTS(SELECT 1 FROM kabiro.account_access account_access WHERE account_access.user_id=principal.id AND account_access.administrator_since IS NOT NULL)))
         OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE id=NEW.runtime_attempt_id)
         THEN RAISE EXCEPTION 'Native isolated provisioning requires deterministic fresh product intent'; END IF;
       IF NEW.kind='publication' THEN

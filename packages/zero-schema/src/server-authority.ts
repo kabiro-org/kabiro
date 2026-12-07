@@ -10,12 +10,12 @@ export async function requireProjectAccess(
   projectID: string,
 ) {
   const rows = await db.execute<{ allowed: boolean }>(sql`
-    WITH account AS (SELECT user_id FROM kabiro.account_access WHERE user_id=${userID}::uuid
+    WITH account AS (SELECT user_id, administrator_since FROM kabiro.account_access WHERE user_id=${userID}::uuid
       AND disabled_at IS NULL AND directory_disabled_at IS NULL FOR SHARE), membership AS (
       SELECT user_id FROM kabiro.project_membership
       WHERE project_id = ${projectID}::uuid AND user_id = ${userID}::uuid FOR SHARE
     )
-    SELECT (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id = ${userID}::uuid)
+    SELECT (EXISTS(SELECT 1 FROM account WHERE administrator_since IS NOT NULL)
       OR EXISTS(SELECT 1 FROM membership)) AND EXISTS(SELECT 1 FROM account) AS allowed
   `);
   if (!rows[0]?.allowed) throw new Error("Project not found");

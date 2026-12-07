@@ -1,11 +1,11 @@
-import { and, eq, sql as expression, inArray, isNull, ne } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull, ne, isNotNull } from "drizzle-orm";
 import {
   type createDatabase,
   type DatabaseTransaction,
   drizzleTransaction,
   withAdvisoryLock,
 } from "#db/client";
-import { accountAccess, administrator, operation, projectMembership } from "#db/schema";
+import { accountAccess, operation, projectMembership } from "#db/schema";
 import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace/developer-ide";
 import {
   createDeveloperIDEClient,
@@ -53,9 +53,9 @@ async function developerAuthority(sql: IDEQuery, userID: string) {
     .for("share");
   if (!access) throw new CommandError("forbidden", "Account access is disabled");
   const administrators = await db
-    .select({ userID: administrator.userId })
-    .from(administrator)
-    .where(eq(administrator.userId, userID))
+    .select({ userID: accountAccess.userId })
+    .from(accountAccess)
+    .where(and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)))
     .for("share");
   if (administrators.length) return;
   const memberships = await db

@@ -136,7 +136,7 @@ test("MCP OAuth binds callbacks, refreshes and recovers stored tokens without re
   try {
     for (const userId of [manager, other])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified) VALUES(${userId},'Owned OAuth account',${`${userId}@oauth.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${manager})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     await connections.library.save(
       {
         libraryId: id,

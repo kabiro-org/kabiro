@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull, notExists, or, sql as typedSQL } from "drizzle-orm";
+import { and, eq, exists, isNull, notExists, or, sql as typedSQL, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   type createDatabase,
@@ -8,7 +8,6 @@ import {
 } from "#db/client";
 import {
   accountAccess,
-  administrator,
   authUser,
   change as changeTable,
   operation,
@@ -136,9 +135,9 @@ export function createForgeAccessReconciliation(options: {
            AND intent.idempotency_key='forge.grant:' || project.id::text || ':' || ${userID}
           WHERE intent.payload->'desired' IS DISTINCT FROM to_jsonb(
             EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=${userID} AND disabled_at IS NULL AND directory_disabled_at IS NULL)
-            AND (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=${userID}) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE project_id=project.id AND user_id=${userID} AND role='developer')))) AS same,
+            AND (EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=${userID} AND administrator_since IS NOT NULL) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE project_id=project.id AND user_id=${userID} AND role='developer')))) AS same,
           EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=${userID} AND disabled_at IS NULL AND directory_disabled_at IS NULL)
-            AND (EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=${userID}) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer')) AS allowed`;
+            AND (EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=${userID} AND administrator_since IS NOT NULL) OR EXISTS(SELECT 1 FROM kabiro.project_membership WHERE user_id=${userID} AND role='developer')) AS allowed`;
     return { db, unchanged: Boolean(current?.same && current.allowed === allowed) };
   }
 
@@ -337,9 +336,11 @@ export function createForgeAccessReconciliation(options: {
           const db = drizzleTransaction(sql);
           const systemManager = exists(
             db
-              .select({ userId: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, userID)),
+              .select({ userId: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+              ),
           );
           const [person] = await db
             .select({

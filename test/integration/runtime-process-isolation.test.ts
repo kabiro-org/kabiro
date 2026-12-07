@@ -13,7 +13,7 @@ test("isolated Kabiro grants stay on its listener and refuse disconnected Apps",
     await process.start();
     const cookie = await process.signIn();
     const [administrator] = await database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.administrator`;
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!administrator) throw Error("Owned Kabiro administrator missing");
     const projectID = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)

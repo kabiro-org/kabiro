@@ -126,7 +126,7 @@ test.each(["ready", "paused", "unavailable"] as const)(
       expect(calls).toEqual([]);
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
         VALUES(${project},${stranger},'developer',${owner})`;
-      await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${stranger})`;
+      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
       expect(await previews(project, stranger)).toEqual([]);
       expect(calls).toEqual([]);
       const first = await previews(project, owner);
@@ -171,7 +171,7 @@ test.each(["ready", "paused", "unavailable"] as const)(
           });
         await decide("observe", 0);
         expect(await previews(project, stranger)).toEqual(first);
-        await database.client`DELETE FROM kabiro.administrator WHERE user_id=${stranger}`;
+        await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${stranger}`;
         await database.client`UPDATE kabiro.project_membership SET role='product-contributor'
           WHERE project_id=${project} AND user_id=${stranger}`;
         expect(await previews(project, stranger)).toEqual([]);

@@ -17,7 +17,6 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import {
-  administrator,
   agentTurn,
   changeAgentSession,
   changeCommitOperation,
@@ -29,6 +28,7 @@ import {
   projectMembership,
   runtimeAttempt,
   verification,
+  accountAccess,
 } from "#db/schema";
 import type { ChangeView } from "./types";
 
@@ -319,9 +319,11 @@ export async function listChangeViews(
         or(
           exists(
             database.db
-              .select({ userId: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, userID)),
+              .select({ userId: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+              ),
           ),
           exists(
             database.db

@@ -92,7 +92,7 @@ for (const touch of [false, true]) {
         await mkdir(evidence, { recursive: true });
         await signIn(page);
         const [admin] = await database.client<{ id: string }[]>`
-          SELECT user_id AS id FROM kabiro.administrator LIMIT 1
+          SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL LIMIT 1
         `;
         if (!admin) throw new Error("Owned responsive fixture has no administrator.");
         await database.client`

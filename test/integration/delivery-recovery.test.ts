@@ -417,7 +417,8 @@ test("failed Verification compute is visible while human editing fences reconcil
     await f.database.client`DELETE FROM kabiro.project_membership
       WHERE project_id=${f.owned.projectID} AND user_id=${f.owned.userID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
-    await f.database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${f.owned.userID})`;
+    await f.database
+      .client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.owned.userID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(true);
     await f.database.client`UPDATE kabiro.account_access SET disabled_at=now()
       WHERE user_id=${f.owned.userID}`;
@@ -429,7 +430,8 @@ test("failed Verification compute is visible while human editing fences reconcil
     await f.database.client`UPDATE kabiro.account_access SET directory_disabled_at=NULL
       WHERE user_id=${f.owned.userID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(true);
-    await f.database.client`DELETE FROM kabiro.administrator WHERE user_id=${f.owned.userID}`;
+    await f.database
+      .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${f.owned.userID}`;
     expect((await deliveryRead()).verificationComputeWait).toBe(false);
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)

@@ -1,4 +1,4 @@
-import { and, count, eq, exists, isNull, ne, or, sql as typedSQL } from "drizzle-orm";
+import { and, count, eq, exists, isNull, ne, or, sql as typedSQL, isNotNull } from "drizzle-orm";
 import {
   learningPolicyCommand,
   learningReviewNowCommand,
@@ -6,11 +6,11 @@ import {
 } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import {
-  administrator,
   learningCase as caseRecord,
   learningReview,
   operation,
   projectMembership,
+  accountAccess,
 } from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -146,9 +146,14 @@ export async function requestReviewNow(database: LearningDatabase, userId: strin
             ),
             exists(
               db
-                .select({ userId: administrator.userId })
-                .from(administrator)
-                .where(eq(administrator.userId, caseRecord.reviewerId)),
+                .select({ userId: accountAccess.userId })
+                .from(accountAccess)
+                .where(
+                  and(
+                    eq(accountAccess.userId, caseRecord.reviewerId),
+                    isNotNull(accountAccess.administratorSince),
+                  ),
+                ),
             ),
           ),
         ),

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { CommandError } from "../command-error";
-import type { ConversationStreamEvent, ConversationView } from "../project-agent/contracts";
+import type {
+  ConversationStreamEvent,
+  ConversationView,
+} from "#domain/conversation/conversation-view";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
 
 const conversation: ConversationView = {

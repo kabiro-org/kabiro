@@ -142,7 +142,7 @@ test("Project public Forge source is admitted and read through its private API w
     const administrator = crypto.randomUUID();
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${administrator},'Owned registration authority',${`${administrator}@kabiro.invalid`})`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${administrator})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${administrator}`;
     let registrations = 0;
     const registrationForge = createForgejoClient({
       apiURL: configuration.KABIRO_FORGEJO_API_URL,

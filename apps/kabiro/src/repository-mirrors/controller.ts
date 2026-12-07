@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
-import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, asc, eq, sql as expression, inArray, isNotNull } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { administrator, operation as operationTable, project as projectTable } from "#db/schema";
+import { operation as operationTable, project as projectTable, accountAccess } from "#db/schema";
 import {
   type RepositoryMirror,
   type RepositoryMirrorProject,
@@ -93,9 +93,9 @@ export function createRepositoryMirrorController(options: {
   async function manager(sql: Parameters<typeof requireActiveAccountIn>[0], actor: string) {
     await requireActiveAccountIn(sql, actor);
     const [row] = await drizzleTransaction(sql)
-      .select({ userID: administrator.userId })
-      .from(administrator)
-      .where(eq(administrator.userId, actor))
+      .select({ userID: accountAccess.userId })
+      .from(accountAccess)
+      .where(and(eq(accountAccess.userId, actor), isNotNull(accountAccess.administratorSince)))
       .for("share");
     if (!row) throw new CommandError("forbidden", "System Manager access required");
   }

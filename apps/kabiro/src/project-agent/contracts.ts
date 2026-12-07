@@ -1,10 +1,9 @@
 import { z } from "zod";
 export {
-  type ConversationEntry,
   type ConversationStreamEvent,
   type ConversationView,
   conversationViewSchema,
-} from "../conversations/contracts";
+} from "#domain/conversation/conversation-view";
 
 export const researchSource = z.enum(["knowledge", "ticket", "epic"]);
 export const projectSearchInput = z.strictObject({

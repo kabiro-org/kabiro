@@ -17,7 +17,7 @@ test("library covers persist separately, enforce owning-scope authority and neve
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES (${admin},'Cover administrator',${`admin-${fixture.id}@covers.test`},true) ON CONFLICT DO NOTHING`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES (${admin}) ON CONFLICT DO NOTHING`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${admin}`;
     for (const id of [owner, other, manager])
       await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
         VALUES (${id},'Cover author',${`${id}@covers.test`},true)`;

@@ -28,12 +28,12 @@ BEGIN
   END IF;
   record := CASE WHEN TG_OP='DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
 
-  IF TG_TABLE_NAME IN ('account_access','administrator') THEN
+  IF TG_TABLE_NAME = 'account_access' THEN
     person := (record->>'user_id')::uuid;
     FOR project IN
       SELECT id FROM kabiro.project WHERE EXISTS(
         SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
-        OR EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=person)
+        OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
       ORDER BY id
     LOOP
       PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);
@@ -65,7 +65,7 @@ BEGIN
       FOR project IN
         SELECT id FROM kabiro.project WHERE EXISTS(
           SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
-          OR EXISTS(SELECT 1 FROM kabiro.administrator WHERE user_id=person)
+          OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
         ORDER BY id
       LOOP
         PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);

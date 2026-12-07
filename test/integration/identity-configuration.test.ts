@@ -34,7 +34,7 @@ test("protected sign-in intent recovers response loss, replays exactly, rejects 
     ]);
     await control.bootstrap();
     const [manager] = await database.client<{ id: string }[]>`
-      SELECT user_id AS id FROM kabiro.administrator`;
+      SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!manager) throw new Error("Owned emergency administrator missing");
     const admin = manager.id;
     const input = {
@@ -116,7 +116,7 @@ test("activation rolls back publication and session cleanup together, and concur
     await control.bootstrap();
     const [manager] = await database.client<
       { id: string }[]
-    >`SELECT user_id AS id FROM kabiro.administrator`;
+    >`SELECT user_id AS id FROM kabiro.account_access WHERE administrator_since IS NOT NULL`;
     if (!manager) throw new Error("Owned emergency administrator missing");
     const admin = manager.id;
     const first = {

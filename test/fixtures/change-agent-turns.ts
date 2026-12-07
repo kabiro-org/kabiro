@@ -93,7 +93,7 @@ export async function fixture(
     .begin(async (sql) => {
       if (host) {
         await sql`INSERT INTO auth."user"(id, name, email, email_verified) VALUES (${host.id}, 'Owned fixture administrator', ${`fixture-admin-${host.id}@kabiro.local`}, true)`;
-        await sql`INSERT INTO kabiro.administrator(user_id) VALUES (${host.id})`;
+        await sql`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${host.id}`;
       }
       await sql`INSERT INTO auth."user"(id, name, email, email_verified)
       VALUES (${userID}, 'Owned Build Admission', ${`build-turn-${suffix}@kabiro.local`}, true)`;

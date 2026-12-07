@@ -117,7 +117,7 @@ test.each(["complete", "disconnect", "invalid", "revoked"] as const)(
       expect(before.map((entry) => entry["kind"])).toEqual(["user-message"]);
       if (outcome === "disconnect") abort.abort();
       if (outcome === "revoked")
-        await database.client`DELETE FROM kabiro.administrator WHERE user_id=${userID}`;
+        await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${userID}`;
       release.resolve();
       if (outcome === "complete")
         expect(await pending).toMatchObject({

@@ -43,7 +43,7 @@ async function factoryHarness(options: { preStartPolicy?: () => Record<string, u
 
   // Grant administrator + project management authority so real UsagePolicy commands run.
   await f.database
-    .client`INSERT INTO kabiro.administrator(user_id) VALUES(${f.userID}) ON CONFLICT DO NOTHING`;
+    .client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${f.userID}`;
   await f.database
     .client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
 

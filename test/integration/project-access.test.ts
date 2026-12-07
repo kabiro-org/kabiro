@@ -3,13 +3,7 @@ import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import {
-  accountAccess,
-  administrator as administratorTable,
-  authUser,
-  project,
-  projectMembership,
-} from "#db/schema";
+import { accountAccess, authUser, project, projectMembership } from "#db/schema";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
 import { projectDevelopmentAuthorityIn } from "../../apps/kabiro/src/access/authority";
@@ -61,7 +55,10 @@ test("project authority retains share locks through concurrent account, director
         })
         .where(eq(accountAccess.userId, userID));
       if (revoked === "administrator") {
-        await database.db.insert(administratorTable).values({ userId: userID });
+        await database.db
+          .update(accountAccess)
+          .set({ administratorSince: new Date() })
+          .where(eq(accountAccess.userId, userID));
       } else {
         await database.db
           .insert(projectMembership)
@@ -90,7 +87,10 @@ test("project authority retains share locks through concurrent account, director
             if (revoked === "member") {
               await db.delete(projectMembership).where(eq(projectMembership.userId, userID));
             } else if (revoked === "administrator") {
-              await db.delete(administratorTable).where(eq(administratorTable.userId, userID));
+              await db
+                .update(accountAccess)
+                .set({ administratorSince: null })
+                .where(eq(accountAccess.userId, userID));
             } else {
               await db
                 .update(accountAccess)

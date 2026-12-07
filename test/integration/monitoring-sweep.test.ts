@@ -105,7 +105,7 @@ test("Monitoring sweeps reach the tail and wrap to new arrivals while the first 
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES(${userId},'Owned sweep manager',${`${userId}@sweep.test`},true)`;
-    await database.client`INSERT INTO kabiro.administrator(user_id) VALUES(${userId})`;
+    await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
     const initial: string[] = [];
     for (let ordinal = 10; ordinal <= 600; ordinal += 10) initial.push(await seed(ordinal));
     await worker.sweep();

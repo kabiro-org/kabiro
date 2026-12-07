@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { eq, or, sql as query } from "drizzle-orm";
+import { eq, or, sql as query, isNotNull, and } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   auditEvent,
   executionPolicy as policyTable,
   usageOperation,
+  accountAccess,
 } from "#db/schema";
 import {
   codingDecision,
@@ -171,9 +171,9 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   ) {
     await requireActiveAccountIn(sql, actorID);
     const admin = await drizzleTransaction(sql)
-      .select({ userId: administrator.userId })
-      .from(administrator)
-      .where(eq(administrator.userId, actorID))
+      .select({ userId: accountAccess.userId })
+      .from(accountAccess)
+      .where(and(eq(accountAccess.userId, actorID), isNotNull(accountAccess.administratorSince)))
       .for("share");
     if (!projectID && !admin.length)
       throw new CommandError("forbidden", "Kabiro usage requires System management");

@@ -1,9 +1,21 @@
-import { and, asc, desc, eq, exists, gt, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gt,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+  isNotNull,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
-  administrator,
   epic,
   knowledgePage,
   projectMembership,
@@ -11,6 +23,7 @@ import {
   ticket,
   ticketDependency,
   ticketDocumentRevision,
+  accountAccess,
 } from "#db/schema";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { createAccessController } from "../access/api";
@@ -254,9 +267,11 @@ export async function searchResearch(
         or(
           exists(
             db
-              .select({ id: administrator.userId })
-              .from(administrator)
-              .where(eq(administrator.userId, userID)),
+              .select({ id: accountAccess.userId })
+              .from(accountAccess)
+              .where(
+                and(eq(accountAccess.userId, userID), isNotNull(accountAccess.administratorSince)),
+              ),
           ),
           exists(
             db
