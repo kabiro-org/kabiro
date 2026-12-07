@@ -87,6 +87,15 @@ export function hasRawTextareaElement(source: string): boolean {
   return /<textarea\b/.test(stripComments(source));
 }
 
+export function hasControlledInputOnInput(source: string): boolean {
+  const clean = stripComments(source);
+  for (const match of clean.matchAll(/<(?:Input|Textarea)\b[\s\S]*?\/>/g)) {
+    const tag = match[0] ?? "";
+    if (/\bonInput\s*=/.test(tag) && !/\bonValueChange\s*=/.test(tag)) return true;
+  }
+  return false;
+}
+
 export function findMaxExcessiveTSFunctionLines(file: string, source: string): number {
   const syntax = ts.createSourceFile(
     file,

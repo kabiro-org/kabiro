@@ -127,7 +127,7 @@ for (const touch of [false, true]) {
           .locator("#profile-popover")
           .getByRole("button", { name: /Settings/ })
           .click();
-        await chooseSettingsPage(page, "Inputs & publishing");
+        await chooseSettingsPage(page, "Environments");
         const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
         const navigation = settings.getByRole("navigation", { name: "Settings navigation" });
         const chooser = settings.getByRole("button", { name: /choose settings page$/i });

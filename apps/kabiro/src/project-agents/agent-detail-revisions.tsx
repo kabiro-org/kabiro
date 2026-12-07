@@ -200,7 +200,7 @@ export function AgentIdentityPromptSection(props: {
           class="min-h-[240px] w-full resize-y rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-3.5 font-sans text-sm leading-relaxed text-ink focus:border-line-accent focus:outline-none"
           placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
           value={props.instructions}
-          onInput={(e) => props.onInstructionsChange(e.currentTarget.value)}
+          onValueChange={props.onInstructionsChange}
         />
 
         <Show when={props.historyOpen && props.revisions.length > 0}>

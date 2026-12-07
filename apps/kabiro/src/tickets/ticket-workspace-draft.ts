@@ -116,8 +116,10 @@ export function createTicketDraft(options: {
     acceptanceCriteria: t("tickets.acceptanceCriteria"),
     outOfScope: t("tickets.outOfScope"),
   });
+  const composeBody = (requirement: RequirementContent, description: string) =>
+    composeRequirementMarkdown(requirement, description, untrack(requirementHeadings));
   const [draftBodyMarkdown, setDraftBodyMarkdown] = draftSignal((source) =>
-    composeRequirementMarkdown(source.requirement, source.description, requirementHeadings()),
+    composeBody(source.requirement, source.description),
   );
 
   const separateSummary = () =>
@@ -179,9 +181,7 @@ export function createTicketDraft(options: {
     setDraftNonGoals(
       (requirement.nonGoals.length ? requirement.nonGoals : [""]).map(createDraftBlock),
     );
-    setDraftBodyMarkdown(
-      composeRequirementMarkdown(requirement, source.description, requirementHeadings()),
-    );
+    setDraftBodyMarkdown(composeBody(requirement, source.description));
     setSaveState((prev) =>
       prev.kind === "pristine"
         ? { kind: "pristine", saved: prev.saved }
@@ -317,9 +317,7 @@ export function createTicketDraft(options: {
           setDraftSummary(draft.requirement.summary);
           setDraftAcceptance(draft.requirement.acceptanceCriteria.map(createDraftBlock));
           setDraftNonGoals(draft.requirement.nonGoals.map(createDraftBlock));
-          setDraftBodyMarkdown(
-            composeRequirementMarkdown(draft.requirement, draft.description, requirementHeadings()),
-          );
+          setDraftBodyMarkdown(composeBody(draft.requirement, draft.description));
         }
       }
       if (draft && !mismatchedProposal && !proposalID) onSettled(scheduleAutosave);

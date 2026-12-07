@@ -8,6 +8,7 @@ import {
   findSignalPropBagViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
   hasRawTextInputElement,
@@ -29,6 +30,7 @@ export {
   findSignalPropBagViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
   hasRawTextInputElement,
@@ -388,6 +390,11 @@ async function checkTSProductHygiene(violations: string[]) {
             );
           }
           if (hasRawTextareaElement(source)) rawTextarea.add(file);
+          if (hasControlledInputOnInput(source)) {
+            violations.push(
+              `wrapped <Input>/<Textarea> must use onValueChange instead of onInput (prevents @ui-sdk/solid keepControlled reset): ${file}`,
+            );
+          }
         }
         const isBrowserFile =
           file.endsWith(".tsx") ||

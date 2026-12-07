@@ -195,6 +195,10 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
   });
   await page.setViewportSize({ width: 1440, height: 960 });
   await signIn(page);
+  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByRole("button", { name: /Usage transport proof, open project menu/i }),
+  ).toBeVisible();
   const navigations: string[] = [];
   page.on("framenavigated", (frame) => {
     if (frame === page.mainFrame()) navigations.push(frame.url());
@@ -279,9 +283,9 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   }
-  await usage
-    .getByRole("button", { name: "Save contract prices", exact: true })
-    .scrollIntoViewIfNeeded();
+  await expect(
+    usage.getByRole("button", { name: "Save contract prices", exact: true }),
+  ).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/usage-limits/narrow.png" });
   await usage.getByRole("button", { name: "Close Contract prices", exact: true }).click();
   await openProjectMenu(page);
@@ -300,8 +304,9 @@ test("Usage settings retain exact saves and show truthful totals, prices and mea
     .getByRole("group", { name: "Usage scope", exact: true })
     .getByRole("button", { name: /^Project ·/ });
   if (await projectScope.isVisible()) await projectScope.click();
-  await expect(usage.getByText("Coding allowance $5", { exact: false })).toBeVisible();
-  await expect(usage.getByRole("button", { name: "Edit limits", exact: true })).toHaveCount(0);
+  await expect(usage.getByText("Your usage · View only", { exact: false })).toBeVisible();
+  await expect(usage.getByRole("button", { name: "No limit", exact: true }).first()).toBeDisabled();
+  await expect(usage.getByRole("button", { name: "Save changes", exact: true })).toHaveCount(0);
   await expect(usage.getByRole("button", { name: "Contract prices", exact: true })).toHaveCount(0);
   await expect(usage.getByRole("cell", { name: "your-exact-model openai" })).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/usage-limits/project-readonly-narrow.png" });

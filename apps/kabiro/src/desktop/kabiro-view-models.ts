@@ -417,6 +417,22 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     await openOrchestrator(true);
     await new Promise<void>((resolve) => onSettled(resolve));
 
+    const prefillComposer = () => {
+      const textarea =
+        windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
+          'textarea[name="message"]:not(:disabled)',
+        ) ??
+        windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
+          'textarea[name="message"]',
+        );
+      if (!textarea) return;
+      if (input.message?.trim() && !textarea.value.trim()) {
+        textarea.value = input.message.trim();
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      if (!textarea.disabled) textarea.focus({ preventScroll: true });
+    };
+
     // When Developer is in System/Agents Studio, dispatch directly to Personal OpenCode (queues seamlessly if still pre-warming)!
     if (dependencies.canDevelopProject()) {
       if (input.autoSend && input.message?.trim()) {
@@ -427,16 +443,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
         });
         return;
       }
-      const textarea = windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
-        'textarea[name="message"]:not(:disabled)',
-      );
-      if (textarea) {
-        if (input.message?.trim() && !textarea.value.trim()) {
-          textarea.value = input.message.trim();
-          textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        textarea.focus({ preventScroll: true });
-      }
+      prefillComposer();
       return;
     }
 
@@ -450,16 +457,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       dependencies.setActiveStudioFocus?.(undefined);
       return;
     }
-    const textarea = windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
-      'textarea[name="message"]:not(:disabled)',
-    );
-    if (textarea) {
-      if (input.message?.trim() && !textarea.value.trim()) {
-        textarea.value = input.message.trim();
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      textarea.focus({ preventScroll: true });
-    }
+    prefillComposer();
   }
 
   async function askFromHome(message: string) {

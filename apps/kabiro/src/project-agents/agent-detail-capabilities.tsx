@@ -291,7 +291,7 @@ export function AgentToolsAndSkillsSection(props: {
               class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2 text-xs text-ink focus:border-line-accent focus:outline-none"
               placeholder={t("desktop.agentsSkillsContentPlaceholder")}
               value={newSkillContent()}
-              onInput={(e) => setNewSkillContent(e.currentTarget.value)}
+              onValueChange={setNewSkillContent}
             />
           </div>
         </Show>

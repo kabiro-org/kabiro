@@ -124,7 +124,7 @@ export function SSHKeysSettings() {
                 value={title()}
                 placeholder={t("settingsCore.sshKeysTitlePlaceholder")}
                 disabled={busy()}
-                onInput={(event) => setTitle(event.currentTarget.value)}
+                onValueChange={setTitle}
               />
             </label>
             <label class="grid gap-1 text-xs font-medium text-ink">
@@ -136,7 +136,7 @@ export function SSHKeysSettings() {
                 placeholder={t("settingsCore.sshKeysPublicKeyPlaceholder")}
                 disabled={busy()}
                 class="font-mono text-xs"
-                onInput={(event) => setPublicKey(event.currentTarget.value)}
+                onValueChange={setPublicKey}
               />
             </label>
             <div class="flex flex-wrap items-center justify-end gap-2">

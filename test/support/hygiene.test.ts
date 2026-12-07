@@ -6,6 +6,7 @@ import {
   findSignalPropBagViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
   hasRawTextInputElement,
@@ -196,5 +197,25 @@ describe("Kabiro hygiene checks", () => {
     },
   ])("$name", ({ source, expected }) => {
     expect(findSuppressionViolations("apps/kabiro/src/demo/a.ts", source)).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags <Input> with onInput instead of onValueChange",
+      source: `<Input value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
+      expected: true,
+    },
+    {
+      name: "flags <Textarea> with onInput instead of onValueChange",
+      source: `<Textarea value={x()} onInput={(e) => setX(e.currentTarget.value)} />`,
+      expected: true,
+    },
+    {
+      name: "allows <Input> with onValueChange",
+      source: `<Input value={x()} onValueChange={setX} />`,
+      expected: false,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(hasControlledInputOnInput(source)).toBe(expected);
   });
 });

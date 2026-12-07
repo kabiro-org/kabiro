@@ -37,10 +37,9 @@ function UsageAdvancedQuotas(props: {
             disabled={props.disabled}
             value={props.policy.cpuMilli == null ? "" : String(props.policy.cpuMilli)}
             placeholder={t("common.disabled")}
-            onInput={(event) =>
+            onValueChange={(value) =>
               props.onPatchPolicy({
-                cpuMilli:
-                  event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                cpuMilli: value === "" ? null : Number(value),
               })
             }
           />
@@ -57,10 +56,9 @@ function UsageAdvancedQuotas(props: {
             disabled={props.disabled}
             value={props.policy.memoryMiB == null ? "" : String(props.policy.memoryMiB)}
             placeholder={t("common.disabled")}
-            onInput={(event) =>
+            onValueChange={(value) =>
               props.onPatchPolicy({
-                memoryMiB:
-                  event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                memoryMiB: value === "" ? null : Number(value),
               })
             }
           />
@@ -77,9 +75,7 @@ function UsageAdvancedQuotas(props: {
             step="1"
             disabled={props.disabled}
             value={String(props.policy.finishPercent)}
-            onInput={(event) =>
-              props.onPatchPolicy({ finishPercent: Number(event.currentTarget.value) })
-            }
+            onValueChange={(value) => props.onPatchPolicy({ finishPercent: Number(value) })}
           />
           <small class="shrink-0">%</small>
         </div>
@@ -90,7 +86,7 @@ function UsageAdvancedQuotas(props: {
           <Input
             disabled={props.disabled}
             value={props.timezone}
-            onInput={(event) => props.onTimezoneChange(event.currentTarget.value)}
+            onValueChange={(value) => props.onTimezoneChange(value)}
           />
         </label>
       </Show>
@@ -372,10 +368,9 @@ export function UsageComputeCard(props: {
                   value={props.policy.sandboxes == null ? "" : String(props.policy.sandboxes)}
                   placeholder="5"
                   disabled={props.disabled}
-                  onInput={(event) =>
+                  onValueChange={(value) =>
                     props.onPatchPolicy({
-                      sandboxes:
-                        event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
+                      sandboxes: value === "" ? null : Number(value),
                     })
                   }
                 />

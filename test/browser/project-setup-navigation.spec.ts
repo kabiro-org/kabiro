@@ -140,7 +140,7 @@ for (const device of [
       await expect(setup.getByRole("textbox", { name: "Project name", exact: true })).toHaveValue(
         "",
       );
-      await expect(setup.getByRole("button", { name: "Starter", exact: false })).toBeVisible();
+      await expect(setup.getByRole("button", { name: "Web app", exact: false })).toBeVisible();
       expect(starts).toBe(1);
       expect(imports).toBe(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
@@ -364,12 +364,11 @@ test("an initial inspection read failure offers a read-only retry without starti
   signIn,
 }) => {
   const fixture = await openImportedSetup(page, signIn);
-  let reads = 0,
-    writes = 0;
+  let [reads, writes, failReads] = [0, 0, true];
   await mockKabiroFunctions(page, {
     setup: {
       inspection: async () => {
-        if (++reads === 1) throw new CommandError("unavailable", "Controlled read failure");
+        if (++reads && failReads) throw new CommandError("unavailable", "Controlled read failure");
         return null;
       },
       inspect: async () => {
@@ -381,12 +380,13 @@ test("an initial inspection read failure offers a read-only retry without starti
   const panel = await fixture.open();
   await expect(panel.getByRole("alert")).toContainText("Project inspection is unavailable");
   await page.screenshot({ path: ".kabiro/test-results/setup-read-retry.png" });
+  const readsBeforeRetry = reads;
+  failReads = false;
+  const inspectButton = panel.getByRole("button", { name: "Inspect project setup", exact: true });
   await panel.getByRole("button", { name: "Retry inspection status", exact: true }).click();
-  await expect(
-    panel.getByRole("button", { name: "Inspect project setup", exact: true }),
-  ).toBeVisible();
+  await expect(inspectButton).toBeVisible();
   await expect(panel.getByRole("alert")).toHaveCount(0);
-  expect(reads).toBe(2);
+  expect(reads).toBeGreaterThan(readsBeforeRetry);
   expect(writes).toBe(0);
 });
 

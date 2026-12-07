@@ -326,6 +326,7 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     },
     handleAddComponent(entry: SystemComponentCatalogItem) {
       setAddMenuOpen(false);
+      setSelectedNodeId(null);
       openSystemChat(buildAddComponentHandoff(entry, data.activeTarget()));
     },
   };

@@ -1731,3 +1731,208 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     await rm(dir, { recursive: true, force: true });
   }
 }, 90_000);
+
+function syntheticOpenSSHKey(
+  outerType: string,
+  innerType = outerType,
+  comment = "dev@kabiro.test",
+): string {
+  const typeBytes = new TextEncoder().encode(innerType);
+  const keyBytes = crypto.getRandomValues(new Uint8Array(32));
+  const wire = new Uint8Array(4 + typeBytes.length + 4 + keyBytes.length);
+  const view = new DataView(wire.buffer);
+  view.setUint32(0, typeBytes.length, false);
+  wire.set(typeBytes, 4);
+  view.setUint32(4 + typeBytes.length, keyBytes.length, false);
+  wire.set(keyBytes, 8 + typeBytes.length);
+  return `${outerType} ${Buffer.from(wire).toString("base64")} ${comment}`;
+}
+
+test.each([
+  {
+    label: "multiline key input",
+    publicKey: `${syntheticOpenSSHKey("ssh-ed25519")}\n${syntheticOpenSSHKey("ssh-ed25519")}`,
+    expectedError: /single-line OpenSSH public key/i,
+  },
+  {
+    label: "missing base64 payload",
+    publicKey: "ssh-ed25519",
+    expectedError: /key type and base64 key payload/i,
+  },
+  {
+    label: "unsupported ssh-dss key type",
+    publicKey: syntheticOpenSSHKey("ssh-dss"),
+    expectedError: /Unsupported SSH key type/i,
+  },
+  {
+    label: "invalid base64 characters",
+    publicKey: "ssh-ed25519 not!valid@base64== dev@kabiro.test",
+    expectedError: /invalid base64/i,
+  },
+  {
+    label: "truncated wire payload",
+    publicKey: "ssh-ed25519 AAAA dev@kabiro.test",
+    expectedError: /truncated/i,
+  },
+  {
+    label: "wire payload type mismatch",
+    publicKey: syntheticOpenSSHKey("ssh-ed25519", "ssh-rsa"),
+    expectedError: /does not match its wire payload/i,
+  },
+])(
+  "SSH key store rejects malformed OpenSSH public key ($label)",
+  async ({ publicKey, expectedError }) => {
+    const f = await substrateFixture("a".repeat(40), "personal");
+    try {
+      const sshKeys = createUserSSHKeys(f.database);
+      await expect(sshKeys.add(f.userID, { title: "Invalid", publicKey })).rejects.toThrow(
+        expectedError,
+      );
+      expect(await sshKeys.list(f.userID)).toHaveLength(0);
+    } finally {
+      await f.dispose();
+    }
+  },
+  30_000,
+);
+
+test("SSH key store enforces cross-account fingerprint deduplication and owner-scoped removal", async () => {
+  const f = await substrateFixture("a".repeat(40), "personal");
+  try {
+    const otherUser = crypto.randomUUID();
+    await f.database.client`INSERT INTO auth."user"(id,name,email)
+      VALUES(${otherUser},'Second Developer',${`${otherUser}@kabiro.invalid`})`;
+    const sshKeys = createUserSSHKeys(f.database);
+    const keyLine = syntheticOpenSSHKey("ssh-ed25519", "ssh-ed25519", "laptop@kabiro.test");
+    const saved = await sshKeys.add(f.userID, { title: "Primary Laptop", publicKey: keyLine });
+
+    // Re-adding the same key under another account (even with a different comment/title) is rejected.
+    const reCommented = `${keyLine.split(" ").slice(0, 2).join(" ")} alias@other.test`;
+    await expect(
+      sshKeys.add(otherUser, { title: "Hijack attempt", publicKey: reCommented }),
+    ).rejects.toThrow(/already registered on another account/i);
+
+    // Another account cannot remove the owner's key, and fingerprint resolution stays bound to the owner.
+    await expect(sshKeys.remove(otherUser, saved.id)).rejects.toThrow(/not found/i);
+    expect(await sshKeys.resolveUserByFingerprint(saved.fingerprint)).toEqual({
+      userID: f.userID,
+      keyID: saved.id,
+    });
+
+    // Once the owner removes the key, another account may legitimately register it.
+    await sshKeys.remove(f.userID, saved.id);
+    expect(await sshKeys.resolveUserByFingerprint(saved.fingerprint)).toBeNull();
+    const reAdded = await sshKeys.add(otherUser, {
+      title: "Transferred Laptop",
+      publicKey: reCommented,
+    });
+    expect(reAdded.fingerprint).toBe(saved.fingerprint);
+    expect(await sshKeys.resolveUserByFingerprint(saved.fingerprint)).toEqual({
+      userID: otherUser,
+      keyID: reAdded.id,
+    });
+  } finally {
+    await f.dispose();
+  }
+}, 30_000);
+
+test.each([
+  {
+    tool: "listTickets",
+    contributorAllowed: true,
+    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID }),
+  },
+  {
+    tool: "getTicket",
+    contributorAllowed: true,
+    buildArgs: (ctx: { ticketID: string }) => ({ ticketID: ctx.ticketID }),
+  },
+  {
+    tool: "listWikiPages",
+    contributorAllowed: true,
+    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID }),
+  },
+  {
+    tool: "readWikiPage",
+    contributorAllowed: true,
+    buildArgs: (ctx: { pageID: string }) => ({ pageID: ctx.pageID }),
+  },
+  {
+    tool: "searchWiki",
+    contributorAllowed: true,
+    buildArgs: (ctx: { projectID: string }) => ({ projectID: ctx.projectID, query: "Substrate" }),
+  },
+  {
+    tool: "getChangeDelivery",
+    contributorAllowed: true,
+    buildArgs: (ctx: { changeID: string }) => ({ changeID: ctx.changeID }),
+  },
+  {
+    tool: "getWorkspaceSsh",
+    contributorAllowed: false,
+    buildArgs: (ctx: { workspaceID: string }) => ({ workspaceID: ctx.workspaceID }),
+  },
+])(
+  "Read-only Factory MCP tool $tool enforces outsider and contributor authority without waking compute",
+  async ({ tool, contributorAllowed, buildArgs }) => {
+    const f = await mcpFirstStartFixture("ticket");
+    try {
+      const pageID = crypto.randomUUID();
+      await f.database.client`
+        INSERT INTO kabiro.knowledge_page(
+          id, project_id, slug, title, state, version, current_body, generated_body,
+          source_commit_sha, citations, created_by
+        ) VALUES (
+          ${pageID}, ${f.projectID}, 'authority-doc', 'Authority Doc', 'active', 1,
+          'Substrate actor isolation guarantees.', 'Substrate actor isolation guarantees.',
+          ${"a".repeat(40)}, '[]'::jsonb, ${f.userID}
+        )`;
+      await f.database.client`
+        INSERT INTO kabiro.development_workspace(
+          id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by
+        )
+        SELECT ${f.workspaceID}, project_id, 'ticket', ticket_id, id, branch_name, base_sha, created_by
+        FROM kabiro.change WHERE id=${f.changeID}`;
+
+      const contributor = crypto.randomUUID();
+      const outsider = crypto.randomUUID();
+      for (const [id, name] of [
+        [contributor, "Authority Contributor"],
+        [outsider, "Authority Outsider"],
+      ] as const) {
+        await f.database.client`INSERT INTO auth."user"(id,name,email)
+          VALUES(${id}, ${name}, ${`${id}@kabiro.invalid`})`;
+      }
+      await f.database
+        .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+        VALUES(${f.projectID}, ${contributor}, 'product-contributor', ${f.userID})`;
+
+      const args = buildArgs({
+        projectID: f.projectID,
+        ticketID: f.ticketID,
+        pageID,
+        changeID: f.changeID,
+        workspaceID: f.workspaceID,
+      });
+
+      const outsiderClient = await f.connect(outsider, true);
+      const outsiderRes = await outsiderClient.callTool({ name: tool, arguments: args });
+      expect(outsiderRes.isError).toBe(true);
+      expect(mcpValue(outsiderRes).error.code).toBe("not-found");
+
+      const contributorClient = await f.connect(contributor, false);
+      const contributorRes = await contributorClient.callTool({ name: tool, arguments: args });
+      if (contributorAllowed) {
+        expect(contributorRes.isError).not.toBe(true);
+      } else {
+        expect(contributorRes.isError).toBe(true);
+        expect(mcpValue(contributorRes).error.code).toBe("forbidden");
+      }
+
+      expect(f.probe.calls).toHaveLength(0);
+    } finally {
+      await f.dispose();
+    }
+  },
+  60_000,
+);

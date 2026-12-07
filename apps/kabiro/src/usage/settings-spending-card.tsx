@@ -166,10 +166,8 @@ export function UsageSpendingCard(props: {
                   value={props.policy.codingUSD == null ? "" : String(props.policy.codingUSD)}
                   placeholder="100"
                   disabled={props.disabled}
-                  onInput={(event) =>
-                    props.onCodingUsdChange(
-                      event.currentTarget.value === "" ? null : Number(event.currentTarget.value),
-                    )
+                  onValueChange={(value) =>
+                    props.onCodingUsdChange(value === "" ? null : Number(value))
                   }
                 />
                 <small class="text-xs text-ink-muted">USD</small>

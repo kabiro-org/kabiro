@@ -267,7 +267,7 @@ export function CreateAgentDialog(props: {
               class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
               placeholder={t("desktop.agentsCreateInstructionsPlaceholder")}
               value={instructions()}
-              onInput={(e) => setInstructions(e.currentTarget.value)}
+              onValueChange={setInstructions}
             />
           </label>
           <div class="flex justify-end gap-2 pt-2">

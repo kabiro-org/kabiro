@@ -137,7 +137,7 @@ export function TargetCredentialFields(props: TargetCredentialFieldsProps) {
                 class="w-full resize-y rounded-[7px] border border-line-subtle bg-input px-3 py-2 font-mono text-[11px] text-ink placeholder:text-ink-faint focus:border-line-accent focus:outline-none"
                 placeholder='{"type":"service_account","project_id":"…","client_email":"…"}'
                 value={props.creds.singleToken}
-                onInput={(e) => props.onCredChange("singleToken", e.currentTarget.value)}
+                onValueChange={(value) => props.onCredChange("singleToken", value)}
               />
             </div>
           }
@@ -228,7 +228,7 @@ export function TargetCredentialFields(props: TargetCredentialFieldsProps) {
             class="w-full resize-y rounded-[7px] border border-line-subtle bg-input px-3 py-2 font-mono text-[11px] text-ink placeholder:text-ink-faint focus:border-line-accent focus:outline-none"
             placeholder="apiVersion: v1&#10;kind: Config&#10;clusters: ..."
             value={props.creds.singleToken}
-            onInput={(e) => props.onCredChange("singleToken", e.currentTarget.value)}
+            onValueChange={(value) => props.onCredChange("singleToken", value)}
           />
         </div>
       </Show>

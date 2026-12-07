@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { defineConfig } from "@playwright/test";
 import { browserFiles } from "./scripts/testing/lanes";
 
@@ -44,5 +45,7 @@ export default defineConfig({
       : {}),
   },
   retries: Number(process.env["KABIRO_BROWSER_RETRIES"] ?? 0),
-  workers: Number(process.env["KABIRO_BROWSER_WORKERS"] ?? 1),
+  workers: Number(
+    process.env["KABIRO_BROWSER_WORKERS"] ?? Math.min(4, Math.max(2, availableParallelism())),
+  ),
 });

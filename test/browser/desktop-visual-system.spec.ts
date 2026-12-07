@@ -200,6 +200,7 @@ test("floating Top Dock, curated backgrounds, pure Orchestrator chat and tiled T
   await selectBackground(page, "seaport-at-sunrise", "A Seaport at Sunrise");
   await page.keyboard.press("Escape");
   await expect(page.locator(".wallpaper-menu")).toHaveCount(0);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
   // Left Orchestrator Chat Side Panel via top-left sparkle button
   await page.locator(".dock-orchestrator-button").click();

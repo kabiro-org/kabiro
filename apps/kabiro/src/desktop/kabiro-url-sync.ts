@@ -49,6 +49,22 @@ export interface KabiroUrlSyncDependencies {
   knowledge: ReturnType<typeof createKnowledgeState>;
 }
 
+function clearUnavailableProjectState(dependencies: KabiroUrlSyncDependencies) {
+  dependencies.bumpTicketReadGeneration();
+  dependencies.invalidateConversation();
+  dependencies.setSelectedProjectID(undefined);
+  dependencies.setSelectedTicketID(undefined);
+  dependencies.setDetail(undefined);
+  dependencies.setConversation(undefined);
+  dependencies.setChanges([]);
+  dependencies.setAttempts([]);
+  dependencies.setAppPreviews([]);
+  dependencies.setDelivery(undefined);
+  dependencies.resetAgentView();
+  const view = dependencies.workspaceView();
+  if (view !== "settings" && view !== "inbox") dependencies.setWorkspaceVisible(false);
+}
+
 export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
   const securityReturn = takeSettingsReturn(dependencies.userID);
   let securityReturnRestored = false;
@@ -71,20 +87,8 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         completeness === "complete" &&
         selected &&
         !list?.some((project) => project.id === selected)
-      ) {
-        dependencies.bumpTicketReadGeneration();
-        dependencies.invalidateConversation();
-        dependencies.setSelectedProjectID(undefined);
-        dependencies.setSelectedTicketID(undefined);
-        dependencies.setDetail(undefined);
-        dependencies.setConversation(undefined);
-        dependencies.setChanges([]);
-        dependencies.setAttempts([]);
-        dependencies.setAppPreviews([]);
-        dependencies.setDelivery(undefined);
-        dependencies.resetAgentView();
-        dependencies.setWorkspaceVisible(false);
-      }
+      )
+        clearUnavailableProjectState(dependencies);
       if (list && securityReturn && !securityReturnRestored) {
         securityReturnRestored = true;
         const project =

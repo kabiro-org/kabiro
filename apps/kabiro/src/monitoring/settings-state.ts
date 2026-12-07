@@ -22,6 +22,16 @@ import {
 } from "./settings-types";
 import { monitoringSourceAvailable } from "./sources";
 
+function nextMonitoringScreen(
+  current: MonitoringScreen,
+  projectId: string | undefined,
+  active: boolean,
+): MonitoringScreen {
+  if (current.kind === "edit") return current;
+  if (current.kind === "secret" && current.projectId === projectId && active) return current;
+  return { kind: "list" };
+}
+
 export function createMonitoringSettingsState(props: {
   active: boolean;
   project: { id: string; name: string } | undefined;
@@ -100,9 +110,9 @@ export function createMonitoringSettingsState(props: {
   const sourceName = (id: string) => resolveMonitoringSourceName(sources(), id);
 
   createEffect(
-    () => ({ project: props.project, active: isActive() }),
+    () => `${props.project?.id ?? ""}:${isActive() ? "1" : "0"}`,
     () => {
-      setScreen((current) => (current.kind === "edit" ? current : { kind: "list" }));
+      setScreen((current) => nextMonitoringScreen(current, props.project?.id, isActive()));
       setCommand((current) =>
         current.kind === "running"
           ? current
@@ -197,7 +207,7 @@ export function createMonitoringSettingsState(props: {
   }
 
   function cancelEdit() {
-    setScreen({ kind: "list" });
+    setScreen((current) => (current.kind === "edit" ? { kind: "list" } : current));
     requestAnimationFrame(() => refs.addButton?.focus());
   }
 

@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test";
+import {
+  DEFAULT_AGENT_CAPABILITIES,
+  type ProjectAgentCapabilities,
+  projectAgentUpdateInput,
+} from "#domain/project/agents";
 import { createDeployTargetsController } from "../../apps/kabiro/src/deploy-targets/controller";
 import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { createMonitoringRoutes } from "../../apps/kabiro/src/monitoring/routes";
@@ -542,4 +547,202 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
   } finally {
     await database.client.end();
   }
+});
+
+async function setupCapabilityFixture() {
+  const host = await kabiroProcess();
+  const database = host.connect();
+  const userID = crypto.randomUUID();
+  const projectID = crypto.randomUUID();
+  await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
+    VALUES(${userID},'Capabilities Tester',${`${userID}@agents.test`},true)`;
+  await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by,desktop_background_key)
+    VALUES(${projectID},${`cap-${projectID.slice(0, 8)}`},'Capabilities Test','https://example.invalid/cap.git','main','.kabiro/actor-template.json',${userID},'the-harvesters')`;
+  await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
+    VALUES(${projectID},${userID},'developer',true,${userID})`;
+  return {
+    controller: createProjectAgentsController({ database }),
+    userID,
+    projectID,
+    close: () => database.client.end(),
+  };
+}
+
+type CapabilityPersistenceCase = {
+  label: string;
+  input: Partial<ProjectAgentCapabilities>;
+  expected: Partial<ProjectAgentCapabilities>;
+};
+
+test.each<CapabilityPersistenceCase>([
+  {
+    label: "Dual Voice realtime (Google Gemini Live)",
+    input: {
+      voice: {
+        mode: "realtime",
+        provider: "google-gemini-live",
+        model: "gemini-2.5-flash-native-audio",
+        speaker: "Puck",
+        language: "de-DE",
+      },
+    },
+    expected: {
+      voice: {
+        mode: "realtime",
+        provider: "google-gemini-live",
+        model: "gemini-2.5-flash-native-audio",
+        speaker: "Puck",
+        language: "de-DE",
+      },
+    },
+  },
+  {
+    label: "Dual Voice composite (Deepgram STT + ElevenLabs TTS)",
+    input: {
+      voice: {
+        mode: "composite",
+        inputProvider: "deepgram",
+        outputProvider: "elevenlabs",
+        speaker: "Rachel",
+        language: "en-US",
+      },
+    },
+    expected: {
+      voice: {
+        mode: "composite",
+        inputProvider: "deepgram",
+        outputProvider: "elevenlabs",
+        speaker: "Rachel",
+        language: "en-US",
+      },
+    },
+  },
+  {
+    label: "Voice mode off normalizes to null",
+    input: { voice: { mode: "off", provider: "openai-realtime" } },
+    expected: { voice: null },
+  },
+  {
+    label: "Channels persist and deduplicate duplicate kinds",
+    input: {
+      channels: [
+        { kind: "web", enabled: true },
+        { kind: "voice-ws", enabled: true },
+        { kind: "slack", enabled: true },
+        { kind: "slack", enabled: false },
+        { kind: "teams", enabled: false },
+        { kind: "discord", enabled: true },
+      ],
+    },
+    expected: {
+      channels: [
+        { kind: "web", enabled: true },
+        { kind: "voice-ws", enabled: true },
+        { kind: "slack", enabled: true },
+        { kind: "teams", enabled: false },
+        { kind: "discord", enabled: true },
+      ],
+    },
+  },
+  {
+    label: "Guardrails PII, promptInjection, and customProcessors persist deduplicated",
+    input: {
+      guardrails: {
+        pii: ["iban", "email", "iban", "phone", "secrets"],
+        promptInjection: true,
+        customProcessors: ["pii-guardrail", "pii-guardrail", "tone-filter"],
+      },
+    },
+    expected: {
+      guardrails: {
+        pii: ["iban", "email", "phone", "secrets"],
+        promptInjection: true,
+        customProcessors: ["pii-guardrail", "tone-filter"],
+      },
+    },
+  },
+  {
+    label: "Scorers trim and deduplicate",
+    input: { scorers: [" adac-grounding ", "adac-grounding", "faithfulness"] },
+    expected: { scorers: ["adac-grounding", "faithfulness"] },
+  },
+  {
+    label: "Schedules persist cron, prompt, and enabled flags",
+    input: {
+      schedules: [
+        { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
+        { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
+      ],
+    },
+    expected: {
+      schedules: [
+        { id: "daily-audit", cron: "0 8 * * 1-5", prompt: "Summarize open alerts", enabled: true },
+        { id: "weekly-sync", cron: "0 9 * * 1", prompt: "Audit stale docs", enabled: false },
+      ],
+    },
+  },
+  {
+    label: "A2A enabled persists cleanly",
+    input: { a2a: { enabled: true } },
+    expected: { a2a: { enabled: true } },
+  },
+  {
+    label: "A2A disabled persists cleanly",
+    input: { a2a: { enabled: false } },
+    expected: { a2a: { enabled: false } },
+  },
+])("Mastra capabilities persist and normalize: $label", async ({ input, expected }) => {
+  const fixture = await setupCapabilityFixture();
+  try {
+    const created = await fixture.controller.createAgent(fixture.userID, fixture.projectID, {
+      name: "Capabilities Agent",
+      instructions: "Test Mastra capability persistence.",
+    });
+    const updated = await fixture.controller.updateAgent(
+      fixture.userID,
+      fixture.projectID,
+      created.id,
+      { capabilities: { ...DEFAULT_AGENT_CAPABILITIES, ...input } },
+    );
+    expect(updated.capabilities).toMatchObject(expected);
+
+    const snap = await fixture.controller.snapshot(fixture.userID, fixture.projectID);
+    const persisted = snap.agents.find((agent) => agent.id === created.id);
+    expect(persisted?.capabilities).toMatchObject(expected);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test.each<{ label: string; capabilities: Record<string, unknown> }>([
+  { label: "unsupported voice mode", capabilities: { voice: { mode: "telepathy" } } },
+  {
+    label: "unknown channel kind",
+    capabilities: { channels: [{ kind: "telegram", enabled: true }] },
+  },
+  {
+    label: "invalid PII rule",
+    capabilities: { guardrails: { pii: ["passport"], promptInjection: false } },
+  },
+  {
+    label: "non-boolean promptInjection flag",
+    capabilities: { guardrails: { pii: ["iban"], promptInjection: "yes" } },
+  },
+  { label: "empty scorer id", capabilities: { scorers: ["   "] } },
+  {
+    label: "more than 20 scorers",
+    capabilities: { scorers: Array.from({ length: 21 }, (_, idx) => `scorer-${idx}`) },
+  },
+  {
+    label: "schedule with blank cron",
+    capabilities: { schedules: [{ id: "s1", cron: "   ", prompt: "Run check", enabled: true }] },
+  },
+  {
+    label: "schedule with blank prompt",
+    capabilities: { schedules: [{ id: "s1", cron: "0 * * * *", prompt: " ", enabled: true }] },
+  },
+  { label: "non-boolean a2a enabled flag", capabilities: { a2a: { enabled: "true" } } },
+])("Mastra capabilities validation rejects $label", async ({ capabilities }) => {
+  const parsed = projectAgentUpdateInput.safeParse({ capabilities });
+  expect(parsed.success).toBe(false);
 });

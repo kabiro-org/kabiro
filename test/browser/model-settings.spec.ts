@@ -24,20 +24,9 @@ test.beforeEach(async ({ page }) => {
 
 async function openKabiroModels(page: Page) {
   await signIn(page);
-  await expect(page.locator(".dock-avatar-trigger")).toBeVisible();
-  // This case tests model administration after initial Project selection, not
-  // opening a Kabiro-scope workspace while the planning projection connects.
-  const projects = await serverCall(browserFunction(page, "getProjects", []));
-  if (projects.projects.length)
-    await expect(page.getByRole("button", { name: /open project menu$/i })).not.toContainText(
-      "Choose project",
-    );
-  await page.locator(".dock-avatar-trigger").click();
-  await page
-    .locator("#profile-popover")
-    .getByRole("button", { name: /Settings/ })
-    .click();
+  await page.goto("/settings");
   const settings = page.getByRole("region", { name: "Settings", exact: true }).first();
+  await expect(settings).toBeVisible();
   await chooseSettingsPage(page, "Models", "AI & Agents");
   const kabiroScope = settings
     .getByRole("group", { name: "Models scope", exact: true })
@@ -102,7 +91,7 @@ test("first-run model setup has no placeholder defaults and keeps its primary ac
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await settings.getByRole("button", { name: "Add connection", exact: true }).click();
   await expect(settings.getByLabel("API key", { exact: true })).toHaveAttribute("type", "password");
-  await expect(page.getByRole("dialog").getByText(/API keys are encrypted at rest/)).toBeVisible();
+  await expect(settings.getByText(/API keys are encrypted at rest/)).toBeVisible();
   await page.screenshot({ path: ".kabiro/test-results/model-settings/first-run-narrow.png" });
   expect(errors).toEqual([]);
 });

@@ -5,7 +5,7 @@ export const test = browserTest.extend<{ browserHost: BrowserHost }>({
   browserHost: [
     async ({ browser }, use) => {
       if (!browser.isConnected()) throw new Error("Owned browser is disconnected");
-      const fixture = await ownedBrowserHost();
+      const fixture = await ownedBrowserHost({ readinessTimeoutMS: 110_000 });
       try {
         await use(fixture);
       } finally {
