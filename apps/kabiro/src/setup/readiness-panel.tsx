@@ -44,35 +44,38 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
   const [reading, setReading] = createSignal(false);
   const [retrying, setRetrying] = createSignal<SetupTask>();
   const [refresh, setRefresh] = createSignal(0);
+  let readGeneration = 0;
   async function loadReadiness(projectID = props.projectID) {
+    const generation = ++readGeneration;
     setReading(true);
     try {
       const value = await serverCall(getSetupReadiness({ data: [projectID] }));
-      if (props.projectID !== projectID) return;
+      if (props.projectID !== projectID || generation !== readGeneration) return;
       setRows(value);
       setError("");
     } catch {
-      if (props.projectID === projectID) setError(t("settingsCore.setupReadinessUnavailable"));
+      if (props.projectID === projectID && generation === readGeneration)
+        setError(t("settingsCore.setupReadinessUnavailable"));
     } finally {
-      if (props.projectID === projectID) setReading(false);
+      if (props.projectID === projectID && generation === readGeneration) setReading(false);
     }
   }
 
-  createEffect(
-    () => ({ projectID: props.projectID, refresh: refresh() }),
-    ({ projectID }) => {
-      void loadReadiness(projectID);
-    },
-  );
-
-  // Zero reactivity: instant updates whenever `projects.setup_readiness` operations advance (replaces 2.5s timer!)
-  observeKabiroRead(
+  // Push reactivity: instant updates whenever `projects.setup_readiness` operations advance (replaces 2.5s timer!)
+  const observed = observeKabiroRead(
     () =>
       props.projectID
         ? { projectId: props.projectID, scope: "lifecycle", resourceId: props.projectID }
         : null,
     async () => {
       await loadReadiness(props.projectID);
+    },
+  );
+
+  createEffect(
+    () => ({ projectID: props.projectID, refresh: refresh() }),
+    ({ projectID, refresh: count }) => {
+      if (!observed || count > 0) void loadReadiness(projectID);
     },
   );
   async function retry(task: SetupTask) {

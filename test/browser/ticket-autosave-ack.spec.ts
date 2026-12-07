@@ -177,7 +177,12 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         async save(_actor, id, input) {
           writes.push(input);
           const value = await serverCall(browserFunction(page, "saveTicketDocument", [id, input]));
-          saved = true;
+          if (writes.length === 1) {
+            // Allow the sub-ms SSE invalidation triggered by the write to
+            // complete before arming the write-refresh vs newer-read race.
+            await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+            saved = true;
+          }
           if (writes.length >= 2) secondWrite.resolve();
           return value;
         },
@@ -202,6 +207,9 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await page.locator(".dock-orchestrator-button").click();
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
+    // Trigger a newer background read while the write refresh is still in flight
+    // (SSE invalidation can arrive before the write HTTP response returns).
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await capturedPoll.promise;
     await criterion.fill("The checklist shows the exact checked count and Reset clears it.");
     await expect.poll(() => writes.length).toBe(2);

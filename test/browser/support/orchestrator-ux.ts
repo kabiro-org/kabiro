@@ -123,9 +123,17 @@ export async function seedLinearCraftProject(database: Database, userID: string)
       INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
       VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local Zero cache.', 'ready', ${userID})
     `;
+    const wikiRevisionID = crypto.randomUUID();
     await sql`
       INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_body, generated_body, source_commit_sha, created_by)
       VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
+    `;
+    await sql`
+      INSERT INTO kabiro.knowledge_revision(id, page_id, ordinal, kind, title, body, generated_body, source_commit_sha, created_by)
+      VALUES (${wikiRevisionID}, ${wikiPageID}, 1, 'human', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
+    `;
+    await sql`
+      UPDATE kabiro.knowledge_page SET current_revision_id = ${wikiRevisionID} WHERE id = ${wikiPageID}
     `;
   });
 

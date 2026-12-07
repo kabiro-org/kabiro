@@ -206,6 +206,7 @@ for (const device of SETUP_VIEWPORT_DEVICES) {
         const preparation = page.getByRole("region", { name: "Project preparation", exact: true });
         await expect(preparation.getByRole("img", { name: "running", exact: true })).toBeVisible();
         await page.clock.fastForward(2500);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
         await expect(preparation.getByRole("alert")).toContainText(
           "Preparation status is unavailable",
         );

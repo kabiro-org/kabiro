@@ -100,14 +100,24 @@ for (const touch of [false, true]) {
           VALUES(${projectId},${slug},${projectName},'https://example.invalid/responsive.git',
             'main','.kabiro/actor-template.json',${admin.id})
         `;
-        for (const [index, title] of ["Product guide", "Review guide"].entries()) {
-          const id = crypto.randomUUID();
-          await database.client`
-            INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
-            VALUES(${id},${projectId},${`guide-${index}`},${title},${`Saved ${title} content.`},
-              ${`Saved ${title} content.`},${commit},${admin.id})
-          `;
-        }
+        await database.client.begin(async (sql) => {
+          for (const [index, title] of ["Product guide", "Review guide"].entries()) {
+            const id = crypto.randomUUID();
+            const revisionId = crypto.randomUUID();
+            const body = `Saved ${title} content.`;
+            await sql`
+              INSERT INTO kabiro.knowledge_page(id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
+              VALUES(${id},${projectId},${`guide-${index}`},${title},${body},${body},${commit},${admin.id})
+            `;
+            await sql`
+              INSERT INTO kabiro.knowledge_revision(id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
+              VALUES(${revisionId},${id},1,'human',${title},${body},${body},${commit},${admin.id})
+            `;
+            await sql`
+              UPDATE kabiro.knowledge_page SET current_revision_id=${revisionId} WHERE id=${id}
+            `;
+          }
+        });
         const generationId = crypto.randomUUID();
         await database.client`
           INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,completed_at,payload)

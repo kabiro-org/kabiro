@@ -49,7 +49,10 @@ export function draftDirty(draft: KnowledgeDraft) {
   return draft.title !== draft.base.title || draft.body !== draft.base.body;
 }
 export function reconcileDraft(draft: KnowledgeDraft, next: PageSnapshot): KnowledgeDraft {
-  if (draft.base.id !== next.id || next.version <= draft.base.version) return draft;
+  const sameVersionHydration =
+    next.version === draft.base.version && draft.base.body === "" && next.body !== "";
+  if (draft.base.id !== next.id || (next.version <= draft.base.version && !sameVersionHydration))
+    return draft;
   const title = mergeDocumentText(draft.base.title, draft.title, next.title);
   const body = mergeDocumentText(draft.base.body, draft.body, next.body);
   if (title.conflict || body.conflict) return { ...draft, conflict: true };

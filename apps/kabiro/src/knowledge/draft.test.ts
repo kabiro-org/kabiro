@@ -25,6 +25,8 @@ test("revisioned drafts adopt clean updates, merge disjoint edits and retain con
   expect(reconcileDraft(merged, base)).toBe(merged);
   expect(readDraft("page", { getItem: () => "broken" })).toBeUndefined();
   expect(readDraft("page", { getItem: () => JSON.stringify(dirty) })).toEqual(dirty);
+  const emptyBase = draftFrom({ id: "page", version: 1, title: "Guide", body: "" });
+  expect(reconcileDraft(emptyBase, base)).toEqual(draftFrom(base));
 });
 
 test("acknowledgements cannot regress newer revisions or update a different page", () => {
