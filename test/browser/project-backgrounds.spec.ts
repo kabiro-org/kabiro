@@ -135,7 +135,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
         VALUES(${id},${member.id},'product-contributor',false,${administrator.id})`;
     const preferences =
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='user.ui_preference'`;
+      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`;
     await page.reload();
     await selectProject(page, "coastal-studio");
     await signIn(observer, contributorEmail);
@@ -268,7 +268,7 @@ test("Project backgrounds stay shared and persistent with a compact, expandable 
     await expect(desktop(page)).toHaveAttribute("data-background", "grand-canal-venice");
     await expect(desktop(observer)).toHaveAttribute("data-background", "grand-canal-venice");
     expect(
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='user.ui_preference'`,
+      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`,
     ).toEqual(preferences);
 
     await page.setViewportSize({ width: 390, height: 844 });

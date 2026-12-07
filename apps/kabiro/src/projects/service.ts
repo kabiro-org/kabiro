@@ -4,14 +4,20 @@ import {
   desc,
   eq,
   exists,
+  isNotNull,
   notExists,
   or,
   sql,
-  isNotNull,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { operation, project, projectMembership, accountAccess } from "#db/schema";
+import {
+  accountAccess,
+  operation,
+  project,
+  projectMembership,
+  projectSetupReadiness,
+} from "#db/schema";
 import { createRegisterProjectInput, type RegisterProjectInput } from "#domain/project/project";
 import { requireActiveAccountIn, requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -48,25 +54,20 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
   return {
     async recover() {
       const { db } = dependencies.database;
-      const readiness = alias(operation, "setup_readiness");
       const repoIntent = alias(operation, "repo_intent");
       const projects = await db
         .select({ id: project.id, userID: project.createdBy })
         .from(project)
         .innerJoin(
-          readiness,
+          projectSetupReadiness,
           and(
-            eq(readiness.kind, "projects.setup_readiness"),
-            eq(readiness.scopeType, "project"),
-            eq(
-              readiness.idempotencyKey,
-              sql<string>`'projects.setup_readiness:' || ${project.id}::text || ':configuration'`,
-            ),
+            eq(projectSetupReadiness.projectId, project.id),
+            eq(projectSetupReadiness.task, "configuration"),
           ),
         )
         .where(
           and(
-            eq(readiness.state, "pending"),
+            eq(projectSetupReadiness.state, "pending"),
             notExists(
               db
                 .select({ id: repoIntent.id })
@@ -182,12 +183,10 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
             manageProject: true,
             updatedBy: userID,
           });
-          await db.insert(operation).values({
+          await db.insert(projectSetupReadiness).values({
             id: crypto.randomUUID(),
-            kind: "projects.setup_readiness",
-            scopeType: "project",
-            scopeId: id,
-            idempotencyKey: `projects.setup_readiness:${id}:configuration`,
+            projectId: id,
+            task: "configuration",
             state: "pending",
             payload: { task: "configuration", commandId: crypto.randomUUID() },
             createdBy: userID,

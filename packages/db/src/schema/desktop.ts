@@ -6,9 +6,11 @@ import {
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
+  text,
   timestamp,
   uuid,
 } from "drizzle-orm/pg-core";
+import type { DesktopBackgroundKey } from "#domain/interface/background";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -33,6 +35,7 @@ export const userDesktopState = kabiroSchema.table(
       .$type<PersistedOrchestratorReceipt[]>()
       .default([])
       .notNull(),
+    desktopBackgroundKey: text("desktop_background_key").$type<DesktopBackgroundKey>(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
@@ -55,6 +58,10 @@ export const userDesktopState = kabiroSchema.table(
     check(
       "user_desktop_state_receipts_check",
       sql`(jsonb_typeof(${table.completedReceipts}) = 'array'::text) AND (jsonb_array_length(${table.completedReceipts}) <= 12)`,
+    ),
+    check(
+      "user_desktop_state_desktop_background_key_check",
+      sql`(${table.desktopBackgroundKey} IS NULL) OR (${table.desktopBackgroundKey} = ANY (ARRAY['seaport-at-sunrise'::text, 'the-harvesters'::text, 'vesuvius-from-portici'::text, 'gulf-of-marseille'::text, 'grand-canal-venice'::text, 'keelmen-by-moonlight'::text]))`,
     ),
   ],
 );

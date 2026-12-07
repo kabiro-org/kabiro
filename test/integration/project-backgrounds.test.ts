@@ -178,7 +178,7 @@ test("only active Project managers can change a shared background and unrelated 
     expect(shared).toBe("keelmen-by-moonlight");
     expect(other).toBe("seaport-at-sunrise");
     expect(
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='user.ui_preference'`,
+      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`,
     ).toHaveLength(0);
   } finally {
     await database.client.end();
@@ -197,12 +197,6 @@ test("new Projects receive catalogue backgrounds without changing identities or 
     for (const id of [creator, anotherCreator])
       await database.client`INSERT INTO auth."user"(id,name,email)
         VALUES(${id},'Existing owner',${`${id}@background.test`})`;
-    await database.client`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'user.ui_preference','user',${creator},
-        ${`user.ui_preference:${creator}`},NULL,'saved',
-        jsonb_build_object('userId',${creator}::text,'desktopBackgroundKey','the-harvesters'),
-        ${creator})`;
     for (const [id, user] of [
       [projectId, creator],
       [otherProjectId, anotherCreator],
@@ -211,10 +205,13 @@ test("new Projects receive catalogue backgrounds without changing identities or 
         id,slug,name,repository_url,default_branch,actor_template_path,created_by)
         VALUES(${id},${`existing-${id}`},'Existing Project','https://example.invalid/existing.git',
           'main','.kabiro/actor-template.json',${user})`;
+    await database.client`INSERT INTO kabiro.user_desktop_state(
+        user_id,project_id,desktop_background_key)
+      VALUES(${creator},${projectId},'the-harvesters')`;
     const before = await database.client<{ project: { id: string; created_by: string } }[]>`
       SELECT to_jsonb(project) AS project FROM kabiro.project project ORDER BY id`;
     const preferences =
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='user.ui_preference'`;
+      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`;
     const backgrounds: string[] = [];
     for (const id of [projectId, otherProjectId]) {
       const [row] = await database.client<{ key: string }[]>`
@@ -238,7 +235,7 @@ test("new Projects receive catalogue backgrounds without changing identities or 
         FROM kabiro.project project ORDER BY id`,
     ).toEqual(before);
     expect(
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='user.ui_preference'`,
+      await database.client`SELECT * FROM kabiro.user_desktop_state WHERE desktop_background_key IS NOT NULL`,
     ).toEqual(preferences);
   } finally {
     await database.client.end();

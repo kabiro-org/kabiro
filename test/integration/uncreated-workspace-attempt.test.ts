@@ -19,10 +19,7 @@ test("controller fixtures retain a deterministic uncreated native binding and im
       SELECT attempt.state,attempt.atespace,attempt.actor_uid,
         attempt.create_attempted_at,(environment.payload->>'version')::float8 AS version
       FROM kabiro.runtime_attempt attempt
-      JOIN kabiro.operation environment ON environment.kind='runtime.environment_intent'
-        AND environment.scope_type='runtime_attempt'
-        AND environment.scope_id=attempt.id::text
-        AND environment.idempotency_key='runtime.environment_intent:' || attempt.id::text
+      JOIN kabiro.runtime_environment_intent environment ON environment.attempt_id=attempt.id
       WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL`;
     expect(saved).toMatchObject({
       state: "ready",

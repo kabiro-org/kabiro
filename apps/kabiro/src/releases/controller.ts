@@ -13,7 +13,12 @@ import {
 } from "drizzle-orm";
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { operation as operationTable, projectRelease, runtimeAttempt } from "#db/schema";
+import {
+  operation as operationTable,
+  projectRelease,
+  releaseAccessGrant,
+  runtimeAttempt,
+} from "#db/schema";
 import {
   publishRelease,
   releaseContract,
@@ -139,26 +144,24 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         .limit(100);
       const accessGrantRows = await database.db
         .select({
-          id: operationTable.id,
-          state: operationTable.state,
-          createdAt: query<string>`${operationTable.createdAt}::text`,
-          payload: operationTable.payload,
+          id: releaseAccessGrant.id,
+          state: releaseAccessGrant.state,
+          createdAt: query<string>`${releaseAccessGrant.createdAt}::text`,
+          payload: releaseAccessGrant.payload,
         })
-        .from(operationTable)
+        .from(releaseAccessGrant)
         .where(
           and(
-            eq(operationTable.kind, "releases.access"),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, projectID),
-            query<boolean>`${operationTable.payload}->>'scope' <> 'publish'`,
+            eq(releaseAccessGrant.projectId, projectID),
+            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
           ),
         )
-        .orderBy(desc(operationTable.createdAt));
+        .orderBy(desc(releaseAccessGrant.createdAt));
       const accessGrants = accessGrantRows.map((grant) => ({
         id: grant.id,
         name: String(grant.payload["name"] ?? ""),
         scope: grant.payload["scope"] as "git" | "packages" | "publish",
-        state: grant.state as "pending" | "active" | "revoking" | "revoked" | "uncertain",
+        state: grant.state,
         createdAt: grant.createdAt,
         username: String(grant.payload["username"] ?? ""),
       }));
@@ -337,26 +340,23 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       for (const row of rows)
         await reconcileOne(row.id).catch(reportFailure("Release reconciliation"));
       const pendingGrants = await db
-        .select({ id: operationTable.id, projectID: operationTable.scopeId })
-        .from(operationTable)
+        .select({ id: releaseAccessGrant.id, projectID: releaseAccessGrant.projectId })
+        .from(releaseAccessGrant)
         .where(
           and(
-            eq(operationTable.kind, "releases.access"),
-            eq(operationTable.scopeType, "project"),
-            inArray(operationTable.state, ["pending", "revoking", "uncertain"]),
-            query<boolean>`${operationTable.payload}->>'scope' <> 'publish'`,
+            inArray(releaseAccessGrant.state, ["pending", "revoking", "uncertain"]),
+            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
           ),
         );
       for (const grant of pendingGrants)
         await lock(grant.projectID, async (sql) => {
           const [current] = await drizzleTransaction(sql)
-            .select({ id: operationTable.id })
-            .from(operationTable)
+            .select({ id: releaseAccessGrant.id })
+            .from(releaseAccessGrant)
             .where(
               and(
-                eq(operationTable.id, grant.id),
-                eq(operationTable.kind, "releases.access"),
-                inArray(operationTable.state, ["pending", "revoking", "uncertain"]),
+                eq(releaseAccessGrant.id, grant.id),
+                inArray(releaseAccessGrant.state, ["pending", "revoking", "uncertain"]),
               ),
             );
           if (current) await revoke(grant.id);

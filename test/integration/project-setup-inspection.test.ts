@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
 import { setupFeedbackKey } from "#domain/project/setup";
+import { createForgejoClient, ForgeAmbiguousWriteError } from "#forge/forge";
 import { configurationPath } from "../../apps/kabiro/src/setup/configuration";
 import { requireSetupReady } from "../../apps/kabiro/src/setup/execution-gate";
 import { createSetupInspection } from "../../apps/kabiro/src/setup/inspection";
@@ -746,8 +746,8 @@ test("actual Forgejo atomically applies only confirmed missing setup files and r
       connection: async () => ({ apiKey: "not-a-production-key" }),
       ready: async () => {
         ready++;
-        await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-          VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${projectID},${`projects.setup_readiness:${projectID}:configuration`},'ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${manager},now()) ON CONFLICT(idempotency_key) DO NOTHING`;
+        await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
+          VALUES(${crypto.randomUUID()},${projectID},'configuration','ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${manager},now()) ON CONFLICT(project_id,task) DO NOTHING`;
       },
       generate: async (input) => {
         generations++;

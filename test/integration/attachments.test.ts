@@ -110,10 +110,9 @@ test("native Attachment functions preserve private upload identity, draft sequen
     await native("retainAttachmentDraft", [f.projectID, draft, { sequence: 3, ids: [id, id] }]);
     await native("retainAttachmentDraft", [f.projectID, draft, { sequence: 2, ids: [] }]);
     const [retained] = await f.database.client<{ sequence: number; ids: string[] }[]>`
-      SELECT (payload->>'sequence')::bigint::float8 AS sequence,payload->'attachmentIds' AS ids
-      FROM kabiro.operation
-      WHERE kind='attachments.draft' AND scope_type='attachment' AND scope_id=${draft}
-        AND idempotency_key=${`attachments.draft:${draft}:${f.userID}`}`;
+      SELECT sequence::float8 AS sequence,attachment_ids AS ids
+      FROM kabiro.attachment_draft
+      WHERE draft_id=${draft} AND user_id=${f.userID}`;
     expect(retained).toEqual({ sequence: 3, ids: [id] });
     expect(await native("getAttachmentUsage", [f.projectID])).toMatchObject({
       usedBytes: bytes.byteLength * 2,
@@ -689,10 +688,9 @@ test("cumulative storage does not block concurrent uploads and cleanup retains d
     expect((await store.metadata(f.userID, retained.input.id)).state).toBe("ready");
     await store.retainDraft(f.userID, f.projectID, draft, { sequence: 3, ids: [] });
     const [cleared] = await f.database.client<{ sequence: number; ids: string[] }[]>`
-      SELECT (payload->>'sequence')::bigint::float8 AS sequence,payload->'attachmentIds' AS ids
-      FROM kabiro.operation
-      WHERE kind='attachments.draft' AND scope_type='attachment' AND scope_id=${draft}
-        AND idempotency_key=${`attachments.draft:${draft}:${f.userID}`}`;
+      SELECT sequence::float8 AS sequence,attachment_ids AS ids
+      FROM kabiro.attachment_draft
+      WHERE draft_id=${draft} AND user_id=${f.userID}`;
     expect(cleared).toEqual({ sequence: 3, ids: [] });
     failDelete = true;
     await expect(store.sweep()).rejects.toThrow("uncertain deletion");

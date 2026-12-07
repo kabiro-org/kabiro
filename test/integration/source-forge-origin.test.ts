@@ -73,8 +73,8 @@ test("Project public Forge source is admitted and read through its private API w
         ${`${publicURL}/owned/app.git`},'main','.kabiro/actor-template.json',${userID})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${projectID},${userID},'product-contributor',${userID})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${projectID},${`projects.setup_readiness:${projectID}:configuration`},'ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${userID},now())`;
+    await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
+      VALUES(${crypto.randomUUID()},${projectID},'configuration','ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${userID},now())`;
     const previews = createProjectAppPreviews(database, () => {
       throw Error("Source discovery cannot require or commission a Connector");
     });

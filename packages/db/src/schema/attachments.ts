@@ -106,3 +106,39 @@ export const attachmentReference = kabiroSchema.table(
     ),
   ],
 );
+
+export const attachmentDraft = kabiroSchema.table(
+  "attachment_draft",
+  {
+    draftId: uuid("draft_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    sequence: bigint("sequence", { mode: "number" }).default(1).notNull(),
+    attachmentIds: jsonb("attachment_ids").$type<string[]>().default([]).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.draftId, table.userId],
+      name: "attachment_draft_pkey",
+    }),
+    index("attachment_draft_user_id_idx").using("btree", table.userId.asc().nullsLast()),
+    index("attachment_draft_project_id_idx").using("btree", table.projectId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [authUser.id],
+      name: "attachment_draft_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "attachment_draft_project_id_fkey",
+    }).onDelete("cascade"),
+    check("attachment_draft_sequence_check", sql`${table.sequence} >= 0`),
+    check(
+      "attachment_draft_attachment_ids_check",
+      sql`jsonb_typeof(${table.attachmentIds}) = 'array'::text`,
+    ),
+  ],
+);

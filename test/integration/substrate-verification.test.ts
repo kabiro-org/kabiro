@@ -485,10 +485,8 @@ test("native Verification continues initial capacity rejection on its exact-job 
     ]).toEqual([{ worker: null }]);
     const [environment] = await f.database.client`
       SELECT payload->>'environment' AS environment,(payload->>'version')::int AS version
-      FROM kabiro.operation
-      WHERE kind='runtime.environment_intent' AND scope_type='runtime_attempt'
-        AND scope_id=${attemptID}
-        AND idempotency_key=${`runtime.environment_intent:${attemptID}`}`;
+      FROM kabiro.runtime_environment_intent
+      WHERE attempt_id=${attemptID}`;
     expect(environment).toEqual({ environment: "development", version: 0 });
     const template = objects.get("ActorTemplate") as { containers: { env: { value: string }[] }[] };
     const bootstrap = JSON.parse(template.containers[0]?.env[0]?.value ?? "null");

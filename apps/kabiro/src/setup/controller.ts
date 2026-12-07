@@ -1,6 +1,6 @@
-import { and, eq, sql as expression, inArray, or } from "drizzle-orm";
+import { and, eq, sql as expression, inArray, isNull, or } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { operation, project } from "#db/schema";
+import { operation, project, projectSetupDraft } from "#db/schema";
 import {
   type ProjectSetupView,
   projectImportURL,
@@ -15,9 +15,7 @@ import {
   initialDraftPayload,
   REPOSITORY_INTENT_KIND,
   repositoryIntentKey,
-  SETUP_DRAFT_KIND,
   setupConflictError,
-  setupDraftActiveKey,
   setupUnavailableError,
 } from "./draft-state";
 import {
@@ -107,18 +105,18 @@ export function createProjectSetupController(options: {
   async function begin(userID: string) {
     await access.requireSystemManager(userID);
     await db
-      .insert(operation)
+      .insert(projectSetupDraft)
       .values({
         id: crypto.randomUUID(),
-        kind: SETUP_DRAFT_KIND,
-        scopeType: "user",
-        scopeId: userID,
-        activeKey: setupDraftActiveKey(userID),
+        userId: userID,
         state: "draft",
         payload: initialDraftPayload,
         createdBy: userID,
       })
-      .onConflictDoNothing({ target: operation.activeKey });
+      .onConflictDoNothing({
+        target: projectSetupDraft.userId,
+        where: expression`${projectSetupDraft.completedAt} IS NULL`,
+      });
     return view(userID);
   }
 
@@ -126,23 +124,21 @@ export function createProjectSetupController(options: {
     await access.requireSystemManager(userID);
     const value = projectSetupSave.parse(input);
     const rows = await db
-      .update(operation)
+      .update(projectSetupDraft)
       .set({
-        payload: expression`${operation.payload} || jsonb_build_object('name', ${value.name}::text, 'slug', ${value.slug}::text, 'kind', ${value.kind}::text, 'sourceURL', ${value.sourceURL}::text, 'version', (${operation.payload}->>'version')::bigint + 1)`,
+        payload: expression`${projectSetupDraft.payload} || jsonb_build_object('name', ${value.name}::text, 'slug', ${value.slug}::text, 'kind', ${value.kind}::text, 'sourceURL', ${value.sourceURL}::text, 'version', (${projectSetupDraft.payload}->>'version')::bigint + 1)`,
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(operation.id, value.id),
-          eq(operation.kind, SETUP_DRAFT_KIND),
-          eq(operation.scopeType, "user"),
-          eq(operation.scopeId, userID),
-          eq(operation.activeKey, setupDraftActiveKey(userID)),
-          expression`(${operation.payload}->>'version')::bigint = ${value.version}`,
-          eq(operation.state, "draft"),
+          eq(projectSetupDraft.id, value.id),
+          eq(projectSetupDraft.userId, userID),
+          isNull(projectSetupDraft.completedAt),
+          expression`(${projectSetupDraft.payload}->>'version')::bigint = ${value.version}`,
+          eq(projectSetupDraft.state, "draft"),
         ),
       )
-      .returning({ id: operation.id });
+      .returning({ id: projectSetupDraft.id });
     if (!rows.length) throw setupConflictError();
     return view(userID);
   }
@@ -154,30 +150,24 @@ export function createProjectSetupController(options: {
     await sql.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       const rows = await tx
-        .update(operation)
+        .update(projectSetupDraft)
         .set({
-          activeKey: null,
           completedAt: expression`now()`,
           updatedAt: expression`now()`,
         })
         .where(
           and(
-            eq(operation.kind, SETUP_DRAFT_KIND),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, userID),
-            eq(operation.id, setupID),
-            eq(operation.activeKey, setupDraftActiveKey(userID)),
-            inArray(operation.state, ["checking", "failed"]),
+            eq(projectSetupDraft.userId, userID),
+            eq(projectSetupDraft.id, setupID),
+            isNull(projectSetupDraft.completedAt),
+            inArray(projectSetupDraft.state, ["checking", "failed"]),
           ),
         )
-        .returning({ id: operation.id });
+        .returning({ id: projectSetupDraft.id });
       if (!rows.length) throw setupConflictError();
-      await tx.insert(operation).values({
+      await tx.insert(projectSetupDraft).values({
         id: crypto.randomUUID(),
-        kind: SETUP_DRAFT_KIND,
-        scopeType: "user",
-        scopeId: userID,
-        activeKey: setupDraftActiveKey(userID),
+        userId: userID,
         state: "draft",
         payload: initialDraftPayload,
         createdBy: userID,
@@ -240,14 +230,14 @@ export function createProjectSetupController(options: {
       createdBy: userID,
     });
     await tx
-      .update(operation)
+      .update(projectSetupDraft)
       .set({
         state: "creating",
-        payload: expression`${operation.payload} || jsonb_build_object('commandID', ${value.commandID}::text)`,
+        payload: expression`${projectSetupDraft.payload} || jsonb_build_object('commandID', ${value.commandID}::text)`,
         error: null,
         updatedAt: expression`now()`,
       })
-      .where(eq(operation.id, value.id));
+      .where(eq(projectSetupDraft.id, value.id));
     return true;
   }
 

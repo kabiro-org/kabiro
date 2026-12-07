@@ -1,18 +1,19 @@
-import { and, desc, eq, exists, inArray, isNull, ne, or, sql, isNotNull } from "drizzle-orm";
+import { and, desc, eq, exists, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
+  accountAccess,
   authUser,
   change,
   developmentWorkspace,
   operation,
   project,
   projectMembership,
+  projectSetupReadiness,
   runtimeAttempt,
   ticket,
   workspaceShare,
-  accountAccess,
 } from "#db/schema";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createForgejoClient } from "#forge/forge";
@@ -106,18 +107,13 @@ export function createProjectAppPreviews(
             sql`(${stagingPreview.payload}->>'runtimeAttemptId') IS NOT NULL`,
             exists(
               db
-                .select({ id: operation.id })
-                .from(operation)
+                .select({ id: projectSetupReadiness.id })
+                .from(projectSetupReadiness)
                 .where(
                   and(
-                    eq(operation.kind, "projects.setup_readiness"),
-                    eq(operation.scopeType, "project"),
-                    eq(operation.scopeId, projectID),
-                    eq(
-                      operation.idempotencyKey,
-                      `projects.setup_readiness:${projectID}:configuration`,
-                    ),
-                    eq(operation.state, "ready"),
+                    eq(projectSetupReadiness.projectId, projectID),
+                    eq(projectSetupReadiness.task, "configuration"),
+                    eq(projectSetupReadiness.state, "ready"),
                   ),
                 ),
             ),

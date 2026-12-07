@@ -42,9 +42,8 @@ export async function readResetResources(database: ReturnType<typeof createDatab
       WHERE r.entry->>'attemptedAt' IS NOT NULL
         AND NULLIF(r.entry->'value','null'::jsonb) IS NULL
         AND NOT COALESCE((r.entry->>'rejected')::boolean, false)
-      UNION ALL SELECT 1 FROM kabiro.operation
-      WHERE kind='runtime.worker_capacity' AND scope_type='worker'
-        AND payload->>'attemptedAt' IS NOT NULL AND result->'pool' IS NULL
+      UNION ALL SELECT 1 FROM kabiro.runtime_worker_capacity
+      WHERE payload->>'attemptedAt' IS NOT NULL AND result->'pool' IS NULL
         AND NOT COALESCE((payload->>'rejected')::boolean, false) LIMIT 1`;
     if (uncertain.length)
       throw new Error(
@@ -70,8 +69,7 @@ export async function readResetResources(database: ReturnType<typeof createDatab
       WHERE kind='workspace.developer_ide' AND scope_type='user'`;
     const pools = await sql<{ namespace: string; name: string }[]>`
       SELECT payload#>>'{intent,pool,metadata,namespace}' AS namespace,
-        payload#>>'{intent,pool,metadata,name}' AS name FROM kabiro.operation
-      WHERE kind='runtime.worker_capacity' AND scope_type='worker'`;
+        payload#>>'{intent,pool,metadata,name}' AS name FROM kabiro.runtime_worker_capacity`;
     return resetResources.parse({
       nativeScopes: [
         ...scopes,

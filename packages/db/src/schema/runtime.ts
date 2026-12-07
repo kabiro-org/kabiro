@@ -297,3 +297,80 @@ export const substrateProvision = kabiroSchema.table(
     ),
   ],
 );
+
+export const runtimeEnvironmentIntent = kabiroSchema.table(
+  "runtime_environment_intent",
+  {
+    attemptId: uuid("attempt_id").primaryKey().notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.attemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "runtime_environment_intent_attempt_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "runtime_environment_intent_payload_check",
+      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
+    ),
+  ],
+);
+
+export const runtimeStagingConfiguration = kabiroSchema.table(
+  "runtime_staging_configuration",
+  {
+    attemptId: uuid("attempt_id").primaryKey().notNull(),
+    declaration: jsonb("declaration").$type<Record<string, unknown>>().notNull(),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("runtime_staging_configuration_created_by_idx").using(
+      "btree",
+      table.createdBy.asc().nullsLast(),
+    ),
+    foreignKey({
+      columns: [table.attemptId],
+      foreignColumns: [runtimeAttempt.id],
+      name: "runtime_staging_configuration_attempt_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [authUser.id],
+      name: "runtime_staging_configuration_created_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "runtime_staging_configuration_declaration_check",
+      sql`jsonb_typeof(${table.declaration}) = 'object'::text`,
+    ),
+  ],
+);
+
+export const runtimeWorkerCapacity = kabiroSchema.table(
+  "runtime_worker_capacity",
+  {
+    owner: text("owner").notNull(),
+    nodeUid: text("node_uid").notNull(),
+    state: text("state").default("active").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.owner, table.nodeUid],
+      name: "runtime_worker_capacity_pkey",
+    }),
+    check(
+      "runtime_worker_capacity_payload_check",
+      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
+    ),
+    check(
+      "runtime_worker_capacity_result_check",
+      sql`(${table.result} IS NULL) OR (jsonb_typeof(${table.result}) = 'object'::text)`,
+    ),
+  ],
+);

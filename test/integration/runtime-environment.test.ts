@@ -176,9 +176,7 @@ test("runtime environment freezes version, authenticates parent generation, isol
     expect((await endpoint(request(), developmentAttempt)).status).toBe(401);
     expect((await endpoint(request(owned.attemptID, token, 1), owned.attemptID)).status).toBe(401);
     expect(
-      JSON.stringify(
-        await database.client`SELECT * FROM kabiro.operation WHERE kind='runtime.environment_intent'`,
-      ),
+      JSON.stringify(await database.client`SELECT * FROM kabiro.runtime_environment_intent`),
     ).not.toContain("owned-PRIVATE_DEV");
   } finally {
     try {

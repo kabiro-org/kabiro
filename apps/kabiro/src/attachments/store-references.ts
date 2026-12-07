@@ -12,23 +12,19 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
-import { attachmentIDs } from "#domain/conversation/attachments";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { attachment, attachmentReference, operation, ticket } from "#db/schema";
+import { attachment, attachmentDraft, attachmentReference, ticket } from "#db/schema";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { objectStorageConfigured } from "../storage/objects";
 import { retainAttachmentDraftInput } from "./commands";
 import type { AttachmentObjects } from "./objects";
 import {
-  ATTACHMENT_DRAFT_KIND,
-  ATTACHMENT_DRAFT_SCOPE_TYPE,
   type AttachmentDatabase,
   type AttachmentLimits,
-  attachmentDraftIdempotencyKey,
   attachmentFields,
   configuredAttachmentLimits,
-  draftOperationMatchesAttachment,
   readableAttachmentIn,
   readVerifiedAttachmentBytes,
   requireReadyProjectAttachmentIn,
@@ -81,36 +77,29 @@ export async function retainAttachmentDraft(
       );
     }
     const db = drizzleTransaction(sql);
+    const parsedDraftID = z.uuid().parse(draftID);
     const [existingTicket] = await db
       .select({ id: ticket.id })
       .from(ticket)
-      .where(eq(ticket.id, draftID));
+      .where(eq(ticket.id, parsedDraftID));
     if (existingTicket) return {};
-    const parsedDraftID = z.uuid().parse(draftID);
-    const payload = {
-      projectId: projectID,
-      sequence: input.sequence,
-      attachmentIds,
-    };
     await db
-      .insert(operation)
+      .insert(attachmentDraft)
       .values({
-        id: crypto.randomUUID(),
-        kind: ATTACHMENT_DRAFT_KIND,
-        scopeType: ATTACHMENT_DRAFT_SCOPE_TYPE,
-        scopeId: parsedDraftID,
-        idempotencyKey: attachmentDraftIdempotencyKey(parsedDraftID, userID),
-        state: "draft",
-        createdBy: userID,
-        payload,
+        draftId: parsedDraftID,
+        userId: userID,
+        projectId: projectID,
+        sequence: input.sequence,
+        attachmentIds,
       })
       .onConflictDoUpdate({
-        target: operation.idempotencyKey,
+        target: [attachmentDraft.draftId, attachmentDraft.userId],
         set: {
-          payload,
+          sequence: input.sequence,
+          attachmentIds,
           updatedAt: expression`now()`,
         },
-        setWhere: expression`${operation.kind}=${ATTACHMENT_DRAFT_KIND} AND ${operation.payload}->>'projectId'=${projectID} AND (${operation.payload}->>'sequence')::bigint<${input.sequence}`,
+        setWhere: expression`${attachmentDraft.projectId} = ${projectID} AND ${attachmentDraft.sequence} < ${input.sequence}`,
       });
     return {};
   });
@@ -245,12 +234,12 @@ export async function sweepUnreferencedAttachments(
         not(
           exists(
             database.db
-              .select({ id: operation.id })
-              .from(operation)
+              .select({ draftId: attachmentDraft.draftId })
+              .from(attachmentDraft)
               .where(
-                draftOperationMatchesAttachment(
-                  expression`(${operation.payload}->'attachmentIds') ? ${attachment.id}::text`,
-                  expression`${operation.payload}->>'projectId'=${attachment.projectId}::text`,
+                and(
+                  eq(attachmentDraft.projectId, attachment.projectId),
+                  expression`${attachmentDraft.attachmentIds} ? ${attachment.id}::text`,
                 ),
               ),
           ),
@@ -274,13 +263,9 @@ export async function sweepUnreferencedAttachments(
         .limit(1);
       if (!row || reference) return undefined;
       const [draft] = await db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          draftOperationMatchesAttachment(
-            expression`(${operation.payload}->'attachmentIds') ? ${candidate.id}`,
-          ),
-        )
+        .select({ draftId: attachmentDraft.draftId })
+        .from(attachmentDraft)
+        .where(expression`${attachmentDraft.attachmentIds} ? ${candidate.id}`)
         .limit(1);
       if (draft) return undefined;
       await db.update(attachment).set({ state: "deleting" }).where(eq(attachment.id, candidate.id));

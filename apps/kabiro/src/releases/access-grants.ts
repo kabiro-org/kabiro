@@ -1,7 +1,12 @@
 import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { operation as operationTable, projectRelease, project as projectTable } from "#db/schema";
+import {
+  operation as operationTable,
+  projectRelease,
+  project as projectTable,
+  releaseAccessGrant,
+} from "#db/schema";
 import {
   externalAccessInput,
   type ReleaseArtifact,
@@ -64,7 +69,6 @@ export type ReleaseRow = {
   dispatchIntended: boolean;
 };
 
-const RELEASE_ACCESS_KIND = "releases.access";
 const RELEASE_ATTEMPT_KIND = "releases.attempt";
 
 function nullableNumber(value: unknown): number | null {
@@ -198,11 +202,11 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   async function provisionGrant(id: string) {
     const [grantRow] = await database.db
       .select({
-        projectID: operationTable.scopeId,
-        payload: operationTable.payload,
+        projectID: releaseAccessGrant.projectId,
+        payload: releaseAccessGrant.payload,
       })
-      .from(operationTable)
-      .where(and(eq(operationTable.id, id), eq(operationTable.kind, RELEASE_ACCESS_KIND)));
+      .from(releaseAccessGrant)
+      .where(eq(releaseAccessGrant.id, id));
     const grant = grantRow
       ? {
           projectID: grantRow.projectID,
@@ -253,13 +257,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     const username = `fr-${id.replaceAll("-", "")}`;
     const secretKey = `release-access/${projectID}/${id}`;
     await drizzleTransaction(sql)
-      .insert(operationTable)
+      .insert(releaseAccessGrant)
       .values({
         id,
-        kind: RELEASE_ACCESS_KIND,
-        scopeType: "project",
-        scopeId: projectID,
-        idempotencyKey: `${RELEASE_ACCESS_KIND}:${id}`,
+        projectId: projectID,
         activeKey: scope === "publish" && releaseID ? `releases.access.publish:${releaseID}` : null,
         state: "pending",
         createdBy: userID,
@@ -284,18 +285,18 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   async function revoke(id: string) {
     const [grantRow] = await database.db
       .select({
-        projectID: operationTable.scopeId,
-        state: operationTable.state,
-        payload: operationTable.payload,
+        projectID: releaseAccessGrant.projectId,
+        state: releaseAccessGrant.state,
+        payload: releaseAccessGrant.payload,
       })
-      .from(operationTable)
-      .where(and(eq(operationTable.id, id), eq(operationTable.kind, RELEASE_ACCESS_KIND)));
+      .from(releaseAccessGrant)
+      .where(eq(releaseAccessGrant.id, id));
     if (!grantRow || grantRow.state === "revoked") return;
     const username = String(grantRow.payload["username"] ?? "");
     await database.db
-      .update(operationTable)
+      .update(releaseAccessGrant)
       .set({ state: "revoking", activeKey: null, updatedAt: query`now()` })
-      .where(and(eq(operationTable.id, id), eq(operationTable.kind, RELEASE_ACCESS_KIND)));
+      .where(eq(releaseAccessGrant.id, id));
     const context = await project(grantRow.projectID);
     await publication.revokeMachine(
       context.repository,
@@ -303,26 +304,25 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       username,
     );
     await database.db
-      .update(operationTable)
+      .update(releaseAccessGrant)
       .set({
         state: "revoked",
         activeKey: null,
         completedAt: query`now()`,
         updatedAt: query`now()`,
-        payload: query`jsonb_set(${operationTable.payload}, '{revokedAt}', to_jsonb(now()))`,
+        payload: query`jsonb_set(${releaseAccessGrant.payload}, '{revokedAt}', to_jsonb(now()))`,
       })
-      .where(and(eq(operationTable.id, id), eq(operationTable.kind, RELEASE_ACCESS_KIND)));
+      .where(eq(releaseAccessGrant.id, id));
   }
 
   async function cleanup(row: ReleaseRow) {
     const grants = await database.db
-      .select({ id: operationTable.id })
-      .from(operationTable)
+      .select({ id: releaseAccessGrant.id })
+      .from(releaseAccessGrant)
       .where(
         and(
-          eq(operationTable.kind, RELEASE_ACCESS_KIND),
-          query<boolean>`${operationTable.payload}->>'releaseId' = ${row.id}`,
-          ne(operationTable.state, "revoked"),
+          query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
+          ne(releaseAccessGrant.state, "revoked"),
         ),
       );
     for (const grant of grants) await revoke(grant.id);
@@ -356,17 +356,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         throw new CommandError("unavailable", "Machine access is unavailable");
       const [existingRow] = await drizzleTransaction(sql)
         .select({
-          projectID: operationTable.scopeId,
-          createdBy: operationTable.createdBy,
-          payload: operationTable.payload,
+          projectID: releaseAccessGrant.projectId,
+          createdBy: releaseAccessGrant.createdBy,
+          payload: releaseAccessGrant.payload,
         })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, RELEASE_ACCESS_KIND),
-            eq(operationTable.idempotencyKey, `${RELEASE_ACCESS_KIND}:${command.commandID}`),
-          ),
-        );
+        .from(releaseAccessGrant)
+        .where(eq(releaseAccessGrant.id, command.commandID));
       if (existingRow) {
         if (
           existingRow.projectID !== projectID ||
@@ -405,31 +400,21 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
             command.commandID,
           );
           await drizzleTransaction(tx)
-            .update(operationTable)
+            .update(releaseAccessGrant)
             .set({
               state: "active",
               updatedAt: query`now()`,
-              payload: query`jsonb_set(${operationTable.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
+              payload: query`jsonb_set(${releaseAccessGrant.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
             })
-            .where(
-              and(
-                eq(operationTable.id, command.commandID),
-                eq(operationTable.kind, RELEASE_ACCESS_KIND),
-              ),
-            );
+            .where(eq(releaseAccessGrant.id, command.commandID));
           if (replacesID) await revoke(replacesID);
           return { id: command.commandID, username: credential.username, token: token.sha1 };
         });
       } catch (cause) {
         await drizzleTransaction(sql)
-          .update(operationTable)
+          .update(releaseAccessGrant)
           .set({ state: "revoking", activeKey: null, updatedAt: query`now()` })
-          .where(
-            and(
-              eq(operationTable.id, command.commandID),
-              eq(operationTable.kind, RELEASE_ACCESS_KIND),
-            ),
-          );
+          .where(eq(releaseAccessGrant.id, command.commandID));
         await revoke(command.commandID).catch(
           reportFailure("Release access revocation failed after grant error"),
         );
@@ -443,16 +428,14 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     await access.requireDevelopment(userID, projectID);
     const [previousRow] = await database.db
       .select({
-        payload: operationTable.payload,
+        payload: releaseAccessGrant.payload,
       })
-      .from(operationTable)
+      .from(releaseAccessGrant)
       .where(
         and(
-          eq(operationTable.id, id),
-          eq(operationTable.kind, RELEASE_ACCESS_KIND),
-          eq(operationTable.scopeType, "project"),
-          eq(operationTable.scopeId, projectID),
-          query<boolean>`${operationTable.payload}->>'scope' <> 'publish'`,
+          eq(releaseAccessGrant.id, id),
+          eq(releaseAccessGrant.projectId, projectID),
+          query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
         ),
       );
     if (!previousRow) throw new CommandError("not-found", "Machine access not found");
@@ -467,15 +450,13 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return lock(projectID, async (sql) => {
       await authorize(sql, userID, projectID, true);
       const [grant] = await drizzleTransaction(sql)
-        .select({ id: operationTable.id })
-        .from(operationTable)
+        .select({ id: releaseAccessGrant.id })
+        .from(releaseAccessGrant)
         .where(
           and(
-            eq(operationTable.id, id),
-            eq(operationTable.kind, RELEASE_ACCESS_KIND),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, projectID),
-            query<boolean>`${operationTable.payload}->>'scope' <> 'publish'`,
+            eq(releaseAccessGrant.id, id),
+            eq(releaseAccessGrant.projectId, projectID),
+            query<boolean>`${releaseAccessGrant.payload}->>'scope' <> 'publish'`,
           ),
         );
       if (!grant) throw new CommandError("not-found", "Machine access not found");
@@ -489,17 +470,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   ): Promise<{ username: string; password: string } | null> {
     if (!secrets.configured) return null;
     const rows = await database.db
-      .select({ payload: operationTable.payload })
-      .from(operationTable)
+      .select({ payload: releaseAccessGrant.payload })
+      .from(releaseAccessGrant)
       .where(
-        and(
-          eq(operationTable.kind, RELEASE_ACCESS_KIND),
-          eq(operationTable.scopeType, "project"),
-          eq(operationTable.scopeId, projectID),
-          eq(operationTable.state, "active"),
-        ),
+        and(eq(releaseAccessGrant.projectId, projectID), eq(releaseAccessGrant.state, "active")),
       )
-      .orderBy(desc(operationTable.createdAt))
+      .orderBy(desc(releaseAccessGrant.createdAt))
       .limit(10);
 
     for (const row of rows) {

@@ -61,7 +61,7 @@ export function SetupReadiness(props: { projectID: string; canRetry?: boolean })
     }
   }
 
-  // Push reactivity: instant updates whenever `projects.setup_readiness` operations advance (replaces 2.5s timer!)
+  // Push reactivity: instant updates whenever `project_setup_readiness` rows advance (replaces 2.5s timer!)
   const observed = observeKabiroRead(
     () =>
       props.projectID

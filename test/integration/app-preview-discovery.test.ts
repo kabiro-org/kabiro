@@ -278,8 +278,8 @@ test.each([
         VALUES(${project},${owner},'developer',${owner}),
           (${project},${contributor},'product-contributor',${owner})`;
       if (state !== "unconfigured")
-        await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-          VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${project},${`projects.setup_readiness:${project}:configuration`},${state === "configuring" ? "pending" : "ready"},${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${owner},CASE WHEN ${state === "configuring"} THEN NULL ELSE now() END)`;
+        await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
+          VALUES(${crypto.randomUUID()},${project},'configuration',${state === "configuring" ? "pending" : "ready"},${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${owner},CASE WHEN ${state === "configuring"} THEN NULL ELSE now() END)`;
       const hasAttempt = !["unconfigured", "configuring", "first-open", "not-started"].includes(
         state,
       );

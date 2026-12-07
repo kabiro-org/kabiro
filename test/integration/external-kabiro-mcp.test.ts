@@ -27,10 +27,10 @@ import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing"
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/workspace/ssh-gateway";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { ownedMCPAuthorization } from "../fixtures/mcp-authorization";
 import { nativeProjectTemplate } from "../fixtures/native-project";
-import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 function mcpValue(result: Awaited<ReturnType<Client["callTool"]>>) {
@@ -421,8 +421,8 @@ test("MCP explicit Project Start initializes a fresh personal native Workspace w
     expect(probe.creates.get("Actor")).toBe(1);
     // Observing a dispatched request is not a new Start and needs no fresh setup.
     await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${f.projectID},${`projects.setup_readiness:${f.projectID}:configuration`},'pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+      .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
+      VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
     const beforeBlockedReplay = probe.calls.length;
     expect(
       mcpValue(

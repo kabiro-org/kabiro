@@ -25,6 +25,7 @@ import {
   operation,
   requirementApproval,
   runtimeAttempt,
+  runtimeEnvironmentIntent,
   substrateProvision,
   substrateSource,
   ticketConversation,
@@ -62,7 +63,6 @@ export function createSessionArchives(
     // Derive identity and approved Source references from authoritative storage,
     // not caller supplied values. This is read-only with respect to execution.
     const archive = alias(operation, "archive");
-    const environmentIntent = alias(operation, "environment_intent");
     await database.db
       .insert(operation)
       .select(
@@ -88,7 +88,7 @@ export function createSessionArchives(
               'revision',${runtimeAttempt.revision},'requirementApprovalID',${change.requirementApprovalId},
               'branch',${change.branchName},
               'runtimeArtifacts',${substrateProvision.intent}#>>'{configuration,workloadImage}',
-              'environment',${environmentIntent.payload}->>'environment','environmentVersion',${environmentIntent.payload}->'version',
+              'environment',${runtimeEnvironmentIntent.payload}->>'environment','environmentVersion',${runtimeEnvironmentIntent.payload}->'version',
               'requirementRevisionID',${requirementApproval.requirementRevisionId})
             || jsonb_build_object(
               'nativeRuntime',jsonb_build_object('engine','substrate','profile',${runtimeAttempt.bindingIntent}->'profile',
@@ -126,15 +126,8 @@ export function createSessionArchives(
           )
           .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
           .leftJoin(
-            environmentIntent,
-            and(
-              eq(environmentIntent.kind, "runtime.environment_intent"),
-              eq(environmentIntent.scopeType, "runtime_attempt"),
-              eq(
-                environmentIntent.idempotencyKey,
-                sql`'runtime.environment_intent:' || ${runtimeAttempt.id}::text`,
-              ),
-            ),
+            runtimeEnvironmentIntent,
+            eq(runtimeEnvironmentIntent.attemptId, runtimeAttempt.id),
           )
           .leftJoin(
             substrateProvision,

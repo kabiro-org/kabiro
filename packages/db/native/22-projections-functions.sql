@@ -211,19 +211,22 @@ BEGIN
     project := (record->>'project_id')::uuid;
     PERFORM kabiro.touch_read_version(project,'system',project);
     RETURN NULL;
+  ELSIF TG_TABLE_NAME='project_setup_readiness' THEN
+    project := (record->>'project_id')::uuid;
+    target_scope := 'lifecycle';
+  ELSIF TG_TABLE_NAME='release_access_grant' THEN
+    project := (record->>'project_id')::uuid;
+    target_scope := 'releases';
   ELSIF TG_TABLE_NAME='mcp_choice' THEN
     IF record->>'scope'='personal' THEN RETURN NULL; END IF;
     IF record->>'scope'='project' THEN project := (record->>'context_id')::uuid; END IF;
     target_scope := 'sources';
   ELSIF TG_TABLE_NAME='operation' THEN
-    IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
-      project := (record->>'scope_id')::uuid;
-      target_scope := 'releases';
-    ELSIF record->>'kind'='releases.attempt' AND record->>'scope_type'='project_release' THEN
+    IF record->>'kind'='releases.attempt' AND record->>'scope_type'='project_release' THEN
       SELECT project_id INTO project FROM kabiro.project_release WHERE id=(record->>'scope_id')::uuid;
       IF project IS NULL THEN RETURN NULL; END IF;
       target_scope := 'releases';
-    ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
+    ELSIF record->>'kind'='project.setup_inspection' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'lifecycle';
     ELSE

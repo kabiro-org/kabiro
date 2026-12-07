@@ -1,5 +1,4 @@
 import { and, eq, exists, isNotNull, isNull, notExists, or, sql as typedSQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import {
   type createDatabase,
   type DatabaseTransaction,
@@ -13,6 +12,7 @@ import {
   installationSetting,
   operation,
   projectMembership,
+  projectSetupReadiness,
   project as projectTable,
 } from "#db/schema";
 import { type createForgejoAccess, forgeUsername } from "#forge/access";
@@ -48,7 +48,6 @@ export function createForgeAccessReconciliation(options: {
             payload: { projectId: projectID, branch, writers: [], merger: owner },
           })
           .onConflictDoNothing({ target: operation.idempotencyKey });
-        const readiness = alias(operation, "setup_readiness");
         const [setup] = await db
           .select({ id: operation.id })
           .from(operation)
@@ -62,18 +61,13 @@ export function createForgeAccessReconciliation(options: {
               eq(operation.state, "committed"),
               notExists(
                 db
-                  .select({ id: readiness.id })
-                  .from(readiness)
+                  .select({ id: projectSetupReadiness.id })
+                  .from(projectSetupReadiness)
                   .where(
                     and(
-                      eq(readiness.kind, "projects.setup_readiness"),
-                      eq(readiness.scopeType, "project"),
-                      eq(readiness.scopeId, projectID),
-                      eq(
-                        readiness.idempotencyKey,
-                        `projects.setup_readiness:${projectID}:configuration`,
-                      ),
-                      eq(readiness.state, "ready"),
+                      eq(projectSetupReadiness.projectId, projectID),
+                      eq(projectSetupReadiness.task, "configuration"),
+                      eq(projectSetupReadiness.state, "ready"),
                     ),
                   ),
               ),

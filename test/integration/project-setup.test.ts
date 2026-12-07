@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { createForgejoClient } from "#forge/forge";
 import { isDesktopBackgroundKey } from "#domain/interface/background";
+import { createForgejoClient } from "#forge/forge";
 import {
   assertRepositoryIntentMutable,
   createProjectSetupController,
@@ -266,15 +266,12 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${manager}`;
     const draft = await controller.begin(manager);
     if (!draft) throw new Error("Owned draft missing");
-    await database.client`UPDATE kabiro.operation SET updated_at='2001-01-01' WHERE kind='projects.setup_draft'`;
-    const [before] =
-      await database.client`SELECT * FROM kabiro.operation WHERE kind='projects.setup_draft'`;
+    await database.client`UPDATE kabiro.project_setup_draft SET updated_at='2001-01-01'`;
+    const [before] = await database.client`SELECT * FROM kabiro.project_setup_draft`;
     expect(await controller.begin(manager)).toEqual(draft);
-    expect(
-      (await database.client`SELECT * FROM kabiro.operation WHERE kind='projects.setup_draft'`)[0],
-    ).toEqual(before);
+    expect((await database.client`SELECT * FROM kabiro.project_setup_draft`)[0]).toEqual(before);
     lock = database.client.begin(async (transaction) => {
-      await transaction`SELECT id FROM kabiro.operation WHERE id=${draft.id} FOR UPDATE`;
+      await transaction`SELECT id FROM kabiro.project_setup_draft WHERE id=${draft.id} FOR UPDATE`;
       const [backend] = await transaction<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
       if (!backend) throw new Error("Owned draft lock backend is missing");
       blockerPID = backend.pid;
@@ -322,7 +319,7 @@ test("setup draft compare-and-swap keeps one winner under real row-lock contenti
     expect(current.version).toBe(2);
     expect(["first", "second"]).toContain(current.name);
     const [after] =
-      await database.client`SELECT updated_at FROM kabiro.operation WHERE kind='projects.setup_draft' AND id=${draft.id}`;
+      await database.client`SELECT updated_at FROM kabiro.project_setup_draft WHERE id=${draft.id}`;
     expect(after?.["updated_at"]).not.toEqual(before?.["updated_at"]);
   } finally {
     release.resolve();
@@ -417,7 +414,7 @@ test("a rejected private import can start another setup without discarding or re
     // Older versions classified this response as uncertain. Keep observing it
     // after starting another setup, but never repeat its external write.
     await database.client`UPDATE kabiro.operation SET state='uncertain',completed_at=NULL WHERE kind='projects.repository_intent'`;
-    await database.client`UPDATE kabiro.operation SET state='checking' WHERE kind='projects.setup_draft'`;
+    await database.client`UPDATE kabiro.project_setup_draft SET state='checking'`;
     const second = await controller.startAnother(manager, first.id);
     if (!second) throw new Error("Missing new draft");
     expect(second?.id).not.toBe(first.id);

@@ -52,9 +52,8 @@ BEGIN
   END IF;
   PERFORM kabiro.bind_attachment_references(project,actor,reference_kind,target,content,shared);
   IF TG_TABLE_NAME='ticket' THEN
-    DELETE FROM kabiro.operation WHERE kind='attachments.draft' AND scope_type='attachment'
-      AND idempotency_key='attachments.draft:' || NEW.id::text || ':' || NEW.created_by::text
-      AND payload->>'projectId'=NEW.project_id::text;
+    DELETE FROM kabiro.attachment_draft
+      WHERE draft_id=NEW.id AND user_id=NEW.created_by AND project_id=NEW.project_id;
   END IF;
   RETURN NEW;
 END $$;

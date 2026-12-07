@@ -614,8 +614,7 @@ export async function fixture(
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
             (SELECT id FROM kabiro.attachment WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind='attachments.draft' AND payload->>'projectId'=${projectID}`;
+          await sql`DELETE FROM kabiro.attachment_draft WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE (kind='mcp.access_decision' AND (payload->>'projectId'=${projectID} OR scope_id IN
               (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})))
@@ -645,6 +644,10 @@ export async function fixture(
           await sql`DELETE FROM kabiro.operation
             WHERE scope_type='runtime_attempt' AND scope_id IN
               (SELECT id::text FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
+          await sql`DELETE FROM kabiro.runtime_environment_intent
+            WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
+          await sql`DELETE FROM kabiro.runtime_staging_configuration
+            WHERE attempt_id IN (SELECT id FROM kabiro.runtime_attempt WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
           await sql`DELETE FROM kabiro.operation
             WHERE kind='workspace.terminal_op' AND scope_type='operation' AND scope_id IN

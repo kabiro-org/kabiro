@@ -5,7 +5,7 @@ import {
   withAdvisoryLock,
   withTryAdvisoryLock,
 } from "#db/client";
-import { installationSetting, operation } from "#db/schema";
+import { installationSetting, runtimeWorkerCapacity } from "#db/schema";
 import {
   type NativeCapacityNode,
   nativeCapacityAdmittedNodeReady,
@@ -49,8 +49,6 @@ type Database = ReturnType<typeof createDatabase>;
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
 
 const RUNTIME_CAPACITY_KEY = "runtime_capacity";
-const WORKER_CAPACITY_KIND = "runtime.worker_capacity";
-const WORKER_CAPACITY_SCOPE_TYPE = "worker";
 const OWNER_HEX_PATTERN = /^[a-f0-9]{32}$/;
 const REJECTED_CREATE_PATTERN = /AlreadyExists|Forbidden|Unauthorized|Invalid/;
 
@@ -70,11 +68,7 @@ export function createSubstrateCapacity(
     .join(",");
 
   function capacityIdentity(nodeUID: string) {
-    return and(
-      eq(operation.kind, WORKER_CAPACITY_KIND),
-      eq(operation.scopeType, WORKER_CAPACITY_SCOPE_TYPE),
-      eq(operation.scopeId, `${owner}:${nodeUID}`),
-    );
+    return and(eq(runtimeWorkerCapacity.owner, owner), eq(runtimeWorkerCapacity.nodeUid, nodeUID));
   }
 
   async function json(args: readonly string[]) {
@@ -103,23 +97,18 @@ export function createSubstrateCapacity(
   async function facts(sql = database.client): Promise<CapacityFact[]> {
     const rows = await drizzleTransaction(sql)
       .select({
-        payload: operation.payload,
-        result: operation.result,
+        nodeUid: runtimeWorkerCapacity.nodeUid,
+        payload: runtimeWorkerCapacity.payload,
+        result: runtimeWorkerCapacity.result,
       })
-      .from(operation)
-      .where(
-        and(
-          eq(operation.kind, WORKER_CAPACITY_KIND),
-          eq(operation.scopeType, WORKER_CAPACITY_SCOPE_TYPE),
-          query`${operation.payload}->>'owner'=${owner}`,
-        ),
-      )
-      .orderBy(query`${operation.payload}->>'nodeUid'`);
+      .from(runtimeWorkerCapacity)
+      .where(eq(runtimeWorkerCapacity.owner, owner))
+      .orderBy(runtimeWorkerCapacity.nodeUid);
     return rows.map((row) => {
       const payload = row.payload as WorkerCapacityPayload;
       const result = (row.result ?? {}) as WorkerCapacityResult;
       return {
-        nodeUID: payload.nodeUid,
+        nodeUID: row.nodeUid,
         intent: payload.intent,
         attemptedAt: payload.attemptedAt ?? null,
         rejected: payload.rejected ?? false,
@@ -134,7 +123,7 @@ export function createSubstrateCapacity(
     poolUID: string,
   ): Promise<void> {
     await targetDB
-      .update(operation)
+      .update(runtimeWorkerCapacity)
       .set({
         result: { pool: { uid: poolUID } },
         updatedAt: query`now()`,
@@ -142,8 +131,8 @@ export function createSubstrateCapacity(
       .where(
         and(
           capacityIdentity(nodeUID),
-          query`(${operation.payload}->>'attemptedAt') IS NOT NULL`,
-          isNull(operation.result),
+          query`(${runtimeWorkerCapacity.payload}->>'attemptedAt') IS NOT NULL`,
+          isNull(runtimeWorkerCapacity.result),
         ),
       );
   }
@@ -268,12 +257,9 @@ export function createSubstrateCapacity(
       node: options.node,
       pool: renderNativeCapacityPool(options.base, options.node, selector, crypto.randomUUID()),
     };
-    await options.db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: WORKER_CAPACITY_KIND,
-      scopeType: WORKER_CAPACITY_SCOPE_TYPE,
-      scopeId: `${owner}:${options.node.uid}`,
-      idempotencyKey: `${WORKER_CAPACITY_KIND}:${owner}:${options.node.uid}`,
+    await options.db.insert(runtimeWorkerCapacity).values({
+      owner,
+      nodeUid: options.node.uid,
       state: "active",
       payload: {
         owner,
@@ -308,16 +294,19 @@ export function createSubstrateCapacity(
       if (maintenance.state === "enabled") return { maintenanceEnabled: true };
 
       const [dispatch] = await database.db
-        .update(operation)
+        .update(runtimeWorkerCapacity)
         .set({
-          payload: query`${operation.payload} || jsonb_build_object('attemptedAt', now()::text)`,
+          payload: query`${runtimeWorkerCapacity.payload} || jsonb_build_object('attemptedAt', now()::text)`,
           updatedAt: query`now()`,
         })
         .where(
-          and(capacityIdentity(row.nodeUID), query`(${operation.payload}->>'attemptedAt') IS NULL`),
+          and(
+            capacityIdentity(row.nodeUID),
+            query`(${runtimeWorkerCapacity.payload}->>'attemptedAt') IS NULL`,
+          ),
         )
         .returning({
-          attemptedAt: query<string>`${operation.payload}->>'attemptedAt'`,
+          attemptedAt: query<string>`${runtimeWorkerCapacity.payload}->>'attemptedAt'`,
         });
       if (!dispatch) throw new Error("Original native capacity dispatch is unsettled");
       row.attemptedAt = dispatch.attemptedAt;
@@ -329,9 +318,9 @@ export function createSubstrateCapacity(
       if (result.exitCode !== 0) {
         if (REJECTED_CREATE_PATTERN.test(result.stderr)) {
           await database.db
-            .update(operation)
+            .update(runtimeWorkerCapacity)
             .set({
-              payload: query`${operation.payload} || jsonb_build_object('rejected', true)`,
+              payload: query`${runtimeWorkerCapacity.payload} || jsonb_build_object('rejected', true)`,
               updatedAt: query`now()`,
             })
             .where(capacityIdentity(row.nodeUID));

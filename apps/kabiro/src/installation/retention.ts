@@ -10,7 +10,6 @@ const TRANSIENT_COMPLETED_OPERATION_KINDS = [
   "mcp.oauth_flow",
   "runtime.actor_rpc",
   "runtime.compute_wait",
-  "attachments.draft",
   "access.change_editing_request",
 ] as const;
 

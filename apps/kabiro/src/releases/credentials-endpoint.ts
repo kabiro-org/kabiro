@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { operation as operationTable, runtimeAttempt } from "#db/schema";
+import { operation as operationTable, releaseAccessGrant, runtimeAttempt } from "#db/schema";
 import { releasePackageOwner } from "#domain/project/release";
 import { runtimePublicationToken } from "#domain/runtime/identity";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -132,14 +132,13 @@ export function createReleaseCredentialsEndpoint(
       if (!(await isAttestedWorkflowRun(row, context, Boolean(runtime))))
         return new Response(null, { status: 403 });
       let [grant] = await db
-        .select({ id: operationTable.id })
-        .from(operationTable)
+        .select({ id: releaseAccessGrant.id })
+        .from(releaseAccessGrant)
         .where(
           and(
-            eq(operationTable.kind, "releases.access"),
-            query<boolean>`${operationTable.payload}->>'releaseId' = ${row.id}`,
-            query<boolean>`${operationTable.payload}->>'scope' = 'publish'`,
-            inArray(operationTable.state, ["pending", "active"]),
+            query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
+            query<boolean>`${releaseAccessGrant.payload}->>'scope' = 'publish'`,
+            inArray(releaseAccessGrant.state, ["pending", "active"]),
           ),
         );
       if (!grant) {
@@ -176,22 +175,22 @@ export function createReleaseCredentialsEndpoint(
         };
         await secrets.create(`release-publish/${row.projectID}/${grant.id}`, credential);
         await db
-          .update(operationTable)
+          .update(releaseAccessGrant)
           .set({
-            payload: query`jsonb_set(${operationTable.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
+            payload: query`jsonb_set(${releaseAccessGrant.payload}, '{tokenId}', to_jsonb(${token.id}::bigint))`,
             updatedAt: query`now()`,
           })
-          .where(and(eq(operationTable.id, grant.id), eq(operationTable.kind, "releases.access")));
+          .where(eq(releaseAccessGrant.id, grant.id));
       }
       // Recover a lost DB acknowledgement after the immutable secret was sealed.
       await db
-        .update(operationTable)
+        .update(releaseAccessGrant)
         .set({
           state: "active",
           activeKey: `releases.access.publish:${row.id}`,
           updatedAt: query`now()`,
         })
-        .where(and(eq(operationTable.id, grant.id), eq(operationTable.kind, "releases.access")));
+        .where(eq(releaseAccessGrant.id, grant.id));
       return Response.json(
         {
           username: credential.username,

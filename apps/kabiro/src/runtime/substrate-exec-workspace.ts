@@ -1,9 +1,15 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, operation, runtimeAttempt, substrateProvision, substrateSource } from "#db/schema";
+import {
+  change,
+  runtimeAttempt,
+  runtimeEnvironmentIntent,
+  substrateProvision,
+  substrateSource,
+} from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
-import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
+import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";
@@ -151,14 +157,9 @@ async function recordEnvironmentIntentIn(ctx: SubstrateExecContext, tx: ExecTx) 
   )
     throw new Error("Publication cannot inherit Project environments");
   await drizzleTransaction(tx)
-    .insert(operation)
+    .insert(runtimeEnvironmentIntent)
     .values({
-      id: crypto.randomUUID(),
-      kind: "runtime.environment_intent",
-      scopeType: "runtime_attempt",
-      scopeId: ctx.attemptID,
-      idempotencyKey: `runtime.environment_intent:${ctx.attemptID}`,
-      state: "recorded",
+      attemptId: ctx.attemptID,
       payload: {
         environment,
         version: ctx.config.environment.version,

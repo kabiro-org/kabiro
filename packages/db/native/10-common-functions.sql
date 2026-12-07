@@ -58,11 +58,6 @@ BEGIN
   END IF;
 
   CASE op_kind
-    WHEN 'runtime.environment_intent' THEN
-      IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
-      END IF;
-
     WHEN 'project.setup_inspection' THEN
       IF TG_OP = 'UPDATE' THEN
         IF (NEW.id,NEW.scope_id,NEW.created_by,NEW.created_at,

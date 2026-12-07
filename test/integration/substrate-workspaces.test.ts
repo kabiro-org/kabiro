@@ -214,8 +214,8 @@ test("native template Start needs no setup confirmation; lost replies keep the s
   await f.database
     .client`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
   await f.database
-    .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-    VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${f.projectID},${`projects.setup_readiness:${f.projectID}:configuration`},'pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+    .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
+    VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
   const objects = new Map<string, Record<string, unknown>>();
   let extraAttemptID: string | undefined;
   const creates = new Map<string, number>();
@@ -307,7 +307,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     );
     expect(creates.size).toBe(0);
     await f.database
-      .client`UPDATE kabiro.operation SET state='ready',completed_at=now(),updated_at=now() WHERE kind='projects.setup_readiness' AND scope_type='project' AND scope_id=${f.projectID}`;
+      .client`UPDATE kabiro.project_setup_readiness SET state='ready',completed_at=now(),updated_at=now() WHERE project_id=${f.projectID}`;
     await expect(c.ensureStaging(f.projectID, f.userID)).rejects.toThrow(
       ".kabiro/system.json is required for Staging",
     );
@@ -317,7 +317,7 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     ).toHaveLength(0);
     expect(creates.size).toBe(0);
     await f.database
-      .client`UPDATE kabiro.operation SET state='pending',completed_at=NULL,updated_at=now() WHERE kind='projects.setup_readiness' AND scope_type='project' AND scope_id=${f.projectID}`;
+      .client`UPDATE kabiro.project_setup_readiness SET state='pending',completed_at=NULL,updated_at=now() WHERE project_id=${f.projectID}`;
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost provisioning reply");
     lose = "CreateAtespaceAccessPolicy";
     await expect(c.start(f.projectID, f.userID)).rejects.toThrow("lost provisioning reply");
@@ -834,8 +834,8 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
     await f.database
       .client`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
     await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${f.projectID},${`projects.setup_readiness:${f.projectID}:configuration`},'pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
+      .client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
+      VALUES(${crypto.randomUUID()},${f.projectID},'configuration','pending',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${f.userID})`;
     await f.database
       .client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID}`;
     await expect(runtime.startPersisted(f.changeID, f.userID)).rejects.toThrow(

@@ -63,46 +63,6 @@ try {
       VALUES (${otherUserID}, 'Other Developer', ${`other-${suffix}@kabiro.local`}, true)
     `;
     await transaction`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by
-      )
-      VALUES
-        (
-          ${crypto.randomUUID()}, 'user.ui_preference', 'user', ${userID},
-          ${`user.ui_preference:${userID}`}, NULL, 'saved',
-          jsonb_build_object('userId', ${userID}::text, 'desktopBackgroundKey', 'the-harvesters'),
-          ${userID}
-        ),
-        (
-          ${crypto.randomUUID()}, 'user.ui_preference', 'user', ${otherUserID},
-          ${`user.ui_preference:${otherUserID}`}, NULL, 'saved',
-          jsonb_build_object('userId', ${otherUserID}::text, 'desktopBackgroundKey', 'vesuvius-from-portici'),
-          ${otherUserID}
-        )
-      ON CONFLICT (idempotency_key) DO UPDATE SET
-        payload = EXCLUDED.payload,
-        updated_at = now()
-    `;
-    await transaction`
-      UPDATE kabiro.operation
-      SET payload = jsonb_set(payload, '{desktopBackgroundKey}', '"seaport-at-sunrise"'::jsonb, true),
-        updated_at = now()
-      WHERE kind = 'user.ui_preference' AND idempotency_key = ${`user.ui_preference:${userID}`}
-    `;
-    const preferences = await transaction<Array<{ userID: string; desktopBackgroundKey: string }>>`
-      SELECT
-        scope_id AS "userID",
-        payload->>'desktopBackgroundKey' AS "desktopBackgroundKey"
-      FROM kabiro.operation
-      WHERE kind = 'user.ui_preference' AND scope_type = 'user'
-        AND scope_id IN (${userID}, ${otherUserID})
-      ORDER BY scope_id
-    `;
-    const otherPreference = preferences.find((preference) => preference.userID === otherUserID);
-    if (otherPreference?.desktopBackgroundKey !== "vesuvius-from-portici") {
-      throw new Error("PostgreSQL did not isolate Desktop Background preferences by user");
-    }
-    await transaction`
       INSERT INTO kabiro.project(
         id, slug, name, repository_url, default_branch, actor_template_path, created_by
       ) VALUES (
@@ -110,6 +70,34 @@ try {
         'https://example.invalid/project.git', 'main', '.kabiro/actor-template.json', ${userID}
       )
     `;
+    await transaction`
+      INSERT INTO kabiro.user_desktop_state(user_id, project_id, desktop_background_key)
+      VALUES
+        (${userID}, ${projectID}, 'the-harvesters'),
+        (${otherUserID}, ${projectID}, 'vesuvius-from-portici')
+      ON CONFLICT (user_id, project_id) DO UPDATE SET
+        desktop_background_key = EXCLUDED.desktop_background_key,
+        updated_at = now()
+    `;
+    await transaction`
+      UPDATE kabiro.user_desktop_state
+      SET desktop_background_key = 'seaport-at-sunrise',
+        updated_at = now()
+      WHERE user_id = ${userID} AND project_id = ${projectID}
+    `;
+    const preferences = await transaction<Array<{ userID: string; desktopBackgroundKey: string }>>`
+      SELECT
+        user_id AS "userID",
+        desktop_background_key AS "desktopBackgroundKey"
+      FROM kabiro.user_desktop_state
+      WHERE project_id = ${projectID}
+        AND user_id IN (${userID}, ${otherUserID})
+      ORDER BY user_id
+    `;
+    const otherPreference = preferences.find((preference) => preference.userID === otherUserID);
+    if (otherPreference?.desktopBackgroundKey !== "vesuvius-from-portici") {
+      throw new Error("PostgreSQL did not isolate Desktop Background preferences by user");
+    }
     await expectRejected(
       transaction,
       async (savepoint) => {

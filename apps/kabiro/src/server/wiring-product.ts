@@ -1,8 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { operation, project as projectTable } from "#db/schema";
-import { createChangeWriterController } from "../writer/writer-controller";
+import { operation, projectSetupReadiness, project as projectTable } from "#db/schema";
 import { createAgentController } from "../agent/controller";
 import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
 import { createChangeController } from "../change/controller";
@@ -26,6 +25,7 @@ import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { createImportSecrets } from "../setup/secrets";
+import { createChangeWriterController } from "../writer/writer-controller";
 import type { ServerConfig } from "./config";
 import type { WiringHooks } from "./wiring-hooks";
 import type { PlatformSubsystem } from "./wiring-platform";
@@ -338,24 +338,22 @@ export async function wireProduct({
         : installationPlanningConnection(),
     ready: async (projectID, userID) => {
       await database.db
-        .insert(operation)
+        .insert(projectSetupReadiness)
         .values({
           id: crypto.randomUUID(),
-          kind: "projects.setup_readiness",
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `projects.setup_readiness:${projectID}:configuration`,
+          projectId: projectID,
+          task: "configuration",
           state: "ready",
           payload: { task: "configuration", commandId: crypto.randomUUID() },
           createdBy: userID,
           completedAt: sql`now()`,
         })
         .onConflictDoUpdate({
-          target: operation.idempotencyKey,
+          target: [projectSetupReadiness.projectId, projectSetupReadiness.task],
           set: {
             state: "ready",
             error: null,
-            completedAt: sql`COALESCE(${operation.completedAt}, now())`,
+            completedAt: sql`COALESCE(${projectSetupReadiness.completedAt}, now())`,
             updatedAt: sql`now()`,
           },
         });

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import postgres from "postgres";
-import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
 import { drizzleTransaction } from "#db/client";
+import { attachmentIDs, attachmentMarkdown } from "#domain/conversation/attachments";
 import type { AgentTurnRecord } from "../../apps/kabiro/src/agent/turn-record";
 import { attachmentDigest } from "../../apps/kabiro/src/attachments/objects";
 import {
@@ -193,23 +193,23 @@ test("store intent and draft CAS retain exact identity, empty arrays and Project
     await f.store.retainDraft(f.userID, f.projectID, draft, { sequence: 4, ids: [] });
     await f.store.retainDraft(f.userID, f.otherProjectID, draft, { sequence: 5, ids: [] });
     expect([
-      ...(await sql`SELECT (payload->>'sequence')::bigint::float8 AS sequence,payload->'attachmentIds' AS ids,payload->>'projectId' AS project
-        FROM kabiro.operation WHERE kind='attachments.draft' AND scope_type='attachment' AND scope_id=${draft}`),
+      ...(await sql`SELECT sequence::float8 AS sequence,attachment_ids AS ids,project_id AS project
+        FROM kabiro.attachment_draft WHERE draft_id=${draft}`),
     ]).toEqual([{ sequence: 4, ids: [item.file.id], project: f.projectID }]);
     await f.store.retainDraft(f.userID, f.projectID, draft, {
       sequence: Number.MAX_SAFE_INTEGER,
       ids: [],
     });
     expect([
-      ...(await sql`SELECT (payload->>'sequence')::bigint::float8 AS sequence,payload->'attachmentIds' AS ids
-        FROM kabiro.operation WHERE kind='attachments.draft' AND scope_type='attachment' AND scope_id=${draft}`),
+      ...(await sql`SELECT sequence::float8 AS sequence,attachment_ids AS ids
+        FROM kabiro.attachment_draft WHERE draft_id=${draft}`),
     ]).toEqual([{ sequence: Number.MAX_SAFE_INTEGER, ids: [] }]);
     await f.store.retainDraft(f.userID, f.projectID, f.ticketID, {
       sequence: 1,
       ids: [item.file.id],
     });
     expect(
-      await sql`SELECT id FROM kabiro.operation WHERE kind='attachments.draft' AND scope_type='attachment' AND scope_id=${f.ticketID}`,
+      await sql`SELECT draft_id FROM kabiro.attachment_draft WHERE draft_id=${f.ticketID}`,
     ).toHaveLength(0);
     await sql.begin((transaction) =>
       assertMessageAttachmentsIn(transaction, f.projectID, f.userID, attachmentMarkdown(item.file)),

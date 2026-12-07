@@ -1,6 +1,6 @@
-import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { operation, projectMembership, accountAccess } from "#db/schema";
+import { accountAccess, operation, projectMembership, projectSetupDraft } from "#db/schema";
 import { isStarterProjectKind } from "#domain/project/setup";
 import type { createForgejoClient } from "#forge/forge";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
@@ -15,9 +15,7 @@ import {
   type RepositoryIntentResult,
   type RepositoryIntentSnapshot,
   type RepositoryIntentState,
-  SETUP_DRAFT_KIND,
   setupConflictError,
-  setupDraftActiveKey,
   setupUnavailableError,
 } from "./draft-state";
 import {
@@ -165,10 +163,9 @@ export function createRepositoryRegistration(options: {
         completed: true,
       });
       await tx
-        .update(operation)
+        .update(projectSetupDraft)
         .set({
           state: "created",
-          activeKey: null,
           result: { projectID: row.projectID },
           error: null,
           updatedAt: expression`now()`,
@@ -176,12 +173,10 @@ export function createRepositoryRegistration(options: {
         })
         .where(
           and(
-            eq(operation.id, row.setupID),
-            eq(operation.kind, SETUP_DRAFT_KIND),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, row.userID),
-            eq(operation.activeKey, setupDraftActiveKey(row.userID)),
-            expression`${operation.payload}->>'commandID' = ${row.commandID}`,
+            eq(projectSetupDraft.id, row.setupID),
+            eq(projectSetupDraft.userId, row.userID),
+            isNull(projectSetupDraft.completedAt),
+            expression`${projectSetupDraft.payload}->>'commandID' = ${row.commandID}`,
           ),
         );
     });

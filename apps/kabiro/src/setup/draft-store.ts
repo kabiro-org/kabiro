@@ -1,6 +1,6 @@
-import { and, desc, eq, sql as expression, inArray, isNotNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray, isNull, ne, or } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
+import { operation, projectSetupDraft } from "#db/schema";
 import { type ProjectSetupView, projectSetupView } from "#domain/project/setup";
 import {
   RECOVERABLE_INTENT_STATES,
@@ -9,15 +9,13 @@ import {
   type RepositoryIntentResult,
   type RepositoryIntentSnapshot,
   type RepositoryIntentState,
-  SETUP_DRAFT_KIND,
   type SetupDraftState,
-  setupDraftActiveKey,
 } from "./draft-state";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type SetupDb = Database["db"] | ReturnType<typeof drizzleTransaction>;
 
-function parseDraftRow(row: typeof operation.$inferSelect): ProjectSetupView {
+function parseDraftRow(row: typeof projectSetupDraft.$inferSelect): ProjectSetupView {
   const payload = row.payload;
   const result = row.result;
   return projectSetupView.parse({
@@ -41,19 +39,17 @@ export async function loadSetupDraft(
 ): Promise<ProjectSetupView | null> {
   const base = db
     .select()
-    .from(operation)
+    .from(projectSetupDraft)
     .where(
       and(
-        eq(operation.kind, SETUP_DRAFT_KIND),
-        eq(operation.scopeType, "user"),
-        eq(operation.scopeId, userID),
-        or(isNotNull(operation.activeKey), eq(operation.state, "created")),
+        eq(projectSetupDraft.userId, userID),
+        or(isNull(projectSetupDraft.completedAt), eq(projectSetupDraft.state, "created")),
       ),
     )
     .orderBy(
-      desc(expression`(${operation.activeKey} IS NOT NULL)`),
-      expression`${operation.completedAt} DESC NULLS LAST`,
-      desc(operation.createdAt),
+      desc(expression`(${projectSetupDraft.completedAt} IS NULL)`),
+      expression`${projectSetupDraft.completedAt} DESC NULLS LAST`,
+      desc(projectSetupDraft.createdAt),
     )
     .limit(1);
   const [row] = lock ? await base.for("update") : await base;
@@ -150,7 +146,7 @@ export async function updateActiveDraftState(
   },
 ): Promise<void> {
   await db
-    .update(operation)
+    .update(projectSetupDraft)
     .set({
       state: patch.state,
       error: patch.error,
@@ -158,10 +154,10 @@ export async function updateActiveDraftState(
     })
     .where(
       and(
-        eq(operation.id, setupID),
-        eq(operation.kind, SETUP_DRAFT_KIND),
-        eq(operation.activeKey, setupDraftActiveKey(userID)),
-        patch.excludeCreated ? ne(operation.state, "created") : undefined,
+        eq(projectSetupDraft.id, setupID),
+        eq(projectSetupDraft.userId, userID),
+        isNull(projectSetupDraft.completedAt),
+        patch.excludeCreated ? ne(projectSetupDraft.state, "created") : undefined,
       ),
     );
 }

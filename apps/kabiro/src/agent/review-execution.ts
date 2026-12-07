@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, lte, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { reviewExecutionArgumentsInput } from "#domain/conversation/candidate-review";
 import type { createDatabase } from "#db/client";
 import { changeCommitOperation, runtimeAttempt } from "#db/schema";
+import type { reviewExecutionArgumentsInput } from "#domain/conversation/candidate-review";
 import { environmentManifest, environmentMetadata } from "#domain/project/environment";
 import type { EnvironmentSecrets } from "../environments/api";
 import type { RuntimeHub } from "../runtime/api";
@@ -471,14 +471,12 @@ export function createReviewExecutionReader(
       };
     const roots = await database.client<ExecutionRootRow[]>`
       SELECT DISTINCT intent.session_id AS "sessionID",original.workspace_id AS "workspaceID",
-        environment.payload->>'secretKey' AS key,environment.scope_id AS "frozenID",
+        environment.payload->>'secretKey' AS key,environment.attempt_id::text AS "frozenID",
         write.payload->>'fingerprint' AS fingerprint,write.id AS "commandID",write.payload->'manifest' AS manifest
       FROM kabiro.change_agent_turn_intent intent
       JOIN kabiro.agent_turn turn ON turn.id=intent.turn_id
       LEFT JOIN kabiro.runtime_attempt original ON original.id=intent.runtime_attempt_id
-      LEFT JOIN kabiro.operation environment ON environment.kind='runtime.environment_intent'
-        AND environment.scope_type='runtime_attempt'
-        AND environment.idempotency_key='runtime.environment_intent:' || intent.runtime_attempt_id::text
+      LEFT JOIN kabiro.runtime_environment_intent environment ON environment.attempt_id=intent.runtime_attempt_id
       LEFT JOIN kabiro.operation write ON write.kind='environments.write'
         AND write.idempotency_key='environments.write:' || (environment.payload->>'secretKey')
         AND write.state='committed'

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { operation, projectRelease } from "#db/schema";
+import { operation, projectRelease, releaseAccessGrant } from "#db/schema";
 import { releaseContract } from "#domain/project/release";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
@@ -325,8 +325,8 @@ test("release access retains revocation intent after a lost native response and 
         expect(username).toBe(`fr-${id.replaceAll("-", "")}`);
         const [intent] = await f.database.db
           .select()
-          .from(operation)
-          .where(and(eq(operation.id, id), eq(operation.kind, "releases.access")));
+          .from(releaseAccessGrant)
+          .where(eq(releaseAccessGrant.id, id));
         expect(intent?.state).toBe("pending");
         expect(intent?.payload).toMatchObject({ commandId: id, scope: "packages" });
       },
@@ -341,8 +341,8 @@ test("release access retains revocation intent after a lost native response and 
         revoked++;
         const [intent] = await f.database.db
           .select()
-          .from(operation)
-          .where(and(eq(operation.id, id), eq(operation.kind, "releases.access")));
+          .from(releaseAccessGrant)
+          .where(eq(releaseAccessGrant.id, id));
         expect(intent?.state).toBe("revoking");
         if (loseRevocation) throw Error("Lost revocation acknowledgement");
       },
@@ -354,8 +354,8 @@ test("release access retains revocation intent after a lost native response and 
     );
     const [active] = await f.database.db
       .select()
-      .from(operation)
-      .where(and(eq(operation.id, id), eq(operation.kind, "releases.access")));
+      .from(releaseAccessGrant)
+      .where(eq(releaseAccessGrant.id, id));
     expect(active?.state).toBe("active");
     expect(active?.payload["tokenId"]).toBe(4_294_967_298);
     expect(await controller.createAccess(f.userID, f.projectID, input)).toMatchObject({
@@ -378,7 +378,7 @@ test("release access retains revocation intent after a lost native response and 
     expect(view.access[0]?.createdAt).toEqual(
       (
         await f.database.client`
-      SELECT created_at::text AS created FROM kabiro.operation WHERE id=${id} AND kind='releases.access'`
+      SELECT created_at::text AS created FROM kabiro.release_access_grant WHERE id=${id}`
       )[0]?.["created"],
     );
     expect(view.access[0]).not.toHaveProperty("tokenId");
@@ -387,18 +387,15 @@ test("release access retains revocation intent after a lost native response and 
     );
     const [unconfirmed] = await f.database.db
       .select()
-      .from(operation)
-      .where(and(eq(operation.id, id), eq(operation.kind, "releases.access")));
+      .from(releaseAccessGrant)
+      .where(eq(releaseAccessGrant.id, id));
     expect(unconfirmed).toMatchObject({ state: "revoking", completedAt: null });
     loseRevocation = false;
     await controller.recover();
     await eventually(
       async () =>
         (
-          await f.database.db
-            .select()
-            .from(operation)
-            .where(and(eq(operation.id, id), eq(operation.kind, "releases.access")))
+          await f.database.db.select().from(releaseAccessGrant).where(eq(releaseAccessGrant.id, id))
         )[0]?.state,
       (state) => state === "revoked",
       "Access revocation did not settle",

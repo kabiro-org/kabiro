@@ -15,8 +15,7 @@ test.each([
     unsafe(query: string, parameters: unknown[]) {
       queries.push({ query, parameters });
       return {
-        values: async () =>
-          stored === undefined ? [] : [[{ userId: userID, desktopBackgroundKey: stored }]],
+        values: async () => (stored === undefined ? [] : [[stored]]),
       };
     },
   } as unknown as postgres.Sql;
@@ -25,12 +24,8 @@ test.each([
     desktopBackgroundKey: expected,
   });
   expect(queries).toHaveLength(1);
-  expect(queries[0]?.query).toContain('from "kabiro"."operation"');
-  expect(queries[0]?.query).toContain('"operation"."idempotency_key" = $4');
-  expect(queries[0]?.parameters).toEqual([
-    "user.ui_preference",
-    "user",
-    userID,
-    `user.ui_preference:${userID}`,
-  ]);
+  expect(queries[0]?.query).toContain('from "kabiro"."user_desktop_state"');
+  expect(queries[0]?.query).toContain('"user_desktop_state"."user_id" = $1');
+  expect(queries[0]?.query).toContain('"user_desktop_state"."desktop_background_key" is not null');
+  expect(queries[0]?.parameters).toEqual([userID, 1]);
 });

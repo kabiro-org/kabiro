@@ -1,7 +1,6 @@
 import { createHmac } from "node:crypto";
 import { CommandError } from "../command-error";
 
-export const SETUP_DRAFT_KIND = "projects.setup_draft";
 export const REPOSITORY_INTENT_KIND = "projects.repository_intent";
 
 export type SetupDraftState = "draft" | "creating" | "checking" | "failed" | "created";
@@ -73,7 +72,6 @@ export type RepositoryIntentMutation = {
   completedAt?: Date | null;
 };
 
-export const setupDraftActiveKey = (userID: string) => `${SETUP_DRAFT_KIND}:${userID}`;
 export const repositoryIntentKey = (projectID: string) => `${REPOSITORY_INTENT_KIND}:${projectID}`;
 
 export const initialDraftPayload = {

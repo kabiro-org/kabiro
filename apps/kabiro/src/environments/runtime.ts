@@ -6,6 +6,7 @@ import {
   operation as operationTable,
   projectEnvironment,
   runtimeAttempt,
+  runtimeEnvironmentIntent,
   substrateSource,
 } from "#db/schema";
 import {
@@ -31,11 +32,6 @@ type Database = ReturnType<typeof createDatabase>;
 type SQL = Database["client"] | DatabaseTransaction;
 type DrizzleTx = ReturnType<typeof drizzleTransaction>;
 
-const ENVIRONMENT_INTENT_KIND = "runtime.environment_intent";
-const ENVIRONMENT_INTENT_SCOPE_TYPE = "runtime_attempt";
-const environmentIntentIdempotencyKey = (attemptID: string) =>
-  `${ENVIRONMENT_INTENT_KIND}:${attemptID}`;
-
 export type RuntimeEnvironmentIntent = {
   environment: ProjectEnvironment;
   version: number;
@@ -53,17 +49,10 @@ export async function freezeRuntimeEnvironment(
   const read = async (): Promise<RuntimeEnvironmentIntent | undefined> => {
     const [row] = await db
       .select({
-        payload: operationTable.payload,
+        payload: runtimeEnvironmentIntent.payload,
       })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, ENVIRONMENT_INTENT_KIND),
-          eq(operationTable.scopeType, ENVIRONMENT_INTENT_SCOPE_TYPE),
-          eq(operationTable.scopeId, attemptID),
-          eq(operationTable.idempotencyKey, environmentIntentIdempotencyKey(attemptID)),
-        ),
-      );
+      .from(runtimeEnvironmentIntent)
+      .where(eq(runtimeEnvironmentIntent.attemptId, attemptID));
     if (!row) return undefined;
     const environment = row.payload["environment"];
     const version = row.payload["version"];
@@ -113,21 +102,16 @@ export async function freezeRuntimeEnvironment(
   const currentVersion = current ? Number(current.version) : 0;
   const currentSecretKey = current?.secretKey ?? null;
   await db
-    .insert(operationTable)
+    .insert(runtimeEnvironmentIntent)
     .values({
-      id: crypto.randomUUID(),
-      kind: ENVIRONMENT_INTENT_KIND,
-      scopeType: ENVIRONMENT_INTENT_SCOPE_TYPE,
-      scopeId: attemptID,
-      idempotencyKey: environmentIntentIdempotencyKey(attemptID),
-      state: "recorded",
+      attemptId: attemptID,
       payload: {
         environment: attempt.environment,
         version: currentVersion,
         secretKey: currentSecretKey,
       },
     })
-    .onConflictDoNothing({ target: operationTable.idempotencyKey });
+    .onConflictDoNothing({ target: runtimeEnvironmentIntent.attemptId });
   const intent = await read();
   if (!intent) throw new Error("Runtime Environment intent was not recorded");
   return intent;
@@ -146,7 +130,6 @@ export function selectRuntimeEnvironment(
 
 async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
   const attempt = alias(runtimeAttempt, "attempt");
-  const environmentIntent = alias(operationTable, "environment_intent");
   const [runtime] = await db
     .select({
       generation: attempt.generation,
@@ -157,20 +140,10 @@ async function loadRuntimeAttempt(db: DrizzleTx, attemptID: string) {
         AND ${substrateSource.actorUid}=${attempt.actorUid}
         AND ${attempt.deleteIntendedAt} IS NULL AND ${attempt.deletedAt} IS NULL)`,
       verification: expression<boolean>`COALESCE(${attempt.isolatedKind}='verification',false)`,
-      environmentPayload: environmentIntent.payload,
+      environmentPayload: runtimeEnvironmentIntent.payload,
     })
     .from(attempt)
-    .innerJoin(
-      environmentIntent,
-      and(
-        eq(environmentIntent.kind, ENVIRONMENT_INTENT_KIND),
-        eq(environmentIntent.scopeType, ENVIRONMENT_INTENT_SCOPE_TYPE),
-        eq(
-          environmentIntent.idempotencyKey,
-          expression`'runtime.environment_intent:' || ${attempt.id}::text`,
-        ),
-      ),
-    )
+    .innerJoin(runtimeEnvironmentIntent, eq(runtimeEnvironmentIntent.attemptId, attempt.id))
     .leftJoin(substrateSource, eq(substrateSource.workspaceId, attempt.workspaceId))
     .where(
       and(

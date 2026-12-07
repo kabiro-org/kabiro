@@ -28,24 +28,6 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
       name: "Owned artwork catalog",
       email: `${userID}@artwork.test`,
     });
-    for (const key of desktopBackgroundKeys) {
-      await database.db
-        .insert(schema.operation)
-        .values({
-          id: crypto.randomUUID(),
-          kind: "user.ui_preference",
-          scopeType: "user",
-          scopeId: userID,
-          idempotencyKey: `user.ui_preference:${userID}`,
-          state: "saved",
-          payload: { userId: userID, desktopBackgroundKey: key },
-        })
-        .onConflictDoUpdate({
-          target: schema.operation.idempotencyKey,
-          set: { payload: { userId: userID, desktopBackgroundKey: key }, updatedAt: new Date() },
-        });
-      expect(await preferences.get(userID)).toEqual({ desktopBackgroundKey: key });
-    }
     const projectID = crypto.randomUUID();
     await database.db.insert(schema.project).values({
       id: projectID,
@@ -56,7 +38,21 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
       actorTemplatePath: ".kabiro/actor-template.json",
       createdBy: userID,
     });
-    for (const invalid of ["custom-theme", "https://example.invalid/artwork.jpg"])
+    for (const key of desktopBackgroundKeys) {
+      await database.db
+        .insert(schema.userDesktopState)
+        .values({
+          userId: userID,
+          projectId: projectID,
+          desktopBackgroundKey: key,
+        })
+        .onConflictDoUpdate({
+          target: [schema.userDesktopState.userId, schema.userDesktopState.projectId],
+          set: { desktopBackgroundKey: key, updatedAt: new Date() },
+        });
+      expect(await preferences.get(userID)).toEqual({ desktopBackgroundKey: key });
+    }
+    for (const invalid of ["custom-theme", "https://example.invalid/artwork.jpg"]) {
       await expect(
         Promise.resolve().then(
           () => database.client`UPDATE kabiro.project
@@ -66,6 +62,16 @@ test("personal backgrounds save every catalog choice and reject unknown keys in 
         code: "23514",
         constraint_name: "project_desktop_background_key_check",
       });
+      await expect(
+        Promise.resolve().then(
+          () => database.client`UPDATE kabiro.user_desktop_state
+            SET desktop_background_key=${invalid} WHERE user_id=${userID} AND project_id=${projectID}`,
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint_name: "user_desktop_state_desktop_background_key_check",
+      });
+    }
   } finally {
     await database.client.end({ timeout: 2 });
     await server.dispose();
@@ -367,10 +373,8 @@ for (const kind of ["staging", "publication", "verification"] as const)
           connection: postgres.TransactionSql,
           proposed = frozenEnvironment,
         ) => {
-          await connection`INSERT INTO kabiro.operation
-            (id,kind,scope_type,scope_id,idempotency_key,state,payload)
-            VALUES(${crypto.randomUUID()},'runtime.environment_intent','runtime_attempt',${attemptID},
-              ${`runtime.environment_intent:${attemptID}`},'recorded',${connection.json(proposed)})`;
+          await connection`INSERT INTO kabiro.runtime_environment_intent (attempt_id, payload)
+            VALUES (${attemptID}, ${connection.json(proposed)})`;
         };
         await freeze(tx);
         for (const assignment of [
@@ -823,8 +827,8 @@ test("fresh concurrent initialization and repeated startup preserve the native s
         "wiki",
         "main-preview",
       ])
-        await tx`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-          VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${projectID},${`projects.setup_readiness:${projectID}:${task}`},'pending',${tx.json({ task, commandId: crypto.randomUUID() })},${actorID})`;
+        await tx`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by)
+          VALUES(${crypto.randomUUID()},${projectID},${task},'pending',${tx.json({ task, commandId: crypto.randomUUID() })},${actorID})`;
       await tx`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
         VALUES(${workspaceID},${projectID},'personal',${actorID},'main',${"a".repeat(40)},${actorID})`;
       await tx`INSERT INTO kabiro.substrate_provision(owner_id,kind,intent) VALUES(${workspaceID},'workspace','{}')`;
@@ -848,7 +852,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
     });
     const records = () => sql`SELECT 'account' AS kind,to_jsonb(a) AS value FROM auth."user" a
       UNION ALL SELECT 'project',to_jsonb(p) FROM kabiro.project p
-      UNION ALL SELECT 'readiness',to_jsonb(r) FROM kabiro.operation r WHERE r.kind='projects.setup_readiness'
+      UNION ALL SELECT 'readiness',to_jsonb(r) FROM kabiro.project_setup_readiness r
       UNION ALL SELECT 'workspace',to_jsonb(w) FROM kabiro.development_workspace w
       UNION ALL SELECT 'provision',to_jsonb(p) FROM kabiro.substrate_provision p
       UNION ALL SELECT 'attempt',to_jsonb(a) FROM kabiro.runtime_attempt a

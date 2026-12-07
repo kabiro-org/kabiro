@@ -16,6 +16,7 @@ import {
   changeCommitOperation,
   operation as operationTable,
   runtimeAttempt,
+  runtimeStagingConfiguration,
   stagingPromotion,
   substrateProvision,
   verification,
@@ -279,19 +280,10 @@ export async function createIsolatedStartIntentIn(
       Array.isArray(provision.declaration)
     )
       throw new Error("Staging declaration is missing");
-    await db.insert(operationTable).values({
-      id: crypto.randomUUID(),
-      kind: "runtime.staging_configuration",
-      scopeType: "runtime_attempt",
-      scopeId: ctx.attemptID,
-      idempotencyKey: `runtime.staging_configuration:${ctx.attemptID}`,
-      state: "recorded",
-      payload: {
-        runtimeAttemptId: ctx.attemptID,
-        declaration: provision.declaration,
-      },
+    await db.insert(runtimeStagingConfiguration).values({
+      attemptId: ctx.attemptID,
+      declaration: provision.declaration,
       createdBy: userID,
-      completedAt: expression`now()`,
     });
   }
 }

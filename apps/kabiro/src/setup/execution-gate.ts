@@ -2,12 +2,11 @@ import { and, eq, isNotNull, or, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Sql, TransactionSql } from "postgres";
 import { drizzleTransaction } from "#db/client";
-import { operation, project } from "#db/schema";
+import { operation, project, projectSetupReadiness } from "#db/schema";
 import { CommandError } from "../command-error";
 
 export async function requireSetupReady(sql: Sql | TransactionSql, projectID: string) {
   const repoIntent = alias(operation, "repo_intent");
-  const readiness = alias(operation, "setup_readiness");
   const [blocked] = await drizzleTransaction(sql)
     .select({ id: project.id })
     .from(project)
@@ -23,21 +22,17 @@ export async function requireSetupReady(sql: Sql | TransactionSql, projectID: st
       ),
     )
     .leftJoin(
-      readiness,
+      projectSetupReadiness,
       and(
-        eq(readiness.kind, "projects.setup_readiness"),
-        eq(readiness.scopeType, "project"),
-        eq(
-          readiness.idempotencyKey,
-          query<string>`'projects.setup_readiness:' || ${project.id}::text || ':configuration'`,
-        ),
+        eq(projectSetupReadiness.projectId, project.id),
+        eq(projectSetupReadiness.task, "configuration"),
       ),
     )
     .where(
       and(
         eq(project.id, projectID),
-        or(query`(${repoIntent.payload}->>'kind') = 'import'`, isNotNull(readiness.id)),
-        query`${readiness.state} IS DISTINCT FROM 'ready'`,
+        or(query`(${repoIntent.payload}->>'kind') = 'import'`, isNotNull(projectSetupReadiness.id)),
+        query`${projectSetupReadiness.state} IS DISTINCT FROM 'ready'`,
       ),
     );
   if (blocked)

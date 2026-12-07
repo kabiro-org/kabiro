@@ -196,10 +196,8 @@ async function isolatedFixture() {
                 AND scope_id=attempt.project_id::text
                 AND payload->>'runtimeAttemptId'=attempt.id::text) END AS linked,
             CASE WHEN isolated.kind='staging' THEN (
-              SELECT payload->'declaration'=isolated.intent->'declaration' FROM kabiro.operation
-              WHERE kind='runtime.staging_configuration' AND scope_type='runtime_attempt'
-                AND scope_id=attempt.id::text
-                AND idempotency_key='runtime.staging_configuration:'||attempt.id::text) ELSE true END AS exact_declaration
+              SELECT declaration=isolated.intent->'declaration' FROM kabiro.runtime_staging_configuration
+              WHERE attempt_id=attempt.id) ELSE true END AS exact_declaration
           FROM kabiro.runtime_attempt attempt
           JOIN kabiro.substrate_provision isolated ON isolated.runtime_attempt_id=attempt.id
             AND isolated.kind IN ('staging','publication')
@@ -799,10 +797,8 @@ test("native initial Staging retains original creates, serves only its bootstrap
     expect(owned.creates.get("Atespace")).toBe(1);
     expect(owned.counts().resumes).toBe(1);
     const [declaration] = await f.database.client`
-      SELECT payload->'declaration' AS declaration FROM kabiro.operation
-      WHERE kind='runtime.staging_configuration' AND scope_type='runtime_attempt'
-        AND scope_id=${attemptID}
-        AND idempotency_key=${`runtime.staging_configuration:${attemptID}`}`;
+      SELECT declaration FROM kabiro.runtime_staging_configuration
+      WHERE attempt_id=${attemptID}`;
     expect(declaration?.["declaration"]).toMatchObject({
       channels: [{ name: "app", kind: "app", target: "http://127.0.0.1:4300" }],
       processes: [{ name: "app", command: ["node", "server.mjs"] }],
@@ -956,10 +952,8 @@ test("native publication binds one exact Forgejo job, publishes through admitted
     const [environment] = await f.database.client`
       SELECT payload->>'environment' AS environment,
         (payload->>'version')::float8 AS version,payload->>'secretKey' AS "secretKey"
-      FROM kabiro.operation
-      WHERE kind='runtime.environment_intent' AND scope_type='runtime_attempt'
-        AND scope_id=${attemptID}
-        AND idempotency_key=${`runtime.environment_intent:${attemptID}`}`;
+      FROM kabiro.runtime_environment_intent
+      WHERE attempt_id=${attemptID}`;
     expect(environment).toEqual({ environment: "development", version: 0, secretKey: null });
     const [provision] = await f.database
       .client`SELECT intent FROM kabiro.substrate_provision WHERE runtime_attempt_id=${attemptID}`;

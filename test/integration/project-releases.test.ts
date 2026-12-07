@@ -209,22 +209,19 @@ test("release recovery retains immutable intent, never depends on a consumer and
     });
     await expect(
       (async () => {
-        await database.client`INSERT INTO kabiro.operation(
-          id,kind,scope_type,scope_id,idempotency_key,state,payload)
-          VALUES(${crypto.randomUUID()},'runtime.environment_intent','runtime_attempt',${identity.attemptID},
-            ${`runtime.environment_intent:${identity.attemptID}`},'recorded',
+        await database.client`INSERT INTO kabiro.runtime_environment_intent(attempt_id,payload)
+          VALUES(${identity.attemptID},
             ${JSON.stringify({
               environment: "development",
               version: 1,
               secretKey: "synthetic-development-secrets",
             })}::jsonb)`;
       })(),
-    ).rejects.toThrow("operation_idempotency_key_key");
+    ).rejects.toThrow("runtime_environment_intent_pkey");
     await expect(
-      database.client`UPDATE kabiro.operation
+      database.client`UPDATE kabiro.runtime_environment_intent
         SET payload=payload || ${JSON.stringify({ version: 1, secretKey: "synthetic-development-secrets" })}::jsonb
-        WHERE kind='runtime.environment_intent' AND scope_type='runtime_attempt'
-          AND scope_id=${identity.attemptID}`.execute(),
+        WHERE attempt_id=${identity.attemptID}`.execute(),
     ).rejects.toThrow("immutable");
     expect(
       await database.client.begin((sql) => freezeRuntimeEnvironment(sql, identity.attemptID)),
@@ -414,9 +411,8 @@ test("release recovery retains immutable intent, never depends on a consumer and
           runtimeAttemptId: null,
           cleanedAt: null,
         })}::jsonb,${userID})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${grantID},'releases.access','project',${projectID},${`releases.access:${grantID}`},
-        ${`releases.access.publish:${artifactID}`},'active',
+    await database.client`INSERT INTO kabiro.release_access_grant(id,project_id,active_key,state,payload,created_by)
+      VALUES(${grantID},${projectID},${`releases.access.publish:${artifactID}`},'active',
         ${JSON.stringify({
           id: grantID,
           projectId: projectID,

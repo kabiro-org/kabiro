@@ -11,9 +11,11 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type { DesktopBackgroundKey } from "#domain/interface/background";
+import type { SetupTask } from "#domain/project/setup";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
@@ -139,6 +141,106 @@ export const projectEnvironment = kabiroSchema.table(
     check(
       "project_environment_manifest_check",
       sql`jsonb_typeof(${table.manifest}) = 'object'::text`,
+    ),
+  ],
+);
+
+export const projectSetupDraft = kabiroSchema.table(
+  "project_setup_draft",
+  {
+    id: uuid("id").primaryKey().defaultRandom().notNull(),
+    userId: uuid("user_id").notNull(),
+    state: text("state")
+      .$type<"draft" | "creating" | "checking" | "failed" | "created">()
+      .notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    error: text("error"),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    uniqueIndex("project_setup_draft_one_active_per_user")
+      .using("btree", table.userId.asc().nullsLast())
+      .where(sql`${table.completedAt} IS NULL`),
+    index("project_setup_draft_user_idx").using(
+      "btree",
+      table.userId.asc().nullsLast(),
+      table.createdAt.desc().nullsFirst(),
+    ),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [authUser.id],
+      name: "project_setup_draft_user_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [authUser.id],
+      name: "project_setup_draft_created_by_fkey",
+    }).onDelete("set null"),
+    check(
+      "project_setup_draft_state_check",
+      sql`${table.state} = ANY (ARRAY['draft'::text, 'creating'::text, 'checking'::text, 'failed'::text, 'created'::text])`,
+    ),
+    check(
+      "project_setup_draft_created_completed_check",
+      sql`(${table.state} <> 'created'::text) OR (${table.completedAt} IS NOT NULL)`,
+    ),
+    check(
+      "project_setup_draft_payload_check",
+      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
+    ),
+  ],
+);
+
+export const projectSetupReadiness = kabiroSchema.table(
+  "project_setup_readiness",
+  {
+    id: uuid("id").primaryKey().defaultRandom().notNull(),
+    projectId: uuid("project_id").notNull(),
+    task: text("task").$type<SetupTask>().notNull(),
+    state: text("state").$type<"pending" | "running" | "ready" | "failed">().notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
+    result: jsonb("result").$type<Record<string, unknown>>(),
+    error: text("error"),
+    createdBy: uuid("created_by"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("project_setup_readiness_project_id_idx").using(
+      "btree",
+      table.projectId.asc().nullsLast(),
+    ),
+    index("project_setup_readiness_created_by_idx").using(
+      "btree",
+      table.createdBy.asc().nullsLast(),
+    ),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "project_setup_readiness_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [authUser.id],
+      name: "project_setup_readiness_created_by_fkey",
+    }).onDelete("set null"),
+    unique("project_setup_readiness_project_id_task_key").on(table.projectId, table.task),
+    check(
+      "project_setup_readiness_task_check",
+      sql`${table.task} = ANY (ARRAY['configuration'::text, 'development-secrets'::text, 'preview-secrets'::text, 'protection'::text, 'hook'::text, 'wiki'::text, 'main-preview'::text])`,
+    ),
+    check(
+      "project_setup_readiness_state_check",
+      sql`${table.state} = ANY (ARRAY['pending'::text, 'running'::text, 'ready'::text, 'failed'::text])`,
+    ),
+    check(
+      "project_setup_readiness_payload_check",
+      sql`jsonb_typeof(${table.payload}) = 'object'::text`,
     ),
   ],
 );

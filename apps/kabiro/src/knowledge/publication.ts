@@ -1,6 +1,12 @@
 import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { knowledgePage, knowledgeRevision, operation, project } from "#db/schema";
+import {
+  knowledgePage,
+  knowledgePageAlias,
+  knowledgeRevision,
+  operation,
+  project,
+} from "#db/schema";
 import { mergeGeneratedDocument } from "#domain/knowledge/document-merge";
 import type { WikiGenerationOutput, WikiPageSnapshot } from "#domain/knowledge/generation";
 import { projectAuthorityIn } from "../access/authority";
@@ -169,19 +175,10 @@ async function publishGeneratedPage(params: {
       .update(knowledgePage)
       .set({ parentId: generated.parentSlug ? identity(generated.parentSlug) : null })
       .where(eq(knowledgePage.id, pageID));
-    await db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: "knowledge.page_alias",
-      scopeType: "project",
-      scopeId: input.projectID,
-      idempotencyKey: `knowledge.page_alias:${input.projectID}:${generated.slug}`,
-      state: "active",
-      payload: {
-        projectId: input.projectID,
-        slug: generated.slug,
-        pageId: pageID,
-        createdAt: new Date().toISOString(),
-      },
+    await db.insert(knowledgePageAlias).values({
+      projectId: input.projectID,
+      slug: generated.slug,
+      pageId: pageID,
       createdBy: input.userID,
     });
   }

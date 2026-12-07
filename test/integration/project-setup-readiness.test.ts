@@ -146,7 +146,7 @@ test("setup coordination leaves a one-connection pool available and joins admitt
     await expect(coordinator.start(laterProjectID, userID, false)).rejects.toThrow("shutting down");
     expect(
       (
-        await database.client`SELECT id FROM kabiro.operation WHERE kind='projects.setup_readiness' AND scope_id=${laterProjectID}`
+        await database.client`SELECT id FROM kabiro.project_setup_readiness WHERE project_id=${laterProjectID}`
       ).length,
     ).toBe(0);
     release.resolve();
@@ -305,8 +305,8 @@ test("native setup needs no image producer, separates protected environments and
     });
     const savedVersion = (await environments.get(projectID, manager, "development")).version;
     const savedEntries = stored.size;
-    await database.client`UPDATE kabiro.operation SET state='failed'
-      WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:development-secrets`}`;
+    await database.client`UPDATE kabiro.project_setup_readiness SET state='failed'
+      WHERE project_id=${projectID} AND task='development-secrets'`;
     await coordinator.retry(projectID, manager, "development-secrets", true);
     expect((await environments.get(projectID, manager, "development")).version).toBe(savedVersion);
     expect(stored.size).toBe(savedEntries);
@@ -332,8 +332,8 @@ test("native setup needs no image producer, separates protected environments and
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${importID},${`owned-${importID}`},'Owned import','https://example.invalid/import','main','.kabiro/actor-template.json',${manager})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by) VALUES(${importID},${manager},'developer',true,${manager})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
-      VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${importID},${`projects.setup_readiness:${importID}:configuration`},'ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${manager},now())`;
+    await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,created_by,completed_at)
+      VALUES(${crypto.randomUUID()},${importID},'configuration','ready',${JSON.stringify({ task: "configuration", commandId: crypto.randomUUID() })}::jsonb,${manager},now())`;
     let executions = 0;
     const imported = createSetupReadiness({
       ...input,
@@ -392,7 +392,7 @@ test("native setup needs no image producer, separates protected environments and
       (await coordinator.status(projectID, manager)).find((row) => row.task === "wiki")?.state,
     ).toBe("ready");
     // Unacknowledged work after a genuine restart remains human-retryable.
-    await database.client`UPDATE kabiro.operation SET state='running',result=NULL,completed_at=NULL WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:hook`}`;
+    await database.client`UPDATE kabiro.project_setup_readiness SET state='running',result=NULL,completed_at=NULL WHERE project_id=${projectID} AND task='hook'`;
     await createSetupReadiness(input).start(projectID, manager, true, true);
     expect(
       (await coordinator.status(projectID, manager)).find((row) => row.task === "hook")?.state,
@@ -475,13 +475,13 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
       ["main-preview", foreignAttempt],
     ]) {
       const taskName = fixtureValue(task, "task");
-      await database.client`INSERT INTO kabiro.operation
-        (id,kind,scope_type,scope_id,idempotency_key,state,payload,result,created_by)
-        VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${projectID},${`projects.setup_readiness:${projectID}:${taskName}`},'running',${JSON.stringify({ task: taskName, commandId: crypto.randomUUID() })}::jsonb,${JSON.stringify({ operationId: fixtureValue(operationID, "operation") })}::jsonb,${userID})`;
+      await database.client`INSERT INTO kabiro.project_setup_readiness
+        (id,project_id,task,state,payload,result,created_by)
+        VALUES(${crypto.randomUUID()},${projectID},${taskName},'running',${JSON.stringify({ task: taskName, commandId: crypto.randomUUID() })}::jsonb,${JSON.stringify({ operationId: fixtureValue(operationID, "operation") })}::jsonb,${userID})`;
     }
     const retained = async () =>
-      database.client`SELECT state,result->>'operationId' AS operation_id,error AS failure FROM kabiro.operation
-        WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:wiki`}`;
+      database.client`SELECT state,result->>'operationId' AS operation_id,error AS failure FROM kabiro.project_setup_readiness
+        WHERE project_id=${projectID} AND task='wiki'`;
     const before = await retained();
     await coordinator.observeWikiRetry(projectID, userID, foreignWiki);
     expect([...(await retained())]).toEqual([...before]);
@@ -491,8 +491,8 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
     expect(observed.map((task) => task.task)).toEqual(["main-preview", "wiki"]);
     expect(observed.every((task) => task.state === "running")).toBe(true);
     expect(observed.find((task) => task.task === "wiki")?.operationID).toBe(retriedWiki);
-    await database.client`UPDATE kabiro.operation
-      SET state='failed' WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:wiki`}`;
+    await database.client`UPDATE kabiro.project_setup_readiness
+      SET state='failed' WHERE project_id=${projectID} AND task='wiki'`;
     await coordinator.observeWikiRetry(projectID, userID, originalWiki);
     expect((await retained())[0]).toMatchObject({
       state: "failed",
@@ -508,12 +508,12 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
     expect(
       (await coordinator.status(projectID, userID)).find((task) => task.task === "wiki"),
     ).toMatchObject({ state: "ready", operationID: retriedWiki, failure: null });
-    await database.client`UPDATE kabiro.operation
-      SET result=${JSON.stringify({ operationId: ownAttempt })}::jsonb WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:main-preview`}`;
+    await database.client`UPDATE kabiro.project_setup_readiness
+      SET result=${JSON.stringify({ operationId: ownAttempt })}::jsonb WHERE project_id=${projectID} AND task='main-preview'`;
     for (const state of ["ready", "failed", "cleanup-failed", "stopped", "starting"]) {
       await database.client`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${ownAttempt}`;
-      await database.client`UPDATE kabiro.operation
-        SET state='running',completed_at=NULL WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:main-preview`}`;
+      await database.client`UPDATE kabiro.project_setup_readiness
+        SET state='running',completed_at=NULL WHERE project_id=${projectID} AND task='main-preview'`;
       const failed = ["failed", "cleanup-failed", "stopped"].includes(state);
       expect(
         (await coordinator.status(projectID, userID)).find((task) => task.task === "main-preview"),
@@ -535,7 +535,7 @@ test("setup readiness joins only its exact Project operations and fences Wiki re
     expect(recoveredHooks.sort()).toEqual([projectID, foreignProjectID].sort());
     expect(
       (
-        await database.client`SELECT id FROM kabiro.operation WHERE kind='projects.setup_readiness' AND scope_id=${unrelatedID}`
+        await database.client`SELECT id FROM kabiro.project_setup_readiness WHERE project_id=${unrelatedID}`
       ).length,
     ).toBe(0);
   } finally {
@@ -612,8 +612,8 @@ test.each(["failed", "running"] as const)(
       VALUES(${projectID},${userID},'developer',false,${userID})`;
       await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,error,payload,created_by,completed_at)
       VALUES(${original},'knowledge.generation','project',${projectID},${`knowledge.generation:${original}`},NULL,'failed','Original retained failure',${knowledgeGenerationPayload({ id: original, projectId: projectID, sourceCommitSha: "a".repeat(40), createdBy: userID, failure: "Original retained failure" })}::text::jsonb,${userID},now())`;
-      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,result,error,created_by)
-      VALUES(${crypto.randomUUID()},'projects.setup_readiness','project',${projectID},${`projects.setup_readiness:${projectID}:wiki`},${setupState},${JSON.stringify({ task: "wiki", commandId: crypto.randomUUID() })}::jsonb,${JSON.stringify({ operationId: original })}::jsonb,'Wiki generation needs retry.',${userID})`;
+      await database.client`INSERT INTO kabiro.project_setup_readiness(id,project_id,task,state,payload,result,error,created_by)
+      VALUES(${crypto.randomUUID()},${projectID},'wiki',${setupState},${JSON.stringify({ task: "wiki", commandId: crypto.randomUUID() })}::jsonb,${JSON.stringify({ operationId: original })}::jsonb,'Wiki generation needs retry.',${userID})`;
       // Already admitted work is returned by Generate. No source or provider request
       // is needed to test the authenticated retry's exact operation handoff.
       await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
@@ -630,8 +630,8 @@ test.each(["failed", "running"] as const)(
       else {
         const [unobserved] = await database.client<
           Array<{ state: string }>
-        >`SELECT state FROM kabiro.operation
-        WHERE kind='projects.setup_readiness' AND idempotency_key=${`projects.setup_readiness:${projectID}:wiki`}`;
+        >`SELECT state FROM kabiro.project_setup_readiness
+        WHERE project_id=${projectID} AND task='wiki'`;
         expect(unobserved?.state).toBe("running");
       }
       const retry = await serverCall(

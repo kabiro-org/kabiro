@@ -1,6 +1,11 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
-import { operation as operationTable, projectRelease, runtimeAttempt } from "#db/schema";
+import {
+  operation as operationTable,
+  projectRelease,
+  releaseAccessGrant,
+  runtimeAttempt,
+} from "#db/schema";
 import {
   type ReleaseArtifact,
   releaseArtifact,
@@ -250,16 +255,15 @@ async function readPublicationCredential(
 ) {
   const [grant] = await db
     .select({
-      id: operationTable.id,
-      username: query<string>`${operationTable.payload}->>'username'`,
+      id: releaseAccessGrant.id,
+      username: query<string>`${releaseAccessGrant.payload}->>'username'`,
     })
-    .from(operationTable)
+    .from(releaseAccessGrant)
     .where(
       and(
-        eq(operationTable.kind, "releases.access"),
-        query<boolean>`${operationTable.payload}->>'releaseId' = ${row.id}`,
-        query<boolean>`${operationTable.payload}->>'scope' = 'publish'`,
-        eq(operationTable.state, "active"),
+        query<boolean>`${releaseAccessGrant.payload}->>'releaseId' = ${row.id}`,
+        query<boolean>`${releaseAccessGrant.payload}->>'scope' = 'publish'`,
+        eq(releaseAccessGrant.state, "active"),
       ),
     );
   if (!grant) throw new Error("Publication credential receipt is missing");

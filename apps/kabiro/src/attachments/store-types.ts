@@ -1,7 +1,7 @@
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurnAttachmentContext, attachment, attachmentReference, operation } from "#db/schema";
+import { agentTurnAttachmentContext, attachment, attachmentReference } from "#db/schema";
 import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -15,11 +15,6 @@ export type AttachmentConverter = (
   data: Uint8Array,
   mediaType: string,
 ) => Promise<ConvertedAttachment>;
-
-export const ATTACHMENT_DRAFT_KIND = "attachments.draft";
-export const ATTACHMENT_DRAFT_SCOPE_TYPE = "attachment";
-export const attachmentDraftIdempotencyKey = (draftID: string, userID: string) =>
-  `${ATTACHMENT_DRAFT_KIND}:${draftID}:${userID}`;
 
 export const ATTACHMENT_STORAGE_SETTING_KEY = "attachment_storage";
 
@@ -144,16 +139,6 @@ export async function recordTurnContextIn(
         target: [agentTurnAttachmentContext.turnId, agentTurnAttachmentContext.source],
       })
     : query);
-}
-
-export function draftOperationMatchesAttachment(attachmentMatcher: SQL, projectMatcher?: SQL) {
-  return and(
-    eq(operation.kind, ATTACHMENT_DRAFT_KIND),
-    eq(operation.scopeType, ATTACHMENT_DRAFT_SCOPE_TYPE),
-    eq(operation.state, "draft"),
-    projectMatcher,
-    attachmentMatcher,
-  );
 }
 
 export async function readVerifiedAttachmentBytes(
