@@ -335,17 +335,23 @@ process.exit(17);
     for (let i = 0; i < 100 && !f.hub.sourceConnected(f.attemptID); i++) await Bun.sleep(1);
     expect(f.hub.sourceConnected(f.attemptID)).toBe(true);
     const requestSource = f.hub.request.bind(f.hub);
+    const inFlightRequests = new Set<Promise<unknown>>();
     f.hub.request = async (_id, _channel, request, path) => {
-      const start = performance.now();
-      const response = await requestSource(_id, _channel, request, path);
-      const bytes = await response.arrayBuffer();
-      const metric = path.endsWith("/checkpoint")
-        ? measurements.operations.sourceCheckpoint
-        : measurements.operations.sourceChunk;
-      metric.calls++;
-      metric.bytes += bytes.byteLength;
-      metric.ms += performance.now() - start;
-      return new Response(bytes, { status: response.status });
+      const work = (async () => {
+        const start = performance.now();
+        const response = await requestSource(_id, _channel, request, path);
+        const bytes = await response.arrayBuffer();
+        const metric = path.endsWith("/checkpoint")
+          ? measurements.operations.sourceCheckpoint
+          : measurements.operations.sourceChunk;
+        metric.calls++;
+        metric.bytes += bytes.byteLength;
+        metric.ms += performance.now() - start;
+        return new Response(bytes, { status: response.status });
+      })();
+      inFlightRequests.add(work);
+      void work.finally(() => inFlightRequests.delete(work));
+      return work;
     };
     if (!representative) {
       corruptSourceChunk = true;
@@ -359,6 +365,7 @@ process.exit(17);
         checkpoint: null,
       });
       expect(measurements.operations.objectPut.calls).toBe(0);
+      await Promise.allSettled([...pending, ...inFlightRequests]);
       corruptSourceChunk = false;
       drains.length = 0;
       for (const metric of Object.values(measurements.operations)) Object.assign(metric, sample());
