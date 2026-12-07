@@ -4,7 +4,7 @@ import { type createDatabase, drizzleTransaction } from "#db/client";
 import { agentTurn, conversationEntry, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { createAgentTurnAuthority } from "../agent/authority";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
 import { appendConversationEntry } from "../conversations/api";
 import {

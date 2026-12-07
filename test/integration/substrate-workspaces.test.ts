@@ -11,7 +11,7 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
@@ -36,7 +36,7 @@ import {
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
 import { objectDigest } from "../../apps/kabiro/src/storage/objects";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/api";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";

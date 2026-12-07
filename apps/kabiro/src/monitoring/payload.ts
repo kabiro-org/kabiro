@@ -1,4 +1,6 @@
-import { createHash } from "node:crypto";
+import { monitoringDigest } from "#domain/monitoring/diagnosis";
+
+export { monitoringDigest };
 
 type ObjectValue = Record<string, unknown>;
 function object(value: unknown): ObjectValue {
@@ -12,17 +14,6 @@ function text(...values: unknown[]) {
       return String(value).trim();
   return "";
 }
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object")
-    return `{${Object.entries(value)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => `${JSON.stringify(key)}:${canonical(value)}`)
-      .join(",")}}`;
-  return JSON.stringify(value) ?? "null";
-}
-export const monitoringDigest = (value: unknown) =>
-  createHash("sha256").update(canonical(value)).digest("hex");
 
 // This removes named secret/user fields and structured HTTP requests, not every
 // possible secret in free text. A plain-text request is product feedback.

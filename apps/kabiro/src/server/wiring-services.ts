@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createDatabase } from "#db/client";
-import { createWriterService } from "../access/writer-service";
+import { createWriterService } from "../writer/writer-service";
 import { createAgentService } from "../agent/service";
 import { convertAttachment } from "../attachments/conversion";
 import { createBootstrapService } from "../bootstrap/service";

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";

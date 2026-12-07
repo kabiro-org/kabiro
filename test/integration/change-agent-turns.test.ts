@@ -5,7 +5,7 @@ import { createDatabase, type DatabaseTransaction } from "#db/client";
 import { agentTurn, operation, skillRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";

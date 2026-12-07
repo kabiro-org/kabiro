@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { type NativeActor, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";

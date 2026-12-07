@@ -21,9 +21,10 @@ import {
   runtimeAttempt,
   ticketConversation,
 } from "#db/schema";
+import { RuntimeParentOperationError } from "#domain/runtime/errors";
 import { CommandError } from "../command-error";
-import { substrateRepositoryCloneURL } from "../runtime/endpoints";
-import { type RuntimeHub, RuntimeParentOperationError } from "../runtime/api";
+import type { RuntimeHub } from "../runtime/api";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { advanceCandidateCommit, earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { createAgentCommitTransport } from "./commit-transport";
 import { bounded, readableError } from "./native-errors";

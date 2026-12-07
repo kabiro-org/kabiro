@@ -26,7 +26,7 @@ import {
 } from "#db/schema";
 import { nativeSnapshot } from "#runtime-kubernetes/substrate-control";
 import type { RetainedStopTarget } from "../agent/api";
-import { templateInitialSourceRole } from "../workspace/source-role-fence";
+import { templateInitialSourceRole } from "../access/api";
 import { trackNativeOperation } from "./native-lock";
 import { allow, binding, inputStopVersion, locked, observe, profile } from "./substrate-exec-actor";
 import {

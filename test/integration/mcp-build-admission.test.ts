@@ -6,6 +6,7 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createMCPConnections } from "../../apps/kabiro/src/mcp/connections";
 import { mcpDigest } from "../../apps/kabiro/src/mcp/controller";
 import { createMCPSourceEndpoint, mcpSourceAlias } from "../../apps/kabiro/src/mcp/sources";
+import { projectResearchTools } from "../../apps/kabiro/src/project-agent/research-service";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMonitoringDelegation } from "../fixtures/monitoring";
 import { fixtureValue } from "../fixtures/value";
@@ -153,28 +154,33 @@ test.each([true, false])(
       await turns.beginDispatch(first.turn.id, owner.ownerToken);
       if (initiallyEnabled) {
         const token = owner.ownerToken;
-        const facade = createMCPSourceEndpoint(f.database, connections, {
-          authorizeRuntime: async (attemptID, turnID, authorization) =>
-            attemptID === f.attemptID &&
-            turnID === owner.id &&
-            authorization === "Bearer owned-source-capability" &&
-            (await turns.validateExecution(owner.id, token))
-              ? {
-                  ownerToken: token,
-                  session: {
-                    id: crypto.randomUUID(),
-                    ordinal: 1,
-                    turnID: owner.id,
-                    changeID: f.changeID,
-                    attemptID: f.attemptID,
-                    generation: 1,
-                    agentSessionID: f.sessionID,
-                    ownerID: f.userID,
-                    state: "intended",
-                  },
-                }
-              : null,
-        });
+        const facade = createMCPSourceEndpoint(
+          f.database,
+          connections,
+          {
+            authorizeRuntime: async (attemptID, turnID, authorization) =>
+              attemptID === f.attemptID &&
+              turnID === owner.id &&
+              authorization === "Bearer owned-source-capability" &&
+              (await turns.validateExecution(owner.id, token))
+                ? {
+                    ownerToken: token,
+                    session: {
+                      id: crypto.randomUUID(),
+                      ordinal: 1,
+                      turnID: owner.id,
+                      changeID: f.changeID,
+                      attemptID: f.attemptID,
+                      generation: 1,
+                      agentSessionID: f.sessionID,
+                      ownerID: f.userID,
+                      state: "intended",
+                    },
+                  }
+                : null,
+          },
+          projectResearchTools,
+        );
         const response = await facade(
           new Request("https://kabiro.example/internal/source-proof", {
             method: "POST",

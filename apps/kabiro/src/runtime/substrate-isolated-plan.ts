@@ -11,7 +11,7 @@ import {
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import { runtimeAppOrigins } from "./app-origins";
-import { substrateRepositoryCloneURL } from "./endpoints";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { stagingConfiguration } from "./staging-configuration";
 import {
   requireSubstrateActor,

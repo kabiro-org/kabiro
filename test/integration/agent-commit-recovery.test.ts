@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
 import { runtimeIdentity } from "#domain/runtime/identity";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { hashConnectorToken, runtimeConnectorTokens } from "#domain/runtime/identity";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
@@ -10,7 +10,7 @@ import {
   intendActorRPCIn,
   observeActorRPCIn,
 } from "../../apps/kabiro/src/runtime/substrate-rpc-facts";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/workspace/api";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";

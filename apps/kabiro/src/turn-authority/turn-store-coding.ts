@@ -1,12 +1,12 @@
 import { and, eq, sql as expression, notExists } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, change, changeWriter, operation, ticket, ticketConversation } from "#db/schema";
+import type { AgentTurnRecord } from "#domain/conversation/agent-turn";
 import { projectAuthorityIn } from "../access/authority";
-import { lockChangeWriterIn } from "../access/change-writer";
+import { lockChangeWriterIn } from "../access/api";
 import { CommandError } from "../command-error";
 import { lockConversation } from "../conversations/api";
 import { monitoringChangeAuthorityIn } from "../monitoring/authority";
-import type { AgentTurnRecord } from "./turn-record";
 import {
   type BuildTurnAuthority,
   type BuildTurnCommand,

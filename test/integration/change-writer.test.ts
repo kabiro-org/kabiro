@@ -5,7 +5,7 @@ import {
   lockChangeWriterIn,
   workspaceWriteAuthorityIn,
 } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";

@@ -7,7 +7,7 @@ import { getKabiroMastraRuntime } from "../mastra/api";
 import { mcpSourceAlias } from "../mcp/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "../project-agent/api";
+import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { createMastraUsage } from "../usage/api";
 import {
   MonitoringDiagnosisError,

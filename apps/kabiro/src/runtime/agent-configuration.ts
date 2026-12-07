@@ -3,7 +3,7 @@ import type { createDatabase } from "#db/client";
 import { agentTurn, modelConnectionVersion } from "#db/schema";
 import { runtimeBuildBrowserToken, runtimeModelToken } from "#domain/runtime/identity";
 import { modelEnvironment } from "../models/api";
-import { substrateKabiroURL } from "./endpoints";
+import { substrateKabiroURL } from "#domain/runtime/endpoints";
 
 type Database = ReturnType<typeof createDatabase>;
 const agentModelID = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";

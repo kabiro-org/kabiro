@@ -17,6 +17,11 @@ export {
   theiaConnectionToken,
 } from "./hub";
 export { nativeProjectEntryIn } from "./native-project-grant";
+export {
+  admitInitialSourceSeedIn,
+  type InitialSourceSeed,
+  initialSourceSeed,
+} from "./source-seed";
 export { type BrowserExecutionAuthority, createSubstrateBrowsers } from "./substrate-browser";
 export { substrateRuntimePrincipalIn, substrateWorkspaceGrantIn } from "./substrate-grant";
 export { nativeInputStopIn } from "./substrate-input-stop";

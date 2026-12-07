@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";

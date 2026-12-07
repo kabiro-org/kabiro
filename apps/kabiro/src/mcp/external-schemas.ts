@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import type { createChangeWriterController, createIdentityConfiguration } from "../access/api";
+import type { createIdentityConfiguration } from "../access/api";
+import type { createChangeWriterController } from "../writer/api";
 import type { createRuntimeAccess } from "../access/runtime";
 import { CommandError } from "../command-error";
 import type { createProjectService } from "../projects/service";

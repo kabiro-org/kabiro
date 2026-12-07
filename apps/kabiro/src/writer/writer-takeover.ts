@@ -3,8 +3,8 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { auditEvent, change, changeWriter, monitoringIncident, operation } from "#db/schema";
 import { forgeUsername } from "#forge/access";
 import { CommandError } from "../command-error";
-import { projectDevelopmentAuthorityIn } from "./authority";
-import { lockChangeWriterIn } from "./change-writer";
+import { projectDevelopmentAuthorityIn } from "../access/authority";
+import { lockChangeWriterIn } from "../access/api";
 import {
   beginWriterHandoff,
   CHANGE_EDITING_DECISION_KIND,

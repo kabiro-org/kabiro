@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createContext, createSignal, onCleanup, useContext } from "solid-js";
+import { AttachmentPendingProvider } from "../ui/attachment-pending";
 import { createUploadDraftRegistry, type UploadDraftRegistry } from "./upload-state";
 
 export type AttachmentScopeValue = {
@@ -38,7 +39,9 @@ export function AttachmentProvider(props: {
         },
       }}
     >
-      {props.children}
+      <AttachmentPendingProvider pending={() => uploads() > 0}>
+        {props.children}
+      </AttachmentPendingProvider>
     </AttachmentScope>
   );
 }
@@ -48,14 +51,6 @@ export function useOptionalAttachmentScope(): AttachmentScopeValue | undefined {
     return useContext(AttachmentScope);
   } catch {
     return undefined;
-  }
-}
-
-export function useAttachmentPending() {
-  try {
-    return useContext(AttachmentScope).pending;
-  } catch {
-    return () => false;
   }
 }
 

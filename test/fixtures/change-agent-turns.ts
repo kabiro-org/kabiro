@@ -4,7 +4,7 @@ import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import { ticketWorkspaceIdentity } from "#domain/workspace/workspace";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createAgentController } from "../../apps/kabiro/src/agent/controller";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";

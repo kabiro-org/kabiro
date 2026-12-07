@@ -4,7 +4,7 @@ import { agentTurn, buildBrowserSession, changeAgentTurnIntent, runtimeAttempt }
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { substrateKabiroURL } from "../runtime/endpoints";
+import { substrateKabiroURL } from "#domain/runtime/endpoints";
 import {
   type BrowserAuthorizationPurpose,
   type BrowserControllerDatabase,

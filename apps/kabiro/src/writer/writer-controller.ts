@@ -1,5 +1,5 @@
-import { createAgentTurnStore } from "../agent/api";
-import { writerActivity } from "./writer-activity";
+import { createAgentTurnAuthority } from "../turn-authority/api";
+import { writerActivity } from "../access/api";
 import type {
   ChangeWriterControllerOptions,
   HumanTransfer,
@@ -19,7 +19,7 @@ import {
 
 export function createChangeWriterController(options: ChangeWriterControllerOptions) {
   const { database } = options;
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnAuthority(database);
   const activity = options.activity ?? writerActivity;
   const context: WriterContext = { ...options, activity };
 

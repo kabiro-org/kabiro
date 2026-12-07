@@ -4,19 +4,17 @@ import { agentTurn, changeAgentSession } from "#db/schema";
 import { CommandError } from "../command-error";
 import { codingBudgetIn } from "../usage/api";
 import {
+  assertCodingPauseReason,
+  assertOutcomeSummary,
   currentAuthorityIn,
+  type Database,
+  DISPATCHED_TURN_STATES,
   lockTurnChangeIn,
   pauseCodingTurnIn,
   resumeCodingTurnIn,
-} from "./turn-store-coding";
-import {
-  assertCodingPauseReason,
-  assertOutcomeSummary,
-  type Database,
-  DISPATCHED_TURN_STATES,
   toTurnRecord,
   turnLeasePredicate,
-} from "./turn-store-types";
+} from "../turn-authority/api";
 
 export async function resumePendingTurnIn(
   database: Database,

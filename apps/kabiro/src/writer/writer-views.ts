@@ -10,9 +10,9 @@ import {
   runtimeAttempt,
 } from "#db/schema";
 import { CommandError } from "../command-error";
-import { projectDevelopmentAuthorityIn } from "./authority";
-import { lockChangeWriterIn } from "./change-writer";
-import type { WriterActivity } from "./writer-activity";
+import { projectDevelopmentAuthorityIn } from "../access/authority";
+import { lockChangeWriterIn } from "../access/api";
+import type { WriterActivity } from "../access/api";
 import {
   CHANGE_EDITING_DECISION_KIND,
   CHANGE_EDITING_REQUEST_KIND,

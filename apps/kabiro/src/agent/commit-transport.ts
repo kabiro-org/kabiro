@@ -1,6 +1,6 @@
 import type { createDatabase } from "#db/client";
 import { CommandError } from "../command-error";
-import { substrateRepositoryCloneURL } from "../runtime/endpoints";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import type { RuntimeHub } from "../runtime/api";
 import { createAgentTurnStore } from "./turn-store";
 

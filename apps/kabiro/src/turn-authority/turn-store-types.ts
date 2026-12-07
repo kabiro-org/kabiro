@@ -3,13 +3,13 @@ import { and, eq, sql as expression, gt, inArray, isNull, lte, or, type SQL } fr
 import {
   type AgentTurnAuthority,
   type AgentTurnCommand,
+  type AgentTurnRecord,
   type AgentTurnState,
   agentTurnAuthorityInput,
   agentTurnCommandInput,
 } from "#domain/conversation/agent-turn";
 import type { createDatabase } from "#db/client";
 import { agentTurn, operation } from "#db/schema";
-import type { AgentTurnRecord } from "./turn-record";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type TurnRow = typeof agentTurn.$inferSelect;

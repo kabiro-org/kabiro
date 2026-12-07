@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { writerViewSchema } from "../agent/contracts";
+import { writerViewSchema } from "#domain/workspace/writer";
 import { CommandError } from "../command-error";
-import type { createAccessController } from "./controller";
+import type { createAccessController } from "../access/api";
 import { editingCommand, writerActivityCommand, writerTakeoverCommand } from "./writer-command";
 import type { createChangeWriterController } from "./writer-controller";
 

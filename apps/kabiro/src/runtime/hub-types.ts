@@ -62,15 +62,7 @@ export type ConnectorMessage = {
 
 export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; data?: string };
 
-export class RuntimeParentOperationError extends Error {
-  constructor(
-    readonly action: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "RuntimeParentOperationError";
-  }
-}
+export { RuntimeParentOperationError } from "#domain/runtime/errors";
 
 export type BrowserAppIdentity = { actorUID: string; generation: number; target: string };
 export type BrowserAppFrame = { messageType: 1 | 2; data: Uint8Array };

@@ -3,8 +3,8 @@ import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "
 import { auditEvent, change, changeWriter, developmentWorkspace, operation } from "#db/schema";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
-import type { SourceRoleFence } from "../workspace/source-role-fence";
-import type { WriterActivity } from "./writer-activity";
+import type { SourceRoleFence } from "../access/api";
+import type { WriterActivity } from "../access/api";
 
 export const CHANGE_EDITING_DECISION_KIND = "access.change_editing_decision";
 export const changeEditingDecisionDedupeKey = (commandID: string) =>

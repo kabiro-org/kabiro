@@ -18,14 +18,11 @@ import {
 } from "#runtime-kubernetes/substrate-project-template";
 import upstream from "../../../../upstream.json";
 import { CommandError } from "../command-error";
-import {
-  admitInitialSourceSeedIn,
-  type SourceStartupConfiguration,
-  type SubstrateSourceHandoff,
-} from "../workspace/api";
+import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import { agentConfiguration } from "./agent-configuration";
 import { runtimeAppOrigins } from "./app-origins";
 import { resolveRepositoryRevision } from "./git-http";
+import { admitInitialSourceSeedIn } from "./source-seed";
 import { substrateTemplateSHA256 } from "./substrate";
 import { substrateWorkspaceGrantIn, substrateWorkspaceRevisionIn } from "./substrate-grant";
 import {

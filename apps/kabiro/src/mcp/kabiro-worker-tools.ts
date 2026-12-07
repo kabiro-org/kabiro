@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { change, ticket } from "#db/schema";
-import { createAgentTurnAuthority } from "../agent/authority";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
 import { appendConversationEntry, ensureConversationIn } from "../conversations/api";
 import {

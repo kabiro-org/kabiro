@@ -23,6 +23,7 @@ import { createRuntimeEnvironmentEndpoint } from "../environments/runtime";
 import { logFailure, reportFailure } from "../failure-log";
 import { createMCPSourceEndpoint } from "../mcp/sources";
 import { createModelRelay } from "../models/relay";
+import { projectResearchTools } from "../project-agent/research-service";
 import { createReleaseController } from "../releases/controller";
 import { createReleaseSecrets } from "../releases/secrets";
 import { kabiroRequestURL } from "../request-origin";
@@ -162,6 +163,7 @@ export async function wireRuntime({
     database,
     mcpConnections,
     buildBrowserController,
+    projectResearchTools,
   );
   const buildBrowserEndpoint = createBuildBrowserEndpoint(
     buildBrowserController,

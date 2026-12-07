@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/conversation/visual-review";
 import { formatPlural, t } from "../i18n/client";
-import { TicketActionBar } from "../tickets/ticket-action-bar";
+import { TicketActionBar } from "../ui/ticket-action-bar";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ReviewComposer } from "./composer";
 import { FeedbackItem } from "./feedback-item";

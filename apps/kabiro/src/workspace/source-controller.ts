@@ -22,7 +22,7 @@ import {
   initialSourceRoleIn,
   retainedSourcePreparationIn,
   type SourceRoleFence,
-} from "./source-role-fence";
+} from "../access/api";
 import type { createSubstrateSources } from "./substrate-source";
 
 type Database = ReturnType<typeof createDatabase>;

@@ -4,7 +4,7 @@ import type {
   editingCommand,
   writerActivityCommand,
   writerTakeoverCommand,
-} from "../access/writer-command";
+} from "../writer/writer-command";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 

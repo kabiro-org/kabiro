@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
-import { DeliverySettings } from "../delivery/settings";
 import { t } from "../i18n/client";
 import { SettingsAuthorityBadge, SettingsCardSkeleton } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
@@ -15,6 +14,7 @@ export function MonitoringSettings(props: {
   embedded?: boolean | undefined;
   headerNav?: JSX.Element | undefined;
   topContent?: JSX.Element | undefined;
+  footer?: ((projectID: string) => JSX.Element) | undefined;
   project: { id: string; name: string } | undefined;
   onOpenMCP(): void;
   navigation?: JSX.Element;
@@ -226,9 +226,7 @@ export function MonitoringSettings(props: {
                 />
               )}
             </Show>
-            <Show when={props.project?.id}>
-              {(projectID) => <DeliverySettings projectID={projectID()} active={props.active} />}
-            </Show>
+            <Show when={props.project?.id}>{(projectID) => props.footer?.(projectID())}</Show>
           </Show>
         </div>
       </div>

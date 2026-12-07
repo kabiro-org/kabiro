@@ -7,5 +7,5 @@ export {
   type inputSkillAssignment,
 } from "./input";
 export { projectReadInput, projectSearchInput } from "./research";
-export { isStructuredOutputFailure, ProjectAgentOutputError } from "./structured-output";
+export { ProjectAgentOutputError } from "./structured-output";
 export { admittedProjectContext } from "./ticket-context";

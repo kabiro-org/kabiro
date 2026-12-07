@@ -1,8 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { children, createSignal, For, onCleanup } from "solid-js";
-import { useAttachmentPending } from "../attachments/ui";
 import { type TranslationKey, t } from "../i18n/client";
-import { WorkspaceActionBar } from "../ui/workspace-actions";
+import { useAttachmentPending } from "./attachment-pending";
+import { WorkspaceActionBar } from "./workspace-actions";
 
 const TICKET_ACTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   Deliver: "tickets.actionDeliver",

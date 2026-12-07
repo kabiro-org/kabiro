@@ -42,6 +42,7 @@ const PANELS = {
   ),
   mcp: definePanel(async () => (await import("../mcp/library")).MCPLibrary),
   monitoring: definePanel(async () => (await import("../monitoring/settings")).MonitoringSettings),
+  delivery: definePanel(async () => (await import("../delivery/settings")).DeliverySettings),
   security: definePanel(async () => (await import("../access/security-settings")).SecuritySettings),
   usage: definePanel(async () => (await import("../learning/settings")).LearningSettings),
   limits: definePanel(async () => (await import("../usage/settings")).UsageSettings),
@@ -255,6 +256,9 @@ export function SettingsWorkspace(props: {
             setSelection({ scope: "project", category: "mcp" });
           }}
           onOpenTicket={props.onOpenTicket}
+          footer={(projectID) => (
+            <PANELS.delivery.View projectID={projectID} active={tabActive("monitoring")} />
+          )}
         />
       ),
     },

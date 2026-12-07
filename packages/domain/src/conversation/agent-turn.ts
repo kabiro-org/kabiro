@@ -148,6 +148,17 @@ export const agentTurnStates = [
 ] as const;
 export type AgentTurnState = (typeof agentTurnStates)[number];
 
+export type AgentTurnRecord = {
+  id: string;
+  commandId: string;
+  command: AgentTurnCommand;
+  authority: AgentTurnAuthority;
+  state: AgentTurnState;
+  ownerToken: string | null;
+  ownerExpiresAt: string | null;
+  outcomeSummary: string | null;
+};
+
 export function assertAgentTurnAuthority(
   command: AgentTurnCommand,
   authority: z.input<typeof agentTurnAuthorityInput>,

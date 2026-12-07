@@ -25,7 +25,7 @@ import {
   runtimeAttempt,
 } from "#db/schema";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { createAgentTurnStore } from "../agent/api";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { assertMessageAttachmentsIn, freezeFeedbackAttachmentsIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 
@@ -407,7 +407,7 @@ export function createVisualReviewController(
   database: Database,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ) {
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnAuthority(database);
   async function command<T extends { commandId: string }>(
     changeID: string,
     userID: string,

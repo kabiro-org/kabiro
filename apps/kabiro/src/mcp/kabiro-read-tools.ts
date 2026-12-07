@@ -11,7 +11,7 @@ import {
 } from "#db/schema";
 import { versionSuggestions } from "#domain/project/release";
 import { CommandError } from "../command-error";
-import { projectReadInput, projectSearchInput } from "../project-agent/contracts";
+import { projectReadInput, projectSearchInput } from "#domain/conversation/research";
 import { jsonToolResult, type KabiroMCPInput, kabiroWorkerStatusInput } from "./kabiro-schemas";
 
 async function loadWorkerStatus(input: KabiroMCPInput, args: unknown) {

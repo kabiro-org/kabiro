@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
-import { createChangeWriterController } from "../access/writer-controller";
+import { createChangeWriterController } from "../writer/writer-controller";
 import { createAgentController } from "../agent/controller";
 import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
 import { createChangeController } from "../change/controller";

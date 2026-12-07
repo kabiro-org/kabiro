@@ -21,7 +21,7 @@ import { t } from "../i18n/client";
 import { retainAttachmentDraft } from "../server-functions/attachments";
 import { serverCall } from "../server-functions/result";
 import { Textarea } from "../ui/input";
-import { TicketActionBar } from "./ticket-action-bar";
+import { TicketActionBar } from "../ui/ticket-action-bar";
 
 export function TicketDraftWorkspace(props: {
   storageKey: string;

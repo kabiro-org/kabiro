@@ -1,6 +1,12 @@
-export { workspaceWriteAuthorityIn } from "./change-writer";
+export { lockChangeWriterIn, workspaceWriteAuthorityIn } from "./change-writer";
 export { createAccessController } from "./controller";
 export type { createIdentityConfiguration } from "./identity-configuration";
 export type { createProjectAppPreviews } from "./previews";
+export {
+  initialSourceRoleIn,
+  retainedSourcePreparationIn,
+  type SourceRoleFence,
+  templateInitialSourceRole,
+} from "./source-role-fence";
 export { workspaceAuthorityIn } from "./workspace";
-export type { createChangeWriterController } from "./writer-controller";
+export { WriterActivity, writerActivity } from "./writer-activity";

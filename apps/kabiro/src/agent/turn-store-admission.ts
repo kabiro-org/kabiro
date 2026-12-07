@@ -13,14 +13,14 @@ import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { inputTicketAssignmentsIn, monitoringChangeAuthorityIn } from "../monitoring/authority";
-import type { AgentTurnRecord } from "./turn-record";
 import {
   CODING_TURN_MCP_KIND,
   type Database,
   fingerprintCommand,
   LIVE_TURN_STATES,
   toTurnRecord,
-} from "./turn-store-types";
+} from "../turn-authority/api";
+import type { AgentTurnRecord } from "./turn-record";
 
 type MonitoringDelegation = Awaited<ReturnType<typeof monitoringChangeAuthorityIn>> | null;
 

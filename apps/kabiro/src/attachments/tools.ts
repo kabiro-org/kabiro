@@ -7,7 +7,7 @@ import {
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference } from "#db/schema";
-import { createAgentTurnAuthority } from "../agent/authority";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
 import { attachmentContextIn, createAttachmentStore, readableAttachmentIn } from "./store";
 

@@ -5,8 +5,8 @@ import {
   WriterActivity,
   writerIdleMilliseconds,
 } from "../../apps/kabiro/src/access/writer-activity";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
-import { createWriterService } from "../../apps/kabiro/src/access/writer-service";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { createWriterService } from "../../apps/kabiro/src/writer/writer-service";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { writerViewSchema } from "../../apps/kabiro/src/agent/contracts";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";

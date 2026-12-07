@@ -7,7 +7,7 @@ import { getProjectAgentEvalSummary } from "../server-functions/project-agents";
 import { serverCall } from "../server-functions/result";
 import { sourceReviewURL } from "../source-review";
 import { Feedback, SaveFeedback } from "../ui/feedback";
-import { localizeTicketActionLabel, TicketActionBar } from "./ticket-action-bar";
+import { localizeTicketActionLabel, TicketActionBar } from "../ui/ticket-action-bar";
 import { TicketChecks } from "./ticket-checks";
 import { resolveHeaderPlanningBadges } from "./ticket-header-planning-badges";
 import { TicketSecondaryActions } from "./ticket-secondary-actions";

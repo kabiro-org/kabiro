@@ -3,7 +3,7 @@ import { ticketBoardStatus } from "#domain/interface/ticket-board";
 import type { RequirementProposal, TechnicalDesignRevision } from "../change/contracts";
 import { t } from "../i18n/client";
 import type { ReviewActions } from "../review/panel";
-import type { TicketHeaderAction } from "./ticket-action-bar";
+import type { TicketHeaderAction } from "../ui/ticket-action-bar";
 import {
   effectiveOpenReviewThreads,
   isActiveTurnState,

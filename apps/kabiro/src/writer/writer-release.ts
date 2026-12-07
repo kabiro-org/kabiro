@@ -2,8 +2,8 @@ import { and, eq, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { auditEvent, changeWriter } from "#db/schema";
 import { CommandError } from "../command-error";
-import { projectDevelopmentAuthorityIn } from "./authority";
-import { lockChangeWriterIn } from "./change-writer";
+import { projectDevelopmentAuthorityIn } from "../access/authority";
+import { lockChangeWriterIn } from "../access/api";
 import {
   beginWriterHandoff,
   CHANGE_EDITING_DECISION_KIND,

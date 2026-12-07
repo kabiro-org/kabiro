@@ -7,7 +7,7 @@ import type { Epic } from "../projects/contracts";
 import { forgejoSsoURL } from "../source-review";
 import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { localizeTicketActionLabel, type TicketHeaderAction } from "./ticket-action-bar";
+import { localizeTicketActionLabel, type TicketHeaderAction } from "../ui/ticket-action-bar";
 import type { TicketDependencyPickerProps } from "./ticket-dependencies";
 
 type ActionView = "actions" | "epic" | "dependency" | "diagnostics" | "request";

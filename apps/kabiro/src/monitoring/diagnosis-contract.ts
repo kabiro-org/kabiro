@@ -1,19 +1,10 @@
-import { z } from "zod";
+import type { z } from "zod";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import type { UsageCounters } from "#domain/conversation/usage";
-import { requirementContentInput } from "#domain/requirement/content";
 import type { codeReadInput, codeReadResult } from "../knowledge/contracts";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 
-export const monitoringDiagnosis = z
-  .object({
-    outcome: z.enum(["fix", "insufficient-context", "not-application-defect"]),
-    explanation: z.string().trim().min(1).max(4_000),
-    title: z.string().trim().min(1).max(200),
-    requirements: requirementContentInput.nullable(),
-    code: z.array(z.object({ path: z.string(), commitSha: z.string() }).strict()).max(12),
-  })
-  .strict();
+export { monitoringDiagnosis } from "#domain/monitoring/diagnosis";
 
 export class MonitoringDiagnosisError extends Error {
   constructor() {

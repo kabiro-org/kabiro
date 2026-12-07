@@ -1,5 +1,5 @@
 import type { DatabaseTransaction } from "#db/client";
-import type { createChangeWriterController } from "../access/writer-controller";
+import type { createChangeWriterController } from "../writer/writer-controller";
 import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 

@@ -15,7 +15,7 @@ import {
   modelConnectionReference,
 } from "#domain/conversation/model-connection";
 import { runtimeModelToken } from "#domain/runtime/identity";
-import { createAgentTurnStore } from "../agent/api";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 import { json } from "../http";
 import { codingAllowanceDenial, codingBudgetIn } from "../usage/api";
 import { createModelConnections } from "./connections";
@@ -310,7 +310,7 @@ async function recordCodingPauseIn(
 }
 
 async function dispatchAdmittedBuildRequest(params: {
-  turns: ReturnType<typeof createAgentTurnStore>;
+  turns: ReturnType<typeof createAgentTurnAuthority>;
   active: ActiveBuildTurn;
   attemptID: string;
   baseURL: string;
@@ -422,7 +422,7 @@ async function forwardUpstreamBuildResponse(upstream: Promise<Response>): Promis
 
 async function relayBuildTurn(params: {
   database: RelayDatabase;
-  turns: ReturnType<typeof createAgentTurnStore>;
+  turns: ReturnType<typeof createAgentTurnAuthority>;
   connections: RelayConnections;
   fallbackConnection: RelayFallbackConnection;
   drainUsage: ((turnID: string, attemptID: string, sessionID: string) => Promise<void>) | undefined;
@@ -477,7 +477,7 @@ export function createModelRelay(
   drainUsage?: (turnID: string, attemptID: string, sessionID: string) => Promise<void>,
   connectionsOverride?: ReturnType<typeof createModelConnections>,
 ) {
-  const turns = createAgentTurnStore(database);
+  const turns = createAgentTurnAuthority(database);
   const connections =
     connectionsOverride ??
     createModelConnections(

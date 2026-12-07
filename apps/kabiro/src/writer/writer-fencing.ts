@@ -2,10 +2,10 @@ import { and, eq, inArray, notExists, notInArray, or, sql as query } from "drizz
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { agentTurn, changeAgentSession, changeCommitOperation, changeWriter } from "#db/schema";
 import type { PendingWriterHandoff } from "../agent/api";
-import type { createAgentTurnStore } from "../agent/api";
+import type { createAgentTurnAuthority } from "../turn-authority/api";
 import { CommandError } from "../command-error";
-import { retainedSourcePreparationIn } from "../workspace/source-role-fence";
-import { lockChangeWriterIn } from "./change-writer";
+import { retainedSourcePreparationIn } from "../access/api";
+import { lockChangeWriterIn } from "../access/api";
 import {
   ACTIVE_AGENT_TURN_STATES,
   SETTLED_COMMIT_STATES,
@@ -16,7 +16,7 @@ import {
   withExclusiveWriter,
 } from "./writer-decisions";
 
-type AgentTurnStore = ReturnType<typeof createAgentTurnStore>;
+type AgentTurnStore = ReturnType<typeof createAgentTurnAuthority>;
 
 export async function awaitRuntimeStopped(
   runtime: WriterRuntimeBoundary,

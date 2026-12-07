@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { substrateRepositoryCloneURL } from "../../apps/kabiro/src/runtime/endpoints";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { substrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/setup/starter";
 import { type RuntimeArtifacts, runtimeImageReference } from "./artifacts";

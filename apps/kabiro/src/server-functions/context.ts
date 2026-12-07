@@ -1,7 +1,7 @@
 import { getRequestEvent } from "@solidjs/web";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
-import type { createWriterService } from "../access/writer-service";
+import type { createWriterService } from "../writer/writer-service";
 import type { createAgentService } from "../agent/service";
 import type { createAttachmentStore } from "../attachments/store";
 import type { Bootstrap } from "../bootstrap/contracts";

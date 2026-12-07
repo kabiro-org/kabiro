@@ -7,7 +7,7 @@ import { getKabiroMastraRuntime } from "../mastra/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { type modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "../project-agent/api";
+import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { createMastraUsage } from "../usage/api";
 import { findReadableCodePaths } from "./code-read";
 import type { WikiGenerationInput } from "./generation-contracts";

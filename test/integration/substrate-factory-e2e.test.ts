@@ -4,7 +4,7 @@ import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { parseTerminalCast } from "#domain/conversation/terminal-replay";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/access/writer-controller";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agent/browser-controller";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createSubstrateBrowsers } from "../../apps/kabiro/src/runtime/api";

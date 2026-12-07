@@ -8,7 +8,7 @@ import {
   runtimeAttempt,
   ticket,
 } from "#db/schema";
-import type { createChangeWriterController } from "../access/api";
+import type { createChangeWriterController } from "../writer/api";
 import { CommandError } from "../command-error";
 import type { createRuntimeController } from "../runtime/api";
 import type { RuntimeHub } from "../runtime/api";

@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import { attachmentIDs } from "#domain/conversation/attachments";
 import { AttachmentPicker, type AttachmentPickerHandle } from "./attachment-picker";
-import { AttachmentProvider, useAttachmentPending, useAttachmentProject } from "./attachment-scope";
+import { AttachmentProvider, useAttachmentProject } from "./attachment-scope";
 import {
   readAttachmentContent,
   restoreAttachmentContent,
@@ -11,7 +11,7 @@ import {
 import type { AttachmentPrivacy } from "./upload-state";
 
 export type { AttachmentPickerHandle };
-export { AttachmentPicker, AttachmentProvider, useAttachmentPending, useAttachmentProject };
+export { AttachmentPicker, AttachmentProvider, useAttachmentProject };
 
 export function TextareaAttachments(props: {
   children?: JSX.Element;
