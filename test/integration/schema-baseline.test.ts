@@ -429,7 +429,6 @@ test("usage and policy commands remain immutable through the existing shared upd
         AND NOT t.tgisinternal ORDER BY t.tgname`;
     expect([...triggers]).toEqual([
       { name: "audit_event_immutable", routine: "reject_mutation" },
-      { name: "feedback_attachments", routine: "bind_authored_attachments" },
       { name: "guard_usage_entry", routine: "reject_mutation" },
       { name: "read_version", routine: "invalidate_kabiro_reads" },
     ]);
@@ -694,6 +693,8 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "kabiro.project_membership",
       "kabiro.requirement_approval",
       "kabiro.requirement_revision",
+      "kabiro.review_feedback",
+      "kabiro.review_message",
       "kabiro.runtime_attempt",
       "kabiro.ticket",
       "kabiro.ticket_conversation",

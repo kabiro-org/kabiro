@@ -1,5 +1,5 @@
 import { and, desc, eq } from "drizzle-orm";
-import { operation, project, projectAgent, projectRelease } from "#db/schema";
+import { deployPromotion, deployTarget, project, projectAgent, projectRelease } from "#db/schema";
 import {
   canApproveDeployTarget,
   type DeployPromotionView,
@@ -11,13 +11,11 @@ import { buildRunnerRequest, settleApplyOutcome, settlePlanOutcome } from "./con
 import { createSynthesizedPreview } from "./controller-plan-preview";
 import {
   type DeployTargetsContext,
-  PROMOTION_KIND,
   parsePromotionPayload,
   parseTargetPayload,
   repositoryNameFromURL,
   requireSystemAuthority,
   resolveCloneURL,
-  TARGET_KIND,
   toPromotionView,
   toTargetView,
 } from "./controller-views";
@@ -54,13 +52,12 @@ async function inspectRepoForPulumi(
 async function loadActiveTargetRow(ctx: DeployTargetsContext, projectID: string, targetID: string) {
   const [targetRow] = await ctx.database.db
     .select()
-    .from(operation)
+    .from(deployTarget)
     .where(
       and(
-        eq(operation.id, targetID),
-        eq(operation.kind, TARGET_KIND),
-        eq(operation.scopeId, projectID),
-        eq(operation.state, "active"),
+        eq(deployTarget.id, targetID),
+        eq(deployTarget.projectId, projectID),
+        eq(deployTarget.state, "active"),
       ),
     )
     .limit(1);
@@ -80,14 +77,8 @@ async function loadPromotionRow(
 ) {
   const [promoRow] = await ctx.database.db
     .select()
-    .from(operation)
-    .where(
-      and(
-        eq(operation.id, promotionID),
-        eq(operation.kind, PROMOTION_KIND),
-        eq(operation.scopeId, projectID),
-      ),
-    )
+    .from(deployPromotion)
+    .where(and(eq(deployPromotion.id, promotionID), eq(deployPromotion.projectId, projectID)))
     .limit(1);
   if (!promoRow) throw new CommandError("not-found", notFoundMessage);
   return promoRow;
@@ -98,14 +89,14 @@ async function runOrStartPlan(
   promoId: string,
   target: DeployTargetView,
   initialPayload: StoredPromotionPayload,
-  fallbackRow: typeof operation.$inferSelect,
+  fallbackRow: typeof deployPromotion.$inferSelect,
   request: DeployRunnerRequest,
 ): Promise<DeployPromotionView> {
   if (ctx.runner.start) {
     const started = await ctx.runner.start(request);
     if (started.status === "started") {
       const [runningRow] = await ctx.database.db
-        .update(operation)
+        .update(deployPromotion)
         .set({
           payload: {
             ...initialPayload,
@@ -114,7 +105,7 @@ async function runOrStartPlan(
           },
           updatedAt: new Date(),
         })
-        .where(eq(operation.id, promoId))
+        .where(eq(deployPromotion.id, promoId))
         .returning();
       return toPromotionView(runningRow ?? fallbackRow);
     }
@@ -205,13 +196,11 @@ export async function planDeployPromotion(
   };
 
   const [insertedRow] = await ctx.database.db
-    .insert(operation)
+    .insert(deployPromotion)
     .values({
       id: promoId,
-      kind: PROMOTION_KIND,
-      scopeType: "project",
-      scopeId: projectID,
-      idempotencyKey: `${PROMOTION_KIND}:${target.id}:${promoId}`,
+      projectId: projectID,
+      targetId: target.id,
       state: "planning",
       payload: initialPayload,
       result: { summaryMessage: "Running Pulumi preview in isolated runner…" },
@@ -240,14 +229,14 @@ export async function planDeployPromotion(
     promoId,
     target,
     initialPayload,
-    insertedRow as typeof operation.$inferSelect,
+    insertedRow as typeof deployPromotion.$inferSelect,
     request,
   );
 }
 
 function assertApprovablePromotion(
   ctx: DeployTargetsContext,
-  promoRow: typeof operation.$inferSelect,
+  promoRow: typeof deployPromotion.$inferSelect,
   promoPayload: StoredPromotionPayload,
   expectedPlanHash: string,
 ) {
@@ -311,14 +300,14 @@ export async function approveAndApplyPromotion(
     runnerHandle: null,
   };
   const [applyingRow] = await ctx.database.db
-    .update(operation)
+    .update(deployPromotion)
     .set({
       state: "applying",
       payload: approvedPayload,
       result: { summaryMessage: `Applying v${promoPayload.releaseVersion} to ${target.name}…` },
       updatedAt: now,
     })
-    .where(eq(operation.id, promoRow.id))
+    .where(eq(deployPromotion.id, promoRow.id))
     .returning();
 
   const [[proj], relRows] = await Promise.all([
@@ -354,7 +343,7 @@ export async function approveAndApplyPromotion(
     const started = await ctx.runner.start(request);
     if (started.status === "started") {
       const [runningRow] = await ctx.database.db
-        .update(operation)
+        .update(deployPromotion)
         .set({
           payload: {
             ...approvedPayload,
@@ -363,11 +352,13 @@ export async function approveAndApplyPromotion(
           },
           updatedAt: new Date(),
         })
-        .where(eq(operation.id, promoRow.id))
+        .where(eq(deployPromotion.id, promoRow.id))
         .returning();
       return {
         target,
-        promotion: toPromotionView(runningRow ?? (applyingRow as typeof operation.$inferSelect)),
+        promotion: toPromotionView(
+          runningRow ?? (applyingRow as typeof deployPromotion.$inferSelect),
+        ),
       };
     }
     return settleApplyOutcome(ctx, promoRow.id, targetRow.id, target, approvedPayload, started);
@@ -401,14 +392,14 @@ export async function cancelDeployPromotion(
   }
   const now = new Date();
   const [updated] = await ctx.database.db
-    .update(operation)
+    .update(deployPromotion)
     .set({
       state: "cancelled",
       result: { summaryMessage: "Deployment plan cancelled before apply." },
       completedAt: now,
       updatedAt: now,
     })
-    .where(eq(operation.id, promoRow.id))
+    .where(eq(deployPromotion.id, promoRow.id))
     .returning();
   if (!updated) throw new CommandError("conflict", "Failed to cancel deployment plan.");
   return toPromotionView(updated);

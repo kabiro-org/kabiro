@@ -1,9 +1,8 @@
 import { and, eq, sql as expression, gt, ne, or } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { authSession, operation, runtimeAttempt } from "#db/schema";
+import { authSession, runtimeAttempt, userSSHKey } from "#db/schema";
 import { CommandError } from "../command-error";
 import { createAccessController } from "./controller";
-import { USER_SSH_KEY_KIND } from "./ssh-keys";
 
 type Grant = {
   attemptID: string;
@@ -139,17 +138,9 @@ export function createRuntimeAccess(
     if (grant.expires <= now()) return false;
     if (grant.sshKeyID) {
       const keys = await drizzleTransaction(database.client)
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.id, grant.sshKeyID),
-            eq(operation.kind, USER_SSH_KEY_KIND),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, grant.userID),
-            eq(operation.state, "active"),
-          ),
-        )
+        .select({ id: userSSHKey.id })
+        .from(userSSHKey)
+        .where(and(eq(userSSHKey.id, grant.sshKeyID), eq(userSSHKey.userId, grant.userID)))
         .limit(1);
       if (!keys.length) return false;
     } else {

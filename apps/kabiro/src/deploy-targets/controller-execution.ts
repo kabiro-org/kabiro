@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
-import { operation } from "#db/schema";
+import { eq, inArray } from "drizzle-orm";
+import { deployPromotion, deployTarget } from "#db/schema";
 import {
   canonicalDeployPlanPayload,
   type DeployPromotionState,
@@ -16,13 +16,11 @@ import {
   type DeployTargetsContext,
   loadTargetCredentials,
   mintOidcTokenIfNeeded,
-  PROMOTION_KIND,
   parseTargetPayload,
   resolveCloneURL,
   resolveProjectOtelCredentials,
   resolveRegistryHost,
   resolveReleaseArtifacts,
-  TARGET_KIND,
   toPromotionView,
   toTargetView,
 } from "./controller-views";
@@ -87,7 +85,7 @@ export async function settlePlanOutcome(
   const finishedAt = new Date();
   if (runResult.status !== "ok") {
     const [failedRow] = await ctx.database.db
-      .update(operation)
+      .update(deployPromotion)
       .set({
         state: "plan_failed",
         error: runResult.error,
@@ -99,7 +97,7 @@ export async function settlePlanOutcome(
         completedAt: finishedAt,
         updatedAt: finishedAt,
       })
-      .where(eq(operation.id, promoId))
+      .where(eq(deployPromotion.id, promoId))
       .returning();
     if (!failedRow) throw new CommandError("conflict", "Failed to record plan failure.");
     return toPromotionView(failedRow);
@@ -118,7 +116,7 @@ export async function settlePlanOutcome(
 
   const driftPrefix = runResult.plan.driftDetected ? "Drift detected · " : "";
   const [readyRow] = await ctx.database.db
-    .update(operation)
+    .update(deployPromotion)
     .set({
       state: "plan_ready",
       payload: {
@@ -135,7 +133,7 @@ export async function settlePlanOutcome(
       },
       updatedAt: finishedAt,
     })
-    .where(eq(operation.id, promoId))
+    .where(eq(deployPromotion.id, promoId))
     .returning();
   if (!readyRow) throw new CommandError("conflict", "Failed to save Pulumi plan.");
   return toPromotionView(readyRow);
@@ -154,7 +152,7 @@ export async function settleApplyOutcome(
     const nextState: DeployPromotionState =
       applyResult.status === "uncertain" ? "uncertain" : "failed";
     const [failedPromo] = await ctx.database.db
-      .update(operation)
+      .update(deployPromotion)
       .set({
         state: nextState,
         error: applyResult.error,
@@ -166,7 +164,7 @@ export async function settleApplyOutcome(
         completedAt: finishedAt,
         updatedAt: finishedAt,
       })
-      .where(eq(operation.id, promoId))
+      .where(eq(deployPromotion.id, promoId))
       .returning();
     if (!failedPromo) {
       throw new CommandError("conflict", "Failed to record promotion status.");
@@ -177,7 +175,7 @@ export async function settleApplyOutcome(
   const urls =
     applyResult.liveUrls.length > 0 ? applyResult.liveUrls : (approvedPayload.plan?.urls ?? []);
   const [updatedPromo] = await ctx.database.db
-    .update(operation)
+    .update(deployPromotion)
     .set({
       state: "succeeded",
       payload: {
@@ -194,11 +192,11 @@ export async function settleApplyOutcome(
       completedAt: finishedAt,
       updatedAt: finishedAt,
     })
-    .where(eq(operation.id, promoId))
+    .where(eq(deployPromotion.id, promoId))
     .returning();
 
   const [updatedTarget] = await ctx.database.db
-    .update(operation)
+    .update(deployTarget)
     .set({
       result: {
         lastReleaseVersion: approvedPayload.releaseVersion,
@@ -208,7 +206,7 @@ export async function settleApplyOutcome(
       },
       updatedAt: finishedAt,
     })
-    .where(eq(operation.id, targetRowId))
+    .where(eq(deployTarget.id, targetRowId))
     .returning();
 
   if (!updatedPromo || !updatedTarget) {
@@ -222,7 +220,7 @@ export async function settleApplyOutcome(
 
 async function markStaleOrphanPromotion(
   ctx: DeployTargetsContext,
-  row: typeof operation.$inferSelect,
+  row: typeof deployPromotion.$inferSelect,
 ): Promise<void> {
   const ageMs = Date.now() - row.updatedAt.getTime();
   if (ageMs < 60_000) return;
@@ -233,7 +231,7 @@ async function markStaleOrphanPromotion(
       ? "Deployment was interrupted before confirmation. Refresh state to verify live resources."
       : "Deployment preview was interrupted before completing.";
   await ctx.database.db
-    .update(operation)
+    .update(deployPromotion)
     .set({
       state: nextState,
       error: msg,
@@ -241,12 +239,12 @@ async function markStaleOrphanPromotion(
       completedAt: finishedAt,
       updatedAt: finishedAt,
     })
-    .where(eq(operation.id, row.id));
+    .where(eq(deployPromotion.id, row.id));
 }
 
 export async function pollPromotionRow(
   ctx: DeployTargetsContext,
-  row: typeof operation.$inferSelect,
+  row: typeof deployPromotion.$inferSelect,
 ): Promise<void> {
   if (!ctx.runner.configured || !ctx.runner.poll) return;
   const parsed = storedPromotionPayloadSchema.safeParse(row.payload);
@@ -260,13 +258,13 @@ export async function pollPromotionRow(
 
   const [targetRow] = await ctx.database.db
     .select()
-    .from(operation)
-    .where(and(eq(operation.id, promoPayload.targetId), eq(operation.kind, TARGET_KIND)))
+    .from(deployTarget)
+    .where(eq(deployTarget.id, row.targetId))
     .limit(1);
   if (!targetRow) return;
   const target = toTargetView(targetRow);
   const rawTarget = parseTargetPayload(targetRow.payload);
-  const creds = await loadTargetCredentials(ctx, row.scopeId, rawTarget.secretRevisionId);
+  const creds = await loadTargetCredentials(ctx, row.projectId, rawTarget.secretRevisionId);
   const secretsToScrub: string[] = [];
   if (creds?.providerToken) secretsToScrub.push(creds.providerToken);
   for (const s of creds?.runtimeSecrets ?? []) {
@@ -275,7 +273,7 @@ export async function pollPromotionRow(
 
   const poll = await ctx.runner.poll(handle, {
     target,
-    projectId: row.scopeId,
+    projectId: row.projectId,
     releaseVersion: promoPayload.releaseVersion,
     secretsToScrub,
   });
@@ -288,7 +286,7 @@ export async function pollPromotionRow(
         : `Planning v${promoPayload.releaseVersion} on ${target.name}${phaseLabel}…`;
     if (poll.logs !== prevResult.logs || nextSummary !== prevResult.summaryMessage) {
       await ctx.database.db
-        .update(operation)
+        .update(deployPromotion)
         .set({
           result: {
             ...prevResult,
@@ -297,7 +295,7 @@ export async function pollPromotionRow(
           },
           updatedAt: new Date(),
         })
-        .where(eq(operation.id, row.id));
+        .where(eq(deployPromotion.id, row.id));
     }
     return;
   }
@@ -313,10 +311,8 @@ export async function recoverActivePromotions(ctx: DeployTargetsContext): Promis
   if (!ctx.runner.configured || !ctx.runner.poll) return;
   const activeRows = await ctx.database.db
     .select()
-    .from(operation)
-    .where(
-      and(eq(operation.kind, PROMOTION_KIND), inArray(operation.state, ["planning", "applying"])),
-    )
+    .from(deployPromotion)
+    .where(inArray(deployPromotion.state, ["planning", "applying"]))
     .limit(25);
 
   for (const row of activeRows) {

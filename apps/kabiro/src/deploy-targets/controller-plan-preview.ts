@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { operation } from "#db/schema";
+import { deployPromotion } from "#db/schema";
 import {
   canonicalDeployPlanPayload,
   type DeployPlanResource,
@@ -10,7 +10,7 @@ import {
   summarizeDeployPlan,
 } from "#domain/project/deploy-targets";
 import { CommandError } from "../command-error";
-import { type DeployTargetsContext, PROMOTION_KIND, toPromotionView } from "./controller-views";
+import { type DeployTargetsContext, toPromotionView } from "./controller-views";
 
 const PROVIDER_SYNTHETIC_RESOURCE: Record<DeployTargetView["provider"], string> = {
   kubernetes: "kubernetes:apps/v1:Deployment",
@@ -99,13 +99,11 @@ export async function createSynthesizedPreview(
   };
 
   const [created] = await ctx.database.db
-    .insert(operation)
+    .insert(deployPromotion)
     .values({
       id: promoId,
-      kind: PROMOTION_KIND,
-      scopeType: "project",
-      scopeId: input.projectID,
-      idempotencyKey: `${PROMOTION_KIND}:${input.target.id}:${promoId}`,
+      projectId: input.projectID,
+      targetId: input.target.id,
       state: "plan_ready",
       payload,
       result: {

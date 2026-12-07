@@ -1,6 +1,6 @@
-import { type AnyColumn, desc, eq, sql } from "drizzle-orm";
+import { type AnyColumn, desc, eq } from "drizzle-orm";
 import type { createDatabase, drizzleTransaction } from "#db/client";
-import { operation, requirementRevision } from "#db/schema";
+import { requirementRevision } from "#db/schema";
 import type { AttentionCapability } from "#domain/ticket/attention";
 import { plainFailureMessage } from "../command-error";
 import type { InboxItem } from "./contracts";
@@ -85,35 +85,6 @@ export const plainPreview = (source: AttentionSource): AttentionSource => ({
   ...source,
   preview: plainFailureMessage(sanitizeZodFailure(source.preview)),
 });
-
-export async function upsertOperation(
-  db: InboxTransactionDB,
-  input: Pick<
-    typeof operation.$inferInsert,
-    "kind" | "scopeType" | "scopeId" | "idempotencyKey" | "state" | "payload"
-  >,
-) {
-  await db
-    .insert(operation)
-    .values({
-      id: crypto.randomUUID(),
-      kind: input.kind,
-      scopeType: input.scopeType,
-      scopeId: input.scopeId,
-      idempotencyKey: input.idempotencyKey,
-      activeKey: null,
-      state: input.state,
-      payload: input.payload,
-    })
-    .onConflictDoUpdate({
-      target: operation.idempotencyKey,
-      set: {
-        state: input.state,
-        payload: input.payload,
-        updatedAt: sql`now()`,
-      },
-    });
-}
 
 export function latestRequirementRevisionId(db: InboxTransactionDB, ticketIdCol: AnyColumn) {
   return db

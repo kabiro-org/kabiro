@@ -299,10 +299,8 @@ test("independent Review freezes human evidence comments for its exact candidate
     await f.database
       .client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha)
       VALUES(${staleFeedback},${f.changeID},${f.userID},'comment',${"a".repeat(40)})`;
-    await f.database
-      .client`INSERT INTO kabiro.audit_event(id,kind,scope_type,scope_id,actor_id,payload)
-      VALUES(${crypto.randomUUID()},'review.feedback_message','review_feedback',${staleFeedback},${f.userID},
-        ${JSON.stringify({ feedbackId: staleFeedback, authorId: f.userID, body: attachmentMarkdown(stale) })}::jsonb)`;
+    await f.database.client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body)
+      VALUES(${crypto.randomUUID()},${staleFeedback},${f.userID},${attachmentMarkdown(stale)})`;
     await review.create(f.changeID, f.userID, {
       commandId: crypto.randomUUID(),
       kind: "comment",

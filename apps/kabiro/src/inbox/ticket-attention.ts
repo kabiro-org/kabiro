@@ -1,5 +1,4 @@
 import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -9,16 +8,17 @@ import {
   authUser,
   change,
   conversationEntry,
-  operation,
   projectMembership,
   reviewFeedback,
+  reviewMessage,
   ticket,
   ticketConversation,
+  ticketFollower,
 } from "#db/schema";
 import type { AttentionMember } from "#domain/ticket/attention";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { type InboxTicket, type InboxTransactionDB, upsertOperation } from "./attention-types";
+import type { InboxTicket, InboxTransactionDB } from "./attention-types";
 import { type AttentionPerson, type responsibilityInput, ticketAttentionSchema } from "./contracts";
 
 const memberCapabilities = {
@@ -79,11 +79,9 @@ export async function ticketsIn(
   projects: string[],
 ): Promise<InboxTicket[]> {
   const db = drizzleTransaction(transaction);
-  const responsibilityOp = alias(operation, "ticket_responsibility");
-  const followOp = alias(operation, "ticket_follow");
   const participated = or(
     eq(ticket.createdBy, userID),
-    sql<boolean>`(${responsibilityOp.payload}->>'userId') = ${userID}`,
+    eq(ticket.responsibleUserId, userID),
     exists(
       db
         .select({ id: agentTurn.id })
@@ -105,18 +103,11 @@ export async function ticketsIn(
     ),
     exists(
       db
-        .select({ id: auditEvent.id })
-        .from(auditEvent)
-        .innerJoin(reviewFeedback, eq(sql`${reviewFeedback.id}::text`, auditEvent.scopeId))
+        .select({ id: reviewMessage.id })
+        .from(reviewMessage)
+        .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewMessage.feedbackId))
         .innerJoin(change, eq(change.id, reviewFeedback.changeId))
-        .where(
-          and(
-            eq(auditEvent.kind, "review.feedback_message"),
-            eq(auditEvent.scopeType, "review_feedback"),
-            eq(change.ticketId, ticket.id),
-            eq(auditEvent.actorId, userID),
-          ),
-        ),
+        .where(and(eq(change.ticketId, ticket.id), eq(reviewMessage.authorId, userID))),
     ),
   );
   return db
@@ -125,30 +116,13 @@ export async function ticketsIn(
       projectId: ticket.projectId,
       title: ticket.title,
       state: ticket.state,
-      responsibleId: sql<string | null>`(${responsibilityOp.payload}->>'userId')::uuid`,
-      following: sql<boolean>`coalesce((${followOp.payload}->>'following')::boolean, ${participated}, false)`,
+      responsibleId: ticket.responsibleUserId,
+      following: sql<boolean>`coalesce(${ticketFollower.following}, ${participated}, false)`,
     })
     .from(ticket)
     .leftJoin(
-      responsibilityOp,
-      and(
-        eq(responsibilityOp.kind, "tickets.responsibility"),
-        eq(responsibilityOp.scopeType, "ticket"),
-        eq(responsibilityOp.scopeId, sql`${ticket.id}::text`),
-        eq(responsibilityOp.idempotencyKey, sql`'tickets.responsibility:' || ${ticket.id}::text`),
-      ),
-    )
-    .leftJoin(
-      followOp,
-      and(
-        eq(followOp.kind, "tickets.follow"),
-        eq(followOp.scopeType, "ticket"),
-        eq(followOp.scopeId, sql`${ticket.id}::text`),
-        eq(
-          followOp.idempotencyKey,
-          sql`'tickets.follow:' || ${ticket.id}::text || ':' || ${userID}::text`,
-        ),
-      ),
+      ticketFollower,
+      and(eq(ticketFollower.ticketId, ticket.id), eq(ticketFollower.userId, userID)),
     )
     .where(
       and(
@@ -176,8 +150,12 @@ export async function readTicketAttentionIn(
   await projectAuthorityIn(transaction, userID, foundTicket.projectId);
   // Match the existing account/membership -> Ticket lock order. Polling takes
   // only a shared lock; metadata writes serialize without fencing Agent work.
-  const locked = await db
-    .select({ id: ticket.id })
+  const [locked] = await db
+    .select({
+      id: ticket.id,
+      responsibleUserId: ticket.responsibleUserId,
+      responsibilityVersion: ticket.responsibilityVersion,
+    })
     .from(ticket)
     .where(
       and(
@@ -188,29 +166,15 @@ export async function readTicketAttentionIn(
       ),
     )
     .for(write ? "update" : "share");
-  if (!locked.length) throw new CommandError("not-found", "Ticket not found");
-  const [responsibility] = await db
-    .select({
-      userId: sql<string | null>`(${operation.payload}->>'userId')::uuid`,
-      version: sql<number>`(${operation.payload}->>'version')::integer`,
-    })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, "tickets.responsibility"),
-        eq(operation.scopeType, "ticket"),
-        eq(operation.scopeId, ticketID),
-        eq(operation.idempotencyKey, `tickets.responsibility:${ticketID}`),
-      ),
-    );
+  if (!locked) throw new CommandError("not-found", "Ticket not found");
   const ticketView = (await ticketsIn(transaction, userID, [foundTicket.projectId])).find(
     (row) => row.id === ticketID,
   );
   return {
     projectID: foundTicket.projectId,
     view: ticketAttentionSchema.parse({
-      responsibleId: responsibility?.userId ?? null,
-      version: responsibility?.version ?? 0,
+      responsibleId: locked.responsibleUserId,
+      version: locked.responsibilityVersion,
       following: ticketView?.following ?? false,
       people: await peopleIn(transaction, foundTicket.projectId),
     }),
@@ -223,14 +187,20 @@ async function setTicketFollowIn(
   userID: string,
   following: boolean,
 ) {
-  await upsertOperation(db, {
-    kind: "tickets.follow",
-    scopeType: "ticket",
-    scopeId: ticketID,
-    idempotencyKey: `tickets.follow:${ticketID}:${userID}`,
-    state: following ? "following" : "muted",
-    payload: { ticketId: ticketID, userId: userID, following },
-  });
+  await db
+    .insert(ticketFollower)
+    .values({
+      ticketId: ticketID,
+      userId: userID,
+      following,
+    })
+    .onConflictDoUpdate({
+      target: [ticketFollower.ticketId, ticketFollower.userId],
+      set: {
+        following,
+        updatedAt: sql`now()`,
+      },
+    });
 }
 
 export async function updateResponsibilityIn(
@@ -271,18 +241,13 @@ export async function updateResponsibilityIn(
   )
     throw new CommandError("conflict", "Choose an active member of this Project.");
 
-  await upsertOperation(db, {
-    kind: "tickets.responsibility",
-    scopeType: "ticket",
-    scopeId: ticketID,
-    idempotencyKey: `tickets.responsibility:${ticketID}`,
-    state: "active",
-    payload: {
-      ticketId: ticketID,
-      userId: input.responsibleId,
-      version: input.expectedVersion + 1,
-    },
-  });
+  await db
+    .update(ticket)
+    .set({
+      responsibleUserId: input.responsibleId,
+      responsibilityVersion: current.view.version + 1,
+    })
+    .where(eq(ticket.id, ticketID));
   await db.insert(auditEvent).values({
     id: input.commandId,
     kind: "tickets.responsibility_event",

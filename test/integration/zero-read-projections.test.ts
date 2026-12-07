@@ -135,9 +135,8 @@ test("read invalidations are atomic, content-free, scoped to current membership 
     clear();
 
     // Personal follow notifies only the follower's inbox.
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'tickets.follow','ticket',${ticket},${`tickets.follow:${ticket}:${user}`},'following',
-        ${JSON.stringify({ ticketId: ticket, userId: user, following: true })}::text::jsonb)`;
+    await database.client`INSERT INTO kabiro.ticket_follower(ticket_id,user_id,following)
+      VALUES(${ticket},${user},true)`;
     expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
     await Bun.sleep(100);
     expect(colleagueEvents.filter((event) => event.scope === "inbox")).toEqual([]);

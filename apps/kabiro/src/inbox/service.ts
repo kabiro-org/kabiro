@@ -1,17 +1,12 @@
-import { and, eq, inArray, sql, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation, project, projectMembership, accountAccess } from "#db/schema";
+import { accountAccess, inboxReceipt, project, projectMembership } from "#db/schema";
 import { receivesAttention } from "#domain/ticket/attention";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { collectActivitySources } from "./activity-sources";
-import {
-  type AttentionSource,
-  type InboxDatabase,
-  type ProjectScope,
-  upsertOperation,
-} from "./attention-types";
+import type { AttentionSource, InboxDatabase, ProjectScope } from "./attention-types";
 import { collectChangeSources } from "./change-sources";
 import {
   type InboxItem,
@@ -124,18 +119,12 @@ async function listIn(transaction: DatabaseTransaction, userID: string): Promise
     (
       await db
         .select({
-          itemId: sql<string>`${operation.payload}->>'itemId'`,
-          seen: sql<string | null>`${operation.payload}->>'seenEventId'`,
-          archived: sql<boolean>`coalesce((${operation.payload}->>'archived')::boolean, false)`,
+          itemId: inboxReceipt.itemId,
+          seen: inboxReceipt.seenEventId,
+          archived: inboxReceipt.archived,
         })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "inbox.receipt"),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, userID),
-          ),
-        )
+        .from(inboxReceipt)
+        .where(eq(inboxReceipt.userId, userID))
     ).map((row) => [row.itemId, row]),
   );
 
@@ -208,19 +197,24 @@ async function saveReceiptIn(
       "conflict",
       "Resolve this request in its source. Reading does not complete it.",
     );
-  await upsertOperation(drizzleTransaction(transaction), {
-    kind: "inbox.receipt",
-    scopeType: "user",
-    scopeId: userID,
-    idempotencyKey: `inbox.receipt:${userID}:${input.itemId}`,
-    state: "saved",
-    payload: {
+  const seenEventId = input.action === "unread" ? null : input.eventId;
+  const archived = input.action === "archive";
+  await drizzleTransaction(transaction)
+    .insert(inboxReceipt)
+    .values({
       userId: userID,
       itemId: input.itemId,
-      seenEventId: input.action === "unread" ? null : input.eventId,
-      archived: input.action === "archive",
-    },
-  });
+      seenEventId,
+      archived,
+    })
+    .onConflictDoUpdate({
+      target: [inboxReceipt.userId, inboxReceipt.itemId],
+      set: {
+        seenEventId,
+        archived,
+        updatedAt: sql`now()`,
+      },
+    });
 }
 
 export function createInboxService(database: InboxDatabase) {

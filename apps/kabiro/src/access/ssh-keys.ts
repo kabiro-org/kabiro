@@ -1,6 +1,6 @@
-import { and, desc, eq, sql as query } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { authUser, operation } from "#db/schema";
+import { authUser, userSSHKey } from "#db/schema";
 import {
   computeOpenSSHFingerprint,
   parseOpenSSHPublicKey,
@@ -8,23 +8,25 @@ import {
 } from "#domain/workspace/ssh";
 import { CommandError } from "../command-error";
 
-export const USER_SSH_KEY_KIND = "user.ssh_key";
 const MAX_SSH_KEYS_PER_USER = 25;
 
 export type { UserSSHKeyView };
 
 function toView(row: {
   id: string;
+  title: string;
+  keyType: string;
+  fingerprint: string;
   createdAt: Date;
-  payload: Record<string, unknown>;
+  lastUsedAt: Date | null;
 }): UserSSHKeyView {
   return {
     id: row.id,
-    title: typeof row.payload["title"] === "string" ? row.payload["title"] : "SSH key",
-    keyType: typeof row.payload["keyType"] === "string" ? row.payload["keyType"] : "unknown",
-    fingerprint: typeof row.payload["fingerprint"] === "string" ? row.payload["fingerprint"] : "",
+    title: row.title,
+    keyType: row.keyType,
+    fingerprint: row.fingerprint,
     createdAt: row.createdAt.toISOString(),
-    lastUsedAt: typeof row.payload["lastUsedAt"] === "string" ? row.payload["lastUsedAt"] : null,
+    lastUsedAt: row.lastUsedAt ? row.lastUsedAt.toISOString() : null,
   };
 }
 
@@ -33,20 +35,16 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
     async list(userID: string): Promise<UserSSHKeyView[]> {
       const rows = await database.db
         .select({
-          id: operation.id,
-          createdAt: operation.createdAt,
-          payload: operation.payload,
+          id: userSSHKey.id,
+          title: userSSHKey.title,
+          keyType: userSSHKey.keyType,
+          fingerprint: userSSHKey.fingerprint,
+          createdAt: userSSHKey.createdAt,
+          lastUsedAt: userSSHKey.lastUsedAt,
         })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, USER_SSH_KEY_KIND),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, userID),
-            eq(operation.state, "active"),
-          ),
-        )
-        .orderBy(desc(operation.createdAt));
+        .from(userSSHKey)
+        .where(eq(userSSHKey.userId, userID))
+        .orderBy(desc(userSSHKey.createdAt));
       return rows.map(toView);
     },
 
@@ -65,7 +63,6 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       }
       const fingerprint = await computeOpenSSHFingerprint(parsed.wireBytes);
       const rawTitle = (input.title?.trim() || parsed.comment || parsed.keyType).slice(0, 80);
-      const idempotencyKey = `${USER_SSH_KEY_KIND}:${fingerprint}`;
 
       const existing = await this.list(userID);
       if (existing.some((item) => item.fingerprint === fingerprint)) {
@@ -79,11 +76,9 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       }
 
       const keyWithSameFingerprint = await database.db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(eq(operation.kind, USER_SSH_KEY_KIND), eq(operation.idempotencyKey, idempotencyKey)),
-        )
+        .select({ id: userSSHKey.id })
+        .from(userSSHKey)
+        .where(eq(userSSHKey.fingerprint, fingerprint))
         .limit(1);
       if (keyWithSameFingerprint.length > 0) {
         throw new CommandError(
@@ -94,24 +89,15 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
 
       const id = crypto.randomUUID();
       const now = new Date();
-      const payload = {
+      await database.db.insert(userSSHKey).values({
+        id,
+        userId: userID,
         title: rawTitle,
         keyType: parsed.keyType,
         publicKey: parsed.normalizedPublicKey,
         fingerprint,
         lastUsedAt: null,
-      };
-      await database.db.insert(operation).values({
-        id,
-        kind: USER_SSH_KEY_KIND,
-        scopeType: "user",
-        scopeId: userID,
-        idempotencyKey,
-        state: "active",
-        payload,
-        createdBy: userID,
         createdAt: now,
-        updatedAt: now,
       });
 
       return {
@@ -126,16 +112,9 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
 
     async remove(userID: string, keyID: string): Promise<{ removed: boolean }> {
       const deleted = await database.db
-        .delete(operation)
-        .where(
-          and(
-            eq(operation.id, keyID),
-            eq(operation.kind, USER_SSH_KEY_KIND),
-            eq(operation.scopeType, "user"),
-            eq(operation.scopeId, userID),
-          ),
-        )
-        .returning({ id: operation.id });
+        .delete(userSSHKey)
+        .where(and(eq(userSSHKey.id, keyID), eq(userSSHKey.userId, userID)))
+        .returning({ id: userSSHKey.id });
       if (deleted.length === 0) {
         throw new CommandError("not-found", "SSH key not found.");
       }
@@ -147,22 +126,14 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
     ): Promise<{ userID: string; keyID: string } | null> {
       const trimmed = fingerprint.trim();
       if (!trimmed.startsWith("SHA256:")) return null;
-      const idempotencyKey = `${USER_SSH_KEY_KIND}:${trimmed}`;
       const rows = await database.db
         .select({
-          id: operation.id,
-          scopeId: operation.scopeId,
-          payload: operation.payload,
+          id: userSSHKey.id,
+          userId: userSSHKey.userId,
         })
-        .from(operation)
-        .innerJoin(authUser, eq(query`${authUser.id}::text`, operation.scopeId))
-        .where(
-          and(
-            eq(operation.kind, USER_SSH_KEY_KIND),
-            eq(operation.idempotencyKey, idempotencyKey),
-            eq(operation.state, "active"),
-          ),
-        )
+        .from(userSSHKey)
+        .innerJoin(authUser, eq(authUser.id, userSSHKey.userId))
+        .where(eq(userSSHKey.fingerprint, trimmed))
         .limit(1);
       const row = rows[0];
       if (!row) return null;
@@ -170,15 +141,14 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       // Best-effort lastUsedAt update; never block SSH login on telemetry write.
       const now = new Date();
       void database.db
-        .update(operation)
+        .update(userSSHKey)
         .set({
-          payload: { ...row.payload, lastUsedAt: now.toISOString() },
-          updatedAt: now,
+          lastUsedAt: now,
         })
-        .where(eq(operation.id, row.id))
+        .where(eq(userSSHKey.id, row.id))
         .catch(() => {});
 
-      return { userID: row.scopeId, keyID: row.id };
+      return { userID: row.userId, keyID: row.id };
     },
   };
 }

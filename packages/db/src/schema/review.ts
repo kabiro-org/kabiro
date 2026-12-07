@@ -269,3 +269,33 @@ export const reviewMedia = kabiroSchema.table(
     ),
   ],
 );
+
+export const reviewMessage = kabiroSchema.table(
+  "review_message",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    feedbackId: uuid("feedback_id").notNull(),
+    authorId: uuid("author_id").notNull(),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("review_message_feedback_created_idx").using(
+      "btree",
+      table.feedbackId.asc().nullsLast(),
+      table.createdAt.asc().nullsLast(),
+      table.id.asc().nullsLast(),
+    ),
+    foreignKey({
+      columns: [table.feedbackId],
+      foreignColumns: [reviewFeedback.id],
+      name: "review_message_feedback_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.authorId],
+      foreignColumns: [authUser.id],
+      name: "review_message_author_id_fkey",
+    }),
+    check("review_message_body_check", sql`length(btrim(${table.body})) >= 1`),
+  ],
+);

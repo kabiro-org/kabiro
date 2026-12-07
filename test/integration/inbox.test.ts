@@ -637,14 +637,10 @@ test("Inbox groups exact conversation, Coding and review targets without exposin
       messageB = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,state,commit_sha)
       VALUES(${feedbackID},${owned.changeID},${contributor},'thread','implemented',${"a".repeat(40)})`;
-    await database.client`INSERT INTO kabiro.audit_event(id,kind,scope_type,scope_id,actor_id,payload,created_at)
+    await database.client`INSERT INTO kabiro.review_message(id,feedback_id,author_id,body,created_at)
       VALUES
-        (${messageA},'review.feedback_message','review_feedback',${feedbackID},${owned.userID},
-          ${JSON.stringify({ feedbackId: feedbackID, authorId: owned.userID, body: `First feedback ${token}` })}::jsonb,
-          ${new Date(1000).toISOString()}),
-        (${messageB},'review.feedback_message','review_feedback',${feedbackID},${owned.userID},
-          ${JSON.stringify({ feedbackId: feedbackID, authorId: owned.userID, body: `Latest feedback ${token}` })}::jsonb,
-          ${new Date(2000).toISOString()})`;
+        (${messageA},${feedbackID},${owned.userID},${`First feedback ${token}`},${new Date(1000).toISOString()}),
+        (${messageB},${feedbackID},${owned.userID},${`Latest feedback ${token}`},${new Date(2000).toISOString()})`;
     expect(
       (await service.list(contributor)).items.find((item) => item.id === `feedback:${feedbackID}`),
     ).toMatchObject({

@@ -15,6 +15,8 @@ import {
   projectMembership,
   requirementApproval,
   requirementRevision,
+  reviewFeedback,
+  reviewMessage,
   runtimeAttempt,
   ticket,
   ticketConversation,
@@ -24,7 +26,7 @@ import {
 import { zeroQueries } from "./index";
 import { zeroSchema } from "./schema";
 
-test("Zero includes exactly the seventeen allowed tables with Drizzle column identities and keys", () => {
+test("Zero includes exactly the nineteen allowed tables with Drizzle column identities and keys", () => {
   const models = {
     project,
     projectMembership,
@@ -42,6 +44,8 @@ test("Zero includes exactly the seventeen allowed tables with Drizzle column ide
     runtimeAttempt,
     verification,
     candidateReview,
+    reviewFeedback,
+    reviewMessage,
     deliveryApproval,
   };
   expect(Object.keys(zeroSchema.tables).sort()).toEqual(Object.keys(models).sort());

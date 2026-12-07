@@ -6,7 +6,7 @@ CREATE TRIGGER attachment_reference_immutable BEFORE DELETE OR UPDATE ON kabiro.
 
 CREATE TRIGGER conversation_attachments AFTER INSERT ON kabiro.conversation_entry FOR EACH ROW EXECUTE FUNCTION kabiro.bind_authored_attachments();
 
-CREATE TRIGGER feedback_attachments AFTER INSERT ON kabiro.audit_event FOR EACH ROW WHEN (NEW.kind = 'review.feedback_message') EXECUTE FUNCTION kabiro.bind_authored_attachments();
+CREATE TRIGGER feedback_attachments AFTER INSERT ON kabiro.review_message FOR EACH ROW EXECUTE FUNCTION kabiro.bind_authored_attachments();
 
 CREATE TRIGGER knowledge_attachments AFTER INSERT ON kabiro.knowledge_revision FOR EACH ROW EXECUTE FUNCTION kabiro.bind_authored_attachments();
 

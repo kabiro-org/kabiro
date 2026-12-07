@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { operation, project } from "#db/schema";
+import { deployTarget, project } from "#db/schema";
 import {
   type DeployPromotionView,
   type DeployTargetConnectionTestResult,
@@ -25,7 +25,6 @@ import {
   repositoryNameFromURL,
   requireProjectManager,
   requireSystemAuthority,
-  TARGET_KIND,
   toPromotionView,
   toTargetView,
 } from "./controller-views";
@@ -167,14 +166,8 @@ export async function saveDeployTarget(
     ? (
         await ctx.database.db
           .select()
-          .from(operation)
-          .where(
-            and(
-              eq(operation.id, parsed.id),
-              eq(operation.kind, TARGET_KIND),
-              eq(operation.scopeId, projectID),
-            ),
-          )
+          .from(deployTarget)
+          .where(and(eq(deployTarget.id, parsed.id), eq(deployTarget.projectId, projectID)))
           .limit(1)
       )[0]
     : undefined;
@@ -210,22 +203,19 @@ export async function saveDeployTarget(
   const now = new Date();
   if (existingRow) {
     const [updated] = await ctx.database.db
-      .update(operation)
+      .update(deployTarget)
       .set({ payload, state: "active", updatedAt: now })
-      .where(eq(operation.id, existingRow.id))
+      .where(eq(deployTarget.id, existingRow.id))
       .returning();
     if (!updated) throw new CommandError("conflict", "Failed to update Deploy Target.");
     return toTargetView(updated);
   }
 
   const [created] = await ctx.database.db
-    .insert(operation)
+    .insert(deployTarget)
     .values({
       id: targetID,
-      kind: TARGET_KIND,
-      scopeType: "project",
-      scopeId: projectID,
-      idempotencyKey: `${TARGET_KIND}:${projectID}:${targetID}`,
+      projectId: projectID,
       state: "active",
       payload,
       result: {},
@@ -249,16 +239,10 @@ export async function removeDeployTarget(
 ): Promise<{ deleted: true }> {
   await requireProjectManager(ctx, userID, projectID);
   const [updated] = await ctx.database.db
-    .update(operation)
+    .update(deployTarget)
     .set({ state: "archived", updatedAt: new Date() })
-    .where(
-      and(
-        eq(operation.id, targetID),
-        eq(operation.kind, TARGET_KIND),
-        eq(operation.scopeId, projectID),
-      ),
-    )
-    .returning({ id: operation.id });
+    .where(and(eq(deployTarget.id, targetID), eq(deployTarget.projectId, projectID)))
+    .returning({ id: deployTarget.id });
   if (!updated) throw new CommandError("not-found", "Deploy Target not found.");
   return { deleted: true };
 }
@@ -277,13 +261,12 @@ export async function scaffoldTargetInfra(
   const [[targetRow], [proj]] = await Promise.all([
     ctx.database.db
       .select()
-      .from(operation)
+      .from(deployTarget)
       .where(
         and(
-          eq(operation.id, targetID),
-          eq(operation.kind, TARGET_KIND),
-          eq(operation.scopeId, projectID),
-          eq(operation.state, "active"),
+          eq(deployTarget.id, targetID),
+          eq(deployTarget.projectId, projectID),
+          eq(deployTarget.state, "active"),
         ),
       )
       .limit(1),
@@ -347,13 +330,12 @@ export async function testTargetConnection(
   const [[targetRow], [proj]] = await Promise.all([
     ctx.database.db
       .select()
-      .from(operation)
+      .from(deployTarget)
       .where(
         and(
-          eq(operation.id, targetID),
-          eq(operation.kind, TARGET_KIND),
-          eq(operation.scopeId, projectID),
-          eq(operation.state, "active"),
+          eq(deployTarget.id, targetID),
+          eq(deployTarget.projectId, projectID),
+          eq(deployTarget.state, "active"),
         ),
       )
       .limit(1),

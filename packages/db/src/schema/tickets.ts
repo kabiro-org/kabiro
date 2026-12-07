@@ -274,6 +274,8 @@ export const ticket = kabiroSchema.table(
     trashStopPending: boolean("trash_stop_pending").default(false).notNull(),
     trashError: text("trash_error"),
     convertedToEpicId: uuid("converted_to_epic_id"),
+    responsibleUserId: uuid("responsible_user_id"),
+    responsibilityVersion: integer("responsibility_version").default(0).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").using(
@@ -316,6 +318,11 @@ export const ticket = kabiroSchema.table(
       columns: [table.trashedBy],
       foreignColumns: [authUser.id],
       name: "ticket_trashed_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.responsibleUserId],
+      foreignColumns: [authUser.id],
+      name: "ticket_responsible_user_id_fkey",
     }),
     unique("ticket_id_project_id_key").on(table.id, table.projectId),
     check("ticket_description_check", sql`length(${table.description}) <= 10000`),
@@ -432,5 +439,48 @@ export const ticketDependency = kabiroSchema.table(
       name: "ticket_dependency_pkey",
     }),
     check("ticket_dependency_check", sql`${table.ticketId} <> ${table.prerequisiteId}`),
+  ],
+);
+
+export const ticketFollower = kabiroSchema.table(
+  "ticket_follower",
+  {
+    ticketId: uuid("ticket_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    following: boolean("following").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.ticketId, table.userId], name: "ticket_follower_pkey" }),
+    index("ticket_follower_user_idx").using("btree", table.userId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.ticketId],
+      foreignColumns: [ticket.id],
+      name: "ticket_follower_ticket_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [authUser.id],
+      name: "ticket_follower_user_id_fkey",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const inboxReceipt = kabiroSchema.table(
+  "inbox_receipt",
+  {
+    userId: uuid("user_id").notNull(),
+    itemId: text("item_id").notNull(),
+    seenEventId: text("seen_event_id"),
+    archived: boolean("archived").default(false).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.userId, table.itemId], name: "inbox_receipt_pkey" }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [authUser.id],
+      name: "inbox_receipt_user_id_fkey",
+    }).onDelete("cascade"),
   ],
 );

@@ -1,13 +1,13 @@
 import { and, asc, desc, eq, sql as typedSQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import { verificationReviewReasons } from "#domain/conversation/verification";
 import {
   auditEvent,
   changeCommitOperation,
   requirementRevision,
   reviewFeedback,
+  reviewMessage,
   verification,
 } from "#db/schema";
+import { verificationReviewReasons } from "#domain/conversation/verification";
 import {
   type EvidenceCollector,
   type LearningDrizzle,
@@ -87,11 +87,10 @@ export async function collectTurnBuildEvidence(
       collector.add(`requirements:${requirementId}`, "task", requirement.content, 3_000);
   }
 
-  const feedbackMessage = alias(auditEvent, "feedback_message");
   const feedback = await db
     .select({
-      id: feedbackMessage.id,
-      body: typedSQL<string>`${feedbackMessage.payload}->>'body'`,
+      id: reviewMessage.id,
+      body: reviewMessage.body,
       commit: reviewFeedback.commitSha,
     })
     .from(auditEvent)
@@ -99,16 +98,9 @@ export async function collectTurnBuildEvidence(
       reviewFeedback,
       eq(reviewFeedback.id, typedSQL<string>`(${auditEvent.payload}->>'feedbackId')::uuid`),
     )
-    .innerJoin(
-      feedbackMessage,
-      and(
-        eq(feedbackMessage.kind, "review.feedback_message"),
-        eq(feedbackMessage.scopeType, "review_feedback"),
-        eq(feedbackMessage.scopeId, typedSQL<string>`${reviewFeedback.id}::text`),
-      ),
-    )
+    .innerJoin(reviewMessage, eq(reviewMessage.feedbackId, reviewFeedback.id))
     .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnId}`))
-    .orderBy(asc(feedbackMessage.createdAt))
+    .orderBy(asc(reviewMessage.createdAt))
     .limit(3);
   for (const item of feedback) collector.add(`feedback:${item.id}`, "feedback", item, 2_000);
   return true;

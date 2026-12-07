@@ -47,8 +47,8 @@ BEGIN
     reference_kind := 'conversation'; target := NEW.conversation_id; content := NEW.body;
   ELSE
     SELECT c.project_id INTO project FROM kabiro.review_feedback f
-      JOIN kabiro.change c ON c.id=f.change_id WHERE f.id=(NEW.scope_id)::uuid;
-    actor := NEW.actor_id; reference_kind := 'feedback'; target := NEW.id; content := NEW.payload->>'body';
+      JOIN kabiro.change c ON c.id=f.change_id WHERE f.id=NEW.feedback_id;
+    actor := NEW.author_id; reference_kind := 'feedback'; target := NEW.id; content := NEW.body;
   END IF;
   PERFORM kabiro.bind_attachment_references(project,actor,reference_kind,target,content,shared);
   IF TG_TABLE_NAME='ticket' THEN

@@ -19,6 +19,8 @@ import {
   projectMembership,
   requirementApproval,
   requirementRevision,
+  reviewFeedback,
+  reviewMessage,
   runtimeAttempt,
   type runtimeAttemptState,
   ticket,
@@ -50,6 +52,8 @@ const tables = drizzleZeroConfig(
     runtimeAttempt,
     verification,
     candidateReview,
+    reviewFeedback,
+    reviewMessage,
     deliveryApproval,
   },
   {
@@ -85,6 +89,7 @@ const tables = drizzleZeroConfig(
         updatedAt: number().from("updated_at"),
         trashedAt: true,
         convertedToEpicId: true,
+        responsibleUserId: true,
         trashStopPending: boolean().from("trash_stop_pending").optional(),
         trashError: true,
       },
@@ -258,6 +263,26 @@ const tables = drizzleZeroConfig(
         createdAt: number().from("created_at"),
         completedAt: number().from("completed_at").optional(),
       },
+      reviewFeedback: {
+        id: true,
+        changeId: true,
+        authorId: true,
+        kind: enumeration<"comment" | "thread">(),
+        state: enumeration<"open" | "implemented" | "resolved">(),
+        version: number(),
+        commitSha: true,
+        annotation: json(),
+        mediaId: true,
+        resolvedBy: true,
+        createdAt: number().from("created_at"),
+      },
+      reviewMessage: {
+        id: true,
+        feedbackId: true,
+        authorId: true,
+        body: true,
+        createdAt: number().from("created_at"),
+      },
       deliveryApproval: {
         id: true,
         changeId: true,
@@ -360,6 +385,34 @@ export const schema = {
           sourceField: ["changeId"],
           destField: ["id"],
           destSchema: "change",
+          cardinality: "one",
+        },
+      ],
+    },
+    reviewFeedback: {
+      change: [
+        {
+          sourceField: ["changeId"],
+          destField: ["id"],
+          destSchema: "change",
+          cardinality: "one",
+        },
+      ],
+      messages: [
+        {
+          sourceField: ["id"],
+          destField: ["feedbackId"],
+          destSchema: "reviewMessage",
+          cardinality: "many",
+        },
+      ],
+    },
+    reviewMessage: {
+      feedback: [
+        {
+          sourceField: ["feedbackId"],
+          destField: ["id"],
+          destSchema: "reviewFeedback",
           cardinality: "one",
         },
       ],

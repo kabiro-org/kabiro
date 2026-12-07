@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { monitoringHook, operation } from "#db/schema";
+import { deployPromotion, deployTarget, monitoringHook } from "#db/schema";
 import {
   type DeployPromotionState,
   type DeployPromotionView,
@@ -21,9 +21,6 @@ import { deriveDeployOtelToken } from "../monitoring/api";
 import type { KabiroDeployOidcIssuer } from "./oidc";
 import type { DeployTargetSecretsStore } from "./openbao";
 import type { DeployExecutionRunner } from "./pulumi-runner";
-
-export const TARGET_KIND = "deploy.target";
-export const PROMOTION_KIND = "deploy.promotion";
 
 export type DeployTargetsControllerDeps = {
   database: ReturnType<typeof createDatabase>;
@@ -96,12 +93,12 @@ export function parsePromotionPayload(raw: unknown): StoredPromotionPayload {
   return storedPromotionPayloadSchema.parse(raw);
 }
 
-export function toTargetView(row: typeof operation.$inferSelect): DeployTargetView {
+export function toTargetView(row: typeof deployTarget.$inferSelect): DeployTargetView {
   const payload = parseTargetPayload(row.payload);
   const result = storedTargetResultSchema.catch({}).parse(row.result ?? {});
   return {
     id: row.id,
-    projectId: row.scopeId,
+    projectId: row.projectId,
     name: payload.name,
     slug: payload.slug,
     provider: payload.provider,
@@ -125,13 +122,13 @@ export function toTargetView(row: typeof operation.$inferSelect): DeployTargetVi
   };
 }
 
-export function toPromotionView(row: typeof operation.$inferSelect): DeployPromotionView {
+export function toPromotionView(row: typeof deployPromotion.$inferSelect): DeployPromotionView {
   const payload = parsePromotionPayload(row.payload);
   const result = storedPromotionResultSchema.catch({}).parse(row.result ?? {});
   return {
     id: row.id,
-    projectId: row.scopeId,
-    targetId: payload.targetId,
+    projectId: row.projectId,
+    targetId: row.targetId,
     releaseId: payload.releaseId ?? null,
     releaseVersion: payload.releaseVersion,
     commitSha: payload.commitSha,
@@ -227,30 +224,17 @@ export async function requireProjectManager(
 export async function listRawTargets(ctx: DeployTargetsContext, projectID: string) {
   return ctx.database.db
     .select()
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, TARGET_KIND),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectID),
-        eq(operation.state, "active"),
-      ),
-    )
-    .orderBy(desc(operation.updatedAt));
+    .from(deployTarget)
+    .where(and(eq(deployTarget.projectId, projectID), eq(deployTarget.state, "active")))
+    .orderBy(desc(deployTarget.updatedAt));
 }
 
 export async function listRawPromotions(ctx: DeployTargetsContext, projectID: string) {
   return ctx.database.db
     .select()
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, PROMOTION_KIND),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectID),
-      ),
-    )
-    .orderBy(desc(operation.createdAt))
+    .from(deployPromotion)
+    .where(eq(deployPromotion.projectId, projectID))
+    .orderBy(desc(deployPromotion.createdAt))
     .limit(30);
 }
 

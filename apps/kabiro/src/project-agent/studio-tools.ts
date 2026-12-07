@@ -2,6 +2,8 @@ import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
+  deployPromotion,
+  deployTarget,
   monitoringHook,
   monitoringIncident,
   operation,
@@ -99,28 +101,17 @@ export function projectStudioTools(
               .limit(5),
             database.db
               .select()
-              .from(operation)
+              .from(deployTarget)
               .where(
-                and(
-                  eq(operation.kind, "deploy.target"),
-                  eq(operation.scopeType, "project"),
-                  eq(operation.scopeId, scope.projectID),
-                  eq(operation.state, "active"),
-                ),
+                and(eq(deployTarget.projectId, scope.projectID), eq(deployTarget.state, "active")),
               )
-              .orderBy(desc(operation.updatedAt))
+              .orderBy(desc(deployTarget.updatedAt))
               .limit(10),
             database.db
               .select()
-              .from(operation)
-              .where(
-                and(
-                  eq(operation.kind, "deploy.promotion"),
-                  eq(operation.scopeType, "project"),
-                  eq(operation.scopeId, scope.projectID),
-                ),
-              )
-              .orderBy(desc(operation.createdAt))
+              .from(deployPromotion)
+              .where(eq(deployPromotion.projectId, scope.projectID))
+              .orderBy(desc(deployPromotion.createdAt))
               .limit(6),
             database.db
               .select({ payload: operation.payload })

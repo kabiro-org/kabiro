@@ -35,7 +35,7 @@ test("feedback CRUD rolls back its command snapshot and rejects a stale reply af
       { feedback: number; messages: number; commands: number }[]
     >`
       SELECT (SELECT count(*)::int FROM kabiro.review_feedback WHERE change_id=${f.changeID}) AS feedback,
-        (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='review.feedback_message') AS messages,
+        (SELECT count(*)::int FROM kabiro.review_message WHERE author_id=${f.userID}) AS messages,
         (SELECT count(*)::int FROM kabiro.audit_event WHERE kind='review.feedback_command' AND payload->>'changeId'=${f.changeID}) AS commands`;
     expect(rollback).toEqual({ feedback: 0, messages: 0, commands: 0 });
     await f.database.client.unsafe(`DROP TRIGGER owned_feedback_rollback ON kabiro.audit_event;

@@ -8,6 +8,7 @@ import {
   conversationEntry,
   monitoringIncident,
   reviewFeedback,
+  reviewMessage,
   ticket,
   ticketConversation,
 } from "#db/schema";
@@ -111,32 +112,30 @@ export async function collectActivitySources(
   const discussions = await db
     .select({
       id: sql<string>`'feedback:'||${reviewFeedback.id}::text`,
-      eventId: auditEvent.id,
+      eventId: reviewMessage.id,
       projectId: change.projectId,
       ticketId: change.ticketId,
       title: sql<string>`'New review discussion'`,
-      preview: sql<string>`${auditEvent.payload}->>'body'`,
-      createdAt: auditEvent.createdAt,
+      preview: reviewMessage.body,
+      createdAt: reviewMessage.createdAt,
       target: sql<AttentionSource["target"]>`'review'`,
       targetId: reviewFeedback.id,
       capability: sql<AttentionCapability>`'contribute'`,
     })
-    .from(auditEvent)
-    .innerJoin(reviewFeedback, eq(sql`${reviewFeedback.id}::text`, auditEvent.scopeId))
+    .from(reviewMessage)
+    .innerJoin(reviewFeedback, eq(reviewFeedback.id, reviewMessage.feedbackId))
     .innerJoin(change, eq(change.id, reviewFeedback.changeId))
     .where(
       and(
-        eq(auditEvent.kind, "review.feedback_message"),
-        eq(auditEvent.scopeType, "review_feedback"),
         inArray(change.projectId, projectIDs),
-        ne(auditEvent.actorId, userID),
+        ne(reviewMessage.authorId, userID),
         or(
           inArray(change.ticketId, followedIDs),
-          sql<boolean>`position(${userID} IN (${auditEvent.payload}->>'body'))>0`,
+          sql<boolean>`position(${userID} IN ${reviewMessage.body})>0`,
         ),
       ),
     )
-    .orderBy(auditEvent.createdAt, auditEvent.id);
+    .orderBy(reviewMessage.createdAt, reviewMessage.id);
   sources.push(...collectDiscussionSources(discussions, context, "You were mentioned in review"));
 
   const assignments = await db

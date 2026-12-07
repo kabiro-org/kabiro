@@ -1,6 +1,19 @@
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  agentTurn,
+  auditEvent,
+  candidateReview,
+  change,
+  changeCommitOperation,
+  operation,
+  reviewFeedback,
+  reviewMedia,
+  reviewMessage,
+  runtimeAttempt,
+} from "#db/schema";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
 import {
   feedbackCreateInput,
@@ -12,24 +25,11 @@ import {
   pendingReviewThreads,
   visualReviewSchema,
 } from "#domain/conversation/visual-review";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  agentTurn,
-  auditEvent,
-  candidateReview,
-  change,
-  changeCommitOperation,
-  operation,
-  reviewFeedback,
-  reviewMedia,
-  runtimeAttempt,
-} from "#db/schema";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
-import { createAgentTurnAuthority } from "../turn-authority/api";
 import { assertMessageAttachmentsIn, freezeFeedbackAttachmentsIn } from "../attachments/api";
 import { CommandError } from "../command-error";
+import { createAgentTurnAuthority } from "../turn-authority/api";
 
-const FEEDBACK_MESSAGE_KIND = "review.feedback_message";
 const REVIEW_SCENARIO_KIND = "review.scenario";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -47,11 +47,10 @@ async function feedbackIn(sql: DatabaseTransaction, changeID: string) {
         ELSE 'sent'
       END AS "correctionState",
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'id',message.id,'author',person.name,'body',message.payload->>'body','createdAt',message.created_at::text)
+        'id',message.id,'author',person.name,'body',message.body,'createdAt',message.created_at::text)
         ORDER BY message.created_at,message.id)
-        FROM kabiro.audit_event message JOIN auth."user" person ON person.id=message.actor_id
-        WHERE message.kind='review.feedback_message' AND message.scope_type='review_feedback'
-          AND message.scope_id=feedback.id::text),'[]'::jsonb) AS messages
+        FROM kabiro.review_message message JOIN auth."user" person ON person.id=message.author_id
+        WHERE message.feedback_id=feedback.id),'[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN LATERAL (
       SELECT (entry->>'version')::int AS version,turn.state
@@ -110,7 +109,6 @@ type FeedbackToolCall = z.output<typeof feedbackToolCallInput>;
 type FeedbackUpdatePayload = z.output<typeof feedbackUpdateInput>;
 
 async function loadFeedbackForTool(db: ReviewDrizzle, selectedID: string, changeID: string) {
-  const messageEvent = alias(auditEvent, "message");
   const [feedback] = await db
     .select({
       kind: reviewFeedback.kind,
@@ -121,17 +119,11 @@ async function loadFeedbackForTool(db: ReviewDrizzle, selectedID: string, change
       'commit',${reviewFeedback.commitSha},'annotation',${reviewFeedback.annotation},
       'messages',(${db
         .select({
-          messages: query`jsonb_agg(${messageEvent.payload}->>'body'
-        ORDER BY ${messageEvent.createdAt},${messageEvent.id})`,
+          messages: query`jsonb_agg(${reviewMessage.body}
+        ORDER BY ${reviewMessage.createdAt},${reviewMessage.id})`,
         })
-        .from(messageEvent)
-        .where(
-          and(
-            eq(messageEvent.kind, FEEDBACK_MESSAGE_KIND),
-            eq(messageEvent.scopeType, "review_feedback"),
-            eq(messageEvent.scopeId, query<string>`${reviewFeedback.id}::text`),
-          ),
-        )}))`,
+        .from(reviewMessage)
+        .where(eq(reviewMessage.feedbackId, reviewFeedback.id))}))`,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, selectedID), eq(reviewFeedback.changeId, changeID)));
@@ -387,14 +379,11 @@ async function updateFeedbackInTx(params: {
   }
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
   await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
-  await db.insert(auditEvent).values({
+  await db.insert(reviewMessage).values({
     id: crypto.randomUUID(),
-    kind: FEEDBACK_MESSAGE_KIND,
-    scopeType: "review_feedback",
-    scopeId: input.feedbackId,
-    dedupeKey: null,
-    actorId: userID,
-    payload: { feedbackId: input.feedbackId, authorId: userID, body: input.body },
+    feedbackId: input.feedbackId,
+    authorId: userID,
+    body: input.body,
   });
   await db
     .update(reviewFeedback)
@@ -663,14 +652,11 @@ export function createVisualReviewController(
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
         });
-        await db.insert(auditEvent).values({
+        await db.insert(reviewMessage).values({
           id: crypto.randomUUID(),
-          kind: FEEDBACK_MESSAGE_KIND,
-          scopeType: "review_feedback",
-          scopeId: id,
-          dedupeKey: null,
-          actorId: userID,
-          payload: { feedbackId: id, authorId: userID, body: input.body },
+          feedbackId: id,
+          authorId: userID,
+          body: input.body,
         });
         return { feedbackId: id };
       });

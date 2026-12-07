@@ -49,30 +49,36 @@ BEGIN
   conversation := (record->>'conversation_id')::uuid;
   IF TG_TABLE_NAME='project' THEN project := (record->>'id')::uuid; END IF;
   IF TG_TABLE_NAME='ticket' THEN ticket := (record->>'id')::uuid; END IF;
+  IF TG_TABLE_NAME='review_message' THEN
+    SELECT change_id INTO change FROM kabiro.review_feedback WHERE id=(record->>'feedback_id')::uuid;
+  END IF;
+  IF TG_TABLE_NAME='ticket_follower' THEN
+    ticket := (record->>'ticket_id')::uuid;
+    audience := record->>'user_id';
+  END IF;
+  IF TG_TABLE_NAME='inbox_receipt' THEN
+    person := (record->>'user_id')::uuid;
+    FOR project IN
+      SELECT id FROM kabiro.project WHERE EXISTS(
+        SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
+        OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
+      ORDER BY id
+    LOOP
+      PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);
+    END LOOP;
+    RETURN NULL;
+  END IF;
   IF TG_TABLE_NAME='audit_event' THEN
     IF record->>'kind'='tickets.responsibility_event' AND record->>'scope_type'='ticket' THEN
       ticket := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='access.change_editing_decision' AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='review.feedback_message' AND record->>'scope_type'='review_feedback' THEN
-      SELECT change_id INTO change FROM kabiro.review_feedback WHERE id=(record->>'scope_id')::uuid;
     ELSE
       RETURN NULL;
     END IF;
   END IF;
   IF TG_TABLE_NAME='operation' THEN
-    IF record->>'kind'='inbox.receipt' AND record->>'scope_type'='user' THEN
-      person := (record->>'scope_id')::uuid;
-      FOR project IN
-        SELECT id FROM kabiro.project WHERE EXISTS(
-          SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
-          OR EXISTS(SELECT 1 FROM kabiro.account_access WHERE user_id=person AND administrator_since IS NOT NULL)
-        ORDER BY id
-      LOOP
-        PERFORM kabiro.touch_read_version(project,'inbox',project,person::text);
-      END LOOP;
-      RETURN NULL;
-    ELSIF record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion') AND record->>'scope_type'='change' THEN
+    IF record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
@@ -81,11 +87,8 @@ BEGIN
       SELECT change_id INTO change FROM kabiro.candidate_review WHERE id=(record->>'scope_id')::uuid;
     ELSIF record->>'kind' IN ('project.delivery_queue','delivery.staging_preview','knowledge.generation') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind' IN ('tickets.responsibility','tickets.implementation_order') AND record->>'scope_type'='ticket' THEN
+    ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
       ticket := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='tickets.follow' AND record->>'scope_type'='ticket' THEN
-      ticket := (record->>'scope_id')::uuid;
-      audience := record->'payload'->>'userId';
     ELSIF record->>'kind'='usage.coding_pause' AND record->>'scope_type'='agent_turn' THEN
       SELECT change_id INTO change FROM kabiro.agent_turn WHERE id=(record->>'scope_id')::uuid;
     ELSIF record->>'kind'='runtime.compute_wait' AND record->>'scope_type'='runtime_attempt' THEN
@@ -130,9 +133,9 @@ BEGIN
   IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
     'change_agent_session','change_writer',
     'delivery_approval',
-    'review_feedback','review_media')
+    'review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
-    OR (TG_TABLE_NAME='audit_event' AND record->>'kind' IN ('access.change_editing_decision','review.feedback_message'))
+    OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
     OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','review.scenario','tickets.implementation_order','usage.coding_pause')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
@@ -198,6 +201,10 @@ BEGIN
     PERFORM kabiro.touch_read_version(project,'system',project);
     PERFORM kabiro.touch_read_version(project,'agents',project);
     RETURN NULL;
+  ELSIF TG_TABLE_NAME IN ('deploy_target','deploy_promotion') THEN
+    project := (record->>'project_id')::uuid;
+    PERFORM kabiro.touch_read_version(project,'system',project);
+    RETURN NULL;
   ELSIF TG_TABLE_NAME='operation' THEN
     IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
@@ -206,7 +213,7 @@ BEGIN
       SELECT project_id INTO project FROM kabiro.project_release WHERE id=(record->>'scope_id')::uuid;
       IF project IS NULL THEN RETURN NULL; END IF;
       target_scope := 'releases';
-    ELSIF record->>'kind' IN ('deploy.target','deploy.promotion','system.otel_topology') AND record->>'scope_type'='project' THEN
+    ELSIF record->>'kind'='system.otel_topology' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'system';
     ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN

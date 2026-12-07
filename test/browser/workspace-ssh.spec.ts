@@ -124,11 +124,9 @@ test.afterEach(async ({ page }) => {
     if (database && userID) {
       for (const fingerprint of createdFingerprints.splice(0)) {
         await database.client`
-          DELETE FROM kabiro.operation
-          WHERE kind = 'user.ssh_key'
-            AND scope_type = 'user'
-            AND scope_id = ${userID}
-            AND payload->>'fingerprint' = ${fingerprint}
+          DELETE FROM kabiro.user_ssh_key
+          WHERE user_id = ${userID}
+            AND fingerprint = ${fingerprint}
         `;
       }
     }
