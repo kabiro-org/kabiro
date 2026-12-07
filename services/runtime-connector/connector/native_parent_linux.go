@@ -261,7 +261,6 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 				continue
 			}
 		}
-		connected, disconnect := context.WithCancel(ctx)
 		closeOnCancel := context.AfterFunc(ctx, func() { _ = control.Close() })
 		hello := Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
 		if source.ready.Load() {
@@ -273,7 +272,6 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 		if err == nil {
 			err = control.Write(Message{Type: "status", Phase: "child-started"})
 		}
-		streams := newParentSourceStreams(assignment.NativeSource())
 		ready.Store(err == nil)
 		backoff.Reset()
 		for err == nil {
@@ -286,14 +284,9 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 			case "stop":
 				_ = control.Write(Message{Type: "status", Phase: "stopping"})
 				ready.Store(false)
-				disconnect()
 				closeOnCancel()
 				control.Close()
 				return nil
-			case "http-request":
-				streams.Start(connected, control, message)
-			case "stream-close":
-				streams.Close(message.StreamID)
 			case "operation-request":
 				if !operations.submit(control, message) {
 					_ = control.Write(Message{Type: "operation-response", OperationID: message.OperationID,
@@ -302,7 +295,6 @@ func runNativeController(ctx context.Context, assignment Assignment, token strin
 			}
 		}
 		ready.Store(false)
-		disconnect()
 		closeOnCancel()
 		control.Close()
 	}

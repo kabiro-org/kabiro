@@ -124,4 +124,28 @@ describe("Kabiro architecture boundaries", () => {
     );
     expect(allowed.violations).toEqual([]);
   });
+
+  test("rejects new bidirectional runtime feature-directory cycles", () => {
+    const mutual = analyzeArchitecture(
+      new Map([
+        ["apps/kabiro/src/alpha/a.ts", "export const a = 1;\n"],
+        ["apps/kabiro/src/alpha/api.ts", 'export { a } from "./a";\n'],
+        [
+          "apps/kabiro/src/alpha/use-beta.ts",
+          'import { b } from "../beta/api";\nexport const ab = b;\n',
+        ],
+        ["apps/kabiro/src/beta/b.ts", "export const b = 2;\n"],
+        ["apps/kabiro/src/beta/api.ts", 'export { b } from "./b";\n'],
+        [
+          "apps/kabiro/src/beta/use-alpha.ts",
+          'import { a } from "../alpha/api";\nexport const ba = a;\n',
+        ],
+      ]),
+    );
+    expect(
+      mutual.violations.some((v) =>
+        v.includes("feature-directory runtime cycle forbidden: alpha <-> beta"),
+      ),
+    ).toBe(true);
+  });
 });

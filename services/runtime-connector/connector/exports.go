@@ -199,10 +199,6 @@ func parentChannels(assignment Assignment) []Channel {
 	return control.ParentChannels(assignment)
 }
 
-func newParentSourceStreams(handler http.Handler) *control.ParentSourceStreams {
-	return control.NewParentSourceStreams(handler)
-}
-
 func newCommandManager(ctx context.Context, assignment Assignment, send func(Message) error) *commandManager {
 	return commands.NewManager(ctx, assignment, send)
 }

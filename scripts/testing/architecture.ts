@@ -440,6 +440,63 @@ function cycles(graph: ReadonlyMap<string, Module>) {
   return errors;
 }
 
+// Shrinking ratchet of legacy bidirectional runtime feature-directory cycles.
+// New cross-feature runtime cycles are forbidden; remove entries as cycles are untangled.
+const allowedFeatureCyclePairs = new Set([
+  "access <-> agent",
+  "access <-> knowledge",
+  "access <-> workspace",
+  "agent <-> attachments",
+  "agent <-> mcp",
+  "agent <-> models",
+  "agent <-> review",
+  "agent <-> runtime",
+  "agent <-> workspace",
+  "conversations <-> project-agent",
+  "delivery <-> monitoring",
+  "editor <-> knowledge",
+  "knowledge <-> project-agent",
+  "knowledge <-> tickets",
+  "mcp <-> monitoring",
+  "mcp <-> project-agent",
+  "monitoring <-> project-agent",
+  "review <-> tickets",
+  "runtime <-> workspace",
+  "storage <-> workspace",
+]);
+
+function featureDirectoryCycles(graph: ReadonlyMap<string, Module>) {
+  const edges = new Map<string, Set<string>>();
+  for (const [file, module] of graph) {
+    const from = featureOwner(file);
+    if (!from || from === "server-functions") continue;
+    for (const edge of module.edges) {
+      if (edge.typeOnly || !edge.target) continue;
+      const to = featureOwner(edge.target);
+      if (!to || to === from || to === "server-functions") continue;
+      const set = edges.get(from) ?? new Set<string>();
+      set.add(to);
+      edges.set(from, set);
+    }
+  }
+  const observed = new Set<string>();
+  const errors: string[] = [];
+  for (const [a, targets] of edges) {
+    for (const b of targets) {
+      if (!edges.get(b)?.has(a)) continue;
+      const pair = a < b ? `${a} <-> ${b}` : `${b} <-> ${a}`;
+      if (observed.has(pair)) continue;
+      observed.add(pair);
+      if (!allowedFeatureCyclePairs.has(pair)) {
+        errors.push(
+          `Kabiro feature-directory runtime cycle forbidden: ${pair}. Break the bidirectional runtime dependency with a port/interface or move shared helpers to their owner.`,
+        );
+      }
+    }
+  }
+  return { errors, observed };
+}
+
 export function analyzeArchitecture(sources: ReadonlyMap<string, string>, options: Options = {}) {
   const repositoryRoot = resolve(options.root ?? root);
   const files = new Map(
@@ -587,8 +644,10 @@ export function analyzeArchitecture(sources: ReadonlyMap<string, string>, option
       }
     }
   }
+  const dirCycles = featureDirectoryCycles(graph);
   return {
-    violations: [...errors, ...featureViolations(graph), ...cycles(graph)],
+    violations: [...errors, ...featureViolations(graph), ...cycles(graph), ...dirCycles.errors],
+    observedFeatureCycles: dirCycles.observed,
     browserModules: [...browserModules].sort(),
     ownedModules: [...graph.keys()].filter((file) => product.test(file)).length,
   };
@@ -617,6 +676,10 @@ if (import.meta.main) {
     const base = `apps/kabiro/src/${entry}`;
     if (![".ts", ".tsx", ".mts", ".cts"].some((ext) => sources.has(`${base}${ext}`)))
       result.violations.push(`stale publicFeatureEntries entry in architecture.ts: ${entry}`);
+  }
+  for (const pair of allowedFeatureCyclePairs) {
+    if (!result.observedFeatureCycles.has(pair))
+      result.violations.push(`stale allowedFeatureCyclePairs entry in architecture.ts: ${pair}`);
   }
   for (const error of result.violations) console.error(error);
   console.log(
