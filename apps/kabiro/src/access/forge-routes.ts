@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { operation } from "#db/schema";
 import { reportFailure } from "../failure-log";
-import { json } from "../http";
+import { json, readBoundedJSON } from "../http";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
 
@@ -29,10 +29,12 @@ export function createForgeIdentityRoutes(options: {
     await access.requireSystemManager(userID);
     await options.identity.requireFresh(request);
     if (path.endsWith("/client")) {
+      const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
+      if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
       const input = z
         .object({ redirectURI: z.url(), discoveryURL: z.url() })
         .strict()
-        .parse(await request.json());
+        .parse(parsed.value);
       const callback = new URL(input.redirectURI);
       if (
         callback.origin !== options.forgeOrigin ||
@@ -89,10 +91,12 @@ export function createForgeIdentityRoutes(options: {
       const clientID = await options.identity.ensureForgeClient(request.headers, input.redirectURI);
       return json({ clientID });
     }
+    const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
+    if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
     const { sourceID } = z
       .object({ sourceID: z.number().int().positive() })
       .strict()
-      .parse(await request.json());
+      .parse(parsed.value);
     const db = drizzleTransaction(options.database.client);
     const observedAt = new Date().toISOString();
     const [intent] = await db

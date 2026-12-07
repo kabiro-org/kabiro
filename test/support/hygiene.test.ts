@@ -388,8 +388,13 @@ describe("Kabiro hygiene checks", () => {
       expected: 1,
     },
     {
-      name: "allows boundedRequest.formData()",
-      source: `const form = await boundedRequest.formData();`,
+      name: "flags direct request.json()",
+      source: `const body = await request.json();`,
+      expected: 1,
+    },
+    {
+      name: "allows boundedRequest.formData() and readBoundedJSON()",
+      source: `const form = await boundedRequest.formData();\nconst body = await readBoundedJSON(request, { maxBytes: 16384 });`,
       expected: 0,
     },
   ])("$name", ({ source, expected }) => {

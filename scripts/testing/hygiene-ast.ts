@@ -313,12 +313,16 @@ export function findSolidErroredAccessorViolations(file: string, source: string)
 
 export function findUnboundedFormDataViolations(file: string, source: string): string[] {
   const clean = stripComments(source);
+  const found: string[] = [];
   if (/\brequest\.formData\s*\(/.test(clean)) {
-    return [
+    found.push(
       `unbounded request.formData() forbidden (read bounded body stream before parsing FormData): ${file}`,
-    ];
+    );
   }
-  return [];
+  if (/\brequest\.json\s*\(/.test(clean)) {
+    found.push(`unbounded request.json() forbidden (use readBoundedJSON from ../http): ${file}`);
+  }
+  return found;
 }
 
 export function findUnsafeTokenCompareViolations(file: string, source: string): string[] {

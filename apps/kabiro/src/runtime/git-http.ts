@@ -171,7 +171,10 @@ async function proxyForgeGitRepository(
     redirect: "manual",
     signal: AbortSignal.timeout(60_000),
   });
-  if (!response.ok) return new Response(null, { status: 503 });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return new Response(null, { status: 503 });
+  }
   return new Response(response.body, {
     headers: {
       "content-type": response.headers.get("content-type") ?? "application/octet-stream",

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { sameKabiroOrigin } from "./http";
+import { readBoundedJSON, sameKabiroOrigin } from "./http";
 
 const base = process.env["KABIRO_BASE_URL"];
 afterEach(() => {
@@ -21,4 +21,37 @@ test("only the exact Kabiro origin passes, and a malformed origin is refused wit
   expect(
     sameKabiroOrigin(request("https://kabiro.example.com"), "https://injected.example.com"),
   ).toBe(false);
+});
+
+test.each([
+  {
+    name: "parses valid bounded JSON",
+    body: JSON.stringify({ hello: "world" }),
+    maxBytes: 64,
+    expected: { ok: true, value: { hello: "world" } },
+  },
+  {
+    name: "rejects payloads exceeding maxBytes with 413",
+    body: JSON.stringify({ pad: "x".repeat(100) }),
+    maxBytes: 32,
+    expected: { ok: false, status: 413, error: "Request body is too large." },
+  },
+  {
+    name: "rejects malformed JSON with 400",
+    body: "{not-json",
+    maxBytes: 64,
+    expected: { ok: false, status: 400, error: "Invalid JSON request body." },
+  },
+  {
+    name: "rejects missing body with 400",
+    body: undefined,
+    maxBytes: 64,
+    expected: { ok: false, status: 400, error: "Request body is required." },
+  },
+])("readBoundedJSON $name", async ({ body, maxBytes, expected }) => {
+  const req = new Request(
+    "https://kabiro.example.com/api",
+    body === undefined ? { method: "POST" } : { method: "POST", body },
+  );
+  expect(await readBoundedJSON(req, { maxBytes })).toEqual(expected);
 });

@@ -55,6 +55,29 @@ export async function readBoundedRequestBody(
   }
 }
 
+export type BoundedJSONResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly status: 400 | 408 | 413; readonly error: string };
+
+export async function readBoundedJSON(
+  request: Request,
+  options: { readonly maxBytes: number; readonly timeoutMs?: number },
+): Promise<BoundedJSONResult> {
+  const body = await readBoundedRequestBody(request, options);
+  if (!body.ok) {
+    if (body.reason === "too-large")
+      return { ok: false, status: 413, error: "Request body is too large." };
+    if (body.reason === "timeout")
+      return { ok: false, status: 408, error: "Request body timed out." };
+    return { ok: false, status: 400, error: "Request body is required." };
+  }
+  try {
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(body.bytes)) };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON request body." };
+  }
+}
+
 export function sameKabiroOrigin(request: Request, kabiroOrigin?: string) {
   const origin = request.headers.get("origin");
   if (!origin) return false;

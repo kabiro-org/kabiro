@@ -4,7 +4,7 @@ import type { createDatabase } from "#db/client";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace/ssh";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import { json } from "../http";
+import { json, readBoundedJSON } from "../http";
 import type { RuntimeSocketData } from "../runtime/api";
 import { createWorkspaceComputeAccess } from "./compute-access";
 
@@ -131,7 +131,9 @@ export function createWorkspaceSSHGateway(services: {
         return json({ error: "Forbidden" }, 403);
       }
       try {
-        const body = (await request.json()) as {
+        const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
+        if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+        const body = (parsed.value && typeof parsed.value === "object" ? parsed.value : {}) as {
           username?: unknown;
           fingerprint?: unknown;
           keyType?: unknown;

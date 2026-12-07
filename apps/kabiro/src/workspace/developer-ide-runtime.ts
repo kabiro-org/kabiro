@@ -8,7 +8,7 @@ import type { createRuntimeAccess } from "../access/runtime";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { executeEditingCommand } from "../writer/api";
 import { CommandError } from "../command-error";
-import { json } from "../http";
+import { json, readBoundedJSON } from "../http";
 import type { createRuntimeController } from "../runtime/api";
 import type { RuntimeHub, RuntimeSocketData } from "../runtime/api";
 import type { DeveloperIDEGrant } from "./developer-ide-access";
@@ -144,6 +144,14 @@ export function createDeveloperIDERuntime(
     }
     return scoped.token;
   }
+  async function readRouteJSON(request: Request) {
+    const parsed = await readBoundedJSON(request, { maxBytes: 64 * 1024, timeoutMs: 15_000 });
+    if (!parsed.ok) {
+      return { ok: false as const, response: json({ error: parsed.error }, parsed.status) };
+    }
+    return { ok: true as const, value: parsed.value };
+  }
+
   async function handleGitRoute(
     workspaceID: string,
     action: string,
@@ -153,13 +161,15 @@ export function createDeveloperIDERuntime(
     if (request.method !== "POST") return new Response(null, { status: 405 });
     await workspace(workspaceID, userID);
     if (action === "status") return json(await git.read(workspaceID, userID));
+    const body = await readRouteJSON(request);
+    if (!body.ok) return body.response;
     if (action === "diff") {
       const input = z
         .strictObject({
           path: z.string().min(1).max(4096),
           scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
         })
-        .parse(await request.json());
+        .parse(body.value);
       return json(await git.diff(workspaceID, userID, input.path, input.scope));
     }
     if (action === "show") {
@@ -168,10 +178,10 @@ export function createDeveloperIDERuntime(
           path: z.string().min(1).max(4096),
           ref: z.string().min(1).max(128).optional(),
         })
-        .parse(await request.json());
+        .parse(body.value);
       return json(await git.show(workspaceID, userID, input.path, input.ref));
     }
-    return json(await git.mutate(workspaceID, userID, action, await request.json()));
+    return json(await git.mutate(workspaceID, userID, action, body.value));
   }
 
   function parseTakeoverInput(input: unknown) {
@@ -205,37 +215,30 @@ export function createDeveloperIDERuntime(
         epoch: 1,
       });
     if (!writers) throw new CommandError("unavailable", "Editing authority is unavailable");
-    if (subAction && subAction !== "activity") {
-      if (request.method !== "POST") return new Response(null, { status: 405 });
-      return json(
-        await executeEditingCommand(
-          writers,
-          subAction,
-          source.changeID,
-          userID,
-          await request.json(),
-        ),
-      );
-    }
-    if (subAction) {
-      if (request.method !== "POST") return new Response(null, { status: 405 });
+    if (!subAction && request.method === "GET")
+      return json(await writers.view(source.changeID, userID));
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const body = await readRouteJSON(request);
+    if (!body.ok) return body.response;
+    if (subAction === "activity") {
       const input = z
         .strictObject({
           epoch: z.number().int().positive(),
           kind: z.enum(["edit", "heartbeat"]),
         })
-        .parse(await request.json());
+        .parse(body.value);
       await writers.activity(source.changeID, userID, input.epoch, input.kind);
       return new Response(null, { status: 204 });
     }
-    if (request.method === "GET") return json(await writers.view(source.changeID, userID));
-    if (request.method === "POST") {
-      const { commandID, epoch } = parseTakeoverInput(await request.json());
+    if (subAction) {
       return json(
-        await writers.takeOver(source.changeID, userID, commandID, undefined, undefined, epoch),
+        await executeEditingCommand(writers, subAction, source.changeID, userID, body.value),
       );
     }
-    return new Response(null, { status: 405 });
+    const { commandID, epoch } = parseTakeoverInput(body.value);
+    return json(
+      await writers.takeOver(source.changeID, userID, commandID, undefined, undefined, epoch),
+    );
   }
 
   async function handleRuntimeSelectionRoute(
@@ -253,7 +256,9 @@ export function createDeveloperIDERuntime(
     if (!source.available)
       throw new CommandError("conflict", "This implementation is no longer active");
     if (subAction === "pause") {
-      const input = z.strictObject({ requestID: z.uuid() }).parse(await request.json());
+      const body = await readRouteJSON(request);
+      if (!body.ok) return body.response;
+      const input = z.strictObject({ requestID: z.uuid() }).parse(body.value);
       return json(await lifecycle.pause(userID, { workspaceID, ...input }), 202);
     }
     await database.client.begin((sql) => workspaceWriteAuthorityIn(sql, workspaceID, userID));

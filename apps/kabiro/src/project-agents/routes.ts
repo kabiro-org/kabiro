@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { CommandError, plainErrorMessage } from "../command-error";
-import { json } from "../http";
+import { json, readBoundedJSON } from "../http";
 import type { createProjectAgentsController } from "./controller";
 
 const STREAM_PATH =
@@ -18,12 +18,9 @@ export function createProjectAgentRoutes(
     const agentID = match[2];
     if (!projectID || !agentID) return undefined;
 
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      return json({ error: "Invalid JSON request body." }, 400);
-    }
+    const parsed = await readBoundedJSON(request, { maxBytes: 256 * 1024, timeoutMs: 15_000 });
+    if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
+    const body = parsed.value;
 
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({

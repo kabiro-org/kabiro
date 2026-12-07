@@ -218,7 +218,12 @@ async function main() {
       "authorization",
       `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`,
     );
-    return fetch(forwarded, { redirect: "error" });
+    return fetch(forwarded, {
+      redirect: "error",
+      signal: request.signal
+        ? AbortSignal.any([request.signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
+    });
   });
   let confirmed = false;
   try {
