@@ -86,7 +86,16 @@ test("loading and sync notices do not shift the layout", async ({ page }) => {
   });
   await page.goto(`/projects/${projectID}/wiki`);
   await expect(page.locator(".workspace-window:not([hidden])")).toBeVisible();
-  await page.waitForTimeout(2000);
+  await expect(
+    page.locator(".knowledge-workspace .empty-workspace .workspace-action"),
+  ).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   const { cls, shifts } = await page.evaluate(() => {
     const w = window as unknown as { __cls: number; __shifts: string[] };
     return { cls: w.__cls, shifts: w.__shifts };
@@ -146,7 +155,7 @@ test("choosing a page from the compact settings menu leaves focus on the title b
     page.evaluate(() =>
       Boolean(document.activeElement?.classList.contains("workspace-navigation-trigger")),
     );
-  for (const name of ["Environments", "Members"]) {
+  for (const name of ["Environments", "Members"] as const) {
     await trigger.focus();
     await page.keyboard.press("Enter");
     await page
@@ -155,8 +164,23 @@ test("choosing a page from the compact settings menu leaves focus on the title b
       .focus();
     await page.keyboard.press("Enter");
     await expect.poll(onTitleButton).toBe(true);
-    // Late pages render their own header. Focus must not drop to the document afterwards.
-    await page.waitForTimeout(2500);
+    // Late pages render their own header. Wait for the lazy panel and its initial read
+    // to settle, then confirm focus does not drop to the document afterwards.
+    const panel =
+      name === "Environments"
+        ? page.locator(".environment-settings")
+        : page.locator(".access-settings");
+    await expect(panel).toBeVisible();
+    await expect(page.locator(".settings-content [aria-busy='true']")).toHaveCount(0);
+    await expect(trigger).toContainText(name);
+    await page.waitForLoadState("networkidle");
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    await expect.poll(onTitleButton).toBe(true);
     expect(await onTitleButton()).toBe(true);
   }
 });
@@ -171,7 +195,13 @@ test("routine loading progress overlays the Board without moving it", async ({ p
   await expect(notice).toHaveText(/Loading shared work|Connecting to shared updates/, {
     timeout: 15_000,
   });
-  await page.waitForTimeout(500);
+  await expect.poll(async () => (await notice.boundingBox())?.y ?? 0).toBeGreaterThan(450);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   expect((await board.boundingBox())?.y).toBe(before?.y);
   expect((await notice.boundingBox())?.y).toBeGreaterThan(450);
 });

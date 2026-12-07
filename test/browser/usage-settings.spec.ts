@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { createDatabase } from "#db/client";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import type { KabiroFunctionContext } from "../../apps/kabiro/src/server-functions/context";
 import { test } from "../fixtures/browser-test";

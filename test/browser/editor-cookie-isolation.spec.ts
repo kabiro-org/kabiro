@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
-import { developerIDEOrigin } from "../../apps/kabiro/src/workspace/developer-ide-origin";
 import { developerIDEPath } from "../../apps/kabiro/src/workspace/developer-ide-access";
+import { developerIDEOrigin } from "../../apps/kabiro/src/workspace/developer-ide-origin";
 import { test } from "../fixtures/browser-test";
 
 test("local installations with the same editor owner and epoch cannot overwrite each other's cookies", async ({

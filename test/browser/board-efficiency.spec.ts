@@ -69,7 +69,9 @@ test("opening a Ticket asks the server for each identical read once while it is 
   page,
 }) => {
   await openBoard(page);
-  await page.waitForTimeout(1000);
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => new Promise<void>((resolve) => requestIdleCallback(() => resolve())));
+  await page.waitForLoadState("networkidle");
   const calls: string[] = [];
   const pending = new Map<Request, string>();
   const concurrent = new Map<string, number>();
@@ -94,7 +96,10 @@ test("opening a Ticket asks the server for each identical read once while it is 
   page.on("requestfailed", completed);
   await page.locator(".ticket-card-body").filter({ hasText: "Retain my requirements" }).click();
   await expect(page.getByRole("textbox", { name: "Ticket title" })).toBeVisible();
-  await page.waitForTimeout(4000);
+  await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
+  await expect.poll(() => calls.length).toBeGreaterThan(0);
+  await expect.poll(() => pending.size).toBe(0);
+  await page.waitForLoadState("networkidle");
   const counts = new Map<string, number>();
   for (const call of calls) counts.set(call, (counts.get(call) ?? 0) + 1);
   const report = [...counts].sort((a, b) => b[1] - a[1]).map(([call, count]) => `${count} ${call}`);

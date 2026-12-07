@@ -1,10 +1,6 @@
-import { mkdir, rm } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
-import solid from "@solidjs/vite-plugin";
-import { createServer, type ViteDevServer } from "vite";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/command-error";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
@@ -13,128 +9,29 @@ import {
   browserFunction,
   mockKabiroFunctions,
 } from "../fixtures/server-functions";
-import { kabiroFixtureStart } from "../fixtures/start-plugins";
 import { fixtureValue } from "../fixtures/value";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import {
+  HYDRATION_TICKET_STORAGE_KEY,
+  noRuntimeWorkspaceMocks,
+  seedRetainedTicketDraft,
+  startTicketHydrationServer,
+} from "./support/ticket-hydration-fixture";
 
 test.describe("local Ticket hydration", () => {
-  let server: ViteDevServer;
-  let origin: string;
-  const cache = resolve(".kabiro/test-results/vite", `ticket-hydration-${crypto.randomUUID()}`);
-  const moduleID = resolve("test/fixtures/ticket-hydration.tsx");
-  // Render the real Ticket owner with independently arriving saved revisions. Keeping the
-  // module local to this regression avoids a Kabiro build, database, or runtime fixture.
-  const source = `
-import { render } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
-import { TicketWorkspace } from "../../apps/kabiro/src/tickets/ticket-workspace";
-import "../../apps/kabiro/src/tokens.css";
-import "../../apps/kabiro/src/style.css";
-import "@fontsource-variable/inter";
-import "@fontsource/sansita/400-italic.css";
-
-function Surface() {
-  const ticketID = "10000000-0000-4000-8000-000000000002";
-  const revisionID = "10000000-0000-4000-8000-000000000003";
-  const approvalID = "10000000-0000-4000-8000-000000000004";
-  const drafts = new Map();
-  const [open, setOpen] = createSignal(false);
-  const [version, setVersion] = createSignal(3);
-  const [writes, setWrites] = createSignal([]);
-  const [work, setWork] = createSignal(0);
-  const original = { summary: "Old manual specification. Do not implement this fixture.",
-    acceptanceCriteria: ["Keep the existing approved scope."], nonGoals: [] };
-  const fresh = { ...original, summary: "Fresh manual specification without fixture directives." };
-  const revision = { id: revisionID, ordinal: 1, canonicalContent: JSON.stringify(original),
-    contentDigest: "a".repeat(64), approvalId: approvalID, approvedAt: "2026-11-22T10:00:00Z" };
-  const document = (ordinal) => ({ id: "10000000-0000-4000-8000-" + String(ordinal).padStart(12, "0"),
-    ordinal, title: "Owned manual Ticket", description: "Original request",
-    requirementRevisionId: revisionID,
-    canonicalContent: JSON.stringify(ordinal === 4 ? fresh : original),
-    contentDigest: "b".repeat(64), createdAt: ordinal === 4 ? "2026-11-22T11:00:00Z" : "2026-11-22T09:00:00Z" });
-  const noop = () => {};
-  const commission = () => setWork(v => v + 1);
-  return <main class="kabiro-desktop" data-background="seaport-at-sunrise">
-    <header class="kabiro-topbar">
-      <button onClick={() => setOpen(true)}>Open Ticket</button>
-      <button onClick={() => setOpen(false)}>Close Ticket</button>
-      <button onClick={() => setVersion(4)}>Receive authenticated v4</button>
-    </header>
-    <Show when={open()}>
-      <section class="workspace-window">
-        <TicketWorkspace
-          current={{ ticket: { id: ticketID, title: "Owned manual Ticket",
-            description: "Original request", state: "in-progress", version: version() },
-            revisions: [revision], documentRevisions: version() === 4 ? [document(4), document(3)] : [document(3)],
-            origin: null, followUps: [] }}
-          latestRevision={revision} latestRequirement={version() === 4 ? fresh : original}
-          change={{ id: "owned-change", requirementApprovalId: approvalID, state: "starting",
-            baseSha: "a".repeat(40), branchName: "kabiro/owned", implementationState: "starting" }}
-          storageKey={"ticket-edit:owned-user:" + ticketID} drafts={drafts}
-          ticketReference="Owned Ticket" pending={false} epics={[]}
-          dependencies={{ prerequisites: [], candidates: [], admitted: true, pending: false,
-            onOpen: noop, onAdd: noop, onRemove: noop }}
-          clarificationAction={{ label: "", status: false }}
-          codingOptionsOpen={false} implementationAvailable canDevelop={false}
-          onSaveDocument={async (input) => { setWrites(v => [...v, input]); return undefined; }}
-          onConfirmRequirements={commission} onImplement={commission} onCodingOptions={commission}
-          onInterview={commission} onAssignEpic={noop} onFollowUp={noop} onOpenTicket={noop}
-          onOpenEpic={noop} onTrash={noop} onRestore={noop} onStopImplementation={noop}
-          onOpenIDE={noop} onApproveDelivery={noop}
-        />
-      </section>
-    </Show>
-    <output class="sr-only" aria-label="Hydration writes">{JSON.stringify(writes())}</output>
-    <output class="sr-only" aria-label="Commissioned work">{work()}</output>
-  </main>;
-}
-render(() => <Surface />, document.getElementById("root"));
-`;
+  let hydrationServer: Awaited<ReturnType<typeof startTicketHydrationServer>>;
   test.beforeAll(async () => {
-    server = await createServer({
-      configFile: false,
-      root: resolve("test/fixtures"),
-      cacheDir: cache,
-      publicDir: resolve("apps/kabiro/public"),
-      optimizeDeps: { entries: [], exclude: ["@ui-sdk/core"] },
-      plugins: [
-        {
-          name: "owned-ticket-hydration-fixture",
-          resolveId: (id) => (id === "/ticket-hydration.tsx" ? moduleID : undefined),
-          load: (id) => (id === moduleID ? source : undefined),
-          configureServer(server) {
-            server.middlewares.use(async (request, response, next) => {
-              if (request.url !== "/ticket-hydration.html") return next();
-              response.setHeader("Content-Type", "text/html");
-              response.end(
-                await server.transformIndexHtml(
-                  "/ticket-hydration.html",
-                  '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/ticket-hydration.tsx"></script></body></html>',
-                ),
-              );
-            });
-          },
-        },
-        kabiroFixtureStart(),
-        solid({ ssr: false }),
-      ],
-      server: { host: "127.0.0.1", port: 0 },
-    });
-    await server.listen();
-    origin = fixtureValue(
-      fixtureValue(server.resolvedUrls, "hydration server URLs").local[0],
-      "hydration local URL",
-    ).replace(/\/$/, "");
+    hydrationServer = await startTicketHydrationServer();
   });
   test.afterAll(async () => {
-    await server?.close();
-    await rm(cache, { recursive: true, force: true });
+    await hydrationServer?.dispose();
   });
   test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+
   test("an unchanged editor survives outer reload and stale-to-fresh hydration without autosaving", async ({
     page,
   }) => {
-    await page.goto(`${origin}/ticket-hydration.html`);
+    await page.goto(`${hydrationServer.origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await expect(summary).toContainText("Do not implement this fixture");
@@ -142,29 +39,15 @@ render(() => <Surface />, document.getElementById("root"));
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
     // An already-open installation can have retained this unchanged snapshot before
     // the fix. Hydration must handle it too, not merely stop retaining on focus.
-    await page.evaluate(() =>
-      localStorage.setItem(
-        "ticket-edit:owned-user:10000000-0000-4000-8000-000000000002",
-        JSON.stringify({
-          title: "Owned manual Ticket",
-          description: "Original request",
-          expectedVersion: 3,
-          expectedDocumentId: "10000000-0000-4000-8000-000000000003",
-          requirementRevisionId: "10000000-0000-4000-8000-000000000003",
-          requirement: {
-            summary: "Old manual specification. Do not implement this fixture.",
-            acceptanceCriteria: ["Keep the existing approved scope."],
-            nonGoals: [],
-          },
-        }),
-      ),
-    );
+    await seedRetainedTicketDraft(page, false);
     await page.reload();
+    await page.clock.install();
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     await expect(summary).toContainText("Do not implement this fixture");
     await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
-    // Cross the autosave interval after the server revision and remounted rich editor settle.
-    await page.waitForTimeout(800);
+    await expect(summary).toContainText("Fresh manual specification without fixture directives.");
+    // Cross the 650ms autosave interval deterministically after the server revision settles.
+    await page.clock.runFor(800);
     const evidence = ".kabiro/test-results/ticket-hydration";
     await mkdir(evidence, { recursive: true });
     await page.screenshot({ path: `${evidence}/hydration-observed.png` });
@@ -183,37 +66,17 @@ render(() => <Surface />, document.getElementById("root"));
     }
     await page.getByRole("button", { name: "Close Ticket", exact: true }).click();
     expect(
-      await page.evaluate(() =>
-        localStorage.getItem("ticket-edit:owned-user:10000000-0000-4000-8000-000000000002"),
-      ),
+      await page.evaluate((key) => localStorage.getItem(key), HYDRATION_TICKET_STORAGE_KEY),
     ).toBeNull();
   });
+
   for (const edited of [false, true])
     test(`a ${edited ? "genuinely edited" : "unchanged"} retained snapshot handles a fresh revision already present on reopen`, async ({
       page,
     }) => {
-      await page.goto(`${origin}/ticket-hydration.html`);
-      await page.evaluate(
-        (edited) =>
-          localStorage.setItem(
-            "ticket-edit:owned-user:10000000-0000-4000-8000-000000000002",
-            JSON.stringify({
-              title: "Owned manual Ticket",
-              description: "Original request",
-              expectedVersion: 3,
-              expectedDocumentId: "10000000-0000-4000-8000-000000000003",
-              requirementRevisionId: "10000000-0000-4000-8000-000000000003",
-              requirement: {
-                summary: edited
-                  ? "My genuinely unsaved specification."
-                  : "Old manual specification. Do not implement this fixture.",
-                acceptanceCriteria: ["Keep the existing approved scope."],
-                nonGoals: [],
-              },
-            }),
-          ),
-        edited,
-      );
+      await page.clock.install();
+      await page.goto(`${hydrationServer.origin}/ticket-hydration.html`);
+      await seedRetainedTicketDraft(page, edited);
       await page.getByRole("button", { name: "Receive authenticated v4", exact: true }).click();
       await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
       await expect(page.getByRole("textbox", { name: "Summary", exact: true })).toContainText(
@@ -221,10 +84,11 @@ render(() => <Surface />, document.getElementById("root"));
           ? "My genuinely unsaved specification."
           : "Fresh manual specification without fixture directives.",
       );
-      await page.waitForTimeout(800);
-      const writes = JSON.parse(
-        (await page.getByLabel("Hydration writes", { exact: true }).textContent()) ?? "[]",
-      );
+      await page.clock.runFor(800);
+      const writesOutput = page.getByLabel("Hydration writes", { exact: true });
+      if (edited) await expect(writesOutput).not.toHaveText("[]");
+      else await expect(writesOutput).toHaveText("[]");
+      const writes = JSON.parse((await writesOutput.textContent()) ?? "[]");
       expect(writes).toHaveLength(edited ? 1 : 0);
       if (edited)
         expect(writes[0]).toMatchObject({
@@ -240,10 +104,11 @@ render(() => <Surface />, document.getElementById("root"));
         path: `.kabiro/test-results/ticket-hydration/fresh-reopen-${edited ? "edited" : "unchanged"}.png`,
       });
     });
+
   test("fresh hydration keeps genuinely unsaved specification text and conflict recovery", async ({
     page,
   }) => {
-    await page.goto(`${origin}/ticket-hydration.html`);
+    await page.goto(`${hydrationServer.origin}/ticket-hydration.html`);
     await page.getByRole("button", { name: "Open Ticket", exact: true }).click();
     const summary = page.getByRole("textbox", { name: "Summary", exact: true });
     await summary.fill("My genuinely unsaved specification.");
@@ -300,14 +165,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await database.client`INSERT INTO kabiro.ticket(id,project_id,title,description,state,created_by)
       VALUES(${ticketID},${projectID},'Retain my requirements','A settled checklist.','ready',${session.user.id})`;
     await mockKabiroFunctions(page, {
-      workspaces: {
-        ensurePersonalSource: async () => {
-          throw new CommandError("unavailable", "This document fixture starts no runtime");
-        },
-        ensureEditor: async () => {
-          throw new CommandError("unavailable", "This document fixture starts no runtime");
-        },
-      },
+      workspaces: noRuntimeWorkspaceMocks("This document fixture starts no runtime"),
     });
     await openProjectMenu(page);
     await page.getByRole("button").filter({ hasText: slug }).click();
@@ -408,14 +266,7 @@ for (const switchProject of [false, true])
         VALUES(${ticketA},${projectA},'Owned Ticket A','Original A','ready',${session.user.id}),
           (${ticketB},${projectB},'Selected Ticket B','Original B','ready',${session.user.id})`;
       await mockKabiroFunctions(page, {
-        workspaces: {
-          ensurePersonalSource: async () => {
-            throw new CommandError("unavailable", "Owned autosave fixture starts no runtime");
-          },
-          ensureEditor: async () => {
-            throw new CommandError("unavailable", "Owned autosave fixture starts no runtime");
-          },
-        },
+        workspaces: noRuntimeWorkspaceMocks("Owned autosave fixture starts no runtime"),
         tickets: {
           async save(_actor, id, input) {
             writes.push({ ticketID: id, ...input });

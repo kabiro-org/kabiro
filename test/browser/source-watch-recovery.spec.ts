@@ -143,9 +143,11 @@ for (const status of [401, 403, 404]) {
   }) => {
     const owned = await sourceWatchFixture(status);
     try {
+      await page.clock.install();
       await page.goto(owned.url);
       await expect(page.getByRole("status")).toHaveText("Source unavailable");
-      await page.waitForTimeout(1_100);
+      await page.clock.runFor(1_500);
+      await page.waitForLoadState("networkidle");
       expect(owned.observed).toEqual({
         streams: 1,
         accessProbes: 1,

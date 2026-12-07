@@ -1,10 +1,16 @@
 import { expect } from "@playwright/test";
 import { createDatabase } from "#db/client";
-import { CommandError } from "../../apps/kabiro/src/command-error";
 import { test } from "../fixtures/browser-test";
 import { openProjectMenu } from "../fixtures/project-menu";
-import { browserBootstrap, mockKabiroFunctions } from "../fixtures/server-functions";
+import { browserBootstrap } from "../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../support/kabiro-fixture";
+import {
+  dispatchStageDockDrag,
+  mockUnavailableWorkspaceRuntime,
+  seedLinearCraftProject,
+  seedOrchestratorUxProject,
+  selectDraftEditorRange,
+} from "./support/orchestrator-ux";
 
 test.use({ viewport: { width: 1440, height: 920 }, reducedMotion: "reduce" });
 test.setTimeout(180_000);
@@ -45,98 +51,10 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Owned UX fixture has no runtime");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Owned UX fixture has no runtime");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Owned UX fixture has no runtime");
 
-  const projectID = crypto.randomUUID();
+  const { projectID, slug, questionTicketID } = await seedOrchestratorUxProject(database, userID);
   createdProjects.push(projectID);
-  const slug = `ux-orch-${projectID.slice(0, 8)}`;
-  const questionTicketID = crypto.randomUUID();
-  const buildTicketID = crypto.randomUUID();
-  const questionConvID = crypto.randomUUID();
-  const buildConvID = crypto.randomUUID();
-  const questionEntryID = crypto.randomUUID();
-  const changeID = crypto.randomUUID();
-  const revID = crypto.randomUUID();
-  const approvalID = crypto.randomUUID();
-
-  await database.client.begin(async (sql) => {
-    await sql`
-      INSERT INTO kabiro.project(
-        id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-      ) VALUES (
-        ${projectID}, ${slug}, 'Orchestrator UX Proof',
-        'https://example.invalid/ux.git', 'main', '.kabiro/actor-template.json', ${userID}, 'seaport-at-sunrise'
-      )
-    `;
-    await sql`
-      INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-      VALUES
-        (${questionTicketID}, ${projectID}, 'Clarify billing flow', 'Need to decide invoice trigger.', 'ready', ${userID}),
-        (${buildTicketID}, ${projectID}, 'Ship dark theme tokens', 'Apply warm dark surface tokens.', 'in-progress', ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
-      VALUES
-        (${questionConvID}, ${projectID}, ${questionTicketID}, 'plan', ${userID}),
-        (${buildConvID}, ${projectID}, ${buildTicketID}, 'build', ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.conversation_entry(id, conversation_id, ordinal, kind, actor, mode, body, payload)
-      VALUES (
-        ${questionEntryID}, ${questionConvID}, 1, 'question', 'project-agent', 'plan',
-        'When should invoices generate?',
-        ${JSON.stringify({
-          question: {
-            type: "single-select",
-            prompt: "When should invoices generate?",
-            options: [
-              { id: "opt-monthly", label: "Monthly on the 1st" },
-              { id: "opt-checkout", label: "Immediately at checkout" },
-            ],
-            allowCustom: true,
-          },
-        })}::jsonb
-      )
-    `;
-    const reqBody = JSON.stringify({
-      summary: "Apply warm dark surface tokens.",
-      acceptanceCriteria: ["Surface contrast >= 4.5"],
-      nonGoals: [],
-    });
-    const digest = new Bun.CryptoHasher("sha256").update(reqBody).digest("hex");
-    await sql`
-      INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revID}, ${buildTicketID}, 1, ${reqBody}, ${digest}, ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.requirement_approval(id, ticket_id, requirement_revision_id, approved_by)
-      VALUES (${approvalID}, ${buildTicketID}, ${revID}, ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.change(
-        id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by
-      ) VALUES (
-        ${changeID}, ${projectID}, ${buildTicketID}, ${approvalID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
-      )
-    `;
-    await sql`
-      INSERT INTO kabiro.operation(
-        id, kind, scope_type, scope_id, idempotency_key, state, created_by, completed_at, payload
-      ) VALUES (
-        ${crypto.randomUUID()}, 'delivery.branch_create', 'change', ${changeID},
-        ${`delivery.branch_create:${changeID}`}, 'succeeded', ${userID}, now(), '{}'::jsonb
-      )
-    `;
-  });
 
   await openProjectMenu(page);
   await page.getByRole("button").filter({ hasText: slug }).click();
@@ -245,21 +163,7 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
   const desc = page.locator('.ticket-draft-workspace [contenteditable="true"]').first();
   await desc.click();
   await page.keyboard.type("Select this text for toolbar");
-  await page.evaluate(() => {
-    const editable = document.querySelector('.ticket-draft-workspace [contenteditable="true"]');
-    if (!editable) return;
-    const walker = document.createTreeWalker(editable, NodeFilter.SHOW_TEXT);
-    const node = walker.nextNode();
-    if (!node?.textContent) return;
-    const range = document.createRange();
-    range.setStart(node, 0);
-    range.setEnd(node, 6);
-    const sel = window.getSelection();
-    sel?.removeAllRanges();
-    sel?.addRange(range);
-    document.dispatchEvent(new Event("selectionchange"));
-    editable.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-  });
+  await selectDraftEditorRange(page, 0, 6);
   const toolbar = page.locator(".ticket-draft-workspace .selection-toolbar");
   await expect(toolbar).toBeVisible();
   for (const label of ["Heading", "Bullet list", "Checklist", "Bold", "Italic", "Code", "Link"]) {
@@ -326,42 +230,10 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
 
-  await mockKabiroFunctions(page, {
-    workspaces: {
-      ensurePersonalSource: async () => {
-        throw new CommandError("unavailable", "Owned craft fixture has no runtime");
-      },
-      ensureEditor: async () => {
-        throw new CommandError("unavailable", "Owned craft fixture has no runtime");
-      },
-    },
-  });
+  await mockUnavailableWorkspaceRuntime(page, "Owned craft fixture has no runtime");
 
-  const projectID = crypto.randomUUID();
+  const { projectID, slug, ticketID } = await seedLinearCraftProject(database, userID);
   createdProjects.push(projectID);
-  const slug = `linear-craft-${projectID.slice(0, 8)}`;
-  const ticketID = crypto.randomUUID();
-  const wikiPageID = crypto.randomUUID();
-  const commit = "b".repeat(40);
-
-  await database.client.begin(async (sql) => {
-    await sql`
-      INSERT INTO kabiro.project(
-        id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key
-      ) VALUES (
-        ${projectID}, ${slug}, 'Linear Craft Studio',
-        'https://example.invalid/craft.git', 'main', '.kabiro/actor-template.json', ${userID}, 'seaport-at-sunrise'
-      )
-    `;
-    await sql`
-      INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by)
-      VALUES (${ticketID}, ${projectID}, 'Instant optimistic ticket paint', 'Rendered straight from local Zero cache.', 'ready', ${userID})
-    `;
-    await sql`
-      INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_body, generated_body, source_commit_sha, created_by)
-      VALUES (${wikiPageID}, ${projectID}, 'architecture-notes', 'Architecture Notes', 'Improve retry jitter for webhook delivery.', 'Improve retry jitter for webhook delivery.', ${commit}, ${userID})
-    `;
-  });
 
   await openProjectMenu(page);
   await page.getByRole("button").filter({ hasText: slug }).click();
@@ -489,52 +361,11 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   expect(cachedBg).toBe("seaport-at-sunrise");
 
   // Dispatch a real Dock Drag-and-Drop of Wiki onto the right half of .desktop-stage -> split Home | Wiki
-  await page.evaluate(() => {
-    const stage = document.querySelector<HTMLElement>(".desktop-stage");
-    if (!stage) throw new Error("desktop-stage missing");
-    const rect = stage.getBoundingClientRect();
-    const dt = new DataTransfer();
-    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
-    dt.setData("text/plain", "wiki");
-    stage.dispatchEvent(
-      new DragEvent("dragenter", {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-        clientX: rect.left + rect.width * 0.8,
-        clientY: rect.top + rect.height * 0.5,
-      }),
-    );
-    stage.dispatchEvent(
-      new DragEvent("dragover", {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-        clientX: rect.left + rect.width * 0.8,
-        clientY: rect.top + rect.height * 0.5,
-      }),
-    );
-  });
+  await dispatchStageDockDrag(page, "wiki", 0.8, ["dragenter", "dragover"]);
   await expect(page.locator(".stage-drop-overlay")).toBeVisible();
   await expect(page.locator(".stage-drop-overlay")).toHaveCSS("position", "absolute");
   await expect(page.locator(".stage-drop-overlay")).toHaveCSS("pointer-events", "none");
-  await page.evaluate(() => {
-    const stage = document.querySelector<HTMLElement>(".desktop-stage");
-    if (!stage) throw new Error("desktop-stage missing");
-    const rect = stage.getBoundingClientRect();
-    const dt = new DataTransfer();
-    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
-    dt.setData("text/plain", "wiki");
-    stage.dispatchEvent(
-      new DragEvent("drop", {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-        clientX: rect.left + rect.width * 0.8,
-        clientY: rect.top + rect.height * 0.5,
-      }),
-    );
-  });
+  await dispatchStageDockDrag(page, "wiki", 0.8, ["drop"]);
   await expect(page.locator(".stage-drop-overlay")).toHaveCount(0);
   await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
   await expect(page.locator(".workspace-window-knowledge")).toHaveAttribute(
@@ -546,32 +377,7 @@ test("Linear craft interactions: smart warm-up tooltips, keyboard chords, optimi
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".chat-surface")).toBeVisible();
-  await page.evaluate(() => {
-    const stage = document.querySelector<HTMLElement>(".desktop-stage");
-    if (!stage) throw new Error("desktop-stage missing");
-    const rect = stage.getBoundingClientRect();
-    const dt = new DataTransfer();
-    dt.setData("application/x-kabiro-dock-item", JSON.stringify({ kind: "wiki" }));
-    dt.setData("text/plain", "wiki");
-    stage.dispatchEvent(
-      new DragEvent("dragenter", {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-        clientX: rect.left + rect.width * 0.2,
-        clientY: rect.top + rect.height * 0.5,
-      }),
-    );
-    stage.dispatchEvent(
-      new DragEvent("drop", {
-        bubbles: true,
-        cancelable: true,
-        dataTransfer: dt,
-        clientX: rect.left + rect.width * 0.2,
-        clientY: rect.top + rect.height * 0.5,
-      }),
-    );
-  });
+  await dispatchStageDockDrag(page, "wiki", 0.2, ["dragenter", "drop"]);
   await expect(page.locator(".desktop-stage")).toHaveAttribute("data-split", "true");
   await expect(page.locator(".workspace-window-knowledge")).toHaveAttribute("data-slot", "primary");
 
