@@ -5,6 +5,7 @@ import {
   change as changeModel,
   operation as operationTable,
   runtimeAttempt,
+  stagingPromotion,
   ticket,
   verification,
 } from "#db/schema";
@@ -32,6 +33,8 @@ export function createDeliveryPromotion(
   retireBranch: (id: string) => Promise<void>,
   broadcastPhraser?: BroadcastPhraser,
 ) {
+  type CleanupFlag = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
+  const completedCleanupByPromotion = new Map<string, Set<CleanupFlag>>();
   const bounded = (value: string) => (value.length <= 2000 ? value : `${value.slice(0, 1999)}…`);
   async function reconcilePromotion(change: PromotionChange, repository: ForgeRepository) {
     // The native view selects the current immutable promotion attempt.
@@ -71,17 +74,15 @@ export function createDeliveryPromotion(
     }
     if (["failed", "stopped", "cleanup-failed"].includes(promotion.replacementState ?? "")) {
       await database.db
-        .update(operationTable)
+        .update(stagingPromotion)
         .set({
           state: "failed",
           activeKey: null,
-          error: "Replacement Staging failed before readiness",
+          lastError: "Replacement Staging failed before readiness",
           completedAt: query`now()`,
           updatedAt: query`now()`,
         })
-        .where(
-          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
-        );
+        .where(eq(stagingPromotion.id, promotion.id));
       await database.client
         .begin((tx) =>
           broadcastWorkerGateIn(
@@ -103,15 +104,9 @@ export function createDeliveryPromotion(
     await database.client.begin(async (transaction) => {
       const db = drizzleTransaction(transaction);
       await db
-        .update(operationTable)
+        .update(stagingPromotion)
         .set({ state: "switching", updatedAt: query`now()` })
-        .where(
-          and(
-            eq(operationTable.id, promotion.id),
-            eq(operationTable.kind, "delivery.promotion"),
-            eq(operationTable.state, "starting"),
-          ),
-        );
+        .where(and(eq(stagingPromotion.id, promotion.id), eq(stagingPromotion.state, "starting")));
       await db
         .update(operationTable)
         .set({
@@ -132,17 +127,15 @@ export function createDeliveryPromotion(
           ),
         );
       await db
-        .update(operationTable)
+        .update(stagingPromotion)
         .set({
           state: "succeeded",
           activeKey: null,
           completedAt: query`now()`,
           updatedAt: query`now()`,
-          error: "Delivery cleanup pending",
+          lastError: "Delivery cleanup pending",
         })
-        .where(
-          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
-        );
+        .where(eq(stagingPromotion.id, promotion.id));
       await db
         .update(changeModel)
         .set({
@@ -201,26 +194,14 @@ export function createDeliveryPromotion(
     return steps;
   }
 
-  async function updatePromotionCleanupOperation(
-    promotionID: string,
-    completedNow: Record<string, true>,
-    includeResult: boolean,
-    error: string | null,
-  ) {
+  async function updatePromotionCleanupError(promotionID: string, lastError: string | null) {
     await database.db
-      .update(operationTable)
+      .update(stagingPromotion)
       .set({
-        ...(includeResult
-          ? {
-              result: query`COALESCE(${operationTable.result}, '{}'::jsonb) || ${JSON.stringify(completedNow)}::jsonb`,
-            }
-          : {}),
-        error,
+        lastError,
         updatedAt: query`now()`,
       })
-      .where(
-        and(eq(operationTable.id, promotionID), eq(operationTable.kind, "delivery.promotion")),
-      );
+      .where(eq(stagingPromotion.id, promotionID));
   }
 
   async function cleanupDelivery(
@@ -228,34 +209,12 @@ export function createDeliveryPromotion(
     repository: ForgeRepository,
     promotion: { id: string; previousAttemptID: string | null },
   ) {
-    type CleanupFlag = "stoppedPreviousStaging" | "pausedWorkspace" | "retiredBranch";
-    const completedNow: Partial<Record<CleanupFlag, true>> = {};
-    let persistedNow = false;
-    const hasCompletedNow = () => !persistedNow && Object.keys(completedNow).length > 0;
-    const persistFlags = async () => {
-      if (!hasCompletedNow()) return;
-      await database.db
-        .update(operationTable)
-        .set({
-          result: query`COALESCE(${operationTable.result}, '{}'::jsonb) || ${JSON.stringify(completedNow)}::jsonb`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
-        );
-      persistedNow = true;
-    };
+    const completed = completedCleanupByPromotion.get(promotion.id) ?? new Set<CleanupFlag>();
+    completedCleanupByPromotion.set(promotion.id, completed);
     try {
-      const [existing] = await database.db
-        .select({ result: operationTable.result })
-        .from(operationTable)
-        .where(
-          and(eq(operationTable.id, promotion.id), eq(operationTable.kind, "delivery.promotion")),
-        );
-      const prior = existing?.result ?? {};
-      const done = (flag: CleanupFlag) => prior[flag] === true;
+      const done = (flag: CleanupFlag) => completed.has(flag);
       const mark = (flag: CleanupFlag) => {
-        completedNow[flag] = true;
+        completed.add(flag);
       };
       const failures: unknown[] = [];
       const collectFailures = (settledList: PromiseSettledResult<unknown>[]) => {
@@ -276,16 +235,12 @@ export function createDeliveryPromotion(
           await Promise.allSettled([retireBranch(change.id).then(() => mark("retiredBranch"))]),
         );
       }
-      if (failures.length) {
-        await persistFlags();
-        throw failures[0];
-      }
-      await updatePromotionCleanupOperation(promotion.id, completedNow, hasCompletedNow(), null);
+      if (failures.length) throw failures[0];
+      await updatePromotionCleanupError(promotion.id, null);
+      completedCleanupByPromotion.delete(promotion.id);
     } catch (cause) {
-      await updatePromotionCleanupOperation(
+      await updatePromotionCleanupError(
         promotion.id,
-        completedNow,
-        hasCompletedNow(),
         bounded(cause instanceof Error ? cause.message : "Delivery cleanup failed"),
       );
     }

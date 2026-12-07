@@ -18,6 +18,7 @@ import {
   operation as operationTable,
   projectRelease,
   runtimeAttempt,
+  stagingPromotion,
   verification as verificationModel,
 } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
@@ -204,9 +205,9 @@ export async function resolvePublicationProject(database: Database, publicationI
 
 export async function resolvePromotionProject(database: Database, promotionID: string) {
   const [promotion] = await database.db
-    .select({ projectID: query<string>`${operationTable.payload}->>'projectId'` })
-    .from(operationTable)
-    .where(and(eq(operationTable.id, promotionID), eq(operationTable.kind, "delivery.promotion")));
+    .select({ projectID: stagingPromotion.projectId })
+    .from(stagingPromotion)
+    .where(eq(stagingPromotion.id, promotionID));
   if (!promotion) throw new CommandError("not-found", "Promotion not found");
   return promotion.projectID;
 }

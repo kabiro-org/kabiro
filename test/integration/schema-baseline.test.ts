@@ -687,7 +687,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "kabiro.development_workspace",
       "kabiro.epic",
       "kabiro.knowledge_page",
-      "kabiro.knowledge_page_outline",
+      "kabiro.knowledge_revision",
       "kabiro.project",
       "kabiro.project_membership",
       "kabiro.requirement_approval",
@@ -762,7 +762,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
         .sort(),
     );
     expect(
-      await sql`SELECT id FROM kabiro.operation WHERE kind='installation.maintenance' AND idempotency_key='installation.maintenance:singleton'`,
+      await sql`SELECT key FROM kabiro.installation_setting WHERE key='maintenance'`,
     ).toHaveLength(1);
     expect(
       await sql`SELECT table_name FROM information_schema.columns
@@ -770,7 +770,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       AND column_name='substrate'`,
     ).toHaveLength(0);
     expect(
-      await sql`SELECT id FROM kabiro.operation WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`,
+      await sql`SELECT key FROM kabiro.installation_setting WHERE key='attachment_storage'`,
     ).toHaveLength(1);
     for (const table of [
       "kabirobox_worker",
@@ -855,7 +855,7 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       UNION ALL SELECT 'source',to_jsonb(s) FROM kabiro.substrate_source s
       UNION ALL SELECT 'requirement',to_jsonb(r) FROM kabiro.requirement_revision r
       UNION ALL SELECT 'approval',to_jsonb(a) FROM kabiro.requirement_approval a
-      UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.operation s WHERE s.kind='attachment.storage' AND s.idempotency_key='attachment.storage:singleton'
+      UNION ALL SELECT 'attachment-storage',to_jsonb(s) FROM kabiro.installation_setting s WHERE s.key='attachment_storage'
       ORDER BY kind`;
     const retained = await records();
     for (let run = 0; run < 2; run++) {

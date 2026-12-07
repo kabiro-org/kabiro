@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { and, eq, isNotNull } from "drizzle-orm";
+import { eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { attachment, operation, reviewMedia, substrateSource } from "#db/schema";
+import { attachment, installationSetting, reviewMedia, substrateSource } from "#db/schema";
 import {
   createPrivateObjects,
   objectDigest,
@@ -27,17 +27,16 @@ export async function requireObjectStorage(
       "Retained QA media still uses the old state volume. Transfer it explicitly before switching file storage; retained files were not changed.",
     );
   const [storage] = await database.db
-    .select({ id: operation.id })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, "attachment.storage"),
-        eq(operation.idempotencyKey, "attachment.storage:singleton"),
-      ),
-    );
+    .select({ key: installationSetting.key, payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, "attachment_storage"));
   if (!storage) throw new Error("Installation storage identity is unavailable");
-  const bytes = new TextEncoder().encode(`Kabiro private storage ${storage.id}\n`);
-  const key = `kabiro-storage/${storage.id}/identity`;
+  const storageId =
+    typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+      ? storage.payload["id"]
+      : storage.key;
+  const bytes = new TextEncoder().encode(`Kabiro private storage ${storageId}\n`);
+  const key = `kabiro-storage/${storageId}/identity`;
   const deadline = Date.now() + 180_000;
   let present = false;
   for (;;) {
@@ -74,7 +73,7 @@ export async function requireObjectStorage(
         return {
           sha256: item.sha256,
           bytes: item.bytes,
-          key: `kabiro-review/${storage.id}/${item.id}`,
+          key: `kabiro-review/${storageId}/${item.id}`,
         };
       }),
     ];

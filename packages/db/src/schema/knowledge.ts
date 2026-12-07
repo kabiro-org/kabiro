@@ -172,39 +172,3 @@ export const knowledgePage = kabiroSchema.table(
     check("knowledge_page_version_check", sql`${table.version} > 0`),
   ],
 );
-
-export const knowledgePageOutline = kabiroSchema.table(
-  "knowledge_page_outline",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id").notNull(),
-    slug: text("slug").notNull(),
-    title: text("title").notNull(),
-    parentId: uuid("parent_id"),
-    sortOrder: integer("sort_order").notNull(),
-    icon: text("icon").notNull(),
-    metadataVersion: bigint("metadata_version", { mode: "number" }).notNull(),
-    state: knowledgePageState("state").notNull(),
-    version: bigint("version", { mode: "number" }).notNull(),
-    currentRevisionId: uuid("current_revision_id"),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("knowledge_page_outline_project").using(
-      "btree",
-      table.projectId.asc().nullsLast(),
-      table.state.asc().nullsLast(),
-    ),
-    foreignKey({
-      columns: [table.id],
-      foreignColumns: [knowledgePage.id],
-      name: "knowledge_page_outline_id_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.projectId],
-      foreignColumns: [project.id],
-      name: "knowledge_page_outline_project_id_fkey",
-    }).onDelete("cascade"),
-  ],
-);

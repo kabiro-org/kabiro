@@ -6,6 +6,7 @@ import {
   change as changeTable,
   operation as operationTable,
   project,
+  stagingPromotion,
   ticket,
 } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -154,24 +155,19 @@ export async function retryPromotion(
       },
     });
     const nextOrdinal = previous.ordinal + 1;
-    await db.insert(operationTable).values({
+    await db.insert(stagingPromotion).values({
       id: commandID,
-      kind: "delivery.promotion",
-      scopeType: "change",
-      scopeId: changeID,
-      idempotencyKey: `delivery.promotion:${changeID}:${nextOrdinal}`,
-      activeKey: `delivery.promotion:${change.projectID}`,
+      changeId: changeID,
+      projectId: change.projectID,
+      ordinal: nextOrdinal,
+      commitSha: previous.commitSHA,
+      previousRuntimeAttemptId: previous.previousAttemptID,
+      replacementRuntimeAttemptId: null,
+      supersedesId: previous.id,
+      retryCommandId: commandID,
       state: "pending",
-      payload: {
-        changeId: changeID,
-        projectId: change.projectID,
-        commitSha: previous.commitSHA,
-        previousRuntimeAttemptId: previous.previousAttemptID,
-        replacementRuntimeAttemptId: null,
-        ordinal: nextOrdinal,
-        supersedesId: previous.id,
-        retryCommandId: commandID,
-      },
+      activeKey: `delivery.promotion:${change.projectID}`,
+      idempotencyKey: `delivery.promotion:${changeID}:${nextOrdinal}`,
       createdBy: userID,
     });
     return true;

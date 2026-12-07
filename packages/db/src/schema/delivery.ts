@@ -389,3 +389,53 @@ export const verification = kabiroSchema.table(
     ),
   ],
 );
+
+export const stagingPromotion = kabiroSchema.table(
+  "staging_promotion",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    changeId: uuid("change_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    ordinal: integer("ordinal").default(1).notNull(),
+    commitSha: text("commit_sha").notNull(),
+    previousRuntimeAttemptId: uuid("previous_runtime_attempt_id"),
+    replacementRuntimeAttemptId: uuid("replacement_runtime_attempt_id"),
+    supersedesId: uuid("supersedes_id"),
+    retryCommandId: uuid("retry_command_id"),
+    state: text("state").notNull(),
+    lastError: text("last_error"),
+    activeKey: text("active_key"),
+    idempotencyKey: text("idempotency_key"),
+    createdBy: uuid("created_by"),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    index("staging_promotion_change_ordinal_idx").using(
+      "btree",
+      table.changeId.asc().nullsLast(),
+      table.ordinal.desc().nullsFirst(),
+    ),
+    index("staging_promotion_project_idx").using("btree", table.projectId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.changeId],
+      foreignColumns: [change.id],
+      name: "staging_promotion_change_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "staging_promotion_project_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [authUser.id],
+      name: "staging_promotion_created_by_fkey",
+    }),
+    unique("staging_promotion_change_ordinal_key").on(table.changeId, table.ordinal),
+    unique("staging_promotion_active_key_key").on(table.activeKey),
+    unique("staging_promotion_idempotency_key_key").on(table.idempotencyKey),
+    check("staging_promotion_ordinal_check", sql`${table.ordinal} >= 1`),
+  ],
+);

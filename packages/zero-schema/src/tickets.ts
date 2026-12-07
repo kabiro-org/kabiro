@@ -306,7 +306,7 @@ export const zeroQueries = defineQueries({
   },
   knowledge: {
     outline: defineQuery(projectIdValidator, ({ args, ctx }) => {
-      const query = zql.knowledgePageOutline
+      const query = zql.knowledgePage
         .where("projectId", args.projectId)
         .where("state", "active")
         .orderBy("title", "asc");
@@ -318,7 +318,8 @@ export const zeroQueries = defineQueries({
       const query = zql.knowledgePage
         .where("projectId", args.projectId)
         .where("id", args.pageId)
-        .where("state", "active");
+        .where("state", "active")
+        .related("currentRevision");
       return (
         ctx.systemManager
           ? query

@@ -87,6 +87,7 @@ export async function deleteKabiroProject(
           SELECT id::text FROM kabiro.operation
           WHERE kind='workspace.command' AND scope_type='workspace'
             AND scope_id IN (SELECT id::text FROM kabiro.development_workspace WHERE project_id=${projectID}))`;
+      await transaction`DELETE FROM kabiro.staging_promotion WHERE project_id=${projectID}`;
       await transaction`DELETE FROM kabiro.operation
         WHERE (scope_type='project' AND scope_id=${projectID})
            OR (kind='projects.setup_draft' AND result->>'projectID'=${projectID})
@@ -94,7 +95,6 @@ export async function deleteKabiroProject(
            OR (kind='forge.branch' AND payload->>'projectId'=${projectID})
            OR (kind='environments.write' AND payload->>'projectID'=${projectID})
            OR (kind='attachments.draft' AND payload->>'projectId'=${projectID})
-           OR (kind='delivery.promotion' AND payload->>'projectId'=${projectID})
            OR (scope_type='ticket' AND scope_id IN (SELECT id::text FROM kabiro.ticket WHERE project_id=${projectID}))
            OR (scope_type='agent_turn' AND scope_id IN (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID}))
            OR (scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE project_id=${projectID}))

@@ -18,7 +18,7 @@ const defineMutator = defineMutatorWithType<KabiroZeroSchema, KabiroZeroContext>
 export const knowledgeMutators = {
   move: defineMutator(moveKnowledgePageValidator, async ({ tx, args }) => {
     const pages = await tx.run(
-      zql.knowledgePageOutline.where("projectId", args.projectId).where("state", "active"),
+      zql.knowledgePage.where("projectId", args.projectId).where("state", "active"),
     );
     const current = pages.find((page) => page.id === args.pageId);
     if (!current) throw new Error("Wiki page not found");
@@ -26,20 +26,18 @@ export const knowledgeMutators = {
     for (const [sortOrder, id] of order.entries()) {
       const page = pages.find((page) => page.id === id);
       if (page && (page.sortOrder !== sortOrder || (page.parentId ?? null) !== args.parentId)) {
-        const update = {
+        await tx.mutate.knowledgePage.update({
           id,
           parentId: args.parentId,
           sortOrder,
           metadataVersion: page.metadataVersion + 1,
-        };
-        await tx.mutate.knowledgePageOutline.update(update);
-        await tx.mutate.knowledgePage.update(update);
+        });
       }
     }
   }),
   setIcon: defineMutator(knowledgePageIconValidator, async ({ tx, args }) => {
     const page = await tx.run(
-      zql.knowledgePageOutline
+      zql.knowledgePage
         .where("id", args.pageId)
         .where("projectId", args.projectId)
         .where("state", "active")
@@ -47,13 +45,11 @@ export const knowledgeMutators = {
     );
     if (!page) throw new Error("Wiki page not found");
     if (page.icon !== args.icon) {
-      const update = {
+      await tx.mutate.knowledgePage.update({
         id: page.id,
         icon: args.icon,
         metadataVersion: page.metadataVersion + 1,
-      };
-      await tx.mutate.knowledgePageOutline.update(update);
-      await tx.mutate.knowledgePage.update(update);
+      });
     }
   }),
 };

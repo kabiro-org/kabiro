@@ -16,7 +16,7 @@ ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.epic;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page;
 
-ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page_outline;
+ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_revision;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project;
 

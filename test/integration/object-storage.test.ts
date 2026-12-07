@@ -111,16 +111,16 @@ test("Source-only retained checkpoints require every matching chunk and manifest
     const storage = fixtureValue(
       (
         await f.database.client<{ id: string }[]>`
-          SELECT id FROM kabiro.operation
-          WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`
+          SELECT COALESCE(payload->>'id', key) AS id FROM kabiro.installation_setting
+          WHERE key='attachment_storage'`
       )[0],
       "Installation storage identity",
     );
     const identityKey = `kabiro-storage/${storage.id}/identity`;
     const identityBytes = new TextEncoder().encode(`Kabiro private storage ${storage.id}\n`);
     const installationBefore = [
-      ...(await f.database.client`SELECT * FROM kabiro.operation
-        WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`),
+      ...(await f.database.client`SELECT * FROM kabiro.installation_setting
+        WHERE key='attachment_storage'`),
     ];
     const descriptions = sourceCheckpointObjects(before?.checkpoint);
     expect(descriptions.chunks.map((chunk) => chunk.bytes)).toEqual([1 << 20, 37]);
@@ -133,8 +133,8 @@ test("Source-only retained checkpoints require every matching chunk and manifest
       expect(replacement.blobs.has(identityKey)).toBe(false);
       expect(await source.lease(f.workspaceID)).toEqual(before);
       expect([
-        ...(await f.database.client`SELECT * FROM kabiro.operation
-          WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`),
+        ...(await f.database.client`SELECT * FROM kabiro.installation_setting
+          WHERE key='attachment_storage'`),
       ]).toEqual(installationBefore);
     }
     function transfer() {
@@ -181,8 +181,8 @@ test("Source-only retained checkpoints require every matching chunk and manifest
     for (const [key, data] of original.blobs) expect(replacement.blobs.get(key)).toEqual(data);
     expect(await source.lease(f.workspaceID)).toEqual(before);
     expect([
-      ...(await f.database.client`SELECT * FROM kabiro.operation
-        WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`),
+      ...(await f.database.client`SELECT * FROM kabiro.installation_setting
+        WHERE key='attachment_storage'`),
     ]).toEqual(installationBefore);
   } finally {
     await source.close();

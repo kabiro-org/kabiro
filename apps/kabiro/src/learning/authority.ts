@@ -1,8 +1,9 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
+import { learningPolicy } from "#db/schema";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
+import { policyScopeKey } from "./command-ledger";
 
 export async function learningAuthorityIn(
   sql: DatabaseTransaction,
@@ -27,22 +28,17 @@ export async function learningEnabledIn(
   await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`learning-policy:${projectId}:project`}, 0))`;
   if (ownerId)
     await sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`learning-policy:${projectId}:${ownerId}`}, 0))`;
-  const projectKey = `learning.policy:${projectId}:project`;
+  const projectKey = policyScopeKey(projectId, null);
   const [disabled] = await drizzleTransaction(sql)
-    .select({ id: operation.id })
-    .from(operation)
+    .select({ scopeKey: learningPolicy.scopeKey })
+    .from(learningPolicy)
     .where(
       and(
-        eq(operation.kind, "learning.policy"),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectId),
+        eq(learningPolicy.projectId, projectId),
         ownerId === null
-          ? eq(operation.idempotencyKey, projectKey)
-          : inArray(operation.idempotencyKey, [
-              projectKey,
-              `learning.policy:${projectId}:${ownerId}`,
-            ]),
-        eq(operation.state, "disabled"),
+          ? eq(learningPolicy.scopeKey, projectKey)
+          : inArray(learningPolicy.scopeKey, [projectKey, policyScopeKey(projectId, ownerId)]),
+        eq(learningPolicy.enabled, false),
       ),
     )
     .limit(1);

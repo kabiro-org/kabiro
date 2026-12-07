@@ -844,12 +844,9 @@ test.each(["pending", "succeeded"] as const)(
       ).toHaveLength(0);
       await controller.reconcile(f.owned.changeID);
       const promotions = await f.database.client`
-        SELECT id,payload->>'commitSha' AS commit_sha,
-          payload->>'previousRuntimeAttemptId' AS previous_runtime_attempt_id,
-          payload->>'replacementRuntimeAttemptId' AS replacement_runtime_attempt_id,
-          state,(payload->>'ordinal')::integer AS ordinal
-        FROM kabiro.operation
-        WHERE kind='delivery.promotion' AND scope_type='change' AND scope_id=${f.owned.changeID}`;
+        SELECT id,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,state,ordinal
+        FROM kabiro.staging_promotion
+        WHERE change_id=${f.owned.changeID}`;
       expect(promotions).toHaveLength(1);
       expect(promotions[0]).toMatchObject({
         commit_sha: f.sha,
@@ -865,8 +862,8 @@ test.each(["pending", "succeeded"] as const)(
         WHERE kind='delivery.merge' AND scope_type='change' AND scope_id=${f.owned.changeID}`;
       await controller.reconcile(f.owned.changeID);
       expect(
-        await f.database.client`SELECT id FROM kabiro.operation
-          WHERE kind='delivery.promotion' AND scope_type='change' AND scope_id=${f.owned.changeID}`,
+        await f.database.client`SELECT id FROM kabiro.staging_promotion
+          WHERE change_id=${f.owned.changeID}`,
       ).toHaveLength(1);
       expect(starts).toEqual([promotions[0]?.["id"]]);
       expect(
@@ -897,16 +894,11 @@ test("promotion retains the healthy Staging while starting, then retries only ow
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
     await f.approvedMerge();
     const promotion = crypto.randomUUID();
-    await f.database.client`INSERT INTO kabiro.operation(
-      id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${promotion},'delivery.promotion','change',${f.owned.changeID},
-        ${`delivery.promotion:${f.owned.changeID}:1`},${`delivery.promotion:${f.owned.projectID}`},'pending',
-        jsonb_build_object(
-          'changeId',${f.owned.changeID}::text,'projectId',${f.owned.projectID}::text,
-          'commitSha',${f.sha}::text,'previousRuntimeAttemptId',${previous}::text,
-          'replacementRuntimeAttemptId',NULL::text,'ordinal',1,
-          'supersedesId',NULL::text,'retryCommandId',NULL::text
-        ),${f.owned.userID})`;
+    await f.database.client`INSERT INTO kabiro.staging_promotion(
+      id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+      supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by)
+      VALUES(${promotion},${f.owned.changeID},${f.owned.projectID},1,${f.sha},${previous},NULL,
+        NULL,NULL,'pending',${`delivery.promotion:${f.owned.projectID}`},${`delivery.promotion:${f.owned.changeID}:1`},${f.owned.userID})`;
     const replacement = await f.native.startStaging(f.owned.userID, promotion);
     const stopped: string[] = [];
     const paused: string[] = [];
@@ -989,23 +981,18 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     const previous = await f.native.startStaging(f.owned.userID);
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${previous}`;
     await f.approvedMerge();
-    await f.database.client`INSERT INTO kabiro.operation(
-      id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${promotion},'delivery.promotion','change',${f.owned.changeID},
-        ${`delivery.promotion:${f.owned.changeID}:1`},${`delivery.promotion:${f.owned.projectID}`},'pending',
-        jsonb_build_object(
-          'changeId',${f.owned.changeID}::text,'projectId',${f.owned.projectID}::text,
-          'commitSha',${f.sha}::text,'previousRuntimeAttemptId',${previous}::text,
-          'replacementRuntimeAttemptId',NULL::text,'ordinal',1,
-          'supersedesId',NULL::text,'retryCommandId',NULL::text
-        ),${f.owned.userID})`;
+    await f.database.client`INSERT INTO kabiro.staging_promotion(
+      id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+      supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by)
+      VALUES(${promotion},${f.owned.changeID},${f.owned.projectID},1,${f.sha},${previous},NULL,
+        NULL,NULL,'pending',${`delivery.promotion:${f.owned.projectID}`},${`delivery.promotion:${f.owned.changeID}:1`},${f.owned.userID})`;
     const failed = await f.native.startStaging(f.owned.userID, promotion);
     await f.database.client`UPDATE kabiro.runtime_attempt SET state='failed',
       failure='missing Main-Preview configuration' WHERE id=${failed}`;
-    await f.database.client`UPDATE kabiro.operation SET state='failed',active_key=NULL,
-      error='Replacement Staging failed before readiness',completed_at=now() WHERE id=${promotion}`;
+    await f.database.client`UPDATE kabiro.staging_promotion SET state='failed',active_key=NULL,
+      last_error='Replacement Staging failed before readiness',completed_at=now() WHERE id=${promotion}`;
     const [original] = await f.database
-      .client`SELECT * FROM kabiro.operation WHERE id=${promotion}`;
+      .client`SELECT * FROM kabiro.staging_promotion WHERE id=${promotion}`;
     if (!original) throw new Error("Missing original failed Promotion fixture");
     const starts: string[] = [];
     const stops: string[] = [];
@@ -1017,9 +1004,8 @@ test("failed Promotion retry preserves its original attempt and admits one new e
           throw new Error("Retry must not repeat Verification");
         },
         startStagingReplacement: async (id, userID) => {
-          const [intent] = await f.database.client`SELECT payload->>'commitSha' AS commit_sha,
-            payload->>'previousRuntimeAttemptId' AS previous_runtime_attempt_id
-            FROM kabiro.operation WHERE id=${id} AND kind='delivery.promotion'`;
+          const [intent] = await f.database.client`SELECT commit_sha,previous_runtime_attempt_id
+            FROM kabiro.staging_promotion WHERE id=${id}`;
           expect(intent).toMatchObject({
             commit_sha: f.sha,
             previous_runtime_attempt_id: previous,
@@ -1101,11 +1087,10 @@ test("failed Promotion retry preserves its original attempt and admits one new e
         .client`SELECT id FROM kabiro.audit_event WHERE kind='usage.policy_command' AND id=${command}`,
     ).toHaveLength(0);
     expect(
-      await f.database
-        .client`SELECT id FROM kabiro.operation WHERE id=${command} AND kind='delivery.promotion'`,
+      await f.database.client`SELECT id FROM kabiro.staging_promotion WHERE id=${command}`,
     ).toHaveLength(0);
     expect(
-      (await f.database.client`SELECT * FROM kabiro.operation WHERE id=${promotion}`)[0],
+      (await f.database.client`SELECT * FROM kabiro.staging_promotion WHERE id=${promotion}`)[0],
     ).toEqual(original);
     expect(starts).toEqual([]);
     await Promise.all([
@@ -1122,7 +1107,7 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     expect((await controller.get(f.owned.changeID))?.["promotionId"]).toBe(command);
     expect((await controller.get(f.owned.changeID))?.["promotionState"]).toBe("starting");
     expect(
-      (await f.database.client`SELECT * FROM kabiro.operation WHERE id=${promotion}`)[0],
+      (await f.database.client`SELECT * FROM kabiro.staging_promotion WHERE id=${promotion}`)[0],
     ).toEqual(original);
     expect(
       (
@@ -1143,10 +1128,10 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     ).rejects.toThrow("retry changed target");
     const resetOriginal = async () => {
       await f.database
-        .client`UPDATE kabiro.operation SET state='pending',active_key=${`delivery.promotion:${f.owned.projectID}`},completed_at=NULL
+        .client`UPDATE kabiro.staging_promotion SET state='pending',active_key=${`delivery.promotion:${f.owned.projectID}`},completed_at=NULL
         WHERE id=${promotion}`;
     };
-    await expect(resetOriginal()).rejects.toThrow("operation_active_key_key");
+    await expect(resetOriginal()).rejects.toThrow("staging_promotion_active_key_key");
     await f.database
       .client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${replacement}`;
     await controller.reconcile(f.owned.changeID);
@@ -1162,7 +1147,7 @@ test("failed Promotion retry preserves its original attempt and admits one new e
     expect(stops).toEqual([previous]);
     expect(pauses).toEqual([f.owned.attemptID]);
     expect(
-      (await f.database.client`SELECT * FROM kabiro.operation WHERE id=${promotion}`)[0],
+      (await f.database.client`SELECT * FROM kabiro.staging_promotion WHERE id=${promotion}`)[0],
     ).toEqual(original);
     expect([
       ...(await f.database

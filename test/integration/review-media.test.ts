@@ -46,8 +46,8 @@ test("media completion uses the caller's savepoint and keeps completed content a
     expect(await media.bytes(id)).toEqual(data);
     expect(objects.blobs.size).toBe(1);
     const [storage] = await f.database.client<{ id: string }[]>`
-      SELECT id FROM kabiro.operation
-      WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`;
+      SELECT COALESCE(payload->>'id', key) AS id FROM kabiro.installation_setting
+      WHERE key='attachment_storage'`;
     expect([...objects.blobs.keys()]).toEqual([`kabiro-review/${storage?.id}/${id}`]);
   } finally {
     await f.dispose();

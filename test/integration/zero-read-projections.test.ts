@@ -193,7 +193,8 @@ test("bounded planning reads retain history search and subscribe to only the sel
     project = crypto.randomUUID();
   const active = crypto.randomUUID(),
     removed = crypto.randomUUID(),
-    page = crypto.randomUUID();
+    page = crypto.randomUUID(),
+    revision = crypto.randomUUID();
   const reference = "ffffff00-0000-4000-8000-000000000000";
   const leadingZero = "00000100-0000-4000-8000-000000000000";
   try {
@@ -238,16 +239,21 @@ test("bounded planning reads retain history search and subscribe to only the sel
     await database.client`INSERT INTO kabiro.knowledge_page
       (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
       VALUES(${page},${project},'invoice','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
+    await database.client`INSERT INTO kabiro.knowledge_revision
+      (id,page_id,ordinal,kind,title,body,generated_body,source_commit_sha,created_by)
+      VALUES(${revision},${page},1,'generated','Invoice','Selected page body','Selected page body',${"a".repeat(40)},${user})`;
+    await database.client`UPDATE kabiro.knowledge_page SET current_revision_id=${revision} WHERE id=${page}`;
     const outline = await zero.run(
       zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx }),
     );
     expect(outline).toHaveLength(1);
     expect(outline[0]).not.toHaveProperty("currentBody");
+    expect(outline[0]).not.toHaveProperty("currentRevision");
     expect(JSON.stringify(outline)).not.toContain("Selected page body");
     const selected = await zero.run(
       zeroQueries.knowledge.page.fn({ args: { projectId: project, pageId: page }, ctx }),
     );
-    expect(selected?.currentBody).toBe("Selected page body");
+    expect(selected?.currentRevision?.body).toBe("Selected page body");
     await database.client`UPDATE kabiro.knowledge_page SET title='Revised invoice',version=version+1 WHERE id=${page}`;
     expect(
       (await zero.run(zeroQueries.knowledge.outline.fn({ args: { projectId: project }, ctx })))[0]

@@ -1,6 +1,8 @@
 import { and, desc, eq, gt, gte, isNull, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
+import { drizzleTransaction } from "#db/client";
+import { learningPolicy, learningReview, operation } from "#db/schema";
 import {
   applyLearningEdit,
   type LearningCase,
@@ -15,8 +17,6 @@ import {
   replayableCase,
 } from "#domain/conversation/learning-comparison";
 import { skillContentInput } from "#domain/conversation/skills";
-import { drizzleTransaction } from "#db/client";
-import { learningReview, operation } from "#db/schema";
 import { CommandError } from "../command-error";
 import { grantIn, loadedIn } from "./automation-candidates";
 import {
@@ -28,6 +28,7 @@ import {
   type LearningDatabase,
   type LearningTargets,
 } from "./automation-types";
+import { policyScopeKey } from "./command-ledger";
 import { relatedProposalEdit } from "./prior-proposals";
 
 type LearningDrizzle = ReturnType<typeof drizzleTransaction>;
@@ -47,17 +48,11 @@ async function loadCompletedReviewsForTrial(db: LearningDrizzle, row: Candidate)
     .select({ createdAt: originalReview.createdAt })
     .from(originalReview)
     .where(eq(originalReview.id, row.reviewId));
-  const policyKey = `learning.policy:${row.projectId}:${row.ownerId ?? "project"}`;
+  const scopeKey = policyScopeKey(row.projectId, row.ownerId);
   const grantedAt = db
-    .select({ updatedAt: operation.updatedAt })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, "learning.policy"),
-        eq(operation.scopeType, "project"),
-        eq(operation.idempotencyKey, policyKey),
-      ),
-    );
+    .select({ updatedAt: learningPolicy.updatedAt })
+    .from(learningPolicy)
+    .where(eq(learningPolicy.scopeKey, scopeKey));
   return db
     .select({
       input: learningReview.input,

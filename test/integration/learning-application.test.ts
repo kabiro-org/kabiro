@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import type { createDatabase } from "#db/client";
+import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import { createWorkReviewOutput } from "../../apps/kabiro/src/learning/judge-output";
@@ -457,9 +457,9 @@ test("concurrent Learning policy saves retain one version and exact immutable co
     const [policy] = await database.client<
       { enabled: boolean; automatic: boolean; version: number }[]
     >`
-      SELECT (payload->>'enabled')::boolean AS enabled,(payload->>'automaticSkills')::boolean AS automatic,(payload->>'version')::int AS version
-      FROM kabiro.operation
-      WHERE kind='learning.policy' AND idempotency_key=${`learning.policy:${owned.projectID}:project`}`;
+      SELECT enabled,automatic_skills AS automatic,version
+      FROM kabiro.learning_policy
+      WHERE scope_key=${`${owned.projectID}:project`}`;
     expect(policy).toEqual({
       enabled: winner.enabled,
       automatic: winner.automaticSkills,

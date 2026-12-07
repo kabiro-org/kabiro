@@ -596,8 +596,9 @@ export async function fixture(
             WHERE feedback_id IN (SELECT id FROM kabiro.review_feedback WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
+          await sql`DELETE FROM kabiro.staging_promotion WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.operation
-            WHERE kind IN ('delivery.promotion','delivery.merge','delivery.pull_request','delivery.branch_create')
+            WHERE kind IN ('delivery.merge','delivery.pull_request','delivery.branch_create')
               AND scope_type='change' AND scope_id=${changeID}`;
           await sql`DELETE FROM kabiro.delivery_approval WHERE change_id=${changeID}`;
           await sql`DELETE FROM kabiro.change_agent_session WHERE change_id = ${changeID}`;

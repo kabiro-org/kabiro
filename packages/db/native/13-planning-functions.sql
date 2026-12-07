@@ -91,10 +91,9 @@ CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURN
       JOIN kabiro.verification verification ON verification.id = approval.verification_id
         AND verification.change_id = change.id AND verification.commit_sha = merge.payload->>'commitSha'
         AND verification.state = 'succeeded'
-      JOIN kabiro.operation promotion ON promotion.kind = 'delivery.promotion'
-        AND promotion.scope_type = 'change' AND promotion.scope_id = change.id::text
-        AND promotion.payload->>'projectId' = edge.project_id::text
-        AND promotion.payload->>'commitSha' = merge.payload->>'commitSha'
+      JOIN kabiro.staging_promotion promotion ON promotion.change_id = change.id
+        AND promotion.project_id = edge.project_id
+        AND promotion.commit_sha = merge.payload->>'commitSha'
         AND promotion.state = 'succeeded'
       WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id
         AND change.state = 'delivered'

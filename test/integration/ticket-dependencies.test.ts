@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { changeIdentity } from "#domain/change/change";
 import { change as changeModel } from "#db/schema";
+import { changeIdentity } from "#domain/change/change";
 import type { createForgejoClient } from "#forge/forge";
 import { zeroQueries, zeroSchema } from "#zero-schema";
 import { zeroServerMutators } from "#zero-schema/server";
@@ -232,16 +232,11 @@ async function fixture() {
                 'approvalId', ${approvalId}::text, 'deliveryPolicyId', NULL::text
               ),
               jsonb_build_object('mergeSha', ${"d".repeat(40)}::text), ${userId}, now())`;
-          await sql`INSERT INTO kabiro.operation(
-            id, kind, scope_type, scope_id, idempotency_key, active_key, state, payload, created_by, completed_at)
-            VALUES (${crypto.randomUUID()}, 'delivery.promotion', 'change', ${changeId},
-              ${`delivery.promotion:${changeId}:1`}, NULL, 'succeeded',
-              jsonb_build_object(
-                'changeId', ${changeId}::text, 'projectId', ${projectId}::text,
-                'commitSha', ${"d".repeat(40)}::text, 'previousRuntimeAttemptId', NULL::text,
-                'replacementRuntimeAttemptId', NULL::text, 'ordinal', 1,
-                'supersedesId', NULL::text, 'retryCommandId', NULL::text
-              ), ${userId}, now())`;
+          await sql`INSERT INTO kabiro.staging_promotion(
+            id, change_id, project_id, ordinal, commit_sha, previous_runtime_attempt_id, replacement_runtime_attempt_id,
+            supersedes_id, retry_command_id, state, active_key, idempotency_key, created_by, completed_at)
+            VALUES (${crypto.randomUUID()}, ${changeId}, ${projectId}, 1, ${"d".repeat(40)}, NULL, NULL,
+              NULL, NULL, 'succeeded', NULL, ${`delivery.promotion:${changeId}:1`}, ${userId}, now())`;
           await sql`UPDATE kabiro.change SET state = 'delivered' WHERE id = ${changeId}`;
           await sql`UPDATE kabiro.ticket SET state = 'done' WHERE id = ${ticketId}`;
         });

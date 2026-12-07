@@ -60,13 +60,13 @@ export async function substrateIsolatedAuthorityIn(
     if (owner.isolatedID !== owner.promotionID)
       throw new CommandError("conflict", "Promotion execution identity is invalid");
     const [scope] = await sql<SubstrateIsolatedScope[]>`
-      SELECT promotion.payload->>'commitSha' AS revision,project.repository_url AS repository,
+      SELECT promotion.commit_sha AS revision,project.repository_url AS repository,
         project.actor_template_path AS "actorTemplatePath",NULL::text AS "runnerUUID",
         NULL::text AS "runnerToken",NULL::text AS "jobHandle",NULL::text AS version
-      FROM kabiro.operation promotion JOIN kabiro.change change ON change.id::text=promotion.scope_id
-      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id::text=promotion.payload->>'projectId'
+      FROM kabiro.staging_promotion promotion JOIN kabiro.change change ON change.id=promotion.change_id
+      JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id JOIN kabiro.project project ON project.id=promotion.project_id
       JOIN kabiro.operation merge ON merge.kind='delivery.merge' AND merge.scope_type='change' AND merge.scope_id=change.id::text
-        AND merge.payload->>'commitSha'=promotion.payload->>'commitSha'
+        AND merge.payload->>'commitSha'=promotion.commit_sha
         AND merge.state='succeeded' AND merge.result->>'mergeSha'=merge.payload->>'commitSha'
       JOIN kabiro.delivery_approval approval ON approval.id::text=merge.payload->>'approvalId'
         AND approval.change_id=change.id AND approval.commit_sha=merge.payload->>'commitSha'
@@ -75,14 +75,14 @@ export async function substrateIsolatedAuthorityIn(
       JOIN kabiro.candidate_review review ON review.id=approval.candidate_review_id AND review.verification_id=verification.id
         AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
       LEFT JOIN kabiro.operation preview ON preview.kind='delivery.staging_preview' AND preview.scope_type='project'
-        AND preview.scope_id=promotion.payload->>'projectId'
-      WHERE promotion.id=${owner.promotionID} AND promotion.kind='delivery.promotion' AND promotion.scope_type='change'
-        AND promotion.payload->>'projectId'=${projectID} AND change.project_id=${projectID}
+        AND preview.scope_id=promotion.project_id::text
+      WHERE promotion.id=${owner.promotionID}
+        AND promotion.project_id=${projectID} AND change.project_id=${projectID}
         AND ticket.trashed_at IS NULL AND EXISTS(SELECT 1 FROM kabiro.current_promotion WHERE id=promotion.id)
         AND ((promotion.state IN ('pending','starting','switching') AND change.state='delivering' AND change.cancel_requested_at IS NULL)
           OR (promotion.state='succeeded' AND change.state='delivered' AND preview.payload->>'runtimeAttemptId'=${attemptID}
-            AND preview.payload->>'revision'=promotion.payload->>'commitSha'))
-        AND ((promotion.payload->>'replacementRuntimeAttemptId') IS NULL OR promotion.payload->>'replacementRuntimeAttemptId'=${attemptID})
+            AND preview.payload->>'revision'=promotion.commit_sha))
+        AND (promotion.replacement_runtime_attempt_id IS NULL OR promotion.replacement_runtime_attempt_id=${attemptID})
       FOR UPDATE OF promotion,change,ticket`;
     if (!scope)
       throw new CommandError(

@@ -16,6 +16,7 @@ import {
   changeCommitOperation,
   operation as operationTable,
   runtimeAttempt,
+  stagingPromotion,
   substrateProvision,
   verification,
 } from "#db/schema";
@@ -206,21 +207,20 @@ export async function createIsolatedStartIntentIn(
     if (linked.length !== 1) throw new Error("Publication execution owner changed before binding");
   } else if (isolated.promotionID) {
     const linked = await db
-      .update(operationTable)
+      .update(stagingPromotion)
       .set({
-        payload: expression`jsonb_set(${operationTable.payload}, '{replacementRuntimeAttemptId}', to_jsonb(${ctx.attemptID}::text))`,
+        replacementRuntimeAttemptId: ctx.attemptID,
         state: "starting",
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(operationTable.id, isolated.promotionID),
-          eq(operationTable.kind, "delivery.promotion"),
-          expression`(${operationTable.payload}->>'replacementRuntimeAttemptId') IS NULL`,
-          eq(operationTable.state, "pending"),
+          eq(stagingPromotion.id, isolated.promotionID),
+          isNull(stagingPromotion.replacementRuntimeAttemptId),
+          eq(stagingPromotion.state, "pending"),
         ),
       )
-      .returning({ id: operationTable.id });
+      .returning({ id: stagingPromotion.id });
     if (linked.length !== 1) throw new Error("Promotion execution owner changed before binding");
   } else {
     const predecessor = alias(runtimeAttempt, "predecessor");

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { LearningEdit } from "#domain/conversation/learning";
 import type { createDatabase } from "#db/client";
+import type { LearningEdit } from "#domain/conversation/learning";
 import { createLearningAutomation } from "../../apps/kabiro/src/learning/automation";
 import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import type { WorkReviewInput } from "../../apps/kabiro/src/learning/judge-contract";
@@ -642,8 +642,8 @@ for (const fence of [
         const [policy] = await database.client<
           { version: number; enabled: boolean; automatic: boolean }[]
         >`
-          SELECT (payload->>'version')::int AS version,(payload->>'enabled')::boolean AS enabled,(payload->>'automaticSkills')::boolean AS automatic
-          FROM kabiro.operation WHERE kind='learning.policy' AND scope_type='project' AND scope_id=${value.projectID}`;
+          SELECT version,enabled,automatic_skills AS automatic
+          FROM kabiro.learning_policy WHERE scope_key=${`${value.projectID}:project`}`;
         expect(policy).toEqual({ version: 2, enabled: true, automatic: true });
       }
       if (fence === "cancel") {

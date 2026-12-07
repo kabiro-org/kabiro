@@ -22,23 +22,11 @@ export const codeReadResult = codeReadInput.extend({
   url: z.url(),
 });
 
-export type KnowledgePage = Pick<
-  PullRow<"knowledgePage", KabiroZeroSchema>,
-  | "id"
-  | "projectId"
-  | "slug"
-  | "title"
-  | "state"
-  | "version"
-  | "parentId"
-  | "sortOrder"
-  | "icon"
-  | "metadataVersion"
-  | "currentRevisionId"
-  | "currentBody"
->;
+export type KnowledgePageOutline = PullRow<"knowledgePage", KabiroZeroSchema>;
 
-export type KnowledgePageOutline = Omit<KnowledgePage, "currentBody">;
+export type KnowledgePage = KnowledgePageOutline & {
+  readonly currentRevision?: PullRow<"knowledgeRevision", KabiroZeroSchema> | undefined;
+};
 
 export const knowledgeSaveSchema = z.object({
   id: z.uuid(),

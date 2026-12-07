@@ -5,7 +5,12 @@ import {
   drizzleTransaction,
   withCoordinationConnection,
 } from "#db/client";
-import { change as changeTable, deliveryApproval, operation as operationTable } from "#db/schema";
+import {
+  change as changeTable,
+  deliveryApproval,
+  operation as operationTable,
+  stagingPromotion,
+} from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -276,37 +281,35 @@ export async function reconcileMerge(
       .onConflictDoNothing({ target: operationTable.idempotencyKey });
     const preview = alias(operationTable, "staging_preview");
     await tx
-      .insert(operationTable)
+      .insert(stagingPromotion)
       .select(
         tx
           .select({
             id: query<string>`${crypto.randomUUID()}::uuid`.as("id"),
-            kind: query<string>`${DELIVERY_PROMOTION_KIND}::text`.as("kind"),
-            scopeType: query<string>`'change'::text`.as("scope_type"),
-            scopeId: query<string>`${change.id}::text`.as("scope_id"),
-            idempotencyKey: query<string>`${`${DELIVERY_PROMOTION_KIND}:${change.id}:1`}::text`.as(
-              "idempotency_key",
+            changeId: query<string>`${change.id}::uuid`.as("change_id"),
+            projectId: query<string>`${change.projectID}::uuid`.as("project_id"),
+            ordinal: query<number>`1`.as("ordinal"),
+            commitSha: query<string>`${operation.commitSHA}::text`.as("commit_sha"),
+            previousRuntimeAttemptId: query<
+              string | null
+            >`NULLIF(${preview.payload}->>'runtimeAttemptId', '')::uuid`.as(
+              "previous_runtime_attempt_id",
             ),
+            replacementRuntimeAttemptId: query<null>`NULL::uuid`.as(
+              "replacement_runtime_attempt_id",
+            ),
+            supersedesId: query<null>`NULL::uuid`.as("supersedes_id"),
+            retryCommandId: query<null>`NULL::uuid`.as("retry_command_id"),
+            state: query<string>`'pending'::text`.as("state"),
+            lastError: query<null>`NULL::text`.as("last_error"),
             activeKey: query<string>`${`${DELIVERY_PROMOTION_KIND}:${change.projectID}`}::text`.as(
               "active_key",
             ),
-            state: query<string>`'pending'::text`.as("state"),
-            payload: query<Record<string, unknown>>`jsonb_build_object(
-              'changeId', ${change.id}::text,
-              'projectId', ${change.projectID}::text,
-              'commitSha', ${operation.commitSHA}::text,
-              'previousRuntimeAttemptId', (${preview.payload}->>'runtimeAttemptId')::text,
-              'replacementRuntimeAttemptId', NULL::text,
-              'ordinal', 1,
-              'supersedesId', NULL::text,
-              'retryCommandId', NULL::text
-            )`.as("payload"),
-            result: query<null>`NULL::jsonb`.as("result"),
-            error: query<null>`NULL::text`.as("error"),
+            idempotencyKey: query<string>`${`${DELIVERY_PROMOTION_KIND}:${change.id}:1`}::text`.as(
+              "idempotency_key",
+            ),
             createdBy: query<string>`${change.userID}::uuid`.as("created_by"),
-            leaseOwner: query<null>`NULL::text`.as("lease_owner"),
-            leaseExpiresAt: query<null>`NULL::timestamptz`.as("lease_expires_at"),
-            createdAt: query<Date>`now()`.as("created_at"),
+            requestedAt: query<Date>`now()`.as("requested_at"),
             updatedAt: query<Date>`now()`.as("updated_at"),
             completedAt: query<null>`NULL::timestamptz`.as("completed_at"),
           })

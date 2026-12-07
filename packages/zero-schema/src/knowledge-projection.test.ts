@@ -10,7 +10,7 @@ import {
   developmentWorkspace,
   epic,
   knowledgePage,
-  knowledgePageOutline,
+  knowledgeRevision,
   project,
   projectMembership,
   requirementApproval,
@@ -34,7 +34,7 @@ test("Zero includes exactly the nineteen allowed tables with Drizzle column iden
     epic,
     ticketDependency,
     knowledgePage,
-    knowledgePageOutline,
+    knowledgeRevision,
     ticketConversation,
     conversationEntry,
     requirementRevision,
@@ -68,9 +68,10 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
   expect(zeroSchema.tables.knowledgePage.columns).not.toHaveProperty("sourceCommitSha");
   expect(zeroSchema.tables.knowledgePage.columns).not.toHaveProperty("citations");
   expect(zeroSchema.tables.knowledgePage.columns).not.toHaveProperty("generatedBody");
-  expect(zeroSchema.tables.knowledgePage.columns).toHaveProperty("currentBody");
-  expect(zeroSchema.tables.knowledgePageOutline.columns).not.toHaveProperty("currentBody");
-  expect(zeroSchema.tables.knowledgePageOutline.columns).not.toHaveProperty("citations");
+  expect(zeroSchema.tables.knowledgePage.columns).not.toHaveProperty("currentBody");
+  expect(zeroSchema.tables.knowledgeRevision.columns).toHaveProperty("body");
+  expect(zeroSchema.tables.knowledgeRevision.columns).not.toHaveProperty("citations");
+  expect(zeroSchema.tables.knowledgeRevision.columns).not.toHaveProperty("generatedBody");
 
   expect(zeroSchema.tables.conversationEntry.columns).not.toHaveProperty("citations");
   expect(Object.keys(zeroSchema.tables.conversationEntry.columns).sort()).toEqual([

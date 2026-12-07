@@ -84,10 +84,6 @@ export function policyScopeKey(projectId: string, ownerId: string | null) {
   return `${projectId}:${ownerId ?? "project"}`;
 }
 
-export function policyIdempotencyKey(projectId: string, ownerId: string | null) {
-  return `learning.policy:${policyScopeKey(projectId, ownerId)}`;
-}
-
 export async function advisoryLock(db: ReturnType<typeof drizzleTransaction>, key: string) {
   await db.execute(typedSQL`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
 }

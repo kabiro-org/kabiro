@@ -1,7 +1,12 @@
 import { and, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { modelSettings, operation as operationTable, usageOperation } from "#db/schema";
+import {
+  installationSetting,
+  modelSettings,
+  operation as operationTable,
+  usageOperation,
+} from "#db/schema";
 import {
   type ModelProbeResult,
   modelProbeResult,
@@ -77,14 +82,9 @@ async function findRoleProbeReplayIn(
 
 async function assertMaintenanceAllowedIn(db: TransactionDB): Promise<void> {
   const [maintenance] = await db
-    .select({ state: operationTable.state })
-    .from(operationTable)
-    .where(
-      and(
-        eq(operationTable.kind, "installation.maintenance"),
-        eq(operationTable.idempotencyKey, "installation.maintenance:singleton"),
-      ),
-    )
+    .select({ state: installationSetting.state })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, "maintenance"))
     .for("share");
   if (!maintenance) throw new Error("Installation maintenance state is unavailable");
   if (maintenance.state === "enabled")

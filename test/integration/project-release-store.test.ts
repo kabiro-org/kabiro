@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { operation, projectRelease } from "#db/schema";
+import { releaseContract } from "#domain/project/release";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { releaseContract } from "#domain/project/release";
 import { CommandError } from "../../apps/kabiro/src/command-error";
 import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
 import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
@@ -174,20 +174,11 @@ test("release admission commits frozen intent before dispatch and rolls back con
     });
     await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow("Staging");
     // Retained delivered projection. The staging owner still creates its own bound runtime.
-    await f.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,completed_at)
-      VALUES(${crypto.randomUUID()},'delivery.promotion','change',${changeID},
-        ${`delivery.promotion:${changeID}:1`},'succeeded',
-        ${JSON.stringify({
-          changeId: changeID,
-          projectId: f.projectID,
-          commitSha: sha,
-          previousRuntimeAttemptId: null,
-          replacementRuntimeAttemptId: null,
-          ordinal: 1,
-          supersedesId: null,
-          retryCommandId: null,
-        })}::jsonb,now())`;
+    await f.database.client`INSERT INTO kabiro.staging_promotion(
+        id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+        supersedes_id,retry_command_id,state,idempotency_key,completed_at)
+      VALUES(${crypto.randomUUID()},${changeID},${f.projectID},1,${sha},NULL,NULL,
+        NULL,NULL,'succeeded',${`delivery.promotion:${changeID}:1`},now())`;
     head = "c".repeat(40);
     await expect(controller.publish(f.userID, f.projectID, command)).rejects.toThrow("Staging");
     head = sha;

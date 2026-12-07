@@ -14,6 +14,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   type LearningTrialStepRecord,
+  learningPolicy,
   learningReview,
   operation,
   learningProposal as proposalTable,
@@ -29,24 +30,23 @@ import {
   type LearningTargets,
   type RawCandidateRow,
 } from "./automation-types";
+import { policyScopeKey } from "./command-ledger";
 
 export async function grantIn(sql: DatabaseTransaction, row: Candidate) {
   await learningAuthorityIn(sql, row.actorId, row);
   if (!(await learningEnabledIn(sql, row.projectId, row.ownerId)))
     throw new CommandError("forbidden", "Learning is paused");
-  const policyKey = `learning.policy:${row.projectId}:${row.ownerId ?? "project"}`;
+  const scopeKey = policyScopeKey(row.projectId, row.ownerId);
   const [policy] = await drizzleTransaction(sql)
-    .select({ id: operation.id })
-    .from(operation)
+    .select({ scopeKey: learningPolicy.scopeKey })
+    .from(learningPolicy)
     .where(
       and(
-        eq(operation.kind, "learning.policy"),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, row.projectId),
-        eq(operation.idempotencyKey, policyKey),
-        eq(typedSQL<boolean>`(${operation.payload}->>'automaticSkills')::boolean`, true),
-        eq(typedSQL<number>`(${operation.payload}->>'version')::int`, row.policyVersion),
-        eq(typedSQL<string>`${operation.payload}->>'updatedBy'`, row.actorId),
+        eq(learningPolicy.scopeKey, scopeKey),
+        eq(learningPolicy.projectId, row.projectId),
+        eq(learningPolicy.automaticSkills, true),
+        eq(learningPolicy.version, row.policyVersion),
+        eq(learningPolicy.updatedBy, row.actorId),
       ),
     );
   if (!policy) throw new CommandError("forbidden", "Automatic Skill permission changed");
@@ -189,7 +189,6 @@ export async function queryCandidateRows(
   const phase = typedSQL<
     RawCandidateRow["phase"]
   >`case when ${proposalTable.application} is null then 'adopt' else 'recover' end`;
-  const policyOp = alias(operation, "policy_op");
   const trialOp = alias(operation, "trial_op");
   return database.db
     .select({
@@ -199,8 +198,8 @@ export async function queryCandidateRows(
       projectId: learningReview.projectId,
       ownerId: learningReview.ownerId,
       developerOnly: learningReview.developerOnly,
-      policyVersion: typedSQL<number>`(${policyOp.payload}->>'version')::int`,
-      actorId: typedSQL<string>`${policyOp.payload}->>'updatedBy'`,
+      policyVersion: learningPolicy.version,
+      actorId: learningPolicy.updatedBy,
       phase,
       applicationId: typedSQL<string | null>`${proposalTable.application}->>'id'`,
       appliedRevisionId: typedSQL<
@@ -210,25 +209,21 @@ export async function queryCandidateRows(
         number | null
       >`(${proposalTable.application}->>'appliedVersion')::int`,
       activation: typedSQL<unknown>`${proposalTable.application}->'activation'`,
-      proposalAfterGrant: typedSQL<boolean>`${gte(learningReview.createdAt, policyOp.updatedAt)}`,
+      proposalAfterGrant: typedSQL<boolean>`${gte(learningReview.createdAt, learningPolicy.updatedAt)}`,
     })
     .from(proposalTable)
     .innerJoin(learningReview, eq(learningReview.id, proposalTable.reviewId))
     .innerJoin(
-      policyOp,
-      and(
-        eq(policyOp.kind, "learning.policy"),
-        eq(policyOp.scopeType, "project"),
-        eq(
-          policyOp.idempotencyKey,
-          typedSQL<string>`'learning.policy:'||${learningReview.projectId}::text||':'||coalesce(${learningReview.ownerId}::text,'project')`,
-        ),
+      learningPolicy,
+      eq(
+        learningPolicy.scopeKey,
+        typedSQL<string>`${learningReview.projectId}::text||':'||coalesce(${learningReview.ownerId}::text,'project')`,
       ),
     )
     .where(
       and(
-        eq(policyOp.state, "enabled"),
-        eq(typedSQL<boolean>`(${policyOp.payload}->>'automaticSkills')::boolean`, true),
+        eq(learningPolicy.enabled, true),
+        eq(learningPolicy.automaticSkills, true),
         eq(learningReview.kind, "work"),
         eq(learningReview.state, "completed"),
         typedSQL<boolean>`not(${learningReview.input} @> '[{"activity":"setup"}]'::jsonb)`,

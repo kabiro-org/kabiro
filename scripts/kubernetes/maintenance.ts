@@ -12,8 +12,8 @@ const database = createDatabase(1);
 try {
   await waitForDatabase(database.client);
   const [schema] = await database.client<{ ready: boolean; baseline: boolean }[]>`
-    SELECT to_regclass('kabiro.operation') IS NOT NULL
-      AND EXISTS(SELECT 1 FROM kabiro.operation WHERE kind='installation.maintenance' AND idempotency_key='installation.maintenance:singleton') AS ready,
+    SELECT to_regclass('kabiro.installation_setting') IS NOT NULL
+      AND EXISTS(SELECT 1 FROM kabiro.installation_setting WHERE key='maintenance') AS ready,
       to_regclass('kabiro.agent_turn') IS NOT NULL AS baseline`;
   if (!schema?.ready) {
     // Helm also runs pre-upgrade hooks when explicitly retrying a failed first

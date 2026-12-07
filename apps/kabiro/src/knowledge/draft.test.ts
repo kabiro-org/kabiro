@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { acknowledgeDraft, draftDirty, draftFrom, readDraft, reconcileDraft } from "./draft";
+import {
+  acknowledgeDraft,
+  draftDirty,
+  draftFrom,
+  pageSnapshot,
+  readDraft,
+  reconcileDraft,
+} from "./draft";
 
 test("revisioned drafts adopt clean updates, merge disjoint edits and retain conflicting text", () => {
   const base = { id: "page", version: 1, title: "Guide", body: "First.\nLast." };
@@ -29,4 +36,31 @@ test("acknowledgements cannot regress newer revisions or update a different page
   expect(acknowledgeDraft(newer, submission, target)).toBe(newer);
   const other = draftFrom({ ...base, id: "other" });
   expect(acknowledgeDraft(other, submission, target)).toBe(other);
+});
+
+test.each([
+  {
+    name: "reads body from currentRevision and strips repeated title",
+    currentRevision: { body: "# Guide\n\nBody text." },
+    expectedBody: "Body text.",
+  },
+  {
+    name: "falls back to empty body when currentRevision is missing",
+    currentRevision: undefined,
+    expectedBody: "",
+  },
+])("pageSnapshot $name", ({ currentRevision, expectedBody }) => {
+  expect(
+    pageSnapshot({
+      id: "page",
+      version: 2,
+      title: "Guide",
+      currentRevision,
+    }),
+  ).toEqual({
+    id: "page",
+    version: 2,
+    title: "Guide",
+    body: expectedBody,
+  });
 });

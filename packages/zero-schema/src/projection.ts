@@ -13,8 +13,8 @@ import {
   epic,
   type isolatedRuntimeKind,
   knowledgePage,
-  knowledgePageOutline,
   type knowledgePageState,
+  knowledgeRevision,
   project,
   projectMembership,
   requirementApproval,
@@ -42,7 +42,7 @@ const tables = drizzleZeroConfig(
     epic,
     ticketDependency,
     knowledgePage,
-    knowledgePageOutline,
+    knowledgeRevision,
     ticketConversation,
     conversationEntry,
     requirementRevision,
@@ -122,25 +122,17 @@ const tables = drizzleZeroConfig(
         metadataVersion: number().from("metadata_version"),
         state: enumeration<(typeof knowledgePageState.enumValues)[number]>(),
         version: number(),
-        currentBody: true,
         currentRevisionId: true,
         createdAt: number().from("created_at"),
         updatedAt: number().from("updated_at"),
       },
-      knowledgePageOutline: {
+      knowledgeRevision: {
         id: true,
-        projectId: true,
-        slug: true,
+        pageId: true,
+        ordinal: number(),
         title: true,
-        parentId: true,
-        sortOrder: number().from("sort_order"),
-        icon: enumeration<"knowledge" | "home" | "ticket" | "ide" | "preview" | "settings">(),
-        metadataVersion: number().from("metadata_version"),
-        state: enumeration<(typeof knowledgePageState.enumValues)[number]>(),
-        version: number(),
-        currentRevisionId: true,
+        body: true,
         createdAt: number().from("created_at"),
-        updatedAt: number().from("updated_at"),
       },
       ticketConversation: {
         id: true,
@@ -323,8 +315,27 @@ export const schema = {
     },
     epic: { members },
     ticketDependency: { members },
-    knowledgePage: { members },
-    knowledgePageOutline: { members },
+    knowledgePage: {
+      members,
+      currentRevision: [
+        {
+          sourceField: ["currentRevisionId"],
+          destField: ["id"],
+          destSchema: "knowledgeRevision",
+          cardinality: "one",
+        },
+      ],
+    },
+    knowledgeRevision: {
+      page: [
+        {
+          sourceField: ["pageId"],
+          destField: ["id"],
+          destSchema: "knowledgePage",
+          cardinality: "one",
+        },
+      ],
+    },
     ticketConversation: {
       members,
       entries: [

@@ -5,7 +5,7 @@ import {
   withAdvisoryLock,
   withTryAdvisoryLock,
 } from "#db/client";
-import { operation } from "#db/schema";
+import { installationSetting, operation } from "#db/schema";
 import {
   type NativeCapacityNode,
   nativeCapacityAdmittedNodeReady,
@@ -305,14 +305,9 @@ export function createSubstrateCapacity(
     await sql`BEGIN`;
     try {
       const [maintenance] = await db
-        .select({ state: operation.state })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "installation.maintenance"),
-            eq(operation.idempotencyKey, "installation.maintenance:singleton"),
-          ),
-        )
+        .select({ state: installationSetting.state })
+        .from(installationSetting)
+        .where(eq(installationSetting.key, "maintenance"))
         .for("share");
       if (!maintenance) throw new Error("Installation maintenance state is unavailable");
       if (maintenance.state === "enabled") return { maintenanceEnabled: true };

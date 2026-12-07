@@ -1,12 +1,10 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull, lte, or } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, changeAgentSession, operation, runtimeAttempt } from "#db/schema";
-import { confirmUndispatchedReviewStopsIn } from "../agent/api";
-import { createAgentTurnStore } from "../agent/api";
+import { agentTurn, changeAgentSession, installationSetting, runtimeAttempt } from "#db/schema";
+import { confirmUndispatchedReviewStopsIn, createAgentTurnStore } from "../agent/api";
 import { createUsageJournal } from "../usage/api";
 
-const INSTALLATION_MAINTENANCE_KIND = "installation.maintenance";
-const INSTALLATION_MAINTENANCE_KEY = "installation.maintenance:singleton";
+const INSTALLATION_MAINTENANCE_KEY = "maintenance";
 
 type Database = ReturnType<typeof createDatabase>;
 export type RetainedMaintenanceStop = {
@@ -19,14 +17,9 @@ export type RetainedMaintenanceStop = {
 
 export async function installationInMaintenance(database: Database) {
   const [state] = await database.db
-    .select({ state: operation.state })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, INSTALLATION_MAINTENANCE_KIND),
-        eq(operation.idempotencyKey, INSTALLATION_MAINTENANCE_KEY),
-      ),
-    );
+    .select({ state: installationSetting.state })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
   if (!state) throw new Error("Installation maintenance state is unavailable");
   return state.state === "enabled";
 }
@@ -61,19 +54,14 @@ export async function beginInstallationMaintenance(
     if (await turns.quarantineExpiredProject(id)) await usage.abandon(`turn:${id}`);
   await database.client.begin(async (sql) => {
     const [state] = await drizzleTransaction(sql)
-      .update(operation)
+      .update(installationSetting)
       .set({
         state: "enabled",
         payload: expression`jsonb_build_object('singleton', true, 'enabled', true, 'requestedAt', now())`,
         updatedAt: expression`now()`,
       })
-      .where(
-        and(
-          eq(operation.kind, INSTALLATION_MAINTENANCE_KIND),
-          eq(operation.idempotencyKey, INSTALLATION_MAINTENANCE_KEY),
-        ),
-      )
-      .returning({ id: operation.id });
+      .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY))
+      .returning({ key: installationSetting.key });
     if (!state) throw new Error("Installation maintenance state is unavailable");
     // Only the same pure, fenced no-input proof used by normal Stop. Never
     // interrupt native work or equate an unknown Session with an empty one.
@@ -133,16 +121,11 @@ export async function beginInstallationMaintenance(
 
 export async function finishInstallationMaintenance(database: Database) {
   await database.db
-    .update(operation)
+    .update(installationSetting)
     .set({
       state: "disabled",
       payload: { singleton: true, enabled: false, requestedAt: null },
       updatedAt: expression`now()`,
     })
-    .where(
-      and(
-        eq(operation.kind, INSTALLATION_MAINTENANCE_KIND),
-        eq(operation.idempotencyKey, INSTALLATION_MAINTENANCE_KEY),
-      ),
-    );
+    .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
 }

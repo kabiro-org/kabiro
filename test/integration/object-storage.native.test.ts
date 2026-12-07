@@ -208,8 +208,8 @@ test("the chart-owned bucket retains attachments and ranged QA media through rep
     const video = new TextEncoder().encode("Retained QA recording with native byte ranges.");
     await media.publish(recordingID, video, 2000);
     const [storage] = await f.database.client<{ id: string }[]>`
-      SELECT id FROM kabiro.operation
-      WHERE kind='attachment.storage' AND idempotency_key='attachment.storage:singleton'`;
+      SELECT COALESCE(payload->>'id', key) AS id FROM kabiro.installation_setting
+      WHERE key='attachment_storage'`;
     const videoKey = `kabiro-review/${fixtureValue(storage, "storage").id}/${recordingID}`;
     const endpoint = fixtureValue(
       process.env["KABIRO_OBJECT_S3_ENDPOINT"],

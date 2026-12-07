@@ -33,13 +33,13 @@ export function pageSnapshot(page: {
   id: string;
   version: number;
   title: string;
-  currentBody: string;
+  currentRevision?: { readonly body: string } | undefined;
 }): PageSnapshot {
   return {
     id: page.id,
     version: page.version,
     title: page.title,
-    body: withoutRepeatedTitle(page.currentBody, page.title),
+    body: withoutRepeatedTitle(page.currentRevision?.body ?? "", page.title),
   };
 }
 export function draftFrom(base: PageSnapshot): KnowledgeDraft {

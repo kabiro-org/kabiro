@@ -81,7 +81,7 @@ BEGIN
     END IF;
   END IF;
   IF TG_TABLE_NAME='operation' THEN
-    IF record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion') AND record->>'scope_type'='change' THEN
+    IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
@@ -133,11 +133,11 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
     'change_agent_session','change_writer',
-    'delivery_approval',
+    'delivery_approval','staging_promotion',
     'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN
@@ -262,25 +262,6 @@ BEGIN
     FOR project IN SELECT id FROM kabiro.project ORDER BY id LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
     END LOOP;
-  END IF;
-  RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION kabiro.project_knowledge_page_outline() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  IF TG_OP='DELETE' THEN
-    DELETE FROM kabiro.knowledge_page_outline WHERE id=OLD.id;
-  ELSE
-    INSERT INTO kabiro.knowledge_page_outline
-      SELECT NEW.id,NEW.project_id,NEW.slug,NEW.title,NEW.parent_id,NEW.sort_order,NEW.icon,
-        NEW.metadata_version,NEW.state,NEW.version,NEW.current_revision_id,NEW.created_at,NEW.updated_at
-    ON CONFLICT (id) DO UPDATE SET
-      project_id=EXCLUDED.project_id,slug=EXCLUDED.slug,title=EXCLUDED.title,parent_id=EXCLUDED.parent_id,sort_order=EXCLUDED.sort_order,
-      icon=EXCLUDED.icon,metadata_version=EXCLUDED.metadata_version,state=EXCLUDED.state,
-      version=EXCLUDED.version,current_revision_id=EXCLUDED.current_revision_id,updated_at=EXCLUDED.updated_at;
   END IF;
   RETURN NULL;
 END;

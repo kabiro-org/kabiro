@@ -87,8 +87,8 @@ DECLARE
   paused boolean;
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.kind IN ('project.setup_inspection', 'knowledge.generation') THEN
-    SELECT (state = 'enabled') INTO paused FROM kabiro.operation
-      WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
+    SELECT (state = 'enabled') INTO paused FROM kabiro.installation_setting
+      WHERE key = 'maintenance'
       FOR SHARE;
     IF paused THEN
       RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
@@ -97,7 +97,7 @@ BEGIN
   END IF;
 
   CASE op_kind
-    WHEN 'attachment.storage', 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
+    WHEN 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
       IF TG_OP IN ('UPDATE', 'DELETE') THEN
         RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
       END IF;
@@ -254,8 +254,8 @@ CREATE FUNCTION kabiro.require_installation_admission() RETURNS trigger
     AS $$
 DECLARE paused boolean;
 BEGIN
-  SELECT (state = 'enabled') INTO paused FROM kabiro.operation
-    WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
+  SELECT (state = 'enabled') INTO paused FROM kabiro.installation_setting
+    WHERE key = 'maintenance'
     FOR SHARE;
   IF paused THEN
     RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
@@ -517,10 +517,9 @@ CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURN
       JOIN kabiro.verification verification ON verification.id = approval.verification_id
         AND verification.change_id = change.id AND verification.commit_sha = merge.payload->>'commitSha'
         AND verification.state = 'succeeded'
-      JOIN kabiro.operation promotion ON promotion.kind = 'delivery.promotion'
-        AND promotion.scope_type = 'change' AND promotion.scope_id = change.id::text
-        AND promotion.payload->>'projectId' = edge.project_id::text
-        AND promotion.payload->>'commitSha' = merge.payload->>'commitSha'
+      JOIN kabiro.staging_promotion promotion ON promotion.change_id = change.id
+        AND promotion.project_id = edge.project_id
+        AND promotion.commit_sha = merge.payload->>'commitSha'
         AND promotion.state = 'succeeded'
       WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id
         AND change.state = 'delivered'
@@ -1229,11 +1228,11 @@ BEGIN
           THEN RAISE EXCEPTION 'Native publication requires its exact active job and empty Project environment'; END IF;
       ELSIF NEW.intent->>'promotionID' IS NOT NULL THEN
         IF NEW.owner_id::text<>NEW.intent->>'promotionID' OR NOT EXISTS(
-          SELECT 1 FROM kabiro.operation promotion JOIN kabiro.change change ON change.id::text=promotion.payload->>'changeId'
+          SELECT 1 FROM kabiro.staging_promotion promotion JOIN kabiro.change change ON change.id=promotion.change_id
           JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
           JOIN kabiro.operation merge ON merge.kind='delivery.merge' AND merge.scope_type='change'
             AND merge.scope_id=change.id::text AND merge.state='succeeded'
-            AND merge.payload->>'commitSha'=promotion.payload->>'commitSha'
+            AND merge.payload->>'commitSha'=promotion.commit_sha
             AND merge.result->>'mergeSha'=merge.payload->>'commitSha'
           JOIN kabiro.delivery_approval approval ON approval.id::text=merge.payload->>'approvalId'
             AND approval.change_id=change.id AND approval.commit_sha=merge.payload->>'commitSha'
@@ -1241,11 +1240,10 @@ BEGIN
             AND verification.change_id=change.id AND verification.commit_sha=merge.payload->>'commitSha' AND verification.state='succeeded'
           JOIN kabiro.candidate_review review ON review.id=approval.candidate_review_id AND review.verification_id=verification.id
             AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
-          WHERE promotion.id=NEW.owner_id AND promotion.kind='delivery.promotion' AND promotion.scope_type='change'
-            AND promotion.scope_id=change.id::text
-            AND promotion.payload->>'projectId'=NEW.project_id::text AND change.project_id=NEW.project_id
-            AND promotion.payload->>'commitSha'=NEW.intent->>'revision' AND promotion.state='pending'
-            AND (promotion.payload->>'replacementRuntimeAttemptId') IS NULL AND change.state='delivering'
+          WHERE promotion.id=NEW.owner_id
+            AND promotion.project_id=NEW.project_id AND change.project_id=NEW.project_id
+            AND promotion.commit_sha=NEW.intent->>'revision' AND promotion.state='pending'
+            AND promotion.replacement_runtime_attempt_id IS NULL AND change.state='delivering'
             AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.current_promotion WHERE id=promotion.id))
           THEN RAISE EXCEPTION 'Native Staging replacement requires its approved exact-commit promotion'; END IF;
@@ -1426,7 +1424,7 @@ BEGIN
     END IF;
   END IF;
   IF TG_TABLE_NAME='operation' THEN
-    IF record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion') AND record->>'scope_type'='change' THEN
+    IF record->>'kind' IN ('delivery.merge','delivery.pull_request') AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
@@ -1478,11 +1476,11 @@ BEGIN
   END IF;
   IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
     'change_agent_session','change_writer',
-    'delivery_approval',
+    'delivery_approval','staging_promotion',
     'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN
@@ -1607,25 +1605,6 @@ BEGIN
     FOR project IN SELECT id FROM kabiro.project ORDER BY id LOOP
       PERFORM kabiro.touch_read_version(project,target_scope,project);
     END LOOP;
-  END IF;
-  RETURN NULL;
-END;
-$$;
-
-CREATE FUNCTION kabiro.project_knowledge_page_outline() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  IF TG_OP='DELETE' THEN
-    DELETE FROM kabiro.knowledge_page_outline WHERE id=OLD.id;
-  ELSE
-    INSERT INTO kabiro.knowledge_page_outline
-      SELECT NEW.id,NEW.project_id,NEW.slug,NEW.title,NEW.parent_id,NEW.sort_order,NEW.icon,
-        NEW.metadata_version,NEW.state,NEW.version,NEW.current_revision_id,NEW.created_at,NEW.updated_at
-    ON CONFLICT (id) DO UPDATE SET
-      project_id=EXCLUDED.project_id,slug=EXCLUDED.slug,title=EXCLUDED.title,parent_id=EXCLUDED.parent_id,sort_order=EXCLUDED.sort_order,
-      icon=EXCLUDED.icon,metadata_version=EXCLUDED.metadata_version,state=EXCLUDED.state,
-      version=EXCLUDED.version,current_revision_id=EXCLUDED.current_revision_id,updated_at=EXCLUDED.updated_at;
   END IF;
   RETURN NULL;
 END;
@@ -2161,6 +2140,15 @@ CREATE TABLE "kabiro"."inbox_receipt" (
 	CONSTRAINT "inbox_receipt_pkey" PRIMARY KEY("user_id","item_id")
 );
 
+CREATE TABLE "kabiro"."installation_setting" (
+	"key" text PRIMARY KEY NOT NULL,
+	"state" text NOT NULL,
+	"payload" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"updated_by" uuid,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "installation_setting_payload_check" CHECK (jsonb_typeof("kabiro"."installation_setting"."payload") = 'object'::text)
+);
+
 CREATE TABLE "auth"."jwks" (
 	"id" text PRIMARY KEY NOT NULL,
 	"publicKey" text NOT NULL,
@@ -2206,22 +2194,6 @@ CREATE TABLE "kabiro"."knowledge_page" (
 	CONSTRAINT "knowledge_page_version_check" CHECK ("kabiro"."knowledge_page"."version" > 0)
 );
 
-CREATE TABLE "kabiro"."knowledge_page_outline" (
-	"id" uuid PRIMARY KEY NOT NULL,
-	"project_id" uuid NOT NULL,
-	"slug" text NOT NULL,
-	"title" text NOT NULL,
-	"parent_id" uuid,
-	"sort_order" integer NOT NULL,
-	"icon" text NOT NULL,
-	"metadata_version" bigint NOT NULL,
-	"state" "kabiro"."knowledge_page_state" NOT NULL,
-	"version" bigint NOT NULL,
-	"current_revision_id" uuid,
-	"created_at" timestamp with time zone NOT NULL,
-	"updated_at" timestamp with time zone NOT NULL
-);
-
 CREATE TABLE "kabiro"."knowledge_revision" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"page_id" uuid NOT NULL,
@@ -2260,6 +2232,18 @@ CREATE TABLE "kabiro"."learning_case" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "learning_case_outcome_check" CHECK ("kabiro"."learning_case"."outcome" = ANY (ARRAY['completed'::text, 'failed'::text, 'interrupted'::text, 'unknown'::text])),
 	CONSTRAINT "learning_case_snapshot_check" CHECK (octet_length(("kabiro"."learning_case"."snapshot")::text) <= 65536)
+);
+
+CREATE TABLE "kabiro"."learning_policy" (
+	"scope_key" text PRIMARY KEY NOT NULL,
+	"project_id" uuid NOT NULL,
+	"owner_id" uuid,
+	"enabled" boolean DEFAULT false NOT NULL,
+	"automatic_skills" boolean DEFAULT false NOT NULL,
+	"version" integer DEFAULT 0 NOT NULL,
+	"updated_by" uuid NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "learning_policy_version_check" CHECK ("kabiro"."learning_policy"."version" >= 0)
 );
 
 CREATE TABLE "kabiro"."learning_proposal" (
@@ -3077,6 +3061,30 @@ CREATE TABLE "auth"."ssoProvider" (
 	CONSTRAINT "ssoProvider_providerId_key" UNIQUE("providerId")
 );
 
+CREATE TABLE "kabiro"."staging_promotion" (
+	"id" uuid PRIMARY KEY NOT NULL,
+	"change_id" uuid NOT NULL,
+	"project_id" uuid NOT NULL,
+	"ordinal" integer DEFAULT 1 NOT NULL,
+	"commit_sha" text NOT NULL,
+	"previous_runtime_attempt_id" uuid,
+	"replacement_runtime_attempt_id" uuid,
+	"supersedes_id" uuid,
+	"retry_command_id" uuid,
+	"state" text NOT NULL,
+	"last_error" text,
+	"active_key" text,
+	"idempotency_key" text,
+	"created_by" uuid,
+	"requested_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "staging_promotion_change_ordinal_key" UNIQUE("change_id","ordinal"),
+	CONSTRAINT "staging_promotion_active_key_key" UNIQUE("active_key"),
+	CONSTRAINT "staging_promotion_idempotency_key_key" UNIQUE("idempotency_key"),
+	CONSTRAINT "staging_promotion_ordinal_check" CHECK ("kabiro"."staging_promotion"."ordinal" >= 1)
+);
+
 CREATE TABLE "kabiro"."substrate_provision" (
 	"owner_id" uuid NOT NULL,
 	"kind" text NOT NULL,
@@ -3472,12 +3480,11 @@ ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_parent_id_project_id_fkey" FORE
 ALTER TABLE "kabiro"."epic" ADD CONSTRAINT "epic_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."execution_policy" ADD CONSTRAINT "execution_policy_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."inbox_receipt" ADD CONSTRAINT "inbox_receipt_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."installation_setting" ADD CONSTRAINT "installation_setting_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_current_revision_fk" FOREIGN KEY ("current_revision_id","id") REFERENCES "kabiro"."knowledge_revision"("id","page_id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_parent_project" FOREIGN KEY ("project_id","parent_id") REFERENCES "kabiro"."knowledge_page"("project_id","id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_page" ADD CONSTRAINT "knowledge_page_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."knowledge_page_outline" ADD CONSTRAINT "knowledge_page_outline_id_fkey" FOREIGN KEY ("id") REFERENCES "kabiro"."knowledge_page"("id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "kabiro"."knowledge_page_outline" ADD CONSTRAINT "knowledge_page_outline_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_revision" ADD CONSTRAINT "knowledge_revision_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_revision" ADD CONSTRAINT "knowledge_revision_generation_id_fkey" FOREIGN KEY ("generation_id") REFERENCES "kabiro"."operation"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."knowledge_revision" ADD CONSTRAINT "knowledge_revision_page_id_fkey" FOREIGN KEY ("page_id") REFERENCES "kabiro"."knowledge_page"("id") ON DELETE no action ON UPDATE no action;
@@ -3485,6 +3492,9 @@ ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_batch_fk" FOR
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_case" ADD CONSTRAINT "learning_case_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."learning_policy" ADD CONSTRAINT "learning_policy_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."learning_policy" ADD CONSTRAINT "learning_policy_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."learning_policy" ADD CONSTRAINT "learning_policy_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_decided_by_fkey" FOREIGN KEY ("decided_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_review_id_fkey" FOREIGN KEY ("review_id") REFERENCES "kabiro"."learning_review"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE no action ON UPDATE no action;
@@ -3582,6 +3592,9 @@ ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_library_id_
 ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_copied_from_fkey" FOREIGN KEY ("copied_from") REFERENCES "kabiro"."skill_revision"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_published_updated_by_fkey" FOREIGN KEY ("published_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."ssoProvider" ADD CONSTRAINT "ssoProvider_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."staging_promotion" ADD CONSTRAINT "staging_promotion_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."staging_promotion" ADD CONSTRAINT "staging_promotion_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."staging_promotion" ADD CONSTRAINT "staging_promotion_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."substrate_provision" ADD CONSTRAINT "substrate_provision_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."substrate_source" ADD CONSTRAINT "substrate_source_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."technical_design_revision" ADD CONSTRAINT "technical_design_revision_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -3670,9 +3683,9 @@ CREATE INDEX "knowledge_page_parent_order" ON "kabiro"."knowledge_page" USING bt
 CREATE INDEX "knowledge_page_search_idx" ON "kabiro"."knowledge_page" USING gin (to_tsvector('simple'::regconfig, (title || ' '::text) || current_body) tsvector_ops);
 CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (research_vector(title, current_body) tsvector_ops);
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
-CREATE INDEX "knowledge_page_outline_project" ON "kabiro"."knowledge_page_outline" USING btree ("project_id","state");
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE "kabiro"."learning_case"."selected";
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
+CREATE INDEX "learning_policy_project_idx" ON "kabiro"."learning_policy" USING btree ("project_id");
 CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'implementing'::text]));
 CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" USING btree ("ticket_id") WHERE ("kabiro"."monitoring_incident"."ticket_id" IS NOT NULL);
@@ -3727,6 +3740,8 @@ CREATE INDEX "scimSubject_profileSourceId_idx" ON "auth"."scimSubject" USING btr
 CREATE INDEX "scimUser_connectionId_idx" ON "auth"."scimUser" USING btree ("connectionId");
 CREATE INDEX "scimUser_provisioningDomainId_idx" ON "auth"."scimUser" USING btree ("provisioningDomainId");
 CREATE INDEX "scimUser_userId_idx" ON "auth"."scimUser" USING btree ("userId");
+CREATE INDEX "staging_promotion_change_ordinal_idx" ON "kabiro"."staging_promotion" USING btree ("change_id","ordinal" DESC NULLS FIRST);
+CREATE INDEX "staging_promotion_project_idx" ON "kabiro"."staging_promotion" USING btree ("project_id");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" USING btree ("project_id","epic_id");
 CREATE INDEX "ticket_project_updated_idx" ON "kabiro"."ticket" USING btree ("project_id","updated_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);
 CREATE INDEX "ticket_research_idx" ON "kabiro"."ticket" USING gin (research_vector(title, description) tsvector_ops);
@@ -3899,8 +3914,6 @@ CREATE TRIGGER verification_job_binding BEFORE UPDATE ON kabiro.verification FOR
 -- Native 62-projections-triggers.sql.
 -- Projections triggers. Run after all Drizzle tables, indexes and foreign keys.
 
-CREATE TRIGGER knowledge_page_outline AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page FOR EACH ROW EXECUTE FUNCTION kabiro.project_knowledge_page_outline();
-
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.account_access DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.agent_turn DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
@@ -3927,9 +3940,11 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.staging_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
@@ -3997,23 +4012,22 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 -- Run after all Drizzle tables. Retain the current-promotion projection and invoker security.
 
 CREATE VIEW kabiro.current_promotion WITH (security_invoker='true') AS
- SELECT DISTINCT ON (scope_id) id,
-    scope_id::uuid AS change_id,
-    (payload->>'projectId')::uuid AS project_id,
-    payload->>'commitSha' AS commit_sha,
-    NULLIF(payload->>'previousRuntimeAttemptId', '')::uuid AS previous_runtime_attempt_id,
-    NULLIF(payload->>'replacementRuntimeAttemptId', '')::uuid AS replacement_runtime_attempt_id,
+ SELECT DISTINCT ON (change_id) id,
+    change_id,
+    project_id,
+    commit_sha,
+    previous_runtime_attempt_id,
+    replacement_runtime_attempt_id,
     state,
-    error AS last_error,
-    created_at AS requested_at,
+    last_error,
+    requested_at,
     updated_at,
     completed_at,
-    (payload->>'ordinal')::integer AS ordinal,
-    NULLIF(payload->>'supersedesId', '')::uuid AS supersedes_id,
-    NULLIF(payload->>'retryCommandId', '')::uuid AS retry_command_id
-   FROM kabiro.operation
-  WHERE kind = 'delivery.promotion' AND scope_type = 'change'
-  ORDER BY scope_id, (payload->>'ordinal')::integer DESC;
+    ordinal,
+    supersedes_id,
+    retry_command_id
+   FROM kabiro.staging_promotion
+  ORDER BY change_id, ordinal DESC;
 
 -- Native 71-zero-publication.sql.
 -- Run after all Drizzle tables. Only these nineteen relations belong to Zero replication.
@@ -4034,7 +4048,7 @@ ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.epic;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page;
 
-ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page_outline;
+ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_revision;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project;
 
@@ -4062,12 +4076,12 @@ ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.verification;
 -- Seed the two installation singletons after tables and native guards.
 -- schema_migration registration belongs to the composer and its final source digest.
 
-INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
-VALUES(gen_random_uuid(),'installation.maintenance','installation','00000000-0000-0000-0000-000000000000','installation.maintenance:singleton',NULL,'disabled','{"singleton":true,"enabled":false,"requestedAt":null}'::jsonb);
+INSERT INTO kabiro.installation_setting(key,state,payload)
+VALUES('maintenance','disabled','{"singleton":true,"enabled":false,"requestedAt":null}'::jsonb);
 
-INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
-VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
+INSERT INTO kabiro.installation_setting(key,state,payload)
+VALUES('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'8faaeb687cbc47318c7475ee5824d3acb63f0351929cee16c1615b02a8c229ff');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f5b4bfda99f0a1af00c6123a6dedd8d46bffac3581951cde245f237ddf82eef2');
 COMMIT;

@@ -15,17 +15,17 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import {
   agentTurn,
   buildBrowserSession,
   candidateReview,
   change,
-  operation,
+  installationSetting,
   reviewFeedback,
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
+import { validateTerminalCastBytes } from "#domain/conversation/terminal-replay";
 import { CommandError } from "../command-error";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
 import { reviewChangeIn } from "./controller";
@@ -181,16 +181,15 @@ export function createReviewMedia(
 ) {
   async function key(id: string) {
     const [storage] = await database.db
-      .select({ id: operation.id })
-      .from(operation)
-      .where(
-        and(
-          eq(operation.kind, "attachment.storage"),
-          eq(operation.idempotencyKey, "attachment.storage:singleton"),
-        ),
-      );
+      .select({ key: installationSetting.key, payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, "attachment_storage"));
     if (!storage) throw new Error("Installation storage identity is unavailable");
-    return `kabiro-review/${storage.id}/${z.uuid().parse(id).toLowerCase()}`;
+    const storageId =
+      typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+        ? storage.payload["id"]
+        : storage.key;
+    return `kabiro-review/${storageId}/${z.uuid().parse(id).toLowerCase()}`;
   }
   async function stage(id: string, data: Uint8Array) {
     const sha = createHash("sha256").update(data).digest("hex");

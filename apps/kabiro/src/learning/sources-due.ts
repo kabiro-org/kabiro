@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
+  learningPolicy,
   operation as operationRecord,
   learningCase as savedCase,
   usageOperation,
@@ -22,7 +23,6 @@ import type { LearningDrizzle, LearningSourceCursor, SourceOperation } from "./s
 
 export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSourceCursor | null) {
   const wikiGeneration = alias(operationRecord, "wiki_generation");
-  const policyOperation = alias(operationRecord, "policy_op");
   const wikiID = typedSQL<string>`'wiki:'||${wikiGeneration.id}::text`;
   const due = db
     .select({
@@ -45,17 +45,15 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
         notLike(usageOperation.id, "wiki:%"),
         notExists(
           db
-            .select({ id: policyOperation.id })
-            .from(policyOperation)
+            .select({ scopeKey: learningPolicy.scopeKey })
+            .from(learningPolicy)
             .where(
               and(
-                eq(policyOperation.kind, "learning.policy"),
-                eq(policyOperation.scopeType, "project"),
                 eq(
-                  policyOperation.idempotencyKey,
-                  typedSQL<string>`'learning.policy:'||${usageOperation.projectId}::text||':project'`,
+                  learningPolicy.scopeKey,
+                  typedSQL<string>`${usageOperation.projectId}::text||':project'`,
                 ),
-                eq(policyOperation.state, "disabled"),
+                eq(learningPolicy.enabled, false),
               ),
             ),
         ),
@@ -93,17 +91,15 @@ export async function queryDueOperations(db: LearningDrizzle, cursor: LearningSo
             gt(wikiGeneration.completedAt, typedSQL`now()-interval '3 days'`),
             notExists(
               db
-                .select({ id: policyOperation.id })
-                .from(policyOperation)
+                .select({ scopeKey: learningPolicy.scopeKey })
+                .from(learningPolicy)
                 .where(
                   and(
-                    eq(policyOperation.kind, "learning.policy"),
-                    eq(policyOperation.scopeType, "project"),
                     eq(
-                      policyOperation.idempotencyKey,
-                      typedSQL<string>`'learning.policy:'||${wikiGeneration.scopeId}||':project'`,
+                      learningPolicy.scopeKey,
+                      typedSQL<string>`${wikiGeneration.scopeId}||':project'`,
                     ),
-                    eq(policyOperation.state, "disabled"),
+                    eq(learningPolicy.enabled, false),
                   ),
                 ),
             ),

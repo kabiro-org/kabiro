@@ -120,7 +120,7 @@ function ConflictCompareSection(props: {
           <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiSavedPage")}</h3>
           <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
             {withoutRepeatedTitle(
-              props.selectedPage?.currentBody ?? "",
+              props.selectedPage?.currentRevision?.body ?? "",
               props.selectedPage?.title ?? "",
             )}
           </pre>
@@ -178,7 +178,7 @@ export function WorkspaceDocument(props: {
   let sourceRequest = 0;
   let documentRoot: HTMLDivElement | undefined;
 
-  const draftTitle = () => props.draft?.title ?? "";
+  const draftTitle = () => props.draft?.title ?? props.selectedPage?.title ?? "";
   const draftBody = () => props.draft?.body ?? "";
 
   createEffect(

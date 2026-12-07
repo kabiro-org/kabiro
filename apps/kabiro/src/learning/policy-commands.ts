@@ -1,17 +1,17 @@
-import { and, count, eq, exists, isNull, ne, or, sql as typedSQL, isNotNull } from "drizzle-orm";
+import { and, count, eq, exists, isNotNull, isNull, ne, or, sql as typedSQL } from "drizzle-orm";
+import { drizzleTransaction } from "#db/client";
+import {
+  accountAccess,
+  learningCase as caseRecord,
+  learningPolicy,
+  learningReview,
+  projectMembership,
+} from "#db/schema";
 import {
   learningPolicyCommand,
   learningReviewNowCommand,
   legacyWikiCallPattern,
 } from "#domain/conversation/learning";
-import { drizzleTransaction } from "#db/client";
-import {
-  learningCase as caseRecord,
-  learningReview,
-  operation,
-  projectMembership,
-  accountAccess,
-} from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { learningAuthorityIn, learningEnabledIn } from "./authority";
@@ -19,7 +19,6 @@ import {
   advisoryLock,
   type LearningDatabase,
   ownerPredicate,
-  policyIdempotencyKey,
   policyScopeKey,
   recordLearningCommand,
   replayLearningCommand,
@@ -36,46 +35,35 @@ export async function setLearningPolicy(database: LearningDatabase, userId: stri
     const ownerId = input.scope === "personal" ? userId : null;
     const key = policyScopeKey(input.projectId, ownerId);
     await advisoryLock(db, `learning-policy:${key}`);
-    const policyKey = policyIdempotencyKey(input.projectId, ownerId);
     const [current] = await db
-      .select({ version: typedSQL<number>`(${operation.payload}->>'version')::int` })
-      .from(operation)
-      .where(and(eq(operation.kind, "learning.policy"), eq(operation.idempotencyKey, policyKey)));
+      .select({ version: learningPolicy.version })
+      .from(learningPolicy)
+      .where(eq(learningPolicy.scopeKey, key));
     if ((current?.version ?? 0) !== input.expectedVersion)
       throw new CommandError("conflict", "Learning settings changed. Reload before saving.");
-    const values = {
-      scopeKey: key,
-      projectId: input.projectId,
-      ownerId,
-      enabled: input.enabled,
-      automaticSkills: input.automaticSkills,
-      version: input.expectedVersion + 1,
-      updatedBy: userId,
-    };
-    const state = input.enabled ? "enabled" : "disabled";
+    const nextVersion = input.expectedVersion + 1;
     await db
-      .insert(operation)
+      .insert(learningPolicy)
       .values({
-        id: crypto.randomUUID(),
-        kind: "learning.policy",
-        scopeType: "project",
-        scopeId: input.projectId,
-        idempotencyKey: policyKey,
-        activeKey: null,
-        state,
-        createdBy: userId,
-        payload: values,
+        scopeKey: key,
+        projectId: input.projectId,
+        ownerId,
+        enabled: input.enabled,
+        automaticSkills: input.automaticSkills,
+        version: nextVersion,
+        updatedBy: userId,
       })
       .onConflictDoUpdate({
-        target: operation.idempotencyKey,
+        target: learningPolicy.scopeKey,
         set: {
-          state,
-          createdBy: userId,
-          payload: values,
+          enabled: input.enabled,
+          automaticSkills: input.automaticSkills,
+          version: nextVersion,
+          updatedBy: userId,
           updatedAt: typedSQL`now()`,
         },
       });
-    const result = { version: input.expectedVersion + 1 };
+    const result = { version: nextVersion };
     await recordLearningCommand(db, input.commandId, input.projectId, userId, input, result);
     return result;
   });

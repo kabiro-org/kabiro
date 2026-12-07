@@ -222,11 +222,15 @@ export function KnowledgeWorkspace(props: {
     retainDraft();
   });
 
+  function readyPageSnapshot(page: KnowledgePage | undefined) {
+    if (!page || (page.currentRevisionId && !page.currentRevision)) return undefined;
+    return pageSnapshot(page);
+  }
+
   createEffect(
     () => ({
       key: documentKey(),
-      incoming:
-        props.selectedPage && !props.openDocument ? pageSnapshot(props.selectedPage) : undefined,
+      incoming: !props.openDocument ? readyPageSnapshot(props.selectedPage) : undefined,
     }),
     ({ key, incoming }) => {
       if (key === draftKey) return;
@@ -241,7 +245,7 @@ export function KnowledgeWorkspace(props: {
         /* In-memory drafts remain available. */
       }
       const next = incoming;
-      setDraft(next ? (retained ? reconcileDraft(retained, next) : draftFrom(next)) : undefined);
+      setDraft(next ? (retained ? reconcileDraft(retained, next) : draftFrom(next)) : retained);
       setEditing(!!retained);
       setSaveState(submissions.get(key)?.kind === "save" ? "saving" : "idle");
       setSaveError("");
@@ -252,12 +256,22 @@ export function KnowledgeWorkspace(props: {
   );
 
   createEffect(
-    () =>
-      props.selectedPage && !props.openDocument ? pageSnapshot(props.selectedPage) : undefined,
+    () => (!props.openDocument ? readyPageSnapshot(props.selectedPage) : undefined),
     (incoming) => {
       // Reconcile an observed server revision against one snapshot of local work.
+      if (!incoming) return;
       const current = untrack(draft);
-      if (!incoming || current?.base.id !== incoming.id) return;
+      if (!current) {
+        let retained = draftKey ? draftStore.get(draftKey) : undefined;
+        try {
+          retained ??= draftKey ? readDraft(draftKey, localStorage) : undefined;
+        } catch {
+          /* In-memory drafts remain available. */
+        }
+        setDraft(retained ? reconcileDraft(retained, incoming) : draftFrom(incoming));
+        return;
+      }
+      if (current.base.id !== incoming.id) return;
       const submitted = draftKey ? submissions.get(draftKey) : undefined;
       const ownWrite =
         submitted &&
@@ -326,17 +340,17 @@ export function KnowledgeWorkspace(props: {
   }
 
   function keepDraft() {
-    const page = props.selectedPage;
+    const snapshot = readyPageSnapshot(props.selectedPage);
     const current = draft();
-    if (!page || !current) return;
-    setDraft({ ...current, base: pageSnapshot(page), conflict: false });
+    if (!snapshot || !current) return;
+    setDraft({ ...current, base: snapshot, conflict: false });
     scheduleSave();
   }
 
   function useSavedPage() {
-    const page = props.selectedPage;
-    if (!page) return;
-    setDraft(draftFrom(pageSnapshot(page)));
+    const snapshot = readyPageSnapshot(props.selectedPage);
+    if (!snapshot) return;
+    setDraft(draftFrom(snapshot));
     retainDraft();
   }
 
@@ -397,9 +411,9 @@ export function KnowledgeWorkspace(props: {
         setSaveError(
           cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.wikiSaveFailed"),
         );
-        const page = props.selectedPage;
+        const snapshot = readyPageSnapshot(props.selectedPage);
         const current = draft();
-        if (page && current) setDraft(reconcileDraft(current, pageSnapshot(page)));
+        if (snapshot && current) setDraft(reconcileDraft(current, snapshot));
         retainDraft();
       }
     } finally {

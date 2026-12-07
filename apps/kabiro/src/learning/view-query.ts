@@ -3,6 +3,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
+  learningPolicy,
   learningReview,
   operation,
   learningProposal as proposalRecord,
@@ -14,7 +15,7 @@ import {
   type LearningAccess,
   type LearningDatabase,
   type LearningTargets,
-  policyIdempotencyKey,
+  policyScopeKey,
   resolveLearningRights,
   reviewVisibility,
   tryAuthorizeTarget,
@@ -50,24 +51,19 @@ async function loadPoliciesForView(
   ownerId: string | null,
 ) {
   if (!projectId) return [];
-  const policyKeys = ownerId
-    ? [policyIdempotencyKey(projectId, null), policyIdempotencyKey(projectId, ownerId)]
-    : [policyIdempotencyKey(projectId, null)];
+  const scopeKeys = ownerId
+    ? [policyScopeKey(projectId, null), policyScopeKey(projectId, ownerId)]
+    : [policyScopeKey(projectId, null)];
   return db
     .select({
-      ownerId: typedSQL<string | null>`${operation.payload}->>'ownerId'`,
-      enabled: typedSQL<boolean>`(${operation.payload}->>'enabled')::boolean`,
-      automaticSkills: typedSQL<boolean>`(${operation.payload}->>'automaticSkills')::boolean`,
-      version: typedSQL<number>`(${operation.payload}->>'version')::int`,
+      ownerId: learningPolicy.ownerId,
+      enabled: learningPolicy.enabled,
+      automaticSkills: learningPolicy.automaticSkills,
+      version: learningPolicy.version,
     })
-    .from(operation)
+    .from(learningPolicy)
     .where(
-      and(
-        eq(operation.kind, "learning.policy"),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectId),
-        inArray(operation.idempotencyKey, policyKeys),
-      ),
+      and(eq(learningPolicy.projectId, projectId), inArray(learningPolicy.scopeKey, scopeKeys)),
     );
 }
 

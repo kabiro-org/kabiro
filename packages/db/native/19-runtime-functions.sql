@@ -359,11 +359,11 @@ BEGIN
           THEN RAISE EXCEPTION 'Native publication requires its exact active job and empty Project environment'; END IF;
       ELSIF NEW.intent->>'promotionID' IS NOT NULL THEN
         IF NEW.owner_id::text<>NEW.intent->>'promotionID' OR NOT EXISTS(
-          SELECT 1 FROM kabiro.operation promotion JOIN kabiro.change change ON change.id::text=promotion.payload->>'changeId'
+          SELECT 1 FROM kabiro.staging_promotion promotion JOIN kabiro.change change ON change.id=promotion.change_id
           JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
           JOIN kabiro.operation merge ON merge.kind='delivery.merge' AND merge.scope_type='change'
             AND merge.scope_id=change.id::text AND merge.state='succeeded'
-            AND merge.payload->>'commitSha'=promotion.payload->>'commitSha'
+            AND merge.payload->>'commitSha'=promotion.commit_sha
             AND merge.result->>'mergeSha'=merge.payload->>'commitSha'
           JOIN kabiro.delivery_approval approval ON approval.id::text=merge.payload->>'approvalId'
             AND approval.change_id=change.id AND approval.commit_sha=merge.payload->>'commitSha'
@@ -371,11 +371,10 @@ BEGIN
             AND verification.change_id=change.id AND verification.commit_sha=merge.payload->>'commitSha' AND verification.state='succeeded'
           JOIN kabiro.candidate_review review ON review.id=approval.candidate_review_id AND review.verification_id=verification.id
             AND review.change_id=change.id AND review.commit_sha=merge.payload->>'commitSha' AND review.state='passed'
-          WHERE promotion.id=NEW.owner_id AND promotion.kind='delivery.promotion' AND promotion.scope_type='change'
-            AND promotion.scope_id=change.id::text
-            AND promotion.payload->>'projectId'=NEW.project_id::text AND change.project_id=NEW.project_id
-            AND promotion.payload->>'commitSha'=NEW.intent->>'revision' AND promotion.state='pending'
-            AND (promotion.payload->>'replacementRuntimeAttemptId') IS NULL AND change.state='delivering'
+          WHERE promotion.id=NEW.owner_id
+            AND promotion.project_id=NEW.project_id AND change.project_id=NEW.project_id
+            AND promotion.commit_sha=NEW.intent->>'revision' AND promotion.state='pending'
+            AND promotion.replacement_runtime_attempt_id IS NULL AND change.state='delivering'
             AND change.cancel_requested_at IS NULL AND ticket.trashed_at IS NULL
             AND EXISTS(SELECT 1 FROM kabiro.current_promotion WHERE id=promotion.id))
           THEN RAISE EXCEPTION 'Native Staging replacement requires its approved exact-commit promotion'; END IF;

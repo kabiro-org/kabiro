@@ -8,6 +8,7 @@ import {
   runtimeConnectorTokens,
   runtimeIdentity,
 } from "#domain/runtime/identity";
+import { parseSystemContract } from "#domain/system-contract/system-contract";
 import {
   type NativeActor,
   nativeActor,
@@ -15,7 +16,6 @@ import {
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
-import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createDeliveryPromotion } from "../../apps/kabiro/src/delivery/promotion";
 import { retryPromotion } from "../../apps/kabiro/src/delivery/promotion-retry";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
@@ -29,8 +29,8 @@ import {
   substrateStagingOwner,
 } from "../../apps/kabiro/src/runtime/substrate-isolated-grant";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { nativeProjectTemplate } from "../fixtures/native-project";
 import { envForgejoClient } from "../fixtures/env-forge-client";
+import { nativeProjectTemplate } from "../fixtures/native-project";
 import { substrateFixture } from "../fixtures/substrate";
 
 async function isolatedFixture() {
@@ -187,9 +187,9 @@ async function isolatedFixture() {
               SELECT 1 FROM kabiro.operation WHERE id=isolated.owner_id AND kind='releases.attempt'
                 AND payload->>'runtimeAttemptId'=attempt.id::text)
             WHEN attempt.binding_intent->>'promotionID' IS NOT NULL THEN EXISTS(
-              SELECT 1 FROM kabiro.operation
-              WHERE id=(attempt.binding_intent->>'promotionID')::uuid AND kind='delivery.promotion'
-                AND payload->>'replacementRuntimeAttemptId'=attempt.id::text
+              SELECT 1 FROM kabiro.staging_promotion
+              WHERE id=(attempt.binding_intent->>'promotionID')::uuid
+                AND replacement_runtime_attempt_id=attempt.id
                 AND state='starting')
             ELSE EXISTS(SELECT 1 FROM kabiro.operation
               WHERE kind='delivery.staging_preview' AND scope_type='project'
@@ -1033,16 +1033,11 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
           'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
         ),
         jsonb_build_object('mergeSha',${owned.revision}::text),${f.userID},now())`;
-      await f.database.client`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-      VALUES(${promotionID},'delivery.promotion','change',${f.changeID},
-        ${`delivery.promotion:${f.changeID}:1`},${`delivery.promotion:${f.projectID}`},'pending',
-        jsonb_build_object(
-          'changeId',${f.changeID}::text,'projectId',${f.projectID}::text,
-          'commitSha',${owned.revision}::text,'previousRuntimeAttemptId',${original.id}::text,
-          'replacementRuntimeAttemptId',NULL::text,'ordinal',1,
-          'supersedesId',NULL::text,'retryCommandId',NULL::text
-        ),${f.userID})`;
+      await f.database.client`INSERT INTO kabiro.staging_promotion(
+        id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+        supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by)
+      VALUES(${promotionID},${f.changeID},${f.projectID},1,${owned.revision},${original.id},NULL,
+        NULL,NULL,'pending',${`delivery.promotion:${f.projectID}`},${`delivery.promotion:${f.changeID}:1`},${f.userID})`;
       const before = owned.creates.get("Actor");
       if (reviewState !== "passed") {
         await expect(runtime.startStagingReplacement(promotionID, f.userID)).rejects.toThrow(
@@ -1099,9 +1094,8 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
         });
         await promote(change, { owner: "owned", name: "staging" });
         const [promotion] = await f.database.client`
-          SELECT state,error AS last_error,
-            payload->>'replacementRuntimeAttemptId' AS replacement_runtime_attempt_id
-          FROM kabiro.operation WHERE id=${promotionID} AND kind='delivery.promotion'`;
+          SELECT state,last_error,replacement_runtime_attempt_id
+          FROM kabiro.staging_promotion WHERE id=${promotionID}`;
         expect(promotion).toEqual({
           state: scenario === "capacity-refused" ? "failed" : "starting",
           last_error:
@@ -1197,7 +1191,7 @@ test.each(["missing", "pending", "passed", "capacity-refused", "unknown-resume"]
       expect(
         (
           await f.database.client`
-            SELECT state FROM kabiro.operation WHERE id=${promotionID} AND kind='delivery.promotion'`
+            SELECT state FROM kabiro.staging_promotion WHERE id=${promotionID}`
         )[0]?.["state"],
       ).toBe("succeeded");
       expect(

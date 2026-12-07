@@ -19,14 +19,15 @@ import {
   changeAgentSession,
   changeAgentTurnIntent,
   developmentWorkspace,
+  installationSetting,
   operation as operationTable,
   runtimeAttempt,
   substrateProvision,
   substrateSource,
 } from "#db/schema";
 import { nativeSnapshot } from "#runtime-kubernetes/substrate-control";
-import type { RetainedStopTarget } from "../agent/api";
 import { templateInitialSourceRole } from "../access/api";
+import type { RetainedStopTarget } from "../agent/api";
 import { trackNativeOperation } from "./native-lock";
 import { allow, binding, inputStopVersion, locked, observe, profile } from "./substrate-exec-actor";
 import {
@@ -150,13 +151,12 @@ export async function stoppedWorkRetainedIn(
         isNull(runtimeAttempt.stopIntendedAt),
         exists(
           db
-            .select({ id: operationTable.id })
-            .from(operationTable)
+            .select({ key: installationSetting.key })
+            .from(installationSetting)
             .where(
               and(
-                eq(operationTable.kind, "installation.maintenance"),
-                eq(operationTable.idempotencyKey, "installation.maintenance:singleton"),
-                eq(operationTable.state, "enabled"),
+                eq(installationSetting.key, "maintenance"),
+                eq(installationSetting.state, "enabled"),
               ),
             ),
         ),

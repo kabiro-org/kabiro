@@ -1,8 +1,8 @@
 import { and, eq, sql as expression, type SQL } from "drizzle-orm";
 import { z } from "zod";
-import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { attachment, attachmentReference, operation } from "#db/schema";
+import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import type { ConvertedAttachment } from "./conversion-result";
@@ -21,8 +21,7 @@ export const ATTACHMENT_DRAFT_SCOPE_TYPE = "attachment";
 export const attachmentDraftIdempotencyKey = (draftID: string, userID: string) =>
   `${ATTACHMENT_DRAFT_KIND}:${draftID}:${userID}`;
 
-export const ATTACHMENT_STORAGE_KIND = "attachment.storage";
-export const ATTACHMENT_STORAGE_IDEMPOTENCY_KEY = "attachment.storage:singleton";
+export const ATTACHMENT_STORAGE_SETTING_KEY = "attachment_storage";
 
 const ATTACHMENT_TURN_CONTEXT_KIND = "attachment.turn_context";
 const ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE = "agent_turn";

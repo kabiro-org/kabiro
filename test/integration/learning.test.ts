@@ -632,9 +632,8 @@ test("source collection retains real personal scope and never treats an unsuppor
     });
     await expect(
       database.client.begin(async (sql) => {
-        await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-          VALUES(${crypto.randomUUID()},'learning.policy','project',${owned.projectID},${`learning.policy:${owned.projectID}:project`},NULL,'disabled',${owned.userID},
-            ${JSON.stringify({ scopeKey: `${owned.projectID}:project`, projectId: owned.projectID, ownerId: null, enabled: false, automaticSkills: false, version: 1, updatedBy: owned.userID })}::jsonb)`;
+        await sql`INSERT INTO kabiro.learning_policy(scope_key,project_id,owner_id,enabled,automatic_skills,version,updated_by)
+          VALUES(${`${owned.projectID}:project`},${owned.projectID},NULL,false,false,1,${owned.userID})`;
         expect(await learningEnabledIn(sql, owned.projectID, null)).toBe(false);
         expect(await learningEnabledIn(sql, owned.projectID, crypto.randomUUID())).toBe(false);
         throw new Error("Owned policy rollback");

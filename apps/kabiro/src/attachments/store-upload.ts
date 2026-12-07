@@ -1,13 +1,12 @@
 import { and, eq, sql as expression, gt, inArray, isNull, lt, or } from "drizzle-orm";
-import { attachmentInput } from "#domain/conversation/attachments";
 import { drizzleTransaction } from "#db/client";
-import { attachment, operation } from "#db/schema";
+import { attachment, installationSetting } from "#db/schema";
+import { attachmentInput } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { type AttachmentObjects, attachmentDigest } from "./objects";
 import {
-  ATTACHMENT_STORAGE_IDEMPOTENCY_KEY,
-  ATTACHMENT_STORAGE_KIND,
+  ATTACHMENT_STORAGE_SETTING_KEY,
   type AttachmentConverter,
   type AttachmentDatabase,
   type AttachmentLimits,
@@ -31,16 +30,13 @@ function activeUploadWhere(id: string, token: string, checkExpiry = true) {
 
 async function attachmentStorageId(database: AttachmentDatabase) {
   const [storage] = await database.db
-    .select({ id: operation.id })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, ATTACHMENT_STORAGE_KIND),
-        eq(operation.idempotencyKey, ATTACHMENT_STORAGE_IDEMPOTENCY_KEY),
-      ),
-    );
+    .select({ key: installationSetting.key, payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY));
   if (!storage) throw new Error("Attachment storage identity is unavailable");
-  return storage.id;
+  return typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
+    ? storage.payload["id"]
+    : storage.key;
 }
 
 function recordedManifestDiffers(

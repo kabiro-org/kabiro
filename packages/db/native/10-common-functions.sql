@@ -48,8 +48,8 @@ DECLARE
   paused boolean;
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.kind IN ('project.setup_inspection', 'knowledge.generation') THEN
-    SELECT (state = 'enabled') INTO paused FROM kabiro.operation
-      WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
+    SELECT (state = 'enabled') INTO paused FROM kabiro.installation_setting
+      WHERE key = 'maintenance'
       FOR SHARE;
     IF paused THEN
       RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'
@@ -58,7 +58,7 @@ BEGIN
   END IF;
 
   CASE op_kind
-    WHEN 'attachment.storage', 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
+    WHEN 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
       IF TG_OP IN ('UPDATE', 'DELETE') THEN
         RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
       END IF;
@@ -215,8 +215,8 @@ CREATE FUNCTION kabiro.require_installation_admission() RETURNS trigger
     AS $$
 DECLARE paused boolean;
 BEGIN
-  SELECT (state = 'enabled') INTO paused FROM kabiro.operation
-    WHERE kind = 'installation.maintenance' AND idempotency_key = 'installation.maintenance:singleton'
+  SELECT (state = 'enabled') INTO paused FROM kabiro.installation_setting
+    WHERE key = 'maintenance'
     FOR SHARE;
   IF paused THEN
     RAISE EXCEPTION 'Kabiro is in maintenance; new work was not admitted'

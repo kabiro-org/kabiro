@@ -430,15 +430,11 @@ async function observedDelivery(f: Fixture, promotion: "succeeded" | "failed" = 
         'pullRequestNumber',1,'approvalId',${approvalID}::text,'deliveryPolicyId',NULL::text
       ),
       jsonb_build_object('mergeSha',${f.commit}::text),${f.userID},now())`;
-  await f.database
-    .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by,completed_at)
-    VALUES(${crypto.randomUUID()},'delivery.promotion','change',${f.changeID},
-      ${`delivery.promotion:${f.changeID}:1`},NULL,${promotion},
-      jsonb_build_object(
-        'changeId',${f.changeID}::text,'projectId',${f.projectID}::text,'commitSha',${f.commit}::text,
-        'previousRuntimeAttemptId',NULL::text,'replacementRuntimeAttemptId',NULL::text,
-        'ordinal',1,'supersedesId',NULL::text,'retryCommandId',NULL::text
-      ),${f.userID},now())`;
+  await f.database.client`INSERT INTO kabiro.staging_promotion(
+      id,change_id,project_id,ordinal,commit_sha,previous_runtime_attempt_id,replacement_runtime_attempt_id,
+      supersedes_id,retry_command_id,state,active_key,idempotency_key,created_by,completed_at)
+    VALUES(${crypto.randomUUID()},${f.changeID},${f.projectID},1,${f.commit},NULL,NULL,
+      NULL,NULL,${promotion},NULL,${`delivery.promotion:${f.changeID}:1`},${f.userID},now())`;
   await f.database
     .client`UPDATE kabiro.change SET state=${promotion === "succeeded" ? "delivered" : "delivering"}::kabiro.change_state WHERE id=${f.changeID}`;
   if (promotion === "succeeded")
@@ -969,8 +965,8 @@ test("ordinary delegated Delivery merges the reviewed commit and keeps healthy S
     expect(d.merges()).toBe(1);
     const [promotion] = await f.database.client<
       { id: string; replacement: string }[]
-    >`SELECT id,payload->>'replacementRuntimeAttemptId' AS replacement
-      FROM kabiro.operation WHERE kind='delivery.promotion' AND scope_type='change' AND scope_id=${f.changeID}`;
+    >`SELECT id,replacement_runtime_attempt_id AS replacement
+      FROM kabiro.staging_promotion WHERE change_id=${f.changeID}`;
     expect(promotion).toBeDefined();
     const replacement = fixtureValue(promotion, "promotion").replacement;
     expect(replacement).not.toBe(previous);
