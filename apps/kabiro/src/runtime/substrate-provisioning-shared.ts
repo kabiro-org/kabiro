@@ -132,7 +132,6 @@ export function renderBoundSubstrateTemplate(options: {
   sourceWorkspaceID: string;
   branch?: string;
   sourceHandoff: boolean;
-  inputStop?: { version: number; openCodeVersion: string };
   browserToolsImage?: string;
 }) {
   const atespace = substrateAtespaceName(options.attemptID, options.config.atespace);
@@ -155,7 +154,6 @@ export function renderBoundSubstrateTemplate(options: {
       path: options.projectTemplate.path,
       sha256: options.projectTemplate.sha256,
     },
-    ...(options.inputStop ? { inputStop: options.inputStop } : {}),
     assignment: {
       version: 1,
       runtimeAttemptId: options.attemptID,

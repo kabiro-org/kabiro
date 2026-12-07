@@ -257,24 +257,17 @@ export function LearningEvidenceDetails(props: {
                 <div class="settings-row" id={`work-review-${review.id}`}>
                   <div class="settings-row-copy">
                     <strong>
-                      {review.kind === "calibration"
-                        ? t("knowledge.learningJudgeCalibration")
-                        : formatPlural(
-                            review.cases.length,
-                            {
-                              one: "knowledge.learningWorkCasesOne",
-                              other: "knowledge.learningWorkCasesOther",
-                            },
-                            { count: formatNumber(review.cases.length) },
-                          )}
+                      {formatPlural(
+                        review.cases.length,
+                        {
+                          one: "knowledge.learningWorkCasesOne",
+                          other: "knowledge.learningWorkCasesOther",
+                        },
+                        { count: formatNumber(review.cases.length) },
+                      )}
                     </strong>
                     <small>
-                      {review.kind === "calibration" && review.state === "completed"
-                        ? review.calibrated
-                          ? t("knowledge.learningCalibrationStatusPassed")
-                          : t("knowledge.learningCalibrationStatusNotCalibrated")
-                        : review.state}{" "}
-                      · {review.modelId} · {formatDateTime(review.createdAt)}
+                      {review.state} · {review.modelId} · {formatDateTime(review.createdAt)}
                     </small>
                   </div>
                   <div class="settings-row-control">

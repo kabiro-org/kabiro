@@ -422,7 +422,6 @@ test("database-only feature checks skip the application build while endpoint che
     "agent-read",
     "agent-turn-store",
     "retained-stop-maintenance",
-    "substrate-input-stop",
     "inbox",
     "usage-journal",
     "usage-policy",

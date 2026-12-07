@@ -48,7 +48,6 @@ func openCodeArtifactsTestPackage(t *testing.T) (string, []byte) {
 	root := openCodeArtifactsTestRoot(t)
 	files := map[string]string{
 		"server/server.mjs":                                 "throw new Error('do not execute unverified server')",
-		"server/input-stop.mjs":                             "export const stop = 'fixed';",
 		"server/config/opencode.json":                       `{"plugins":["-opencode.config.compatibility"]}`,
 		"server/config/AGENTS.md":                           "# Fixed runtime policy\n",
 		"server/node_modules/pkg/package.json":              `{"name":"pkg","main":"index.js"}`,
@@ -182,7 +181,7 @@ func TestOpenCodeArtifactsManifestIsCompleteCanonicalAndDeterministic(t *testing
 	if err != nil || !bytes.Equal(current, manifest) || bytes.Contains(current, []byte("private-not-payload")) {
 		t.Fatal("manifest included private sibling data or its own file", err)
 	}
-	writeOpenCodeArtifactsTestFile(t, second, "server/input-stop.mjs", []byte("changed final addition"), 0644)
+	writeOpenCodeArtifactsTestFile(t, second, "server/server.mjs", []byte("changed final addition"), 0644)
 	current, err = OpenCodeArtifactsManifest(second)
 	if err != nil || bytes.Equal(current, manifest) {
 		t.Fatal("changed final server addition retained the earlier identity", err)
@@ -218,7 +217,7 @@ func TestOpenCodeArtifactsVerifySelectsOnlyTheExpectedInstalledVariant(t *testin
 }
 
 func TestOpenCodeArtifactsCompactIdentityBindsContentsPathsModesAndLinkTargets(t *testing.T) {
-	for _, scenario := range []string{"native-module", "input-stop", "rename", "directory-mode", "link-target", "bun"} {
+	for _, scenario := range []string{"native-module", "server-entry", "rename", "directory-mode", "link-target", "bun"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, before := openCodeArtifactsTestPackage(t)
 			if scenario == "link-target" {
@@ -233,11 +232,11 @@ func TestOpenCodeArtifactsCompactIdentityBindsContentsPathsModesAndLinkTargets(t
 				}
 			}
 			switch scenario {
-			case "native-module", "input-stop", "bun":
+			case "native-module", "server-entry", "bun":
 				name := "server/node_modules/@native/linux/binding.node"
 				mode := os.FileMode(0644)
-				if scenario == "input-stop" {
-					name = "server/input-stop.mjs"
+				if scenario == "server-entry" {
+					name = "server/server.mjs"
 				} else if scenario == "bun" {
 					name, mode = "musl/bun", 0555
 				}
@@ -286,7 +285,7 @@ func TestOpenCodeArtifactsCompactIdentityBindsContentsPathsModesAndLinkTargets(t
 func TestOpenCodeArtifactsVerifyRejectsChangedMissingExtraAndUnsafePayload(t *testing.T) {
 	source, manifest := openCodeArtifactsTestPackage(t)
 	for _, scenario := range []string{
-		"native-module", "bun", "input-stop", "missing-file", "missing-directory", "extra-file",
+		"native-module", "bun", "server-entry", "missing-file", "missing-directory", "extra-file",
 		"extra-directory", "changed-mode", "writable-file", "writable-directory", "absolute-link",
 		"escaping-link", "dangling-link", "changed-relative-link", "server-symlink", "bun-symlink",
 	} {
@@ -311,8 +310,8 @@ func TestOpenCodeArtifactsVerifyRejectsChangedMissingExtraAndUnsafePayload(t *te
 				writeOpenCodeArtifactsTestFile(t, root, "server/node_modules/@native/linux/binding.node", []byte("\x7fELFother-native-module"), 0644)
 			case "bun":
 				writeOpenCodeArtifactsTestFile(t, root, "bun", []byte("other-musl-bun"), 0555)
-			case "input-stop":
-				writeOpenCodeArtifactsTestFile(t, root, "server/input-stop.mjs", []byte("changed input Stop"), 0644)
+			case "server-entry":
+				writeOpenCodeArtifactsTestFile(t, root, "server/server.mjs", []byte("changed server entry"), 0644)
 			case "missing-file":
 				if err := os.Remove(module); err != nil {
 					t.Fatal(err)
@@ -368,13 +367,13 @@ func TestOpenCodeArtifactsVerifyRejectsChangedMissingExtraAndUnsafePayload(t *te
 }
 
 func TestOpenCodeArtifactsManifestRejectsUnsafeSourceTrees(t *testing.T) {
-	for _, scenario := range []string{"missing-input-stop", "empty-bun", "writable", "setuid", "fifo", "large-file", "extra-variant-file", "absolute-link", "indirect-escape", "bun-symlink", "root-symlink", "ancestor-symlink"} {
+	for _, scenario := range []string{"missing-server-entry", "empty-bun", "writable", "setuid", "fifo", "large-file", "extra-variant-file", "absolute-link", "indirect-escape", "bun-symlink", "root-symlink", "ancestor-symlink"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, _ := openCodeArtifactsTestPackage(t)
 			module := filepath.Join(root, "server/node_modules/@native/linux/binding.node")
 			switch scenario {
-			case "missing-input-stop":
-				if err := os.Remove(filepath.Join(root, "server/input-stop.mjs")); err != nil {
+			case "missing-server-entry":
+				if err := os.Remove(filepath.Join(root, "server/server.mjs")); err != nil {
 					t.Fatal(err)
 				}
 			case "empty-bun":

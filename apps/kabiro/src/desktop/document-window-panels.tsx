@@ -7,7 +7,6 @@ import { TicketAttentionControls } from "../inbox/ticket-people";
 import { ticketReference } from "../projects/ticket-content";
 import { getKnowledgeSources, restoreKnowledgePage } from "../server-functions/knowledge";
 import { serverCall } from "../server-functions/result";
-import { cancelTicketImplementation } from "../server-functions/tickets";
 import { EpicProposalWorkspace } from "../tickets/epic-proposal-workspace";
 import { TicketDraftWorkspace } from "../tickets/ticket-draft-workspace";
 import { TicketWorkspace } from "../tickets/ticket-workspace";
@@ -218,17 +217,6 @@ export function DocumentWindowPanels() {
               implementationAvailable={model.modelRelayConfigured()}
               computeWait={model.agent().computeWait}
               onStopImplementation={() => void model.stopAgent()}
-              onCancelImplementation={() => {
-                const order = current().implementationOrder;
-                if (order)
-                  void model.mutate(() =>
-                    serverCall(
-                      cancelTicketImplementation({
-                        data: [current().ticket.id, order.commandId],
-                      }),
-                    ),
-                  );
-              }}
               onOpenIDE={() => void model.openTicketIDE()}
               onOpenLocalConnect={
                 model.canDevelopProject()

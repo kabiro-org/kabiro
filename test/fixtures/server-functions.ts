@@ -74,7 +74,6 @@ const serviceFunctions = {
     registerProject: "register",
   },
   tickets: {
-    cancelTicketImplementation: "cancelImplementation",
     getTicketDetail: "detail",
     saveTicketDocument: "save",
     saveTicketTechnicalDesign: "saveTechnicalDesign",

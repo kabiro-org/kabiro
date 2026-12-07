@@ -16,7 +16,6 @@ type LifecycleServices = Pick<
   | "environmentController"
   | "environmentSecrets"
   | "idleCompute"
-  | "implementationOrders"
   | "knowledgeController"
   | "learningWorker"
   | "mcpConnections"
@@ -60,7 +59,6 @@ export function startKabiroLifecycle(
     environmentController,
     environmentSecrets,
     idleCompute,
-    implementationOrders,
     knowledgeController,
     learningWorker,
     mcpConnections,
@@ -102,10 +100,6 @@ export function startKabiroLifecycle(
       {
         failure: "Retained Stop settlement is unavailable",
         run: async () => agentController?.recoverRetainedStops(),
-      },
-      {
-        failure: "Implementation order observation failed",
-        run: () => implementationOrders.reconcile(),
       },
     ],
     true,

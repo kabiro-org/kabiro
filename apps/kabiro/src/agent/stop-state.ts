@@ -10,25 +10,9 @@ export type StopTarget = { stopID: string | null; turnID: string | null };
 export type StopOrigin = "user" | "authority-loss";
 
 export type PendingWriterHandoff = { turnID: string; epoch: string };
-export type RetainedStopTarget = {
-  changeID: string;
-  stopID: string;
-  attemptID: string;
-  sessionID: string;
-  promptID: string;
-  mode: "interrupt" | "observe";
-};
+export type StopConfirmMode = "interrupt" | "observe";
 
 export const ACTIVE_TURN_STATES = ["pending", "dispatching", "running", "uncertain"] as const;
-
-const RETAINED_RUNTIME_STATES = [
-  "failed",
-  "cleanup-failed",
-  "stopped",
-  "paused",
-  "starting",
-  "pausing",
-] as const;
 
 export type StopCandidate = {
   attemptID: string;
@@ -50,7 +34,7 @@ export type StopCandidate = {
 export type StopConfirmationProof = {
   unsubmittedBootstrap: boolean;
   pausedBootstrap: boolean;
-  retainedSettled: boolean;
+  offlineSettled: boolean;
 };
 
 // Caller attribution is available only while its exact publication is in flight.
@@ -195,19 +179,5 @@ export function isConfirmedPausedBootstrap(
       Boolean(paused.native.actorUID) &&
       paused.native.state === "ACTOR_STATE_SUSPENDED" &&
       paused.native.sourceHandoff === "confirmed-same-node",
-  );
-}
-
-export function canAttemptRetainedSettle(
-  candidate: StopCandidate,
-  connected: boolean,
-): candidate is StopCandidate & { stopID: string; sessionID: string; promptID: string } {
-  return Boolean(
-    candidate.stopID &&
-      candidate.sessionID &&
-      candidate.promptID &&
-      candidate.intentAttemptID === candidate.attemptID &&
-      !connected &&
-      (RETAINED_RUNTIME_STATES as readonly string[]).includes(candidate.runtimeState),
   );
 }

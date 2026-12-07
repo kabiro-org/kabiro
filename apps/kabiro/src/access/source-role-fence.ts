@@ -88,9 +88,6 @@ export async function retainedSourcePreparationIn(sql: DatabaseTransaction, atte
           AND input.bootstrap AND input.session_id<>prior.session_id))
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer
         WHERE newer.workspace_id=w.id AND newer.generation>a.generation)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.operation stopped
-        WHERE stopped.kind='runtime.input_stop' AND stopped.scope_type='runtime_attempt'
-          AND stopped.scope_id=a.id::text)
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=c.id AND other.id<>turn.id
         AND other.state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
@@ -203,7 +200,6 @@ export async function initialSourceRoleIn(
       AND NULLIF(resumed.payload->'originCheckpoint','null'::jsonb) IS NULL
       AND (resumed.payload->>'actorUid')::uuid=a.actor_uid
       AND (resumed.payload->>'attemptedAt') IS NOT NULL AND resumed.result IS NULL
-      AND (resumed.payload->>'stopId') IS NULL
     JOIN kabiro.substrate_provision provision ON provision.owner_id=workspace.id
       AND provision.kind='workspace' AND provision.generation=a.generation
       AND jsonb_typeof(provision.resources->'template'->'value')='object'
@@ -242,9 +238,6 @@ export async function initialSourceRoleIn(
           AND other.binding_intent->>'workspaceID'=workspace.id::text
           AND other.binding_intent->>'generation'=other.generation::text) IS NOT TRUE)
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session WHERE change_id=change.id)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.operation stopped
-        WHERE stopped.kind='runtime.input_stop' AND stopped.scope_type='runtime_attempt'
-          AND stopped.scope_id=a.id::text)
       AND NOT EXISTS(SELECT 1 FROM kabiro.operation other
         WHERE other.kind='runtime.actor_rpc' AND other.scope_type='runtime_attempt'
           AND other.scope_id=a.id::text AND other.payload->>'action'='suspend')

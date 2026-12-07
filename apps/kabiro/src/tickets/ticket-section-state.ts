@@ -21,13 +21,7 @@ export type TicketActivityNoticeState = { kind: "none" } | { kind: "compute-wait
 export type TicketProgressBannerState =
   | { kind: "hidden" }
   | {
-      kind:
-        | "waiting"
-        | "blocked"
-        | "technical-dirty"
-        | "proposal-review"
-        | "incomplete"
-        | "progress";
+      kind: "technical-dirty" | "proposal-review" | "incomplete" | "progress";
       message: string;
       hasActionReasonId: boolean;
     };
@@ -116,7 +110,6 @@ export function resolveTicketProgressBanner(options: {
       workspace.planningBusy ||
       workspace.awaitingAnswer ||
       options.hasProposal ||
-      workspace.current.implementationOrder ||
       workspace.current.technicalPlanningPending ||
       options.technicalDirty ||
       options.requirementsIncomplete ||
@@ -124,28 +117,6 @@ export function resolveTicketProgressBanner(options: {
   );
   if (!hasSignal) return { kind: "hidden" };
   const hasActionReasonId = options.requirementsIncomplete;
-  if (workspace.current.implementationOrder?.state === "waiting") {
-    const waitingFor =
-      workspace.dependencies.prerequisites
-        .filter((item) => !item.delivered)
-        .map((item) => item.title)
-        .join(", ") || t("tickets.bannerPrereqFallback");
-    return {
-      kind: "waiting",
-      hasActionReasonId,
-      message:
-        workspace.current.implementationOrder.reason ??
-        t("tickets.bannerBuildQueued", { waitingFor }),
-    };
-  }
-  if (workspace.current.implementationOrder?.state === "blocked") {
-    return {
-      kind: "blocked",
-      hasActionReasonId,
-      message:
-        workspace.current.implementationOrder.reason ?? t("tickets.bannerBuildQueuedBlocked"),
-    };
-  }
   if (options.technicalDirty) {
     return {
       kind: "technical-dirty",

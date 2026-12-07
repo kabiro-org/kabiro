@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
-import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import { createWorkReviewOutput } from "../../apps/kabiro/src/learning/judge-output";
 import { createLearningService } from "../../apps/kabiro/src/learning/service";
 import { learningEditDigest } from "../../apps/kabiro/src/learning/targets";
@@ -10,7 +9,7 @@ import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { calibratedResult } from "../fixtures/learning";
+import { sampleWorkCases } from "../fixtures/learning";
 import { retainedEditProposal } from "../fixtures/learning-edit";
 import { fixtureValue } from "../fixtures/value";
 
@@ -212,7 +211,7 @@ test("private setup lessons do not flow into a later non-manager research review
     });
     await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
     const source = {
-      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
+      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
       id: "owned:later-private-research",
       projectId: value.projectID,
       ownerId: value.userID,
@@ -226,8 +225,6 @@ test("private setup lessons do not flow into a later non-manager research review
     worker = createLearningWorker(database, {
       signingKey: "owned",
       review: async (input) => {
-        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:"))
-          return calibratedResult();
         packets.push(JSON.stringify(input.cases));
         return {
           cases: input.cases.map((item) => ({
@@ -243,7 +240,6 @@ test("private setup lessons do not flow into a later non-manager research review
         };
       },
     });
-    await worker.sweep();
     await worker.sweep();
     expect(packets).toHaveLength(1);
     expect(packets[0]).not.toContain("PRIVATE-SETUP-NOTE-CONTENT");
@@ -371,7 +367,6 @@ test("work review retains a reverted proposal's exact edit separately from a dif
     worker = createLearningWorker(database, {
       signingKey: "owned",
       review: async (input) => {
-        if (input.cases[0]?.id.startsWith("calibration:")) return calibratedResult();
         packets.push(input.cases);
         // Inspect the admitted context, not a simulated model decision or proposal.
         return {
@@ -390,11 +385,10 @@ test("work review retains a reverted proposal's exact edit separately from a dif
     });
     await worker.sweep();
     await worker.sweep();
-    await worker.sweep();
     expect(packets).toHaveLength(1);
     const cases = fixtureValue(packets[0], "packets[0]");
     const [review] = await database.client<{ input: LearningCase[]; state: string }[]>`
-      SELECT input,state FROM kabiro.learning_review WHERE kind='work' AND input->0->>'id'=${source.id}`;
+      SELECT input,state FROM kabiro.learning_review WHERE input->0->>'id'=${source.id}`;
     expect(review?.state).toBe("completed");
     expect(review?.input).toEqual(cases);
     const wire = createWorkReviewOutput(cases).cases;

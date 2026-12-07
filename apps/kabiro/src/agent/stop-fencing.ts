@@ -96,9 +96,6 @@ export async function confirmUndispatchedReviewStopsIn(
       AND session.opencode_session_id='ses_kabiro_review_'||replace(review.id::text,'-','')
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn other WHERE other.change_id=change.id
         AND other.id<>turn.id AND other.state IN ('pending','dispatching','running','uncertain'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.operation worker
-        WHERE worker.kind='runtime.input_stop' AND worker.scope_type='runtime_attempt'
-          AND worker.scope_id=attempt.id::text AND worker.completed_at IS NULL)
     RETURNING session.change_id AS "changeID"`;
     count += confirmed.length;
   }

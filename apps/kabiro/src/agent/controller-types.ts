@@ -19,7 +19,7 @@ import type { createChangeAdmission } from "./change-admission";
 import { createOpenCodeClient } from "./opencode-adapter";
 import { waitForBuildSandbox } from "./runtime-readiness";
 import type { createSessionArchives } from "./session-archive-store";
-import type { createChangeAgentStop, RetainedStopTarget } from "./stop";
+import type { createChangeAgentStop } from "./stop";
 import type { createAgentTurnStore } from "./turn-store";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -56,10 +56,6 @@ export type AgentWriters = Pick<
   ReturnType<typeof createChangeWriterController>,
   "prepareAgent" | "confirmSource"
 >;
-export type RetainedStopSettler = (
-  target: RetainedStopTarget,
-  signal: AbortSignal,
-) => Promise<boolean>;
 
 export type AgentAdmission = ReturnType<typeof createChangeAdmission>;
 export type AgentTurnStore = ReturnType<typeof createAgentTurnStore>;

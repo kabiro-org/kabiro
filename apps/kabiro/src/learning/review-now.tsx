@@ -1,11 +1,15 @@
 import { createSignal, Show } from "solid-js";
-import {
-  type LearningView,
-  learningBatchSize,
-  maxCalibrationGrades,
-} from "#domain/conversation/learning";
-import { formatNumber, formatPlural, t } from "../i18n/client";
-import { waitingDate } from "./work-chart";
+import { type LearningView, learningBatchSize } from "#domain/conversation/learning";
+import { formatDateTime, formatNumber, formatPlural, t } from "../i18n/client";
+
+export const waitingDate = (value: string) =>
+  formatDateTime(value, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "UTC",
+  });
 
 export type LearningReviewNow = (request: { developerOnly: boolean; cases: number }) => void;
 
@@ -16,14 +20,6 @@ export function ReviewNow(props: {
 }) {
   const [confirming, setConfirming] = createSignal(false);
   const cases = () => Math.min(props.view.waiting, learningBatchSize);
-  const calibration = () => props.view.calibration.state;
-  const calls = () =>
-    calibration() === "passed"
-      ? t("knowledge.learningReviewCallsPassed")
-      : calibration() === "running"
-        ? t("knowledge.learningReviewCallsRunning")
-        : t("knowledge.learningReviewCallsDefault", { max: maxCalibrationGrades });
-  const blocked = () => calibration() === "closed" || calibration() === "unconfirmed";
   return (
     <Show
       when={!props.view.reviewRunning && !props.view.reviewRequestedAt}
@@ -49,7 +45,7 @@ export function ReviewNow(props: {
               type="button"
               class="quiet-button"
               data-review-now
-              disabled={props.busy || blocked()}
+              disabled={props.busy}
               onClick={() => setConfirming(true)}
             >
               {t("knowledge.learningReviewNow")}
@@ -71,7 +67,7 @@ export function ReviewNow(props: {
                 one: "knowledge.learningReviewNowConfirmOne",
                 other: "knowledge.learningReviewNowConfirmOther",
               },
-              { count: formatNumber(cases()), calls: calls() },
+              { count: formatNumber(cases()) },
             )}
           </p>
           <div class="control-actions">

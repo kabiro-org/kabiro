@@ -31,15 +31,6 @@ COPY deploy/opencode-server/server.mjs deploy/opencode-server/retained-events.mj
 COPY deploy/opencode-server/config ./config
 RUN chmod 0555 config && chmod 0444 config/opencode.json config/AGENTS.md
 
-FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS input-stop
-WORKDIR /src
-COPY deploy/input-stop/package.json deploy/input-stop/bun.lock ./
-RUN bun install --frozen-lockfile --ignore-scripts --production
-COPY upstream.json ./upstream.json
-COPY apps/kabiro/src/agent/opencode-adapter.ts apps/kabiro/src/agent/input-stop-worker.ts ./apps/kabiro/src/agent/
-COPY scripts/kabiro/build-input-stop.ts ./scripts/kabiro/build-input-stop.ts
-RUN bun scripts/kabiro/build-input-stop.ts /out
-
 FROM node AS bun-tool
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
@@ -106,7 +97,6 @@ COPY --from=language-tools /opt/kabiro/language-tools/node_modules /opt/kabiro/l
 COPY --from=language-node-glibc /opt/node-runtime /opt/kabiro/language-tools/glibc
 COPY --from=language-node-musl /opt/node-runtime /opt/kabiro/language-tools/musl
 COPY --from=opencode-server /opt/kabiro/opencode/server /opt/kabiro/opencode/server
-COPY --from=input-stop /out/input-stop.mjs /opt/kabiro/opencode/server/input-stop.mjs
 COPY --from=bun-tool /opt/kabiro/opencode/glibc/bun /opt/kabiro/opencode/glibc/bun
 COPY --from=bun-tool /opt/kabiro/opencode/musl/bun /opt/kabiro/opencode/musl/bun
 COPY --from=verification-tool /usr/local/bin/forgejo-runner /usr/local/bin/forgejo-runner

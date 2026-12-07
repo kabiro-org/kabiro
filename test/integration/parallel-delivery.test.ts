@@ -3,8 +3,6 @@ import { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createChangeController } from "../../apps/kabiro/src/change/controller";
-import { createImplementationOrders } from "../../apps/kabiro/src/change/implementation-orders";
-import { CommandError } from "../../apps/kabiro/src/command-error";
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
 import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
@@ -387,7 +385,6 @@ async function additionalTicket(f: Fixture, change = false) {
     async dispose() {
       await f.database.client.begin(async (sql) => {
         await sql`SET LOCAL session_replication_role=replica`;
-        await sql`DELETE FROM kabiro.operation WHERE kind='tickets.implementation_order' AND scope_type='ticket' AND scope_id=${ticketID}`;
         await sql`UPDATE kabiro.project SET delivery_queue_change_id=NULL WHERE delivery_queue_change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await sql`DELETE FROM kabiro.operation WHERE kind='delivery.branch_create' AND scope_type='change' AND scope_id IN (SELECT id::text FROM kabiro.change WHERE ticket_id=${ticketID})`;
         await sql`DELETE FROM kabiro.change_writer WHERE change_id IN (SELECT id FROM kabiro.change WHERE ticket_id=${ticketID})`;
@@ -513,7 +510,7 @@ test("Project Delivery is exclusive, blocked work can be bypassed, and failed Pr
   }
 }, 60_000);
 
-test("one explicit implementation order waits for successful prerequisite Delivery and survives dispatcher recovery", async () => {
+test("dependent implementation rejects until prerequisite Delivery succeeds, then commissions on the delivered base", async () => {
   const f = await candidateReviewFixture(),
     dependent = await additionalTicket(f);
   try {
@@ -550,28 +547,32 @@ test("one explicit implementation order waits for successful prerequisite Delive
       }
     }
     const commandID = crypto.randomUUID();
-    expect(
-      await changes.start(dependent.ticketID, f.userID, {
+    await expect(
+      changes.start(dependent.ticketID, f.userID, {
         commandID,
         revisionID: dependent.revisionID,
         admitBuild: async () => {
           starts++;
         },
       }),
-    ).toBeNull();
-    const agent = {
-      admitStartIn: async () => {
-        starts++;
-      },
-    };
-    await createImplementationOrders(f.database, changes, agent).reconcile();
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Prerequisites must be delivered"),
+    });
     expect(starts).toBe(0);
     expect(
       await f.database.client`SELECT id FROM kabiro.change WHERE ticket_id=${dependent.ticketID}`,
     ).toHaveLength(0);
     await observedDelivery(f);
     base = f.commit;
-    await createImplementationOrders(f.database, changes, agent).reconcile();
+    const started = await changes.start(dependent.ticketID, f.userID, {
+      commandID,
+      revisionID: dependent.revisionID,
+      admitBuild: async () => {
+        starts++;
+      },
+    });
+    expect(started?.baseSha).toBe(f.commit);
     await eventually(
       async () => {
         const [row] = await f.database.client<
@@ -586,153 +587,9 @@ test("one explicit implementation order waits for successful prerequisite Delive
       "The commissioned dependent branch did not settle",
     );
     expect(starts).toBe(1);
-    await createImplementationOrders(f.database, changes, agent).reconcile();
-    expect(starts).toBe(1);
-    const [order] = await f.database.client<
-      { state: string; source: string }[]
-    >`SELECT state,payload->>'sourceSha' AS source FROM kabiro.operation WHERE kind='tickets.implementation_order' AND id=${commandID}`;
-    expect(order).toEqual({ state: "started", source: "a".repeat(40) });
   } finally {
     await dependent.dispose();
     await f.dispose();
-  }
-}, 60_000);
-
-test("implementation dispatcher cancels obsolete commands and retains blocked or unknown outcomes without planning idle Tickets", async () => {
-  const f = await candidateReviewFixture();
-  const tickets: Awaited<ReturnType<typeof additionalTicket>>[] = [];
-  const epicID = crypto.randomUUID();
-  const commands: {
-    ticketID: string;
-    commandID: string;
-    revisionID: string;
-    reasoning: string | undefined;
-  }[] = [];
-  let admissions = 0;
-  try {
-    await f.database.client`INSERT INTO kabiro.epic(id,project_id,title,created_by)
-      VALUES(${epicID},${f.projectID},'Owned converted intent',${f.userID})`;
-    const states = [
-      "trashed",
-      "cancelled",
-      "done",
-      "converted",
-      "blocked",
-      "unknown",
-      "idle",
-    ] as const;
-    for (const state of states) {
-      const saved = await additionalTicket(f);
-      tickets.push(saved);
-      if (state === "trashed")
-        await f.database
-          .client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${saved.ticketID}`;
-      else if (state === "cancelled" || state === "done")
-        await f.database.client`UPDATE kabiro.ticket SET state=${state} WHERE id=${saved.ticketID}`;
-      else if (state === "converted")
-        await f.database
-          .client`UPDATE kabiro.ticket SET converted_to_epic_id=${epicID} WHERE id=${saved.ticketID}`;
-      if (state !== "idle")
-        await f.database
-          .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
-          VALUES(${saved.ticketID},'tickets.implementation_order','ticket',${saved.ticketID},
-            ${`tickets.implementation_order:${saved.ticketID}`},
-            ${`tickets.implementation_order:${saved.ticketID}`},'waiting',
-            ${JSON.stringify({
-              commandId: saved.ticketID,
-              projectId: f.projectID,
-              ticketId: saved.ticketID,
-              createdBy: f.userID,
-              requirementRevisionId: saved.revisionID,
-              technicalDesignRevisionId: null,
-              codingReasoning: "high",
-              sourceSha: "a".repeat(40),
-              changeId: null,
-              cancelledBy: null,
-              cancelledAt: null,
-              lastError: null,
-            })}::text::jsonb,${f.userID})`;
-    }
-    const blocked = fixtureValue(tickets[4], "blocked");
-    const unknown = fixtureValue(tickets[5], "unknown");
-    const dispatcher = createImplementationOrders(
-      f.database,
-      {
-        async start(ticketID, userID, input) {
-          expect(userID).toBe(f.userID);
-          if (!input?.commandID || !input.revisionID)
-            throw new Error("Explicit saved command required");
-          commands.push({
-            ticketID,
-            commandID: input.commandID,
-            revisionID: input.revisionID,
-            reasoning: input.codingReasoning,
-          });
-          if (ticketID === blocked.ticketID) throw new CommandError("forbidden", "x".repeat(2100));
-          expect(ticketID).toBe(unknown.ticketID);
-          throw new Error("Owned external acknowledgement is unknown");
-        },
-      },
-      {
-        async admitStartIn() {
-          admissions++;
-        },
-      },
-    );
-    await Promise.all([dispatcher.reconcile(), dispatcher.reconcile()]);
-    expect(commands).toEqual(
-      [blocked, unknown].map((saved) => ({
-        ticketID: saved.ticketID,
-        commandID: saved.ticketID,
-        revisionID: saved.revisionID,
-        reasoning: "high",
-      })),
-    );
-    for (const saved of tickets.slice(0, 4)) {
-      const [order] = await f.database.client`
-        SELECT state,payload->>'cancelledAt' AS at,payload->>'sourceSha' AS source,
-          payload->>'requirementRevisionId' AS revision
-        FROM kabiro.operation WHERE kind='tickets.implementation_order' AND id=${saved.ticketID}`;
-      expect(order).toMatchObject({
-        state: "cancelled",
-        source: "a".repeat(40),
-        revision: saved.revisionID,
-      });
-      expect(order?.["at"]).toBeTruthy();
-    }
-    const [rejected] = await f.database
-      .client`SELECT state,error AS last_error FROM kabiro.operation WHERE kind='tickets.implementation_order' AND id=${blocked.ticketID}`;
-    expect(rejected).toEqual({ state: "blocked", last_error: "x".repeat(2000) });
-    const readUnknown = async () =>
-      (
-        await f.database.client`
-      SELECT state,error AS last_error,updated_at,payload->>'sourceSha' AS source_sha,created_by
-      FROM kabiro.operation WHERE kind='tickets.implementation_order' AND id=${unknown.ticketID}`
-      )[0];
-    const retained = await readUnknown();
-    expect(retained).toMatchObject({
-      state: "waiting",
-      source_sha: "a".repeat(40),
-      created_by: f.userID,
-      last_error: "Implementation start is unconfirmed. Kabiro will reconcile this retained order.",
-    });
-    await dispatcher.reconcile();
-    expect(await readUnknown()).toEqual(retained);
-    expect(commands.at(-1)).toEqual(commands[1]);
-    expect(commands).toHaveLength(3);
-    expect(admissions).toBe(0);
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.change WHERE ticket_id=ANY(${tickets.map((saved) => saved.ticketID)}::uuid[])`,
-    ).toHaveLength(0);
-  } finally {
-    try {
-      for (const saved of tickets) await saved.dispose();
-      await f.database
-        .client`DELETE FROM kabiro.epic WHERE id=${epicID} AND project_id=${f.projectID}`;
-    } finally {
-      await f.dispose();
-    }
   }
 }, 60_000);
 

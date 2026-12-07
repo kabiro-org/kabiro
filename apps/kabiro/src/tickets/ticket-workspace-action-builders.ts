@@ -161,28 +161,13 @@ function buildIncompleteImplementAction(ctx: HeaderActionContext): TicketHeaderA
 
 function buildImplementAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
   if (!ctx.canImplement || ctx.props.codingOptionsOpen) return undefined;
-  const hasUndeliveredPrereqs = ctx.props.dependencies.prerequisites.some(
-    (item) => !item.delivered,
-  );
   return {
     id: "implement",
-    label: hasUndeliveredPrereqs ? "Queue implementation" : "Implement",
+    label: "Implement",
     disabled: ctx.implementationDisabled,
     title: ctx.implementationDisabledReason,
     describedBy: ctx.visibleDisabledReason ? "ticket-action-reason" : undefined,
     run: () => ctx.props.latestRevision && ctx.props.onImplement(ctx.props.latestRevision.id),
-  };
-}
-
-function buildCancelImplementationAction(ctx: HeaderActionContext): TicketHeaderAction | undefined {
-  const order = ctx.props.current.implementationOrder;
-  if (order?.state !== "waiting" || !ctx.props.onCancelImplementation) return undefined;
-  if (!(order.canCancel ?? ctx.props.canDevelop)) return undefined;
-  return {
-    id: "cancel-implementation",
-    label: "Cancel queued implementation",
-    disabled: ctx.props.pending,
-    run: () => ctx.props.onCancelImplementation?.(),
   };
 }
 
@@ -260,7 +245,6 @@ const ACTION_BUILDERS: ReadonlyArray<(ctx: HeaderActionContext) => TicketHeaderA
     buildRetryPromotionAction,
     buildIncompleteImplementAction,
     buildImplementAction,
-    buildCancelImplementationAction,
     buildResumeChecksAction,
     buildRetryReviewAction,
     buildRevisionAction,

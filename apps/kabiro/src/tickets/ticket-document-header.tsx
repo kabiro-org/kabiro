@@ -223,10 +223,7 @@ export function TicketDocumentHeader(props: {
     return banner.kind === "hidden" ? undefined : banner;
   };
   const progressBannerActionable = (kind: string) =>
-    kind === "blocked" ||
-    kind === "technical-dirty" ||
-    kind === "proposal-review" ||
-    kind === "incomplete";
+    kind === "technical-dirty" || kind === "proposal-review" || kind === "incomplete";
   const actionableProgressBanner = () => {
     const banner = visibleProgressBanner();
     if (!banner) return undefined;

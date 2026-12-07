@@ -315,7 +315,12 @@ test("Change and Build commands require exact delivered prerequisites, not cance
     const approvedFirst = await owned.approved(first);
     const approvedSecond = await owned.approved(second);
     await owned.edge("add", second, first);
-    expect(await controller.start(second, ctx.userId, approvedSecond.commission)).toBeNull();
+    await expect(
+      controller.start(second, ctx.userId, approvedSecond.commission),
+    ).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Prerequisites must be delivered"),
+    });
     const outsider = crypto.randomUUID();
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
       VALUES(${outsider},'Owned non-member',${`${outsider}@dependencies.test`},true)`;
@@ -331,21 +336,19 @@ test("Change and Build commands require exact delivered prerequisites, not cance
       database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
     ).rejects.toThrow("Prerequisites must be delivered");
     await database.client`UPDATE kabiro.ticket SET state = 'cancelled' WHERE id = ${first}`;
-    expect(await controller.start(second, ctx.userId, approvedSecond.commission)).toBeNull();
+    await expect(controller.start(second, ctx.userId, approvedSecond.commission)).rejects.toThrow(
+      "Prerequisites must be delivered",
+    );
     expect(await owned.edges()).toHaveLength(1);
     await database.client`UPDATE kabiro.ticket SET state = 'done' WHERE id = ${first}`;
-    expect(await controller.start(second, ctx.userId, approvedSecond.commission)).toBeNull();
+    await expect(controller.start(second, ctx.userId, approvedSecond.commission)).rejects.toThrow(
+      "Prerequisites must be delivered",
+    );
     const changeId = await owned.change(approvedFirst);
     const verificationId = await owned.green(changeId);
-    expect(await controller.start(second, ctx.userId, approvedSecond.commission)).toBeNull();
-    const [waiting] = await database.client`
-      SELECT state,payload->>'sourceSha' AS source,(payload->>'requirementRevisionId')::uuid AS revision
-      FROM kabiro.operation WHERE kind='tickets.implementation_order' AND id=${approvedSecond.commission.commandID}`;
-    expect(waiting).toEqual({
-      state: "waiting",
-      source: "a".repeat(40),
-      revision: approvedSecond.revisionId,
-    });
+    await expect(controller.start(second, ctx.userId, approvedSecond.commission)).rejects.toThrow(
+      "Prerequisites must be delivered",
+    );
     await expect(
       database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
     ).rejects.toThrow("Prerequisites must be delivered");
@@ -422,11 +425,10 @@ test("dependency admission rereads after a planning write and late edges lose to
     );
     release.resolve();
     await writer;
-    expect(await starting).toBeNull();
-    const [waiting] = await database.client`
-      SELECT state,(payload->>'requirementRevisionId')::uuid AS revision FROM kabiro.operation
-      WHERE kind='tickets.implementation_order' AND id=${approved.commission.commandID}`;
-    expect(waiting).toEqual({ state: "waiting", revision: approved.revisionId });
+    await expect(starting).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("Waiting delivery"),
+    });
     await expect(
       database.client.begin((sql) => requireDeliveredPrerequisites(sql, projectId, second)),
     ).rejects.toThrow("Waiting delivery");
@@ -519,7 +521,7 @@ test("concurrent and direct dependency writes cannot create cycles or bypass sco
       VALUES (${projectId}, ${c}, ${c}, ${ctx.userId})`.execute(),
     ).rejects.toThrow();
     await expect(
-      database.client`UPDATE kabiro.ticket_dependency SET prerequisite_id = ${c} WHERE ticket_id = ${first}`.execute(),
+      database.client`UPDATE kabiro.ticket_dependency SET prerequisite_id = ${c} WHERE ticket_id IN (${first}, ${second})`.execute(),
     ).rejects.toThrow("immutable");
     const shared = await owned.ticket("Shared");
     const cas = await Promise.allSettled([

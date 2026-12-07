@@ -8,7 +8,6 @@ import type { TechnicalDesignContent } from "#domain/requirement/technical-desig
 import type {
   RequirementProposal,
   TechnicalDesignRevision,
-  TicketDetail,
   TicketDocumentSave,
   TicketDraft,
 } from "../change/contracts";
@@ -92,7 +91,6 @@ export type TicketWorkspaceProps = {
     technicalDesigns?: TechnicalDesignRevision[] | undefined;
     technicalDesignPresent?: boolean | undefined;
     technicalPlanningPending?: boolean | undefined;
-    implementationOrder?: TicketDetail["implementationOrder"];
   };
   ticketReference: string;
   storageKey: string;
@@ -130,7 +128,6 @@ export type TicketWorkspaceProps = {
   implementationAvailable: boolean;
   computeWait?: string | null | undefined;
   onStopImplementation(): void;
-  onCancelImplementation?(): void;
   onOpenIDE(): void;
   onOpenLocalConnect?: (() => void) | undefined;
   onOpenPreview?: (() => void) | undefined;

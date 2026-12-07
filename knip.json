@@ -10,7 +10,6 @@
         "apps/kabiro/src/router.tsx",
         "apps/kabiro/src/routes/**/*.{ts,tsx}",
         "apps/kabiro/src/voice/voice-audio-worklet.ts",
-        "apps/kabiro/src/agent/input-stop-worker.ts",
         "packages/db/src/{migrate,new-migration,generate}.ts",
         "packages/runtime-kubernetes/src/developer-ide-forward.ts",
         "packages/zero-schema/src/projection.ts",

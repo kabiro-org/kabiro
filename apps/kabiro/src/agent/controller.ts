@@ -23,7 +23,6 @@ import {
   type AgentWriters,
   type Database,
   opencode,
-  type RetainedStopSettler,
   type RuntimeController,
   readAgentRow,
 } from "./controller-types";
@@ -40,7 +39,6 @@ export function createAgentController(
   runtime: RuntimeController,
   browser?: AgentBrowser,
   writers?: AgentWriters,
-  settleRetainedStop?: RetainedStopSettler,
   models?: {
     settings?: ReturnType<typeof createModelSettingsController>;
     connections?: ReturnType<typeof createModelConnections>;
@@ -72,12 +70,7 @@ export function createAgentController(
     (sql, context) => modelSettings.resolve("build", sql, context),
     (sql) => modelConnections.reference("build", sql),
   );
-  const stop = createChangeAgentStop(
-    database,
-    hub,
-    settleRetainedStop ? (target) => settleRetainedStop(target, activity.signal) : undefined,
-    runtime.get?.bind(runtime),
-  );
+  const stop = createChangeAgentStop(database, hub, runtime.get?.bind(runtime));
   const admitReview = createReviewAdmission(database, async (sql, context) => {
     const modelId = await modelSettings.resolve("build", sql, { ...context, personal: false });
     const modelConnection = await modelConnections.reference("build", sql);
@@ -131,7 +124,6 @@ export function createAgentController(
     execute: dispatcher.execute,
     isMonitoring: monitoring.isMonitoring,
     isStarting: dispatcher.isStarting,
-    hasRetainedStopSettler: Boolean(settleRetainedStop),
   });
   const views = createAgentViews({ database, hub, archives, activity });
   const watchdog = createWorkerWatchdog({

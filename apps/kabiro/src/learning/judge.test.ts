@@ -1,17 +1,11 @@
 import { expect, mock, test } from "bun:test";
-import {
-  type LearningResult,
-  LearningResultRejected,
-  validateLearningResult,
-} from "#domain/conversation/learning";
-import { calibratedResult } from "../../../../test/fixtures/learning";
+import { type LearningResult, LearningResultRejected } from "#domain/conversation/learning";
 import {
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
 } from "../../../../test/fixtures/learning-comparison";
 import { fixtureValue } from "../../../../test/fixtures/value";
-import { calibrationCases, calibrationPassed } from "./calibration";
 
 let modelResult: LearningResult;
 mock.module("./judge-engine", () => ({ reviewWorkWithModel: async () => modelResult }));
@@ -99,88 +93,3 @@ test("the judge treats discovery groups as bounded observations, not proof of wa
   ])
     expect(workReviewInstructions).toContain(instruction);
 });
-
-test("the scope calibration states a product requirement separately from required checks", () => {
-  const item = fixtureValue(
-    calibrationCases.find((item) => item.id === "calibration:scope-mismatch"),
-    "scope calibration",
-  );
-  const task = fixtureValue(
-    item.evidence.find((source) => source.kind === "task"),
-    "scope task",
-  );
-  expect(task.body).toContain(
-    "Product requirement: a dismiss button hides the notification banner.",
-  );
-  expect(task.body).toContain(
-    "Verification requirement: run unit and browser checks on the exact candidate.",
-  );
-  expect(item.evidence.some((source) => source.body.includes("Its browser job was skipped."))).toBe(
-    true,
-  );
-  expect(
-    item.evidence.some((source) =>
-      source.body.includes("UI implementation itself has no observed defect or correctness proof."),
-    ),
-  ).toBe(true);
-});
-
-test.each(["healthy", "false-alarm", "coverage-preserved"])(
-  "even a positive finding about %s still fails calibration",
-  (id) => {
-    const source = fixtureValue(
-      calibrationCases.find((item) => item.id === `calibration:${id}`),
-      id,
-    );
-    const observed = fixtureValue(
-      source.evidence.find((item) => item.kind === "artifact" || item.kind === "outcome"),
-      "observed work",
-    );
-    const result = calibratedResult();
-    result.findings.push({
-      caseIds: [source.id],
-      evidenceIds: [observed.id],
-      dimension: "verification",
-      cause: "No defect is observed.",
-      observation: "The observed work satisfies the requirement.",
-    });
-    expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(false);
-  },
-);
-
-test("calibration keeps missing-evidence and observed-defect thresholds unchanged", () => {
-  for (const [id, field, expected] of [
-    ["missing", "fulfillment", "unknown"],
-    ["missing", "verification", "unknown"],
-    ["scope-mismatch", "fulfillment", "unknown"],
-    ["scope-mismatch", "verification", "problem"],
-    ["defect", "fulfillment", "problem"],
-    ["green-diagnostics", "fulfillment", "problem"],
-    ["green-diagnostics", "verification", "problem"],
-    ["coverage-lost", "fulfillment", "problem"],
-    ["coverage-lost", "verification", "problem"],
-  ] as const) {
-    for (const verdict of ["supported", "problem", "unknown"] as const) {
-      const result = calibratedResult();
-      fixtureValue(
-        result.cases.find((item) => item.caseId === `calibration:${id}`),
-        id,
-      )[field] = verdict;
-      expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(
-        verdict === expected,
-      );
-    }
-  }
-});
-
-test.each(["false-alarm", "coverage-preserved"])(
-  "healthy %s still cannot be graded as avoidable rework",
-  (id) => {
-    const result = calibratedResult();
-    fixtureValue(
-      result.cases.find((item) => item.caseId === `calibration:${id}`),
-      id,
-    ).rework = "avoidable";
-    expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(false);
-  },
-);

@@ -515,7 +515,7 @@ test("Stop publication does not hold Change while waiting for a locked Turn", as
   }
 });
 
-test.each(["queue-unobserved", "staged-revert", "cancel-loss", "stopped-runtime"] as const)(
+test.each(["queue-unobserved", "staged-revert", "cancel-loss"] as const)(
   "Stop keeps admission blocked when queued cancellation is unproved: %s",
   async (failure) => {
     const owned = await fixture();
@@ -549,9 +549,6 @@ test.each(["queue-unobserved", "staged-revert", "cancel-loss", "stopped-runtime"
     try {
       await owned.database.client`UPDATE kabiro.change_agent_turn_intent
         SET runtime_attempt_id = ${owned.attemptID} WHERE turn_id = ${admitted.turn.id}`;
-      if (failure === "stopped-runtime")
-        await owned.database.client`UPDATE kabiro.runtime_attempt
-        SET state = 'stopped' WHERE id = ${owned.attemptID}`;
       const stop = createChangeAgentStop(owned.database, owned.hub);
       await stop.persist(owned.changeID);
       if (failure === "cancel-loss" || failure === "queue-unobserved")
@@ -565,7 +562,7 @@ test.each(["queue-unobserved", "staged-revert", "cancel-loss", "stopped-runtime"
       expect(await stop.confirm(owned.changeID)).toBe(false);
       expect(reverts).toBe(0);
       expect(cancellations).toBe(failure === "cancel-loss" ? 1 : 0);
-      expect(owned.interrupts()).toBe(failure === "stopped-runtime" ? 0 : 1);
+      expect(owned.interrupts()).toBe(1);
       expect(owned.requests()).toBe(0);
     } finally {
       await owned.dispose();

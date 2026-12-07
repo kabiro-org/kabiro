@@ -33,7 +33,6 @@ import { requireResumeContinuity, type SubstrateExecContext } from "./substrate-
 import { resumeActorIn } from "./substrate-exec-resume";
 import { stopHandoffIn, stopIn, suspendIn } from "./substrate-exec-suspend";
 import { substrateRetainedSourceIn, substrateRuntimePrincipalIn } from "./substrate-grant";
-import { nativeInputStopIn } from "./substrate-input-stop";
 import { substrateIsolatedPrincipalIn } from "./substrate-isolated-grant";
 import { actorRPCIn, actorRPCOrigin } from "./substrate-rpc-facts";
 import { substrateVerificationPrincipalIn } from "./substrate-verification-grant";
@@ -57,10 +56,6 @@ async function recoverRunningExecutionIn(
   sql: ExecSQL,
   actorUID: string,
 ) {
-  if (await nativeInputStopIn(sql, ctx.attemptID)) {
-    allow(ctx, actorUID);
-    return;
-  }
   if (await retainedTicketPause(ctx, sql)) {
     allow(ctx, actorUID);
     // Admission precedes reconnect. Only the authenticated, advertising
@@ -222,7 +217,6 @@ async function authorizeRetainedSourceReconnect(
   const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
   if (
     !resumed?.attempted ||
-    resumed.stopID ||
     resumed.actorUID !== actorUID ||
     !isDeepStrictEqual(resumed.originCheckpoint, saved.checkpoint)
   )
@@ -302,7 +296,7 @@ async function authorizeStandardConnector(
   if (actor.status.state === "ACTOR_STATE_RUNNING") return true;
   if (actor.status.state !== "ACTOR_STATE_RESUMING") return false;
   const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", actorRPCOrigin(saved.checkpoint));
-  if (!resumed?.attempted || resumed.stopID) return false;
+  if (!resumed?.attempted) return false;
   if (await actorRPCIn(sql, ctx.attemptID, "suspend", actorRPCOrigin(saved.checkpoint)))
     return false;
   requireResumeContinuity(actor, saved, resumed);
@@ -396,11 +390,6 @@ export function authorizeConnectorRequest(ctx: SubstrateExecContext, request: Re
       if (cleanupResult !== null) return cleanupResult;
     }
     if (!(await hasCurrentAuthorizeAttempt(sql, ctx, retainedSourceParent))) return false;
-    const stoppingInput = await nativeInputStopIn(sql, ctx.attemptID);
-    if (stoppingInput) {
-      if (role !== "parent" || !stoppingInput.resumed || stoppingInput.completed) return false;
-      return (await allocation()).status.state === "ACTOR_STATE_RUNNING";
-    }
     if (retainedSourceParent) {
       const retainedResult = await authorizeRetainedSourceIfActive(
         ctx,

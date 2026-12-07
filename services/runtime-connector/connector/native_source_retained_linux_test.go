@@ -180,7 +180,7 @@ func TestSubstrateSourceRetainedColdRestorePreservesCheckoutAndRefreshesRole(t *
 					t.Fatal("same Actor cold continuation rejected its private published import:", err)
 				}
 				marker, err := readNativeRestored(b, actorUID)
-				if err != nil || marker.WriterEpoch != 2 || marker.ChangeWriterEpoch != role || marker.ReadOnly != currentReadOnly || marker.InputStop != nil {
+				if err != nil || marker.WriterEpoch != 2 || marker.ChangeWriterEpoch != role || marker.ReadOnly != currentReadOnly {
 					t.Fatalf("current authenticated lease did not refresh cold Work role: %+v %v", marker, err)
 				}
 			}
@@ -357,7 +357,6 @@ func TestSubstrateSourceRetainedColdRestoreRejectsAmbiguousLease(t *testing.T) {
 		"checkpoint":          func(w map[string]any) { w["checkpoint"] = sourceSeedRestoreJSON()["checkpoint"] },
 		"actor-provenance":    func(w map[string]any) { w["checkpointActorUID"] = w["actorUID"] },
 		"seed-provenance":     func(w map[string]any) { w["checkpointSeedID"] = w["actorUID"] },
-		"input-stop":          func(w map[string]any) { w["inputStop"] = ownedInputStop(); w["readOnly"] = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, actorUID, proof, wire := retainedSourceFixture(t)

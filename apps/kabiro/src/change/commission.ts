@@ -1,5 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, or, sql as query } from "drizzle-orm";
-import { changeIdentity } from "#domain/change/change";
+import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   change as changeTable,
@@ -10,6 +9,7 @@ import {
   technicalDesignRevision,
   ticket as ticketTable,
 } from "#db/schema";
+import { changeIdentity } from "#domain/change/change";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn } from "../access/authority";
@@ -53,41 +53,6 @@ function validateForgeRepository(
   return repository;
 }
 
-async function markImplementationOrderStartedIn(
-  db: TransactionDB,
-  commandID: string,
-  changeID: string,
-) {
-  await db
-    .update(operationTable)
-    .set({
-      state: "started",
-      activeKey: null,
-      completedAt: query`now()`,
-      error: null,
-      payload: query`${operationTable.payload} || ${JSON.stringify({ changeId: changeID, lastError: null })}::jsonb`,
-      updatedAt: query`now()`,
-    })
-    .where(
-      and(
-        eq(operationTable.id, commandID),
-        eq(operationTable.kind, "tickets.implementation_order"),
-        eq(operationTable.state, "waiting"),
-      ),
-    );
-}
-
-type CommissionOrder = {
-  commandID: string;
-  ticketID: string;
-  userID: string | null;
-  revisionID: string;
-  technicalID: string | null;
-  reasoning: string | null;
-  sourceSHA: string;
-  state: string;
-};
-
 async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
   const latestRevision = db
     .select({ id: requirementRevision.id })
@@ -116,36 +81,12 @@ async function loadApprovedProjectInputIn(db: TransactionDB, ticketID: string) {
   return input;
 }
 
-function assertImplementationOrderMatches(
-  order: CommissionOrder,
-  ticketID: string,
-  userID: string,
-  implementation: ImplementationAdmission,
-) {
-  const matches =
-    order.commandID === implementation.commandID &&
-    order.ticketID === ticketID &&
-    order.userID === userID &&
-    order.revisionID === implementation.revisionID &&
-    order.technicalID === (implementation.technicalDesignRevisionID ?? null) &&
-    order.reasoning === (implementation.codingReasoning ?? null);
-  if (!matches)
-    throw new CommandError("conflict", "This Ticket already has a different implementation order.");
-  if (order.state !== "waiting")
-    throw new CommandError(
-      "conflict",
-      "This implementation order is no longer waiting. Commission it explicitly again.",
-    );
-}
-
-async function loadAndVerifyOrderIn(
+async function verifyBaseScopeIn(
   db: TransactionDB,
-  ticketID: string,
-  userID: string,
-  implementation: ImplementationAdmission,
   approvalID: string,
   baseHeadSha: string,
-): Promise<CommissionOrder | undefined> {
+  implementation: ImplementationAdmission,
+) {
   const [technicalScope] = await db
     .select({ sourceCommit: technicalDesignRevision.sourceCommit })
     .from(requirementApproval)
@@ -154,40 +95,7 @@ async function loadAndVerifyOrderIn(
       eq(technicalDesignRevision.id, requirementApproval.technicalDesignRevisionId),
     )
     .where(eq(requirementApproval.id, approvalID));
-  const [order] = await db
-    .select({
-      commandID: operationTable.id,
-      ticketID: query<string>`(${operationTable.scopeId})::uuid`,
-      userID: operationTable.createdBy,
-      revisionID: query<string>`(${operationTable.payload}->>'requirementRevisionId')::uuid`,
-      technicalID: query<
-        string | null
-      >`(${operationTable.payload}->>'technicalDesignRevisionId')::uuid`,
-      reasoning: query<string | null>`${operationTable.payload}->>'codingReasoning'`,
-      sourceSHA: query<string>`${operationTable.payload}->>'sourceSha'`,
-      state: operationTable.state,
-    })
-    .from(operationTable)
-    .where(
-      and(
-        eq(operationTable.kind, "tickets.implementation_order"),
-        or(
-          eq(operationTable.id, implementation.commandID),
-          and(
-            eq(operationTable.scopeType, "ticket"),
-            eq(operationTable.scopeId, ticketID),
-            eq(operationTable.state, "waiting"),
-          ),
-        ),
-      ),
-    )
-    .for("update");
-  if (order) assertImplementationOrderMatches(order, ticketID, userID, implementation);
-  if (
-    technicalScope &&
-    technicalScope.sourceCommit !== baseHeadSha &&
-    technicalScope.sourceCommit !== order?.sourceSHA
-  )
+  if (technicalScope && technicalScope.sourceCommit !== baseHeadSha)
     throw new CommandError(
       "conflict",
       "The source changed since Technical Planning. Review a new design before implementing.",
@@ -197,45 +105,6 @@ async function loadAndVerifyOrderIn(
       "conflict",
       "The default branch changed after monitoring diagnosis. Review the incident against the current source.",
     );
-  return order;
-}
-
-async function enqueueWaitingImplementationOrderIn(
-  db: TransactionDB,
-  projectID: string,
-  ticketID: string,
-  userID: string,
-  implementation: ImplementationAdmission,
-  baseHeadSha: string,
-) {
-  await db
-    .insert(operationTable)
-    .values({
-      id: implementation.commandID,
-      kind: "tickets.implementation_order",
-      scopeType: "ticket",
-      scopeId: ticketID,
-      idempotencyKey: `tickets.implementation_order:${implementation.commandID}`,
-      activeKey: `tickets.implementation_order:${ticketID}`,
-      state: "waiting",
-      error: null,
-      createdBy: userID,
-      payload: {
-        commandId: implementation.commandID,
-        projectId: projectID,
-        ticketId: ticketID,
-        createdBy: userID,
-        requirementRevisionId: implementation.revisionID,
-        technicalDesignRevisionId: implementation.technicalDesignRevisionID ?? null,
-        codingReasoning: implementation.codingReasoning ?? null,
-        sourceSha: baseHeadSha,
-        changeId: null,
-        cancelledBy: null,
-        cancelledAt: null,
-        lastError: null,
-      },
-    })
-    .onConflictDoNothing({ target: operationTable.idempotencyKey });
 }
 
 async function createCommissionedChangeIn(
@@ -302,7 +171,7 @@ export async function commissionChangeIn(
   userID: string,
   implementation: ImplementationAdmission,
   forgeConfig: ForgeCommissionConfig,
-): Promise<string | null> {
+): Promise<string> {
   if (!implementation)
     throw new CommandError(
       "invalid",
@@ -341,7 +210,6 @@ export async function commissionChangeIn(
       );
     if (existing[0]) {
       await admitChangeBuildIn(sql, existing[0].id, implementation);
-      await markImplementationOrderStartedIn(db, implementation.commandID, existing[0].id);
       return existing[0].id;
     }
     const budget = await codingBudgetIn(sql, ticket.projectID, false);
@@ -358,34 +226,12 @@ export async function commissionChangeIn(
       forgeConfig.forgeOrigins,
       forgeConfig.forgeOwner,
     );
+    await requireDeliveredPrerequisites(sql, ticket.projectID, ticketID);
     // Resolve the current default only after waiting for the Ticket and checking delivered prerequisites.
     const base = await forgeConfig.forge.getDefaultBranch(repository);
     if (base.name !== input.defaultBranch)
       throw new Error("Project default branch does not match Forge");
-    const order = await loadAndVerifyOrderIn(
-      db,
-      ticketID,
-      userID,
-      implementation,
-      input.approvalID,
-      base.headSha,
-    );
-    const [blocked] =
-      await sql`SELECT prerequisite_id FROM kabiro.ticket_prerequisites(${ticket.projectID}::uuid,${ticketID}::uuid)
-      WHERE NOT delivered LIMIT 1`;
-    if (blocked) {
-      if (!order)
-        await enqueueWaitingImplementationOrderIn(
-          db,
-          ticket.projectID,
-          ticketID,
-          userID,
-          implementation,
-          base.headSha,
-        );
-      return null;
-    }
-    await requireDeliveredPrerequisites(sql, ticket.projectID, ticketID);
+    await verifyBaseScopeIn(db, input.approvalID, base.headSha, implementation);
     const changeID = await createCommissionedChangeIn(db, {
       projectID: ticket.projectID,
       ticketID,
@@ -395,7 +241,6 @@ export async function commissionChangeIn(
       baseHeadSha: base.headSha,
     });
     await admitChangeBuildIn(sql, changeID, implementation);
-    await markImplementationOrderStartedIn(db, implementation.commandID, changeID);
     return changeID;
   });
 }

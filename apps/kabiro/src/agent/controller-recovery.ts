@@ -119,7 +119,6 @@ export type AgentRecoveryDeps = {
   execute: ExecuteTurn;
   isMonitoring(turnID: string): boolean;
   isStarting(turnID: string): boolean;
-  hasRetainedStopSettler: boolean;
 };
 
 async function reconcileFailedSessionProjections(database: Database): Promise<void> {
@@ -173,16 +172,7 @@ async function reconcileFailedSessionProjections(database: Database): Promise<vo
 }
 
 export function createAgentRecovery(deps: AgentRecoveryDeps) {
-  const {
-    database,
-    runtime,
-    archives,
-    candidates,
-    activity,
-    reconcileStop,
-    execute,
-    hasRetainedStopSettler,
-  } = deps;
+  const { database, archives, candidates, activity, reconcileStop, execute } = deps;
   const recoverExternal = createExternalTurnRecovery(deps);
 
   async function recover() {
@@ -250,19 +240,11 @@ export function createAgentRecovery(deps: AgentRecoveryDeps) {
   }
 
   async function recoverRetainedStops() {
-    if (activity.isClosed() || (!hasRetainedStopSettler && !runtime.get)) return;
+    if (activity.isClosed()) return;
     const stopped = await database.client<{ changeID: string }[]>`
       SELECT session.change_id AS "changeID" FROM kabiro.change_agent_session session
       JOIN kabiro.runtime_attempt attempt ON attempt.id=session.runtime_attempt_id
-      WHERE session.stop_pending AND (attempt.state IN ('failed','cleanup-failed','stopped')
-        OR (${hasRetainedStopSettler} AND attempt.state IN ('paused','starting','pausing'))
-        OR (${Boolean(runtime.get)} AND attempt.state='paused'
-          AND session.native_session_confirmed_at IS NULL
-          AND session.implementation_session_confirmed_at IS NULL
-          AND EXISTS(SELECT 1 FROM kabiro.change_agent_turn_intent intent
-            WHERE intent.turn_id=session.stop_turn_id AND intent.bootstrap
-              AND intent.session_id=session.opencode_session_id
-              AND intent.runtime_attempt_id=attempt.id)))`;
+      WHERE session.stop_pending AND attempt.state IN ('failed','cleanup-failed','stopped','paused')`;
     for (const session of stopped) activity.run(reconcileStop(session.changeID));
   }
 

@@ -20,7 +20,7 @@ func writeSourceRestoredMarker(ctx context.Context, b bootstrap, actorUID string
 	if err := os.MkdirAll(b.Assignment.ConnectorStateDir, 0700); err != nil {
 		return err
 	}
-	marker, _ := json.Marshal(sourceRestored{AttemptID: b.Assignment.RuntimeAttemptID, Generation: b.Assignment.Generation, ActorUID: actorUID, WriterEpoch: reply.WriterEpoch, ChangeWriterEpoch: reply.ChangeWriterEpoch, ReadOnly: reply.ReadOnly, InputStop: reply.InputStop})
+	marker, _ := json.Marshal(sourceRestored{AttemptID: b.Assignment.RuntimeAttemptID, Generation: b.Assignment.Generation, ActorUID: actorUID, WriterEpoch: reply.WriterEpoch, ChangeWriterEpoch: reply.ChangeWriterEpoch, ReadOnly: reply.ReadOnly})
 	temporary, err := os.CreateTemp(b.Assignment.ConnectorStateDir, ".source-restored-")
 	if err != nil {
 		return err

@@ -1,19 +1,36 @@
 import { createSignal, For, Show } from "solid-js";
 import {
+  type LearningDay,
   type LearningView,
   learningBatchAgeMs,
-  maxCalibrationGrades,
 } from "#domain/conversation/learning";
-import { formatNumber, formatPlural, t } from "../i18n/client";
+import { formatCurrency, formatNumber, formatPlural, t } from "../i18n/client";
 import { SettingsCard } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { type LearningDecision, LearningEditPreview } from "./edit-preview";
 import { LearningFlow } from "./learning-flow";
 import { LearningEvidenceDetails, LearningHistory } from "./learning-history";
-import { type LearningReviewNow, ReviewNow } from "./review-now";
-import { money, sum, WorkChart, waitingDate } from "./work-chart";
+import { type LearningReviewNow, ReviewNow, waitingDate } from "./review-now";
 
 export type { LearningReviewNow };
+
+const money = (nano: string | number) =>
+  formatCurrency(Number(nano) / 1e9, "USD", {
+    maximumFractionDigits: Number(nano) < 1e9 ? 4 : 2,
+  });
+
+const sum = (
+  days: LearningDay[],
+  key:
+    | "operations"
+    | "reviewed"
+    | "supported"
+    | "problems"
+    | "avoidable"
+    | "reworkKnown"
+    | "selected"
+    | "observed",
+) => days.reduce((total, day) => total + day[key], 0);
 
 const targetLabel = (target: LearningView["proposals"][number]["content"]["target"]): string => {
   switch (target) {
@@ -42,27 +59,6 @@ const waitingClock = (since: string) => {
     : t("knowledge.learningWaitingPassed", { clock });
 };
 const fewCases = 10;
-const calibrationNote = (calibration: LearningView["calibration"]) => {
-  switch (calibration.state) {
-    case "running":
-      return t("knowledge.learningCalibrationRunning");
-    case "passed":
-      return t("knowledge.learningCalibrationPassed");
-    case "retrying":
-      return t("knowledge.learningCalibrationRetrying", {
-        attempts: formatNumber(calibration.attempts),
-        max: formatNumber(maxCalibrationGrades),
-      });
-    case "closed":
-      return t("knowledge.learningCalibrationClosed", {
-        max: formatNumber(maxCalibrationGrades),
-      });
-    case "unconfirmed":
-      return t("knowledge.learningCalibrationUnconfirmed");
-    default:
-      return t("knowledge.learningCalibrationDefault");
-  }
-};
 
 function pendingCardTitle(proposedCount: number, reviewRunning: boolean): string {
   if (proposedCount > 0)
@@ -173,21 +169,18 @@ function ReviewStatusCard(props: {
   onOpenMethod: () => void;
   onOpenHistory: () => void;
 }) {
-  const showCalibration = () => !["passed", "none"].includes(props.view.calibration.state);
   return (
     <SettingsCard
       title={t("knowledge.learningPolicyTitle")}
       titleId="work-learning-title"
       description={t("knowledge.learningBatchCadenceHint")}
       footerHint={
-        <span data-calibration={showCalibration() ? props.view.calibration.state : undefined}>
-          {showCalibration()
-            ? calibrationNote(props.view.calibration)
-            : t("knowledge.learningPolicyCounts", {
-                observed: formatNumber(props.observed),
-                selected: formatNumber(props.selected),
-                reviewed: formatNumber(props.reviewed),
-              })}
+        <span>
+          {t("knowledge.learningPolicyCounts", {
+            observed: formatNumber(props.observed),
+            selected: formatNumber(props.selected),
+            reviewed: formatNumber(props.reviewed),
+          })}
         </span>
       }
       footer={
@@ -228,7 +221,6 @@ export function LearningDashboard(props: {
   onReviewNow?: LearningReviewNow | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
-  let dashboard: HTMLElement | undefined;
   let reviewNowAnchor: HTMLDivElement | undefined;
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [methodOpen, setMethodOpen] = createSignal(false);
@@ -247,19 +239,6 @@ export function LearningDashboard(props: {
   function openHistory(reviewId?: string) {
     setFocusedReviewId(reviewId);
     setHistoryOpen(true);
-  }
-
-  function inspectRecord(id: string) {
-    if (id.startsWith("work-review-")) {
-      openHistory(id.slice("work-review-".length));
-      return;
-    }
-    setHistoryOpen(false);
-    queueMicrotask(() => {
-      const target = dashboard?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
-      target?.scrollIntoView({ block: "center", behavior: "instant" });
-      target?.focus({ preventScroll: true });
-    });
   }
 
   function inspectSource(reviewId: string, reference: string, kind: "case" | "evidence") {
@@ -287,15 +266,12 @@ export function LearningDashboard(props: {
     <section
       class="learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3"
       aria-label={t("knowledge.learningDashboardAria")}
-      ref={dashboard}
     >
-      {/* 1. Hero Self-Learning Pipeline Visualization */}
+      {/* 1. Self-Learning Summary Bar */}
       <Show when={props.view.projectId}>
         <SettingsCard class="work-hero-card">
           <LearningFlow
             view={props.view}
-            busy={props.busy}
-            onInspect={inspectRecord}
             onOpenHistory={() => openHistory()}
             onScrollToReviewNow={() => {
               reviewNowAnchor?.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -522,9 +498,6 @@ export function LearningDashboard(props: {
               {t("knowledge.learningDetailScopeOwnHint")}
             </p>
           </Show>
-          <Show when={total("operations") || total("observed") || total("reviewed")}>
-            <WorkChart days={props.view.days} />
-          </Show>
         </div>
       </SettingsCard>
 
@@ -543,12 +516,6 @@ export function LearningDashboard(props: {
         >
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {t("knowledge.learningMethodCadence")}
-          </p>
-          <p
-            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
-            data-calibration={props.view.calibration.state}
-          >
-            {calibrationNote(props.view.calibration)}
           </p>
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {props.view.scope === "personal"

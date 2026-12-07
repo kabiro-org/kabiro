@@ -141,7 +141,7 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND pause.scope_type='runtime_attempt' AND pause.scope_id=a.id::text
       AND pause.idempotency_key='runtime.actor_rpc:'||a.id::text||':suspend:'||COALESCE(a.checkpoint->>'uuid','initial')
       AND pause.payload->>'action'='suspend'
-      AND (pause.payload->>'actorUid')::uuid=a.actor_uid AND (pause.payload->>'stopId') IS NULL
+      AND (pause.payload->>'actorUid')::uuid=a.actor_uid
       AND (pause.payload->>'attemptedAt') IS NULL
       AND pause.payload->>'originKey'=COALESCE(a.checkpoint->>'uuid','initial')
       AND NULLIF(pause.payload->'originCheckpoint','null'::jsonb) IS NOT DISTINCT FROM a.checkpoint
@@ -163,10 +163,7 @@ export async function substrateTicketSourcePauseIn(sql: DatabaseTransaction, att
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn active WHERE active.change_id=c.id
         AND active.state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation operation
-        WHERE operation.change_id=c.id AND operation.state NOT IN ('succeeded','failed'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.operation stopped
-        WHERE stopped.kind='runtime.input_stop' AND stopped.scope_type='runtime_attempt'
-          AND stopped.scope_id=a.id::text)`;
+        WHERE operation.change_id=c.id AND operation.state NOT IN ('succeeded','failed'))`;
   if (pause) await projectAuthorityIn(sql, pause.userID, pause.projectID);
   return pause ?? null;
 }
@@ -241,10 +238,7 @@ export async function substrateRetainedSourceIn(
         AND active.state IN ('pending','dispatching','running','uncertain'))
       AND NOT EXISTS(SELECT 1 FROM kabiro.change_agent_session session
         WHERE session.runtime_attempt_id=a.id
-          AND (session.stop_pending OR session.state IN ('starting','working')))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.operation stopped
-        WHERE stopped.kind='runtime.input_stop' AND stopped.scope_type='runtime_attempt'
-          AND stopped.scope_id=a.id::text AND stopped.completed_at IS NULL)`;
+          AND (session.stop_pending OR session.state IN ('starting','working')))`;
   return source ?? null;
 }
 

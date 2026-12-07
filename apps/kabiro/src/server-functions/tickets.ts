@@ -6,18 +6,6 @@ import { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
 import { kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
-export const cancelTicketImplementation = createServerFn({ method: "POST" })
-  .validator((args: [ticketID: string, commandID: string]) => args)
-  .handler(async ({ data: [ticketID, commandID] }) =>
-    kabiroWrite(async (context) => {
-      await context.tickets.cancelImplementation(
-        context.actorID,
-        z.uuid().parse(ticketID),
-        z.uuid().parse(commandID),
-      );
-    }),
-  );
-
 export const saveTicketTechnicalDesign = createServerFn({ method: "POST" })
   .validator((args: [ticketID: string, input: z.input<typeof saveTechnicalDesignInput>]) => args)
   .handler(async ({ data: [ticketID, input] }) =>

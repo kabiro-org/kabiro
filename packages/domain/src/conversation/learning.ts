@@ -207,9 +207,6 @@ export function sampleLearningCase(
   for (const character of id) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
   return (hash >>> 0) % 5 === 0;
 }
-// A model can grade the fixed calibration cases wrongly once and rightly the next time. Repeat a
-// completed failing grade this many times in all; an unknown or rejected call is never repeated.
-export const maxCalibrationGrades = 3;
 export const learningBatchSize = 6;
 export const learningBatchAgeMs = 24 * 60 * 60_000;
 export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
@@ -223,7 +220,7 @@ export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
 // is neither counted nor selected, because dozens of calls from one generation skewed the rates.
 export const legacyWikiCallPattern = "^wiki:[0-9a-f-]{36}:";
 // An explicit request to review now. It is only an authorized intent; the worker starts the
-// same calibrated, bounded review as the automatic batch and never repeats a lost call.
+// same bounded review as the automatic batch and never repeats a lost call.
 export const learningReviewWindowMs = 60 * 60_000;
 export const learningReviewNowCommand = z
   .object({
@@ -285,22 +282,13 @@ export const learningView = z.object({
   waitingDeveloperOnly: z.boolean().default(false),
   reviewRunning: z.boolean().default(false),
   reviewRequestedAt: z.iso.datetime().nullable().default(null),
-  calibration: z
-    .object({
-      state: z.enum(["none", "running", "passed", "retrying", "closed", "unconfirmed"]),
-      attempts: z.number().int().nonnegative(),
-      modelId: z.string().nullable(),
-    })
-    .default({ state: "none", attempts: 0, modelId: null }),
   days: z.array(learningDay),
   reviews: z.array(
     z.object({
       id: z.uuid(),
-      kind: z.enum(["calibration", "work"]),
       state: z.string(),
       modelId: z.string(),
       rubric: z.string(),
-      calibrated: z.boolean().nullable(),
       reason: z.string().nullable(),
       createdAt: z.iso.datetime(),
       completedAt: z.iso.datetime().nullable(),

@@ -567,8 +567,6 @@ export async function fixture(
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='usage.policy_command' AND scope_type='execution_policy'
               AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
-          await sql`DELETE FROM kabiro.operation
-            WHERE kind='tickets.implementation_order' AND payload->>'projectId'=${projectID}`;
           await sql`DELETE FROM kabiro.project_environment WHERE project_id=${projectID}`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${changeID}`;

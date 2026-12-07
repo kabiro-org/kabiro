@@ -7,7 +7,6 @@ import { runtimeProjectEntryToken } from "#domain/runtime/identity";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { json } from "../http";
 import {
-  nativeInputStopIn,
   nativeProjectEntryIn,
   substrateRuntimePrincipalIn,
   substrateWorkspaceGrantIn,
@@ -84,9 +83,6 @@ async function admitNativeWorkspaceSource(
   actorUID: string,
   sourceTransport: SourceTransport | undefined,
 ): Promise<{ ok: true; epoch: number } | { ok: false; response: Response }> {
-  // Match Source restore's current execution principal/Workspace grant,
-  // but never inherit its stop-only cleanup continuation.
-  if (await nativeInputStopIn(sql, attemptID)) return { ok: false, response: forbiddenResponse() };
   const principal = await substrateRuntimePrincipalIn(sql, attemptID);
   await substrateWorkspaceGrantIn(database, sql, workspaceID, principal);
   const [source] = await db

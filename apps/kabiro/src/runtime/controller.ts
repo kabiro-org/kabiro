@@ -4,11 +4,7 @@ import { runtimeAttempt } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createAccessController } from "../access/api";
-import {
-  createCodingRuntimeShutdown,
-  type PendingWriterHandoff,
-  type RetainedStopTarget,
-} from "../agent/api";
+import { createCodingRuntimeShutdown, type PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import { requireSetupReady } from "../setup/execution-gate";
@@ -177,9 +173,6 @@ export function createRuntimeController(
       if (!attempt) return false;
       const owner = await project(attempt.projectID).workspaces.forAttempt(attemptID, sql);
       return owner ? owner.supportsInitialSourceRole(sql) : false;
-    },
-    async settleRetainedInputStop(target: RetainedStopTarget, signal: AbortSignal) {
-      return (await execution(target.attemptID)).settleInputStop(target, signal);
     },
     async authorizeConnector(request: Request) {
       const attemptID = request.headers.get("x-kabiro-runtime-attempt");

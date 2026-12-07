@@ -207,7 +207,6 @@ export const ticketsEn = {
   actionOpenLivePreview: "Open live preview",
   actionAddFeedback: "Add feedback",
   actionImplement: "Build",
-  actionQueueImplementation: "Queue build",
   actionAskAiToClarify: "Refine with AI",
   actionClarifyFurtherWithAi: "Refine further",
   actionContinueClarification: "Continue refining",
@@ -219,17 +218,12 @@ export const ticketsEn = {
   actionConfirmAnswers: "Confirm proposal",
   progressInterviewWaiting:
     "The interview is waiting for your answer in the Assistant before the spec is ready.",
-  actionCancelQueuedImplementation: "Cancel queued build",
   actionResumeChecks: "Resume checks",
   actionRetryChecks: "Retry checks",
   actionRetryReview: "Retry review",
   actionRetryMainPreview: "Retry live preview",
   actionOpenEpic: "Open Epic",
   actionCreateFollowUp: "Create follow-up",
-  bannerPrereqFallback: "blocking ticket to be published",
-  bannerBuildQueued: "Build queued — waiting for {{ waitingFor }}. It will start automatically.",
-  bannerBuildQueuedBlocked:
-    "Queued build needs attention. Review the current spec and start it again.",
   bannerTechnicalDirty:
     "Save or discard your technical design edits before building. Saving won't start a build.",
   bannerProposalReview: "Review this proposal — your edits stay private until you confirm.",

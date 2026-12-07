@@ -76,10 +76,6 @@ func TestSubstrateSourceRestoreRejectsAmbiguousMissingAndDifferentSeedProvenance
 		"missing-writer":        func(w, c map[string]any) { w["writerEpoch"] = 0 },
 		"missing-change-writer": func(w, c map[string]any) { w["changeWriterEpoch"] = 0 },
 		"missing-generation":    func(w, c map[string]any) { c["generation"] = 0 },
-		"input-stop": func(w, c map[string]any) {
-			input := ownedInputStop()
-			w["readOnly"], w["inputStop"] = true, input
-		},
 		"invalid-matching-seeds": func(w, c map[string]any) {
 			w["checkpointSeedID"], c["seedID"] = strings.Repeat("a", 36), strings.Repeat("a", 36)
 		},

@@ -10,6 +10,5 @@ export {
   localizedDocumentBlocks,
   voiceSlashCommand,
 } from "./document-slash";
-export { editorPopoverPosition } from "./editor-popover-position";
 export { highlightedCode } from "./code-highlighting";
 export { markdownHTML } from "./markdown";

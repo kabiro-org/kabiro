@@ -816,10 +816,9 @@ test("native-template-only startPersisted retains commissioned Contributor, lost
     forge: envForgejoClient(),
     sources: {
       ...sources,
-      async resume(workspaceID, attemptID, sql, inputStop) {
+      async resume(workspaceID, attemptID, sql) {
         expect(workspaceID).toBe(f.workspaceID);
         expect(attemptID).toBe(f.attemptID);
-        expect(inputStop).toBe(false);
         // This fixture publishes its controlled complete export below. Native
         // allocation must leave the seed independent until the real v2 receipt.
         expect(await sources.lease(workspaceID, sql)).toMatchObject({
@@ -1735,7 +1734,6 @@ test.each([
       const stop = createChangeAgentStop(
         f.database,
         f.hub,
-        undefined,
         condition === "no-observer" ? undefined : observe,
       );
       await stop.persist(f.changeID);

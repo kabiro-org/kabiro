@@ -12,7 +12,6 @@ export {
   confirmUndispatchedReviewStopsIn,
   createChangeAgentStop,
   type PendingWriterHandoff,
-  type RetainedStopTarget,
   requirePendingWriterHandoffIn,
   requireStoppedAgentInputsIn,
 } from "./stop";

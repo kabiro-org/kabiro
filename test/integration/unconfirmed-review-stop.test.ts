@@ -222,12 +222,11 @@ test("maintenance uses that same no-input proof without discarding the explicit 
   }
 });
 
-for (const unsafe of ["confirmed", "reused", "different-intent", "metadata-worker"] as const) {
+for (const unsafe of ["confirmed", "reused", "different-intent"] as const) {
   test.each([undefined, "pending", "incomplete"] as const)(
     `review Stop and maintenance retain the barrier for ${unsafe}, failed projection=%s`,
     async (failedReview) => {
       const f = await waitingReview(unsafe !== "different-intent", failedReview);
-      const workerID = crypto.randomUUID();
       try {
         if (unsafe === "confirmed")
           await f.database
@@ -237,23 +236,6 @@ for (const unsafe of ["confirmed", "reused", "different-intent", "metadata-worke
           await f.database
             .client`UPDATE kabiro.change_agent_session SET implementation_session_id=opencode_session_id
           WHERE change_id=${f.changeID}`;
-        if (unsafe === "metadata-worker")
-          await f.database.client.begin(async (sql) => {
-            // Deliberately seed an unmatched historical worker in this owned
-            // controller database. A filtered current-owner lookup would omit
-            // it; the raw outstanding record must still prevent the shortcut.
-            await sql`SET LOCAL session_replication_role=replica`;
-            await sql`INSERT INTO kabiro.operation(
-              id,kind,scope_type,scope_id,idempotency_key,state,payload)
-              VALUES(${workerID},'runtime.input_stop','runtime_attempt',${f.attemptID},
-                ${`runtime.input_stop:${workerID}`},'intended',
-                jsonb_build_object(
-                  'stopId',${workerID}::text,'runtimeAttemptId',${f.attemptID}::text,
-                  'workspaceId',${f.workspaceID}::text,'changeId',${f.changeID}::text,
-                  'actorUid',${crypto.randomUUID()}::text,
-                  'assignment','{"mode":"interrupt"}'::jsonb,'checkpoint','{}'::jsonb
-                ))`;
-          });
         const before = await f.session();
         expect(await f.stop.confirm(f.changeID, before.id, "observe")).toBe(false);
         await expect(beginInstallationMaintenance(f.database)).rejects.toThrow(
@@ -264,11 +246,6 @@ for (const unsafe of ["confirmed", "reused", "different-intent", "metadata-worke
         expect(f.requests()).toBe(0);
         expect(f.interrupts()).toBe(0);
       } finally {
-        if (unsafe === "metadata-worker")
-          await f.database.client.begin(async (sql) => {
-            await sql`SET LOCAL session_replication_role=replica`;
-            await sql`DELETE FROM kabiro.operation WHERE id=${workerID} AND kind='runtime.input_stop'`;
-          });
         await f.dispose();
       }
     },

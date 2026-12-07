@@ -28,13 +28,12 @@ import (
 )
 
 type sourceRestored struct {
-	AttemptID         string           `json:"attemptID"`
-	Generation        uint64           `json:"generation"`
-	ActorUID          string           `json:"actorUID"`
-	WriterEpoch       uint64           `json:"writerEpoch"`
-	ChangeWriterEpoch uint64           `json:"changeWriterEpoch"`
-	ReadOnly          bool             `json:"readOnly"`
-	InputStop         *nativeInputStop `json:"inputStop,omitempty"`
+	AttemptID         string `json:"attemptID"`
+	Generation        uint64 `json:"generation"`
+	ActorUID          string `json:"actorUID"`
+	WriterEpoch       uint64 `json:"writerEpoch"`
+	ChangeWriterEpoch uint64 `json:"changeWriterEpoch"`
+	ReadOnly          bool   `json:"readOnly"`
 }
 type sourceRestoreCheckpoint struct {
 	ID          string                `json:"id"`
@@ -55,7 +54,6 @@ type sourceRestoreResponse struct {
 	ChangeWriterEpoch  uint64                   `json:"changeWriterEpoch"`
 	ReadOnly           bool                     `json:"readOnly"`
 	Checkpoint         *sourceRestoreCheckpoint `json:"checkpoint"`
-	InputStop          *nativeInputStop         `json:"inputStop,omitempty"`
 }
 
 // Written only after verified first publication, before its commit POST. This
@@ -75,17 +73,13 @@ type sourceImported struct {
 var sourceRestoreUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 func validateSourceRestoreLease(reply sourceRestoreResponse, workspaceID, actorUID string, generation uint64) error {
-	// Checkpoint consumers (including input Stop) must not
+	// Checkpoint consumers must not
 	// mistake a retained reply for another import/commit assignment.
 	if reply.Retained || reply.Version != 2 || reply.ActorUID != actorUID || !sourceRestoreUUID.MatchString(actorUID) || generation == 0 ||
 		reply.WriterEpoch == 0 || reply.ChangeWriterEpoch == 0 || reply.Checkpoint == nil {
 		return errors.New("Source restore lease invalid")
 	}
 	saved := reply.Checkpoint
-	if reply.InputStop != nil && (reply.InputStop.Validate() != nil || !reply.ReadOnly ||
-		reply.InputStop.Mode != "interrupt" || reply.CheckpointActorUID != actorUID) {
-		return errors.New("input Stop requires the original read-only Source checkpoint")
-	}
 	bundle := saved.Bundle
 	// Kabiro binds this checkpoint's producer to the current Source lease.
 	// A fresh Actor may consume its positively stopped predecessor's export;
@@ -94,10 +88,10 @@ func validateSourceRestoreLease(reply sourceRestoreResponse, workspaceID, actorU
 		saved.SeedID == nil && reply.CheckpointSeedID == nil
 	// Kabiro proves that no predecessor acquired Source before admitting a seed,
 	// including successors of stopped, never-granted Actors. Generation alone
-	// cannot establish that proof. A Stop-only restore still requires its Actor.
+	// cannot establish that proof.
 	seedCheckpoint := saved.ActorUID == "" && reply.CheckpointActorUID == "" &&
 		saved.SeedID != nil && reply.CheckpointSeedID != nil && *saved.SeedID == *reply.CheckpointSeedID &&
-		sourceRestoreUUID.MatchString(*saved.SeedID) && reply.InputStop == nil
+		sourceRestoreUUID.MatchString(*saved.SeedID)
 	if !actorCheckpoint && !seedCheckpoint {
 		return errors.New("Source restore checkpoint provenance invalid")
 	}
@@ -121,7 +115,7 @@ func confirmRetainedSource(data []byte, reply sourceRestoreResponse, b bootstrap
 		!sourceRestoreUUID.MatchString(b.Source.WorkspaceID) || b.Source.ProjectID == "" ||
 		b.Assignment.RuntimeAttemptID == "" || b.Assignment.Generation == 0 ||
 		reply.WriterEpoch == 0 || reply.ChangeWriterEpoch == 0 || reply.Checkpoint != nil ||
-		reply.CheckpointActorUID != "" || reply.CheckpointSeedID != nil || reply.InputStop != nil {
+		reply.CheckpointActorUID != "" || reply.CheckpointSeedID != nil {
 		return denied
 	}
 	directory, err := openSourceImportDirectory(b.Assignment.ConnectorStateDir)
@@ -319,8 +313,7 @@ func commitSubstrateSourceRestore(ctx context.Context, client *http.Client, leas
 					d := json.NewDecoder(bytes.NewReader(body))
 					d.DisallowUnknownFields()
 					if d.Decode(&ack) != nil || d.Decode(new(any)) != io.EOF || ack.acknowledgement != expected ||
-						ack.ChangeWriterEpoch == 0 || ack.ReadOnly == nil ||
-						(reply.InputStop != nil && !*ack.ReadOnly) {
+						ack.ChangeWriterEpoch == 0 || ack.ReadOnly == nil {
 						return errors.New("Source restore commit ACK differs")
 					}
 					if err := ctx.Err(); err != nil {
@@ -449,17 +442,9 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		if err := validateSourceRestoreLease(reply, b.Source.WorkspaceID, actorUID, b.Assignment.Generation); err != nil {
 			return err
 		}
-		if reply.InputStop == nil {
-			if _, err := os.Lstat(filepath.Join(b.Assignment.ConnectorStateDir, "source-imported.json")); !os.IsNotExist(err) {
-				return errors.New("Source was already published for this Actor; reimport refused and checkout retained")
-			}
+		if _, err := os.Lstat(filepath.Join(b.Assignment.ConnectorStateDir, "source-imported.json")); !os.IsNotExist(err) {
+			return errors.New("Source was already published for this Actor; reimport refused and checkout retained")
 		}
-	}
-	// b.InputStop advertises the bootstrap's capability, not a dispatched Stop.
-	// Only the authenticated reply's actual InputStop excludes a seed above.
-	if reply.InputStop != nil && (b.InputStop == nil || b.InputStop.Version != 1 ||
-		b.InputStop.OpenCodeVersion != reply.InputStop.Version || reply.InputStop.AttemptID != b.Assignment.RuntimeAttemptID) {
-		return errors.New("input Stop differs from its admitted cold bootstrap")
 	}
 	var staging string
 	if saved := reply.Checkpoint; saved != nil {
@@ -564,13 +549,11 @@ func restoreSubstrateSource(ctx context.Context, b bootstrap, actorUID string, c
 		if err := os.Rename(project, canonical); err != nil {
 			return errors.New("Source publication failed; retained tree remains in private staging")
 		}
-		if reply.InputStop == nil {
-			if err := syncSourceRestoreDirectory(filepath.Dir(canonical)); err != nil {
-				return err
-			}
-			if err := persistSourceImport(b, reply); err != nil {
-				return err
-			}
+		if err := syncSourceRestoreDirectory(filepath.Dir(canonical)); err != nil {
+			return err
+		}
+		if err := persistSourceImport(b, reply); err != nil {
+			return err
 		}
 	}
 	if !reply.Retained {

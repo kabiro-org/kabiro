@@ -21,7 +21,6 @@ type SubstrateBootstrap = {
   };
   source: unknown;
   sourceHandoff?: boolean;
-  inputStop?: { version: number; openCodeVersion: string };
   projectTemplate?: { path: string; sha256: string };
   parentToken: string;
   childToken: string;

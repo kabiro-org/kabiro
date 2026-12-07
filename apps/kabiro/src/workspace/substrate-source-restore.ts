@@ -5,11 +5,7 @@ import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { CommandError } from "../command-error";
-import {
-  nativeInputStopIn,
-  substrateRuntimePrincipalIn,
-  substrateWorkspaceGrantIn,
-} from "../runtime/api";
+import { substrateRuntimePrincipalIn, substrateWorkspaceGrantIn } from "../runtime/api";
 import type { PrivateObjects } from "../storage/objects";
 import { boundedSourceBody } from "./source-body";
 import { checkedBundle, objectKey, verifiedManifest } from "./substrate-source-checkpoints";
@@ -126,7 +122,6 @@ async function respondForActorOwnedLease(
   sql: DatabaseTransaction,
   initialState: Extract<ReturnType<typeof classifySourceLease>, { owner: "actor" }>,
   attempt: RestoreAttempt & { actorUID: string },
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
   receipt: RestoreReceipt | null,
   requestURL: string,
 ): Promise<Response> {
@@ -134,7 +129,6 @@ async function respondForActorOwnedLease(
     initialState.phase === "actor-live" &&
     initialState.actorUID === attempt.actorUID &&
     !receipt &&
-    !inputStop &&
     !new URL(requestURL).search
   ) {
     // A native ROOTFS wake already contains this Actor's canonical
@@ -171,7 +165,7 @@ async function respondForActorOwnedLease(
       actorUID: attempt.actorUID,
       ...receipt,
       changeWriterEpoch: role.epoch,
-      readOnly: Boolean(inputStop) || !role.writable,
+      readOnly: !role.writable,
     },
     { headers: { "cache-control": "no-store" } },
   );
@@ -195,33 +189,20 @@ async function verifyInitialRestoreLease(
       )
     )
       return { response: new Response(null, { status: 403 }) };
-    const inputStop = await nativeInputStopIn(sql, attemptID);
-    if (inputStop && (!inputStop.resumed || inputStop.completed))
-      return { response: new Response(null, { status: 409 }) };
-    if (!inputStop) {
-      const principal = await substrateRuntimePrincipalIn(sql, attemptID);
-      await substrateWorkspaceGrantIn(deps.database, sql, attempt.workspaceID, principal);
-    }
+    const principal = await substrateRuntimePrincipalIn(sql, attemptID);
+    await substrateWorkspaceGrantIn(deps.database, sql, attempt.workspaceID, principal);
     const initialRow = await readSourceLease(attempt.workspaceID, sql);
     if (!initialRow) return { response: new Response(null, { status: 409 }) };
     const initialState = classifySourceLease(initialRow);
     if (initialState.owner === "actor") {
       return {
-        response: await respondForActorOwnedLease(
-          sql,
-          initialState,
-          attempt,
-          inputStop,
-          receipt,
-          requestURL,
-        ),
+        response: await respondForActorOwnedLease(sql, initialState, attempt, receipt, requestURL),
       };
     }
     await requireSourceRecipient(initialState, attempt.actorUID, sql);
     return {
       response: null,
       attempt,
-      inputStop,
       state: initialState,
     };
   });
@@ -231,19 +212,10 @@ async function validateFrozenCheckpointProvenance(
   owner: Parameters<Parameters<typeof withSourceLock>[3]>[0],
   attempt: RestoreAttempt & { actorUID: string },
   state: Extract<ReturnType<typeof classifySourceLease>, { phase: "service-frozen" }>,
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
-  plannedEpoch: number,
 ): Promise<boolean> {
-  if (
-    inputStop &&
-    (state.checkpoint.id !== inputStop.sourceCheckpointID ||
-      plannedEpoch !== inputStop.sourceWriterEpoch)
-  )
-    return false;
   if (state.checkpoint.actorUID === null) {
     return Boolean(
-      !inputStop &&
-        state.seedConfirmedAt &&
+      state.seedConfirmedAt &&
         state.seed &&
         state.checkpoint.seedID === state.seed.id &&
         state.seed.workspaceID === attempt.workspaceID,
@@ -288,19 +260,8 @@ async function commitRestoreReceipt(
       )
     )
       return new Response(null, { status: 403 });
-    const currentInputStop = await nativeInputStopIn(sql, attemptID);
-    if (currentInputStop && (!currentInputStop.resumed || currentInputStop.completed))
-      return new Response(null, { status: 409 });
-    if (
-      currentInputStop &&
-      (frozenState.checkpoint.id !== currentInputStop.sourceCheckpointID ||
-        plannedEpoch !== currentInputStop.sourceWriterEpoch)
-    )
-      return new Response(null, { status: 409 });
-    if (!currentInputStop) {
-      const principal = await substrateRuntimePrincipalIn(sql, attemptID);
-      await substrateWorkspaceGrantIn(deps.database, sql, current.workspaceID, principal);
-    }
+    const principal = await substrateRuntimePrincipalIn(sql, attemptID);
+    await substrateWorkspaceGrantIn(deps.database, sql, current.workspaceID, principal);
     await requireSourceRecipient(frozenState, current.actorUID, sql);
     const role = await readSourceWriter(
       { ...frozenState, writable: true, writerEpoch: plannedEpoch },
@@ -315,7 +276,7 @@ async function commitRestoreReceipt(
         actorUID: current.actorUID,
         ...receipt,
         changeWriterEpoch: role.epoch,
-        readOnly: Boolean(currentInputStop) || !role.writable,
+        readOnly: !role.writable,
       },
       { headers: { "cache-control": "no-store" } },
     );
@@ -327,7 +288,6 @@ async function serveRestoreManifestOrChunk(
   request: Request,
   attempt: RestoreAttempt & { actorUID: string },
   state: Extract<ReturnType<typeof classifySourceLease>, { phase: "service-frozen" }>,
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
   plannedEpoch: number,
   owner: Parameters<Parameters<typeof withSourceLock>[3]>[0],
 ) {
@@ -347,9 +307,8 @@ async function serveRestoreManifestOrChunk(
         checkpointSeedID: state.checkpoint.seedID ?? null,
         writerEpoch: plannedEpoch,
         changeWriterEpoch: role.epoch,
-        readOnly: Boolean(inputStop) || !role.writable,
+        readOnly: !role.writable,
         checkpoint: state.checkpoint,
-        ...(inputStop ? { inputStop: inputStop.assignment } : {}),
       },
       { headers: { "cache-control": "no-store" } },
     );
@@ -438,7 +397,7 @@ export async function handleSourceRestoreEndpoint(
       );
       if (verified.response) return verified.response;
 
-      const { attempt, inputStop } = verified;
+      const { attempt } = verified;
       let state = verified.state;
       if (!receipt && state.phase !== "service-frozen") {
         // A seed may not have been opened in the IDE before explicit Start.
@@ -456,22 +415,12 @@ export async function handleSourceRestoreEndpoint(
       }
       if (state.phase !== "service-frozen") return new Response(null, { status: 409 });
       const plannedEpoch = state.writerEpoch + 1;
-      if (
-        !(await validateFrozenCheckpointProvenance(owner, attempt, state, inputStop, plannedEpoch))
-      )
+      if (!(await validateFrozenCheckpointProvenance(owner, attempt, state)))
         return new Response(null, { status: 409 });
       if (receipt) {
         return commitRestoreReceipt(deps, attemptID, credentials, state, plannedEpoch, receipt);
       }
-      return serveRestoreManifestOrChunk(
-        deps,
-        request,
-        attempt,
-        state,
-        inputStop,
-        plannedEpoch,
-        owner,
-      );
+      return serveRestoreManifestOrChunk(deps, request, attempt, state, plannedEpoch, owner);
     },
   );
 }

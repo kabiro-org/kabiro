@@ -108,15 +108,6 @@ export const changeSchema = z.object({
 export type Change = z.infer<typeof changeSchema>;
 
 export const ticketDetailSchema = z.object({
-  implementationOrder: z
-    .object({
-      commandId: z.uuid(),
-      state: z.enum(["waiting", "started", "blocked", "cancelled"]),
-      reason: z.string().nullable(),
-      canCancel: z.boolean().optional(),
-    })
-    .nullable()
-    .optional(),
   ticket: z.object({
     id: z.string(),
     projectId: z.string(),
@@ -156,7 +147,7 @@ export const ticketDetailSchema = z.object({
   technicalPlanningPending: z.boolean().optional(),
 });
 
-export type TicketDetail = z.infer<typeof ticketDetailSchema>;
+type TicketDetail = z.infer<typeof ticketDetailSchema>;
 
 export type TechnicalDesignRevision = NonNullable<TicketDetail["technicalDesigns"]>[number];
 

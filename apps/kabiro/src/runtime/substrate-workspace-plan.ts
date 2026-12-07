@@ -16,7 +16,6 @@ import {
   type SubstrateProjectTemplate,
   SubstrateProjectTemplateError,
 } from "#runtime-kubernetes/substrate-project-template";
-import upstream from "../../../../upstream.json";
 import { CommandError } from "../command-error";
 import type { SourceStartupConfiguration, SubstrateSourceHandoff } from "../workspace/api";
 import { agentConfiguration } from "./agent-configuration";
@@ -394,7 +393,6 @@ export async function prepareWorkspaceProvisionPlan(options: WorkspacePlanOption
     sourceWorkspaceID: workspaceID,
     branch,
     sourceHandoff: Boolean(sources),
-    ...(sources ? { inputStop: { version: 1, openCodeVersion: upstream.openCode.version } } : {}),
     ...(agent?.browserToolsImage ? { browserToolsImage: agent.browserToolsImage } : {}),
   });
   const intent: WorkspaceProvision["intent"] = {

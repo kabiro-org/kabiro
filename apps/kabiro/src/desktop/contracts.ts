@@ -26,7 +26,6 @@ export interface TicketDetail {
   technicalDesigns?: TechnicalDesignRevision[] | undefined;
   technicalDesignPresent?: boolean | undefined;
   technicalPlanningPending?: boolean | undefined;
-  implementationOrder?: import("../change/contracts").TicketDetail["implementationOrder"];
 }
 
 export type ReadTicketDetail = (ticketID?: string) => Promise<TicketDetail | undefined>;

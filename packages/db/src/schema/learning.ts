@@ -155,16 +155,13 @@ export const learningReview = kabiroSchema.table(
     ownerId: uuid("owner_id"),
     developerOnly: boolean("developer_only").notNull(),
     reviewerId: uuid("reviewer_id").notNull(),
-    kind: text("kind").$type<"calibration" | "work">().notNull(),
     rubric: text("rubric").notNull(),
     modelId: text("model_id").notNull(),
     modelConnection: jsonb("model_connection"),
-    judgeKey: text("judge_key").notNull(),
     state: text("state").$type<"running" | "completed" | "failed" | "uncertain">().notNull(),
     input: jsonb("input").notNull(),
     inputDigest: text("input_digest").notNull(),
     result: jsonb("result"),
-    calibrated: boolean("calibrated"),
     reason: text("reason"),
     ownerToken: uuid("owner_token").notNull(),
     ownerExpiresAt: timestamp("owner_expires_at", { withTimezone: true }).notNull(),
@@ -172,12 +169,6 @@ export const learningReview = kabiroSchema.table(
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("learning_review_judge").using(
-      "btree",
-      table.judgeKey.asc().nullsLast(),
-      table.kind.asc().nullsLast(),
-      table.state.asc().nullsLast(),
-    ),
     foreignKey({
       columns: [table.ownerId],
       foreignColumns: [authUser.id],
@@ -195,10 +186,6 @@ export const learningReview = kabiroSchema.table(
     }),
     check("learning_review_input_check", sql`octet_length((${table.input})::text) <= 262144`),
     check("learning_review_input_digest_check", sql`${table.inputDigest} ~ '^[a-f0-9]{64}$'::text`),
-    check(
-      "learning_review_kind_check",
-      sql`${table.kind} = ANY (ARRAY['calibration'::text, 'work'::text])`,
-    ),
     check("learning_review_result_check", sql`octet_length((${table.result})::text) <= 65536`),
     check(
       "learning_review_state_check",

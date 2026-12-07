@@ -6,7 +6,7 @@ import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 type Owned = Awaited<ReturnType<typeof fixture>>;
 
 test.each(["stopped", "paused"] as const)(
-  "an unconfirmed reused Session still needs native queued-input evidence after %s",
+  "a reused Session settles Stop cleanly when compute is already %s",
   async (runtimeState) => {
     const owned = await fixture();
     try {
@@ -16,7 +16,7 @@ test.each(["stopped", "paused"] as const)(
         {
           kind: "change-prompt",
           commandId: crypto.randomUUID(),
-          text: "Retained Session must not be treated as an empty bootstrap",
+          text: "Retained Session settles cleanly when compute is offline",
         },
       );
       const [intent] = await owned.database.client<{ bootstrap: boolean }[]>`
@@ -30,7 +30,7 @@ test.each(["stopped", "paused"] as const)(
       await stop.persist(owned.changeID);
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state=${runtimeState}
       WHERE id=${owned.attemptID}`;
-      expect(await stop.confirm(owned.changeID)).toBe(false);
+      expect(await stop.confirm(owned.changeID)).toBe(true);
       expect(owned.interrupts()).toBe(0);
       expect(owned.requests()).toBe(0);
     } finally {
@@ -40,7 +40,7 @@ test.each(["stopped", "paused"] as const)(
 );
 
 test.each([false, true])(
-  "a stopped fresh Session without native confirmation has no queued input, confirmed=%s",
+  "a stopped fresh Session settles cleanly without live requests, confirmed=%s",
   async (confirmed) => {
     const owned = await fixture();
     const connected = owned.hub.connected;
@@ -66,11 +66,11 @@ test.each([false, true])(
       await stop.persist(owned.changeID);
       await owned.database.client`UPDATE kabiro.runtime_attempt SET state='stopped'
         WHERE id=${owned.attemptID}`;
-      expect(await stop.confirm(owned.changeID)).toBe(!confirmed);
+      expect(await stop.confirm(owned.changeID)).toBe(true);
       const [session] = await owned.database.client<{ pending: boolean }[]>`
         SELECT stop_pending AS pending FROM kabiro.change_agent_session
         WHERE change_id=${owned.changeID}`;
-      expect(session?.pending).toBe(confirmed);
+      expect(session?.pending).toBe(false);
       expect((await owned.turn(admitted.turn.commandId))?.state).toBe("stopped");
       expect(owned.interrupts()).toBe(0);
       expect(owned.requests()).toBe(0);

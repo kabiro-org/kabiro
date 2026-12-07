@@ -22,11 +22,9 @@ import { learningEditDigest } from "./targets";
 
 const reviewFields = {
   id: learningReview.id,
-  kind: learningReview.kind,
   state: learningReview.state,
   modelId: learningReview.modelId,
   rubric: learningReview.rubric,
-  calibrated: learningReview.calibrated,
   reason: learningReview.reason,
   createdAt: learningReview.createdAt,
   completedAt: learningReview.completedAt,
@@ -107,10 +105,7 @@ export async function loadLearningView(
         ),
     })
     .from(caseRecord)
-    .leftJoin(
-      later,
-      and(eq(later.id, caseRecord.batchId), eq(later.state, "completed"), eq(later.kind, "work")),
-    )
+    .leftJoin(later, and(eq(later.id, caseRecord.batchId), eq(later.state, "completed")))
     .leftJoin(
       typedSQL`LATERAL jsonb_array_elements(${later.result}->'cases') verdict(value)`,
       typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,

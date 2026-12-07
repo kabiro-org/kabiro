@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, sql as expression, gt, isNotNull, isNull, notExists, or } from "drizzle-orm";
+import { and, eq, sql as expression, gt, isNull, notExists, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation as operationTable, runtimeAttempt, substrateSource } from "#db/schema";
+import { runtimeAttempt, substrateSource } from "#db/schema";
 import {
   type NativeActor,
   nativeSnapshot,
@@ -20,7 +20,6 @@ import {
 import { requireInitialVerificationResumeIn } from "./substrate-exec-isolated";
 import { suspendIn } from "./substrate-exec-suspend";
 import { substrateWorkspaceGrantIn } from "./substrate-grant";
-import { nativeInputStopIn } from "./substrate-input-stop";
 import {
   type ActorRPC,
   actorRPCIn,
@@ -47,7 +46,6 @@ async function requireCapacityWorkspaceResumeIn(
     operation.action !== "resume" ||
     !operation.attempted ||
     operation.outcome ||
-    operation.stopID !== null ||
     operation.originKey !== origin ||
     !isDeepStrictEqual(operation.originCheckpoint, saved.checkpoint) ||
     operation.actorUID !== saved.actorUID ||
@@ -186,8 +184,6 @@ async function resumeAlreadyActiveOrResumingActor(
   saved: Binding,
   before: NativeActor,
   userID: string | null,
-  stopID: string | undefined,
-  signal: AbortSignal | undefined,
   sourceOnly: boolean,
 ): Promise<NativeActor> {
   const origin = actorRPCOrigin(saved.checkpoint);
@@ -202,14 +198,11 @@ async function resumeAlreadyActiveOrResumingActor(
       "unavailable",
       "Native allocation has no recorded Resume; no operation was repeated",
     );
-  if (before.status.state === "ACTOR_STATE_RESUMING" && userID && !stopID) {
+  if (before.status.state === "ACTOR_STATE_RESUMING" && userID) {
     requireResumeContinuity(before, saved, recorded);
-    if (recorded.stopID)
-      throw new CommandError("conflict", "A Stop-only Resume cannot authorize ordinary execution");
     await requireCurrentStartAttemptIn(ctx, sql);
     await currentGrant(ctx, sql, userID, true, sourceOnly);
     await egress(ctx);
-    if (signal?.aborted) return before;
     await currentGrant(ctx, sql, userID, true, sourceOnly);
     await requireCurrentStartAttemptIn(ctx, sql);
     // The pinned official workflow re-enters under its native Actor lease.
@@ -223,49 +216,6 @@ async function resumeAlreadyActiveOrResumingActor(
   return before;
 }
 
-async function recordInputStopResumeIn(
-  ctx: SubstrateExecContext,
-  tx: DatabaseTransaction,
-  before: NativeActor,
-  stopID: string,
-) {
-  const stopped = await nativeInputStopIn(tx, ctx.attemptID, stopID);
-  const [source] = await drizzleTransaction(tx)
-    .select({
-      id: expression<string>`${substrateSource.checkpoint}->>'id'`,
-      epoch: substrateSource.writerEpoch,
-    })
-    .from(substrateSource)
-    .where(
-      and(
-        eq(substrateSource.workspaceId, ctx.workspaceID ?? expression`NULL`),
-        eq(substrateSource.actorUid, before.metadata.uid),
-        eq(substrateSource.owner, "service"),
-        eq(substrateSource.writable, false),
-        isNotNull(substrateSource.checkpoint),
-      ),
-    );
-  if (!stopped || !source) throw new Error("Native Stop Source transfer is unconfirmed");
-  await drizzleTransaction(tx)
-    .update(operationTable)
-    .set({
-      state: "resumed",
-      payload: expression`${operationTable.payload} || jsonb_build_object(
-        'sourceCheckpointId', ${source.id}::text,
-        'sourceWriterEpoch', ${source.epoch + 1}::bigint,
-        'resumeAttemptedAt', now()
-      )`,
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        eq(operationTable.id, stopID),
-        eq(operationTable.kind, "runtime.input_stop"),
-        expression`(${operationTable.payload}->>'resumeAttemptedAt') IS NULL`,
-      ),
-    );
-}
-
 async function recordResumeDispatchIn(
   ctx: SubstrateExecContext,
   tx: DatabaseTransaction,
@@ -273,10 +223,8 @@ async function recordResumeDispatchIn(
   before: NativeActor,
   operation: ActorRPC,
   userID: string | null,
-  stopID: string | undefined,
   sourceOnly: boolean,
 ) {
-  if (stopID) await recordInputStopResumeIn(ctx, tx, before, stopID);
   if (operation.attempted) {
     if (!userID)
       throw new CommandError("conflict", "Current native execution authority is required");
@@ -376,8 +324,6 @@ export async function resumeActorIn(
   initialSaved: Binding,
   initialBefore: NativeActor,
   userID: string | null,
-  stopID?: string,
-  signal?: AbortSignal,
   sourceOnly = false,
 ) {
   // The original Actor remains the sole Source owner. Native MEMORY resumes
@@ -392,18 +338,9 @@ export async function resumeActorIn(
   const saved = reconciled.saved;
   let before = reconciled.before;
   if (["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(before.status.state)) {
-    return resumeAlreadyActiveOrResumingActor(
-      ctx,
-      sql,
-      saved,
-      before,
-      userID,
-      stopID,
-      signal,
-      sourceOnly,
-    );
+    return resumeAlreadyActiveOrResumingActor(ctx, sql, saved, before, userID, sourceOnly);
   }
-  if (before.status.state === "ACTOR_STATE_CRASHED" && saved.checkpoint && !stopID) {
+  if (before.status.state === "ACTOR_STATE_CRASHED" && saved.checkpoint) {
     // Automatically revert a crashed Actor (e.g. OOM) back to its last confirmed
     // snapshot so Workspaces self-heal instead of staying permanently wedged.
     await ctx.call("RevertActor", { actor: ctx.ref });
@@ -414,16 +351,9 @@ export async function resumeActorIn(
       "unavailable",
       "Native Resume outcome is unsettled; its RPC was not repeated",
     );
-  const operation = await intendActorRPCIn(
-    sql,
-    ctx.attemptID,
-    "resume",
-    saved.checkpoint,
-    before,
-    stopID,
-  );
+  const operation = await intendActorRPCIn(sql, ctx.attemptID, "resume", saved.checkpoint, before);
   if (operation.attempted) {
-    if (!userID || stopID)
+    if (!userID)
       throw new CommandError("conflict", "Current native execution authority is required");
     await sql.begin((tx) =>
       ctx.workspaceID
@@ -442,12 +372,11 @@ export async function resumeActorIn(
   }
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
   if (ctx.workspaceID && !operation.attempted)
-    await ctx.sources?.resume(ctx.workspaceID, ctx.attemptID, sql, Boolean(stopID));
+    await ctx.sources?.resume(ctx.workspaceID, ctx.attemptID, sql);
   await egress(ctx);
-  if (signal?.aborted) return before;
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
   await sql.begin((tx) =>
-    recordResumeDispatchIn(ctx, tx, saved, before, operation, userID, stopID, sourceOnly),
+    recordResumeDispatchIn(ctx, tx, saved, before, operation, userID, sourceOnly),
   );
   allow(ctx, before.metadata.uid);
   try {
@@ -456,7 +385,6 @@ export async function resumeActorIn(
     if (
       (ctx.verificationID || ctx.workspaceID) &&
       userID &&
-      !stopID &&
       cause instanceof SubstrateRPCError &&
       cause.code === "ResourceExhausted"
     ) {

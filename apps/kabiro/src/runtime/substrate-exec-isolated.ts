@@ -53,7 +53,6 @@ export async function requireInitialVerificationResumeIn(
     operation.outcome ||
     operation.originKey !== "initial" ||
     operation.originCheckpoint !== null ||
-    operation.stopID !== null ||
     operation.actorUID !== saved.actorUID ||
     actor.metadata.uid !== operation.actorUID ||
     actor.metadata.version !== operation.nativeVersion ||

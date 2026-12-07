@@ -54,7 +54,6 @@ function fixture() {
   };
   const bootstrap = {
     sourceHandoff: true,
-    inputStop: { version: 1, openCodeVersion: "2.3.2" },
     projectTemplate: { path: ".kabiro/actor-template.json", sha256: "d".repeat(64) },
     assignment: {
       version: 1,
@@ -237,7 +236,7 @@ describe("native Actor template rendering", () => {
   test("Work never receives Parent authority, Source admission or any service entry token", () => {
     const f = fixture();
     const work = payload(render(f), "work");
-    for (const key of ["parentToken", "source", "sourceHandoff", "inputStop", "entryTokens"])
+    for (const key of ["parentToken", "source", "sourceHandoff", "entryTokens"])
       expect(work).not.toHaveProperty(key);
     const serialized = JSON.stringify(work);
     for (const secret of [

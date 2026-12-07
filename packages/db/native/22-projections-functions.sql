@@ -82,8 +82,6 @@ BEGIN
       change := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='knowledge.generation' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
-      ticket := (record->>'scope_id')::uuid;
     ELSE
       RETURN NULL;
     END IF;
@@ -127,7 +125,7 @@ BEGIN
     'review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','tickets.implementation_order')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN

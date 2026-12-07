@@ -1,14 +1,11 @@
 import { and, desc, eq, exists, gt, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import type { implementationInput } from "#domain/change/implementation";
-import { sourceCitationInput } from "#domain/conversation/conversation";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   auditEvent,
   authUser,
   conversationEntry,
-  operation,
   requirementApproval,
   requirementRevision,
   technicalDesignRevision,
@@ -16,10 +13,11 @@ import {
   ticketConversation,
   ticketDocumentRevision,
 } from "#db/schema";
+import type { implementationInput } from "#domain/change/implementation";
+import { sourceCitationInput } from "#domain/conversation/conversation";
 import type { TicketDocumentInput, TicketFollowUpInput } from "#domain/requirement/document";
 import type { saveTechnicalDesignInput } from "#domain/requirement/technical-design";
 import type { createAccessController } from "../access/api";
-import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import type { createAgentController } from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
@@ -228,23 +226,6 @@ export function createTicketService(options: {
       const technicalPlanningPending = await database.client.begin((sql) =>
         technicalPlanningOutstandingIn(sql, ticketID, revisions[0]?.id ?? null),
       );
-      const [order] = await db
-        .select({
-          commandId: operation.id,
-          state: sql<"waiting" | "started" | "blocked" | "cancelled">`${operation.state}`,
-          reason: operation.error,
-          createdBy: operation.createdBy,
-        })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "tickets.implementation_order"),
-            eq(operation.scopeType, "ticket"),
-            eq(operation.scopeId, ticketID),
-          ),
-        )
-        .orderBy(desc(operation.createdAt))
-        .limit(1);
       if (developer) await access.requireDevelopment(userID, savedTicket.projectId);
       return ticketDetailSchema.parse({
         ticket: {
@@ -268,55 +249,6 @@ export function createTicketService(options: {
           ...revisionDTO(design),
           content: JSON.parse(String(design["canonicalContent"])),
         })),
-        implementationOrder: order
-          ? {
-              ...order,
-              canCancel: developer || order.createdBy === userID,
-            }
-          : null,
-      });
-    },
-    async cancelImplementation(userID: string, ticketID: string, commandID: string) {
-      await access.requireTicket(userID, ticketID);
-      await database.client.begin(async (transaction) => {
-        const db = drizzleTransaction(transaction);
-        const [savedTicket] = await db
-          .select({ projectID: ticket.projectId })
-          .from(ticket)
-          .where(eq(ticket.id, ticketID))
-          .for("update");
-        if (!savedTicket) throw new CommandError("not-found", "Ticket not found.");
-        await projectAuthorityIn(transaction, userID, savedTicket.projectID);
-        const [order] = await db
-          .select({ userID: operation.createdBy })
-          .from(operation)
-          .where(
-            and(
-              eq(operation.id, commandID),
-              eq(operation.kind, "tickets.implementation_order"),
-              eq(operation.scopeType, "ticket"),
-              eq(operation.scopeId, ticketID),
-              eq(operation.state, "waiting"),
-            ),
-          )
-          .for("update");
-        if (!order)
-          throw new CommandError("conflict", "This implementation order is no longer waiting.");
-        if (order.userID !== userID) {
-          await projectDevelopmentAuthorityIn(transaction, userID, savedTicket.projectID);
-        }
-        await db
-          .update(operation)
-          .set({
-            state: "cancelled",
-            activeKey: null,
-            completedAt: sql<Date>`now()`,
-            payload: sql`${operation.payload} || jsonb_build_object('cancelledBy', ${userID}::text, 'cancelledAt', to_jsonb(now()))`,
-            updatedAt: sql<Date>`now()`,
-          })
-          .where(
-            and(eq(operation.id, commandID), eq(operation.kind, "tickets.implementation_order")),
-          );
       });
     },
     async saveTechnicalDesign(

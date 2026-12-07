@@ -20,9 +20,9 @@ import {
 import {
   type Database,
   pendingStopSessionPredicate,
-  type RetainedStopTarget,
   type StopCandidate,
   type StopConfirmationProof,
+  type StopConfirmMode,
 } from "./stop-state";
 import { createStopTransport } from "./stop-transport";
 
@@ -108,7 +108,7 @@ export async function dispatchLiveStop(
   usage: OpenCodeUsageRecorder,
   changeID: string,
   current: StopCandidate,
-  mode: RetainedStopTarget["mode"],
+  mode: StopConfirmMode,
 ): Promise<boolean> {
   if (mode === "observe" && !current.dispatched) return false;
   if (
@@ -182,7 +182,7 @@ export async function commitStopConfirmation(
         );
       if (!paused) return false;
     }
-    if (proof.retainedSettled) {
+    if (proof.offlineSettled) {
       const [stopped] = await db
         .select({ id: runtimeAttempt.id })
         .from(runtimeAttempt)

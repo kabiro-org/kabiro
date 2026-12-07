@@ -242,39 +242,6 @@ export async function observe(
   return actor;
 }
 
-export async function inputStopVersion(ctx: SubstrateExecContext) {
-  // Provisioning retains metadata only. Read bootstrap capability from the
-  // native owner after its exact UID/version/spec-hash checks. Its credential-
-  // bearing environment is never persisted or returned.
-  const template = z
-    .object({
-      containers: z.array(
-        z.object({ env: z.array(z.object({ name: z.string(), value: z.string() })) }),
-      ),
-    })
-    .safeParse(await profile(ctx));
-  const entries = template.success
-    ? template.data.containers
-        .flatMap((container) => container.env)
-        .filter((env) => env.name === "KABIRO_SUBSTRATE_BOOTSTRAP")
-    : [];
-  if (entries.length !== 1) return null;
-  try {
-    const bootstrap = z
-      .object({
-        sourceHandoff: z.literal(true),
-        inputStop: z.object({
-          version: z.literal(1),
-          openCodeVersion: z.string().regex(/^\d+\.\d+\.\d+$/),
-        }),
-      })
-      .safeParse(JSON.parse(entries[0]?.value ?? "null"));
-    return bootstrap.success ? bootstrap.data.inputStop.openCodeVersion : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function currentGrant(
   ctx: SubstrateExecContext,
   sql: Database["client"] | DatabaseTransaction,

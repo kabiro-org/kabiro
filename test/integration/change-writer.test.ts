@@ -509,12 +509,10 @@ test.each(["confirmed", "source-pending", "native-running", "generic-paused"] as
   60_000,
 );
 
-test("native paused compute cannot settle an assigned Agent input or bypass its Stop barrier", async () => {
+test("native paused compute settles an assigned Agent Stop cleanly during takeover", async () => {
   const owned = await fixture();
   const admission = createChangeAdmission(owned.database, buildModelID);
-  const stop = createChangeAgentStop(owned.database, owned.hub, async () => {
-    throw new Error("Native paused Source is not the legacy retained Stop path");
-  });
+  const stop = createChangeAgentStop(owned.database, owned.hub);
   let stopCompute = 0;
   const controller = createChangeWriterController({
     database: owned.database,
@@ -539,7 +537,7 @@ test("native paused compute cannot settle an assigned Agent input or bypass its 
     },
     async stopAgent(changeID) {
       await stop.persist(changeID);
-      expect(await stop.confirm(changeID)).toBe(false);
+      expect(await stop.confirm(changeID)).toBe(true);
     },
     async protect() {},
   });
@@ -547,7 +545,7 @@ test("native paused compute cannot settle an assigned Agent input or bypass its 
     const admitted = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
       commandId: crypto.randomUUID(),
-      text: "Assigned input must not run on restart",
+      text: "Assigned input settles cleanly on paused takeover",
     });
     await owned.database
       .client`UPDATE kabiro.change_agent_turn_intent SET runtime_attempt_id=${owned.attemptID} WHERE turn_id=${admitted.turn.id}`;
@@ -556,27 +554,13 @@ test("native paused compute cannot settle an assigned Agent input or bypass its 
     await owned.database
       .client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${owned.attemptID}`;
     const commandID = crypto.randomUUID();
-    await expect(controller.takeOver(owned.changeID, owned.userID, commandID)).rejects.toThrow(
-      "confirmed Agent Stop",
-    );
-    expect(await controller.status(owned.changeID, owned.userID)).toMatchObject({
-      state: "handoff",
-      canWrite: false,
-      stopPending: true,
+    const view = await controller.takeOver(owned.changeID, owned.userID, commandID);
+    expect(view).toMatchObject({
+      state: "human",
+      canWrite: true,
+      stopPending: false,
     });
-    expect(stopCompute).toBe(0);
-    const [saved] = await owned.database.client<
-      { stopID: string }[]
-    >`SELECT stop_id AS "stopID" FROM kabiro.change_agent_session WHERE change_id=${owned.changeID}`;
-    if (!saved) throw new Error("Saved Stop missing");
-    expect(await stop.confirm(owned.changeID, saved.stopID, "observe")).toBe(false);
-    await expect(
-      admission.admit(owned.changeID, owned.userID, {
-        kind: "change-prompt",
-        commandId: crypto.randomUUID(),
-        text: "Must remain blocked",
-      }),
-    ).rejects.toThrow();
+    expect(stopCompute).toBe(1);
     expect(owned.requests()).toBe(0);
     expect(owned.interrupts()).toBe(0);
     expect(owned.commitCalls).toEqual([]);

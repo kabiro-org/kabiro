@@ -1,12 +1,38 @@
-import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  sql as expression,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+} from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { change, runtimeAttempt, substrateProvision, substrateSource } from "#db/schema";
+import {
+  agentTurn,
+  change,
+  changeAgentSession,
+  changeAgentTurnIntent,
+  developmentWorkspace,
+  installationSetting,
+  operation as operationTable,
+  runtimeAttempt,
+  substrateProvision,
+  substrateSource,
+} from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { personalWorkspaceIdentity } from "#domain/workspace/workspace";
 import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { templateInitialSourceRole } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
 import { CommandError } from "../command-error";
 import { admitComputeIn } from "../usage/compute";
+import { trackNativeOperation } from "./native-lock";
 import {
   allow,
   binding,
@@ -27,7 +53,6 @@ import {
 import { resumeActorIn } from "./substrate-exec-resume";
 import { stopIn, suspendIn } from "./substrate-exec-suspend";
 import { substrateWorkspaceGrantIn, substrateWorkspaceRevisionIn } from "./substrate-grant";
-import { nativeInputStopIn } from "./substrate-input-stop";
 import { substrateResourceReservation } from "./substrate-resources";
 
 type ExecSQL = SubstrateExecContext["database"]["client"];
@@ -376,23 +401,212 @@ export function resumeExecution(ctx: SubstrateExecContext, userID: string, sourc
     // ROOTFS starts fresh processes during the native wakeup probe. Their
     // frozen environment endpoint must be admitted before dispatch, while
     // Connector upgrades still require the independently observed RUNNING allocation.
-    await resumeActorIn(ctx, sql, saved, before, userID, undefined, undefined, sourceOnly);
+    await resumeActorIn(ctx, sql, saved, before, userID, sourceOnly);
   });
 }
 
 export function suspendExecution(ctx: SubstrateExecContext) {
-  return locked(ctx, async (sql) => {
-    // A Stop-only worker's authority belongs to its internal settlement,
-    // never to an ordinary user Pause while that Stop is still pending.
-    if (ctx.workspaceID && (await nativeInputStopIn(sql, ctx.attemptID)))
-      throw new CommandError(
-        "conflict",
-        "Wait for Coding Stop confirmation before pausing this Workspace.",
-      );
-    return suspendIn(ctx, sql);
-  });
+  return locked(ctx, (sql) => suspendIn(ctx, sql));
 }
 
 export function stopExecution(ctx: SubstrateExecContext, handoff?: PendingWriterHandoff) {
   return locked(ctx, (sql) => stopIn(ctx, sql, handoff));
+}
+
+// The maintenance caller holds the installation fence and this Workspace's
+// transaction lock. This permits retaining stopped work across an upgrade,
+// not confirming Stop or dispatching any cleanup, lifecycle or inference.
+export async function stoppedWorkRetainedIn(
+  ctx: SubstrateExecContext,
+  sql: DatabaseTransaction,
+  stopID: string,
+) {
+  const db = drizzleTransaction(sql);
+  const newer = alias(runtimeAttempt, "newer");
+  const [retained] = await db
+    .select({
+      id: runtimeAttempt.id,
+      state: runtimeAttempt.state,
+      sourceOwner: substrateSource.owner,
+      sourceActorUID: substrateSource.actorUid,
+    })
+    .from(runtimeAttempt)
+    .innerJoin(
+      developmentWorkspace,
+      and(
+        eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
+        eq(developmentWorkspace.projectId, runtimeAttempt.projectId),
+        eq(developmentWorkspace.changeId, runtimeAttempt.changeId),
+        eq(developmentWorkspace.kind, "ticket"),
+      ),
+    )
+    .innerJoin(
+      change,
+      and(eq(change.id, runtimeAttempt.changeId), eq(change.runtimeAttemptId, runtimeAttempt.id)),
+    )
+    .innerJoin(
+      changeAgentSession,
+      and(
+        eq(changeAgentSession.changeId, change.id),
+        eq(changeAgentSession.runtimeAttemptId, runtimeAttempt.id),
+      ),
+    )
+    .innerJoin(
+      changeAgentTurnIntent,
+      and(
+        eq(changeAgentTurnIntent.turnId, changeAgentSession.stopTurnId),
+        eq(changeAgentTurnIntent.changeId, change.id),
+        eq(changeAgentTurnIntent.runtimeAttemptId, runtimeAttempt.id),
+        eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+        isNotNull(changeAgentTurnIntent.promptId),
+      ),
+    )
+    .innerJoin(
+      agentTurn,
+      and(eq(agentTurn.id, changeAgentTurnIntent.turnId), eq(agentTurn.changeId, change.id)),
+    )
+    .innerJoin(substrateSource, eq(substrateSource.workspaceId, developmentWorkspace.id))
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        inArray(runtimeAttempt.state, ["paused", "ready"]),
+        isNull(runtimeAttempt.stopIntendedAt),
+        exists(
+          db
+            .select({ key: installationSetting.key })
+            .from(installationSetting)
+            .where(
+              and(
+                eq(installationSetting.key, "maintenance"),
+                eq(installationSetting.state, "enabled"),
+              ),
+            ),
+        ),
+        eq(changeAgentSession.state, "stopped"),
+        eq(changeAgentSession.stopPending, true),
+        eq(changeAgentSession.stopId, stopID),
+        isNotNull(changeAgentSession.nativeSessionConfirmedAt),
+        inArray(agentTurn.state, ["failed", "stopped", "completed"]),
+        eq(substrateSource.writable, true),
+        gt(substrateSource.generation, 0),
+        isNull(substrateSource.checkpointId),
+        or(
+          and(
+            eq(substrateSource.owner, "actor"),
+            isNotNull(runtimeAttempt.readyAt),
+            isNotNull(substrateSource.seedConfirmedAt),
+          ),
+          and(
+            eq(substrateSource.owner, "service"),
+            isNotNull(substrateSource.serviceBase),
+            isNotNull(substrateSource.checkpoint),
+          ),
+        ),
+        notExists(
+          db
+            .select({ id: operationTable.id })
+            .from(operationTable)
+            .where(
+              and(
+                eq(operationTable.kind, "runtime.actor_rpc"),
+                eq(operationTable.scopeType, "runtime_attempt"),
+                eq(operationTable.scopeId, expression`${runtimeAttempt.id}::text`),
+                isNull(operationTable.result),
+              ),
+            ),
+        ),
+        notExists(
+          db
+            .select({ id: newer.id })
+            .from(newer)
+            .where(
+              and(
+                eq(newer.workspaceId, developmentWorkspace.id),
+                gt(newer.generation, runtimeAttempt.generation),
+              ),
+            ),
+        ),
+      ),
+    );
+  if (!retained) return false;
+  const saved = await binding(ctx, sql);
+  if (saved.stopping || saved.deleting || saved.deleted || !saved.actorUID || !saved.attemptedAt)
+    return false;
+  if (retained.sourceActorUID !== saved.actorUID) return false;
+  if (
+    retained.sourceOwner === "actor" &&
+    (!ctx.sources || saved.intent.sourceRestoreProtocol !== 2)
+  )
+    return false;
+  if (retained.sourceOwner === "service" && (retained.state !== "paused" || !saved.checkpoint))
+    return false;
+  const actor = await observe(ctx, sql, saved);
+  if (retained.sourceOwner === "actor") {
+    // The control plane does not replace or resume the canonical Actor.
+    // Keeping an explicitly stopped, unconfirmed input is not quiescence
+    // or execution authority; its Stop barrier survives the upgrade.
+    if (retained.state === "ready") return actor.status.state === "ACTOR_STATE_RUNNING";
+    if (!saved.checkpoint) return false;
+    requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+    return true;
+  }
+  requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+  const [source] = await db
+    .select({ workspaceID: substrateSource.workspaceId })
+    .from(substrateSource)
+    .where(
+      and(
+        eq(substrateSource.workspaceId, ctx.workspaceID ?? expression`NULL`),
+        eq(substrateSource.actorUid, actor.metadata.uid),
+        eq(substrateSource.owner, "service"),
+        eq(substrateSource.writable, true),
+        isNotNull(substrateSource.serviceBase),
+        gt(substrateSource.generation, 0),
+        expression`${substrateSource.checkpoint}->>'actorUID'=${actor.metadata.uid}`,
+        expression`${substrateSource.checkpoint}->>'workspaceID'=${substrateSource.workspaceId}::text`,
+        expression`(${substrateSource.checkpoint}->>'generation')::bigint=${substrateSource.generation}`,
+        expression`(${substrateSource.checkpoint}->>'writerEpoch')::bigint<${substrateSource.writerEpoch}`,
+      ),
+    );
+  return Boolean(source);
+}
+
+export async function supportsInitialSourceRole(
+  ctx: SubstrateExecContext,
+  sql: DatabaseTransaction,
+) {
+  return trackNativeOperation(
+    (async () => {
+      if (!ctx.workspaceID || ctx.config.deployment !== "fresh-workspaces") return false;
+      const [db] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
+      if (db?.name !== ctx.config.database)
+        throw new Error("Native adapter is limited to its explicitly owned database");
+      const saved = await binding(ctx, sql);
+      if (saved.deleting || saved.deleted || !saved.actorUID || saved.checkpoint) return false;
+      const [provision] = await drizzleTransaction(sql)
+        .select({
+          workloadImage: expression<
+            string | null
+          >`${substrateProvision.intent}#>>'{configuration,workloadImage}'`,
+        })
+        .from(substrateProvision)
+        .where(
+          and(
+            eq(substrateProvision.ownerId, ctx.workspaceID),
+            eq(substrateProvision.kind, "workspace"),
+            eq(substrateProvision.generation, ctx.config.generation),
+          ),
+        );
+      if (!provision?.workloadImage) return false;
+      // The caller already owns the runtime try-lock. Do not acquire another
+      // connection/lock here. Native reads validate UID/version/full spec hash.
+      return templateInitialSourceRole(await profile(ctx), {
+        workspaceID: ctx.workspaceID,
+        attemptID: ctx.attemptID,
+        generation: ctx.config.generation,
+        projectID: ctx.config.projectID,
+        workloadImage: provision.workloadImage,
+      });
+    })(),
+  );
 }

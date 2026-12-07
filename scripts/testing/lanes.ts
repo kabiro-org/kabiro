@@ -31,7 +31,6 @@ const selfContainedIntegrationExceptions = new Set([
   "source-native-retention.test.ts",
   "source-startup.test.ts",
   "substrate-adapter.native.test.ts",
-  "substrate-input-stop.test.ts",
   "substrate-workspaces.test.ts",
   "workspace-commands.test.ts",
   "workspace-container-files.test.ts",

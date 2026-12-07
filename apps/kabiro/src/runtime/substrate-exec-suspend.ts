@@ -1,7 +1,7 @@
 import { and, eq, sql as expression, isNotNull, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { changeWriter, operation as operationTable, runtimeAttempt } from "#db/schema";
+import { changeWriter, runtimeAttempt } from "#db/schema";
 import {
   nativeActor,
   nativeSnapshot,
@@ -29,7 +29,6 @@ import {
   type SubstrateExecContext,
 } from "./substrate-exec-helpers";
 import { substrateUnsettledBootstrapIn } from "./substrate-grant";
-import { nativeInputStopIn } from "./substrate-input-stop";
 import {
   actorRPCIn,
   actorRPCOrigin,
@@ -61,14 +60,12 @@ function validateReenteringPause(
   continuation: ReturnType<typeof retainedPauseProgress>,
   retainedProgress: ReturnType<typeof retainedPauseProgress>,
   operation: Awaited<ReturnType<typeof actorRPCIn>>,
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
 ) {
   if (
     !continuation ||
     !operation?.attempted ||
     operation.outcome ||
     operation.actorUID !== before.metadata.uid ||
-    operation.stopID !== (inputStop?.stopID ?? null) ||
     BigInt(before.metadata.version) <= BigInt(operation.nativeVersion)
   )
     throw new CommandError(
@@ -92,7 +89,6 @@ async function resolveSuspendOperation(
   sql: Database["client"],
   saved: Awaited<ReturnType<typeof binding>>,
   before: Awaited<ReturnType<typeof observe>>,
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
   flags: { reentering: boolean; completing: boolean },
   continuation: ReturnType<typeof retainedPauseProgress>,
   retainedProgress: ReturnType<typeof retainedPauseProgress>,
@@ -100,7 +96,7 @@ async function resolveSuspendOperation(
   const origin = actorRPCOrigin(saved.checkpoint);
   let operation = await actorRPCIn(sql, ctx.attemptID, "suspend", origin);
   if (flags.reentering) {
-    validateReenteringPause(before, continuation, retainedProgress, operation, inputStop);
+    validateReenteringPause(before, continuation, retainedProgress, operation);
   } else if (!flags.completing) {
     if (operation?.attempted)
       throw new CommandError(
@@ -110,14 +106,7 @@ async function resolveSuspendOperation(
     const resumed = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
     if (!resumed?.attempted || !resumed.outcome)
       throw new CommandError("unavailable", "Native Pause requires its recorded original Resume");
-    operation = await intendActorRPCIn(
-      sql,
-      ctx.attemptID,
-      "suspend",
-      saved.checkpoint,
-      before,
-      inputStop?.stopID,
-    );
+    operation = await intendActorRPCIn(sql, ctx.attemptID, "suspend", saved.checkpoint, before);
   }
   if (flags.completing && !operation?.attempted)
     requireDurableROOTFS(before, saved, nativeSnapshot.parse(saved.checkpoint));
@@ -130,31 +119,14 @@ async function dispatchSuspendOperationIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
   operation: NonNullable<Awaited<ReturnType<typeof actorRPCIn>>>,
-  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
 ) {
   await sql.begin(async (tx) => {
     await dispatchActorRPCIn(tx, ctx.attemptID, operation);
-    if (!inputStop) return;
-    await drizzleTransaction(tx)
-      .update(operationTable)
-      .set({
-        state: "suspending",
-        payload: expression`${operationTable.payload} || jsonb_build_object('snapshotAttemptedAt', now())`,
-        updatedAt: expression`now()`,
-      })
-      .where(
-        and(
-          eq(operationTable.id, inputStop.stopID),
-          eq(operationTable.kind, "runtime.input_stop"),
-          expression`(${operationTable.payload}->>'resumeAttemptedAt') IS NOT NULL`,
-          expression`(${operationTable.payload}->>'snapshotAttemptedAt') IS NULL`,
-        ),
-      );
   });
   return { ...operation, attempted: true };
 }
 
-async function assertSuspendBootstrapAndInputStop(
+async function assertSuspendBootstrap(
   ctx: SubstrateExecContext,
   sql: Database["client"],
   completing: boolean,
@@ -176,16 +148,9 @@ async function assertSuspendBootstrapAndInputStop(
       "unavailable",
       "Initial Source is unavailable. No native checkpoint was dispatched because workload liveness and Source handoff are unconfirmed.",
     );
-  const inputStop = ctx.workspaceID ? await nativeInputStopIn(sql, ctx.attemptID) : null;
-  if (ctx.workspaceID && !inputStop && freshPause) {
+  if (ctx.workspaceID && freshPause) {
     await assertNoActiveCodingBeforePause(ctx, sql);
   }
-  if (inputStop?.snapshotAttempted && freshPause)
-    throw new CommandError(
-      "unavailable",
-      "Recorded Stop-only native pause is unconfirmed; its snapshot RPC was not repeated",
-    );
-  return { retainBootstrap: bootstrap && completing, inputStop };
 }
 
 async function confirmAndPersistSuspendedCheckpoint(
@@ -271,18 +236,12 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
     (recorded?.state === "pausing" || recorded?.state === "paused");
   const retainedProgress = reentering || completing ? retainedPauseProgress(saved) : undefined;
   const continuation = reentering ? requireRecordedPause(before, saved) : retainedProgress;
-  const { retainBootstrap, inputStop } = await assertSuspendBootstrapAndInputStop(
-    ctx,
-    sql,
-    completing,
-    reentering,
-  );
+  await assertSuspendBootstrap(ctx, sql, completing, reentering);
   let operation = await resolveSuspendOperation(
     ctx,
     sql,
     saved,
     before,
-    inputStop,
     { reentering, completing },
     continuation,
     retainedProgress,
@@ -291,14 +250,10 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
     .update(runtimeAttempt)
     .set({ state: "pausing", updatedAt: expression`now()` })
     .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
-  // Ordinary Pause is wholly native. Only the separate read-only Coding
-  // cancellation protocol may need its own Source export, never user halt.
-  if (ctx.workspaceID && inputStop && !retainBootstrap)
-    await ctx.sources?.freezeActor(ctx.workspaceID, ctx.attemptID, sql);
   ctx.hub.revoke(ctx.attemptID);
   if (!completing && !reentering) {
     if (!operation) throw new Error("Native Pause dispatch intent is unavailable");
-    operation = await dispatchSuspendOperationIn(ctx, sql, operation, inputStop);
+    operation = await dispatchSuspendOperationIn(ctx, sql, operation);
   }
   await confirmAndPersistSuspendedCheckpoint(
     ctx,
@@ -309,8 +264,6 @@ export async function suspendIn(ctx: SubstrateExecContext, sql: Database["client
     completing,
     continuation,
   );
-  if (ctx.workspaceID && inputStop && !retainBootstrap)
-    await ctx.sources?.makeIndependent(ctx.workspaceID, sql);
 }
 
 export async function stopHandoffIn(ctx: SubstrateExecContext, sql: Database["client"]) {

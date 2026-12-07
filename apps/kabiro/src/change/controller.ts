@@ -76,7 +76,6 @@ export function createChangeController(
         forgeOrigins,
         forgeOwner: KABIRO_FORGEJO_OWNER,
       });
-      if (!changeID) return null;
       void reconciler.reconcile(changeID);
       const change = await this.get(changeID);
       if (change?.state === "active") await onReady?.(changeID);

@@ -25,18 +25,6 @@ import (
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
-func ownedInputStop() nativeInputStop {
-	return nativeInputStop{
-		StopID:    "3e19c23e-b909-4564-8eb9-6804617f3b3e",
-		AttemptID: "695b38cf-a84c-51f7-8107-15c7f5a78503",
-		SessionID: "ses_owned_native_stop",
-		PromptID:  "msg_owned_native_input",
-		ModelID:   "owned-kabiro-model",
-		Version:   "2.0.27",
-		Mode:      "interrupt",
-	}
-}
-
 func TestSubstrateSourceRestoreV2LeaseRequirements(t *testing.T) {
 	for name, mutate := range map[string]func(map[string]any){
 		"missing-version":    func(w map[string]any) { delete(w, "version") },
@@ -83,7 +71,6 @@ func TestSubstrateSourceRestoreV2SeedSuccessorsAndProvenance(t *testing.T) {
 		"malformed-seed":   func(r *sourceRestoreResponse) { id := "invalid"; r.Checkpoint.SeedID, r.CheckpointSeedID = &id, &id },
 		"wrong-workspace":  func(r *sourceRestoreResponse) { r.Checkpoint.WorkspaceID = r.ActorUID },
 		"unconfirmed":      func(r *sourceRestoreResponse) { r.Checkpoint = nil },
-		"input-stop-seed":  func(r *sourceRestoreResponse) { stop := ownedInputStop(); r.ReadOnly, r.InputStop = true, &stop },
 		"overflowed-epoch": func(r *sourceRestoreResponse) { r.WriterEpoch, r.Checkpoint.WriterEpoch = 0, ^uint64(0) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -146,39 +133,6 @@ func TestSubstrateSourceRestoreBindsCurrentActorAndCheckpointProvenance(t *testi
 	changed.Checkpoint.Bundle.SHA256 = strings.Repeat("b", 64)
 	if sameSourceRestoreLease(changed, original) {
 		t.Fatal("publication check did not detect changed checkpoint bytes under the same ID")
-	}
-}
-
-func TestInputStopSourceRestoreRequiresReadOnlyOriginalCheckpoint(t *testing.T) {
-	input := ownedInputStop()
-	const workspaceID = "11345112-f121-4739-b2f3-6c6cf60bd2bf"
-	const actorUID = "526dbdeb-6396-42c2-a0ab-6a69f5173b36"
-	original := sourceRestoreResponse{Version: 2, ActorUID: actorUID, CheckpointActorUID: actorUID, WriterEpoch: 5, ChangeWriterEpoch: 42,
-		ReadOnly: true, InputStop: &input, Checkpoint: &sourceRestoreCheckpoint{ID: input.StopID, WorkspaceID: workspaceID,
-			ActorUID: actorUID, WriterEpoch: 4, Generation: 2, Bundle: workspacefiles.Bundle{
-				Version: 1, Bytes: 4, SHA256: strings.Repeat("a", 64), Chunks: []string{strings.Repeat("a", 64)}}}}
-	if err := validateSourceRestoreLease(original, workspaceID, actorUID, 2); err != nil {
-		t.Fatal(err)
-	}
-	for _, mutate := range []func(*sourceRestoreResponse){
-		func(r *sourceRestoreResponse) { r.ReadOnly = false },
-		func(r *sourceRestoreResponse) { r.Checkpoint = nil },
-		func(r *sourceRestoreResponse) { r.InputStop.Mode = "observe" },
-		func(r *sourceRestoreResponse) { r.InputStop.SessionID = "unbound" },
-		func(r *sourceRestoreResponse) {
-			r.CheckpointActorUID = input.StopID
-			r.Checkpoint.ActorUID = input.StopID
-		},
-	} {
-		data, _ := json.Marshal(original)
-		var changed sourceRestoreResponse
-		if err := json.Unmarshal(data, &changed); err != nil {
-			t.Fatal(err)
-		}
-		mutate(&changed)
-		if validateSourceRestoreLease(changed, workspaceID, actorUID, 2) == nil {
-			t.Fatal("unbound/writable Stop Source restore was accepted")
-		}
 	}
 }
 
@@ -475,11 +429,10 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 		{"bad-chunk", 1, 0, false}, {"bad-checksum", 1, 0, false},
 		{"wrong-project", 1, 0, false}, {"bad-archive", 1, 0, false},
 		{"role-drift-readonly", 2, 1, true}, {"role-drift-writable", 2, 1, true},
-		{"lost-ack-role-drift", 2, 2, true}, {"input-stop-readonly", 2, 1, true},
+		{"lost-ack-role-drift", 2, 2, true},
 		{"missing-readonly", 2, 1, false}, {"null-readonly", 2, 1, false},
-		{"invalid-role-epoch", 2, 1, false}, {"input-stop-writable", 2, 1, false},
+		{"invalid-role-epoch", 2, 1, false},
 		{"role-drift-reget", 2, 1, true}, {"invalid-final-role-epoch", 2, 0, false},
-		{"input-stop-final-writable", 2, 0, false}, {"input-stop-lease-changed", 2, 0, false},
 		{"native-template-match", 2, 1, true}, {"native-template-mismatch", 1, 0, false},
 		{"native-template-missing", 1, 0, false}, {"same-actor-template-edited", 2, 1, true},
 		{"ack-before-marker-failure", 2, 1, false},
@@ -521,17 +474,6 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 			}
 			if outcome == "role-drift-writable" {
 				reply.ReadOnly = true
-			}
-			if strings.HasPrefix(outcome, "input-stop-") {
-				input := ownedInputStop()
-				reply.InputStop, reply.ReadOnly = &input, true
-				reply.Checkpoint.ActorUID, reply.CheckpointActorUID = reply.ActorUID, reply.ActorUID
-				reply.Checkpoint.SeedID, reply.CheckpointSeedID = nil, nil
-				b.Assignment.RuntimeAttemptID = input.AttemptID
-				b.InputStop = &struct {
-					Version         int    `json:"version"`
-					OpenCodeVersion string `json:"openCodeVersion"`
-				}{1, input.Version}
 			}
 			root := t.TempDir()
 			b.Assignment.WorkspaceFolder, b.Assignment.ConnectorStateDir = filepath.Join(root, "project"), filepath.Join(root, "connector")
@@ -578,12 +520,6 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 							current.ReadOnly = true
 						case "invalid-final-role-epoch":
 							current.ChangeWriterEpoch = 0
-						case "input-stop-final-writable":
-							current.ReadOnly = false
-						case "input-stop-lease-changed":
-							stop := *reply.InputStop
-							current.InputStop = &stop
-							current.InputStop.StopID = reply.Checkpoint.ID
 						}
 					}
 					json.NewEncoder(w).Encode(current)
@@ -613,18 +549,16 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 				if canonical, err := os.ReadFile(filepath.Join(b.Assignment.WorkspaceFolder, "saved")); err != nil || string(canonical) != "canonical source" {
 					t.Error("commit preceded canonical Source publication")
 				}
-				if reply.InputStop == nil {
-					// This must be durable BEFORE a commit can take effect. An
-					// ACK followed by process death cannot rely on the role marker.
-					data, err := os.ReadFile(filepath.Join(b.Assignment.ConnectorStateDir, "source-imported.json"))
-					var imported map[string]any
-					if err != nil || json.Unmarshal(data, &imported) != nil ||
-						imported["version"] != float64(1) || imported["actorUID"] != reply.ActorUID ||
-						imported["workspaceID"] != b.Source.WorkspaceID || imported["projectID"] != b.Source.ProjectID ||
-						imported["attemptID"] != b.Assignment.RuntimeAttemptID || imported["generation"] != float64(2) ||
-						imported["writerEpoch"] != float64(reply.WriterEpoch) || imported["checkpointID"] != reply.Checkpoint.ID {
-						t.Error("Source commit preceded its private durable publication identity")
-					}
+				// This must be durable BEFORE a commit can take effect. An
+				// ACK followed by process death cannot rely on the role marker.
+				data, err := os.ReadFile(filepath.Join(b.Assignment.ConnectorStateDir, "source-imported.json"))
+				var imported map[string]any
+				if err != nil || json.Unmarshal(data, &imported) != nil ||
+					imported["version"] != float64(1) || imported["actorUID"] != reply.ActorUID ||
+					imported["workspaceID"] != b.Source.WorkspaceID || imported["projectID"] != b.Source.ProjectID ||
+					imported["attemptID"] != b.Assignment.RuntimeAttemptID || imported["generation"] != float64(2) ||
+					imported["writerEpoch"] != float64(reply.WriterEpoch) || imported["checkpointID"] != reply.Checkpoint.ID {
+					t.Error("Source commit preceded its private durable publication identity")
 				}
 				count := commits.Add(1)
 				ack := sourceRestoreCommitTestACK(reply)
@@ -663,7 +597,7 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 						w.Header().Set("Content-Length", "4096")
 					}
 					json.NewEncoder(w).Encode(ack)
-				case "missing-readonly", "null-readonly", "invalid-role-epoch", "input-stop-readonly", "input-stop-writable":
+				case "missing-readonly", "null-readonly", "invalid-role-epoch":
 					switch outcome {
 					case "missing-readonly":
 						delete(ack, "readOnly")
@@ -671,8 +605,6 @@ func TestSubstrateSourceRestoreV2PublicationRequiresCommitACK(t *testing.T) {
 						ack["readOnly"] = nil
 					case "invalid-role-epoch":
 						ack["changeWriterEpoch"] = 0
-					case "input-stop-writable":
-						ack["readOnly"] = false
 					}
 					json.NewEncoder(w).Encode(ack)
 				default:

@@ -302,7 +302,7 @@ export async function stopRuntimeAttempt(
       ),
     );
   const codingStop = coding
-    ? createChangeAgentStop(database, hub, undefined, (id) => deps.get(id))
+    ? createChangeAgentStop(database, hub, (id) => deps.get(id))
     : undefined;
   if (coding && codingStop) {
     if (deps.stopCoding) await deps.stopCoding(coding.changeID, handoff);

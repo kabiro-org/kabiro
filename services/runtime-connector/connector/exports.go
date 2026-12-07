@@ -15,7 +15,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/containerfiles"
 	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/gitops"
-	"kabiro.dev/services/runtime-connector/internal/inputstop"
 	"kabiro.dev/services/runtime-connector/internal/language"
 	"kabiro.dev/services/runtime-connector/internal/processes"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
@@ -63,10 +62,6 @@ func OpenCodeArtifactsManifest(root string) ([]byte, error) {
 	return artifacts.OpenCodeArtifactsManifest(root)
 }
 
-func RunNativeInputStopWorker() error {
-	return inputstop.RunWorker()
-}
-
 func RunBrowserWorker(ctx context.Context) error {
 	return browser.RunBrowserWorker(ctx)
 }
@@ -112,8 +107,6 @@ type (
 
 	nativeProjectWriterGate = writergate.Gate
 	nativeProjectTemplate   = trust.ProjectTemplate
-
-	nativeInputStop = inputstop.Assignment
 
 	containerFileManager = containerfiles.Manager
 

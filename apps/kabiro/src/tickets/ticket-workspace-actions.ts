@@ -148,7 +148,6 @@ export function createTicketWorkspaceActions(options: {
         options.props.current.ticket.state === "ready" &&
         options.props.latestRevision &&
         !options.props.change &&
-        options.props.current.implementationOrder?.state !== "waiting" &&
         !options.proposal(),
     );
   const implementationDisabledReason = () =>

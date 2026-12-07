@@ -214,7 +214,6 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   actionOpenLivePreview: "Live-Vorschau",
   actionAddFeedback: "Feedback geben",
   actionImplement: "Bauen",
-  actionQueueImplementation: "Zum Bauen vormerken",
   actionAskAiToClarify: "Mit KI ausarbeiten",
   actionClarifyFurtherWithAi: "Weiter ausarbeiten",
   actionContinueClarification: "Weiter ausarbeiten",
@@ -226,18 +225,12 @@ export const ticketsDe: MatchingTranslations<typeof ticketsEn> = {
   actionConfirmAnswers: "Vorschlag übernehmen",
   progressInterviewWaiting:
     "Das Interview wartet auf deine Antwort im Assistenten, bevor das Konzept fertiggestellt wird.",
-  actionCancelQueuedImplementation: "Vormerkung abbrechen",
   actionResumeChecks: "Prüfungen fortsetzen",
   actionRetryChecks: "Prüfungen wiederholen",
   actionRetryReview: "Review wiederholen",
   actionRetryMainPreview: "Live-Vorschau neu starten",
   actionOpenEpic: "Epic öffnen",
   actionCreateFollowUp: "Folge-Ticket erstellen",
-  bannerPrereqFallback: "das blockierende Ticket",
-  bannerBuildQueued:
-    "Zum Bauen vorgemerkt — wartet auf {{ waitingFor }}. Der Build startet danach automatisch.",
-  bannerBuildQueuedBlocked:
-    "Der vorgemerkte Build braucht einen kurzen Blick. Prüfe das Konzept und starte ihn neu.",
   bannerTechnicalDirty:
     "Speichere oder verwirf erst deine Änderungen im technischen Design, bevor du den Build startest.",
   bannerProposalReview:

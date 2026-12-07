@@ -6,7 +6,6 @@ import { createAgentController } from "../agent/controller";
 import { createOrchestratorTriggerRouter, ORCHESTRATOR_FORGE_EVENTS } from "../agent/triggers";
 import { createChangeController } from "../change/controller";
 import { createTicketDocumentController } from "../change/document";
-import { createImplementationOrders } from "../change/implementation-orders";
 import { createTicketTrashController } from "../change/trash";
 import { CommandError } from "../command-error";
 import { createBroadcastPhraser } from "../conversations/api";
@@ -139,7 +138,6 @@ export async function wireProduct({
     runtimeController,
     buildBrowserController,
     changeWriters,
-    (target, signal) => runtimeController.settleRetainedInputStop(target, signal),
     {
       settings: modelSettingsController,
       connections: modelConnections,
@@ -158,11 +156,6 @@ export async function wireProduct({
   });
   await agentController.recover();
 
-  const implementationOrders = createImplementationOrders(
-    database,
-    changeController,
-    agentController,
-  );
   const deliveryController = createDeliveryController(
     database,
     runtimeController,
@@ -433,7 +426,6 @@ export async function wireProduct({
     changeController,
     changeWriters,
     agentController,
-    implementationOrders,
     deliveryController,
     ticketTrash,
     knowledgeController,

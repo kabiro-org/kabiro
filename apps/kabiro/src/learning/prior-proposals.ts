@@ -129,7 +129,7 @@ export function validateWorkReviewResult(input: unknown, cases: LearningCase[]):
 // edits, but never silently cut a passage or exceed one evidence item's bound.
 export function priorProposalEvidence(
   previous: PriorProposal[],
-  judgeKey: string,
+  scopeKey: string,
 ): LearningCase["evidence"][number] {
   let truncated = previous.some((item) => item.content.change.length > 400);
   const history = previous.map((item) => ({
@@ -167,7 +167,7 @@ export function priorProposalEvidence(
     body = JSON.stringify(history);
   }
   return {
-    id: `learning:prior-proposals:${judgeKey}`,
+    id: `learning:prior-proposals:${scopeKey}`,
     kind: "configuration",
     truncated,
     body,

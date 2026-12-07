@@ -19,10 +19,6 @@ import (
 )
 
 type bootstrap struct {
-	InputStop *struct {
-		Version         int    `json:"version"`
-		OpenCodeVersion string `json:"openCodeVersion"`
-	} `json:"inputStop,omitempty"`
 	ProjectTemplate *nativeProjectTemplate        `json:"projectTemplate,omitempty"`
 	SourceHandoff   bool                          `json:"sourceHandoff,omitempty"`
 	Assignment      Assignment                    `json:"assignment"`
@@ -39,11 +35,6 @@ func readNativeRestored(b bootstrap, actorUID string) (sourceRestored, error) {
 		restored.AttemptID != b.Assignment.RuntimeAttemptID || restored.Generation != b.Assignment.Generation ||
 		restored.WriterEpoch == 0 || restored.ChangeWriterEpoch == 0 {
 		return restored, errors.New("Source was not restored for this exact cold bootstrap")
-	}
-	if restored.InputStop != nil && (b.InputStop == nil || b.InputStop.Version != 1 ||
-		restored.InputStop.Validate() != nil || restored.InputStop.AttemptID != restored.AttemptID ||
-		restored.InputStop.Version != b.InputStop.OpenCodeVersion || !restored.ReadOnly) {
-		return restored, errors.New("input Stop cold admission is invalid")
 	}
 	return restored, nil
 }
@@ -130,9 +121,6 @@ func RunSubstrateParent(ctx context.Context) error {
 		restored, err = readNativeRestored(b, strings.TrimSpace(string(uid)))
 		if err != nil {
 			return err
-		}
-		if restored.InputStop != nil {
-			return errors.New("native Work remains fenced for its recorded input Stop")
 		}
 	}
 	initCtx, cancel := context.WithTimeout(ctx, 120*time.Second)

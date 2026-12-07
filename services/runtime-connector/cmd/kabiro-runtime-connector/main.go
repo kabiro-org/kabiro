@@ -43,15 +43,6 @@ func main() {
 		}
 		return
 	}
-	if os.Args[1] == "native-input-stop-worker" {
-		if len(os.Args) != 2 {
-			fail("native input Stop worker accepts only its fixed stdin assignment")
-		}
-		if err := connector.RunNativeInputStopWorker(); err != nil {
-			fail(err.Error())
-		}
-		return
-	}
 	if os.Args[1] == "native-project" {
 		if len(os.Args) != 2 {
 			fail("native Project entry accepts only its Kabiro configuration")

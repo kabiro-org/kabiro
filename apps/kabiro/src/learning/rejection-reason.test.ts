@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { LearningResultRejected, validateLearningResult } from "#domain/conversation/learning";
-import { calibratedResult } from "../../../../test/fixtures/learning";
+import { sampleWorkCases, sampleWorkResult } from "../../../../test/fixtures/learning";
 import { fixtureValue } from "../../../../test/fixtures/value";
-import { calibrationCases } from "./calibration";
 import { learningRejectionReason } from "./rejection-reason";
 
 const generic =
@@ -54,11 +53,11 @@ test("untyped errors and forged names never acquire semantic diagnostic authorit
 });
 
 test("the maintained validator's actual rejection retains only its allowed predicate", () => {
-  const value = calibratedResult();
+  const value = sampleWorkResult();
   fixtureValue(value.cases[0], "first verdict").evidenceIds = ["PRIVATE-UNOBSERVED-REFERENCE"];
   let rejected: unknown;
   try {
-    validateLearningResult(value, calibrationCases);
+    validateLearningResult(value, sampleWorkCases);
   } catch (cause) {
     rejected = cause;
   }

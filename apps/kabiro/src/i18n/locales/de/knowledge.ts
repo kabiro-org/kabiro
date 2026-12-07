@@ -245,72 +245,15 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningScopeProject: "Projekt",
   learningScopeExact: "Exakt",
 
-  // Learning work chart
-  learningMetricOutcomes: "Arbeit",
-  learningMetricQuality: "Geprüfte Qualität",
-  learningMetricCost: "Modellkosten",
-  learningMetricElapsed: "Dauer",
-  learningDurationMin: "{{ value }} Min.",
-  learningDurationSec: "{{ value }} Sek.",
-  learningChartDayCost: "{{ date }}. {{ cost }} bekannte Schätzung",
-  learningChartDayCostIncomplete: "{{ date }}. {{ cost }} plus unbekannte Kosten",
-  learningChartDayNoOps: "{{ date }}. Keine abgeschlossenen Vorgänge",
-  learningChartDayElapsed: "{{ date }}. Median {{ duration }}, inkl. Warteschlange und Ausführung",
-  learningChartDayQuality:
-    "{{ date }}. {{ supported }} bestätigt, {{ problems }} Probleme, {{ unknown }} unbekannt, von {{ reviewed }} geprüften Fällen",
-  learningChartDayOutcomes:
-    "{{ date }}. {{ completed }} abgeschlossen, {{ failed }} fehlgeschlagen oder unterbrochen, {{ unknown }} unbekannt, von {{ operations }} abgeschlossenen Vorgängen",
+  // Learning dashboard
   learningSupported: "Bestätigt",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Unzureichende Belege",
-  learningCompleted: "Abgeschlossen",
-  learningFailedInterrupted: "Fehlgeschlagen / unterbrochen",
   learningUnknown: "Unbekannt",
-  learningKnownEstimate: "Bekannte Schätzung",
-  learningMedianElapsed: "Median-Vorgangsdauer",
-  learningWorkTrends: "Arbeitstrends",
-  learningMetric: "Kennzahl",
-  learningChartMetric: "Diagramm-Kennzahl",
-  learningPeriod28Days: "28 Tage · UTC",
-  learningViewDailyData: "Tagesdaten ansehen",
-  learningMetricByDay: "{{ metric }} pro Tag",
-  learningIncompleteCost: "Unvollständige Kosten",
-  learningChartHintQuality:
-    "Nur bewertete Fälle. Fehlende Belege bleiben unbekannt; dies spiegelt nicht die Qualität aller Arbeiten wider.",
-  learningChartHintElapsed:
-    "Von der Warteschlange bis zum Abschluss, nicht die reine Modellzeit. Unterschiedliche Aktivitäten sind kein direkter Benchmark.",
-  learningChartHintCost:
-    "Gespeicherte Modellpreis-Schätzungen inkl. Arbeitsprüfung. Fehlende Preise bedeuten nicht null.",
-  learningChartHintOutcomes:
-    "Abgeschlossene Modellvorgänge. Abgeschlossen bedeutet nicht unabhängig verifiziert.",
-  learningDailyData: "Tagesdaten",
-  learningDailyDataSubtitle:
-    "Letzte 28 Tage, UTC. Leere Qualitätszellen bedeuten, dass keine geprüften Belege vorliegen.",
-  learningColDate: "Datum",
-  learningColOperations: "Vorgänge",
-  learningColReviewed: "Geprüft",
-  learningColSupportedProblems: "Bestätigt / Probleme",
-  learningColAvoidableRework: "Vermeidbare Nacharbeit",
-  learningColKnownCost: "Bekannte Kosten",
-  learningColElapsedMedian: "Median-Dauer",
-  learningReworkKnownRatio: "{{ avoidable }} / {{ known }} bekannt",
   learningPlusUnknown: "+ unbekannt",
-  learningNoObservation: "Keine Beobachtung",
-
-  // Learning dashboard
   learningWaitingStartsAt: "Startet bei 6 ausgewählten Fällen oder um {{ clock }}.",
   learningWaitingPassed:
     "24-Stunden-Grenze erreicht ({{ clock }}); startet beim nächsten Hintergrundlauf.",
-  learningCalibrationRunning:
-    "Bewertungsmodell wird anhand fester Fälle kalibriert, bevor die Arbeitsprüfung startet.",
-  learningCalibrationPassed: "Bewertungsmodell anhand fester Fälle kalibriert.",
-  learningCalibrationRetrying:
-    "Kalibrierung wird vor der nächsten Prüfung wiederholt ({{ attempts }} von {{ max }} Versuchen).",
-  learningCalibrationClosed:
-    "Kalibrierung nach {{ max }} Versuchen fehlgeschlagen. Aktualisiere das Planungsmodell oder die Bewertungsanweisungen, um fortzufahren.",
-  learningCalibrationUnconfirmed:
-    "Der letzte Kalibrierungsaufruf ist unbestätigt und wird nicht automatisch wiederholt.",
-  learningCalibrationDefault: "Die erste Prüfung beginnt mit festen Kalibrierungsfällen.",
   learningDashboardAria: "Kabiro-Monitoring",
   learningPendingProposalsCount: "Ausstehende Vorschläge · {{ count }}",
   learningActiveReview: "Aktive Prüfung",
@@ -347,11 +290,11 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningEstimated: "geschätzt",
   learningFewCasesOne: "Bisher nur {{ count }} Fall geprüft — zu wenig für einen Trend.",
   learningFewCasesOther: "Bisher nur {{ count }} Fälle geprüft — zu wenige für einen Trend.",
-  learningNoWork28Days:
-    "Keine abgeschlossene Arbeit in den letzten 28 Tagen. Diagramme füllen sich, sobald Arbeit abgeschlossen wird.",
+  learningNoWork28Days: "Keine abgeschlossene Arbeit in den letzten 28 Tagen.",
   learningDetailScopeOwnHint:
     "Kosten und Vorgangszahlen sind deine eigenen; die Prüfabdeckung spiegelt die gemeinsame Arbeit wider.",
-  learningMethodSubtitle: "Beobachtungen, Bewertungs-Kalibrierung und verglichene Skill-Updates.",
+  learningMethodSubtitle:
+    "Beobachtungen, gebündelte Arbeitsprüfungen und verglichene Skill-Updates.",
   learningMethodCadence:
     "Eine gebündelte Prüfung läuft nach 6 ausgewählten Fällen oder 24 Stunden und berücksichtigt fehlgeschlagene Arbeit mit gespeicherten Belegen sowie 1 von 5 abgeschlossenen Vorgängen. Das Öffnen dieser Seite startet niemals einen KI-Aufruf.",
   learningMethodAuthorityPersonal:
@@ -398,68 +341,14 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   // Learning flow
   learningFlowAria: "Übersicht des Lernverlaufs",
   learningPipelineTitle: "Lern-Pipeline",
-  learningFlowDecisionsOne: "{{ count }} Entscheidung · Klicke auf einen Knoten zum Prüfen",
-  learningFlowDecisionsOther: "{{ count }} Entscheidungen · Klicke auf einen Knoten zum Prüfen",
-  learningFlowLiveHint: "Live-Beobachtungsverlauf · Klicke auf eine Stufe für den Status",
-  learningFlowPagerAria: "Frühere Lerneinträge durchblättern",
-  learningFlowEarlier: "← Früher",
-  learningFlowNewer: "Neuer →",
-  learningFlowDiagramAria:
-    "Selbstlern-Pipeline von beobachteter Arbeit über Prüfentscheidungen bis zum aktiven Batch. Nutze die beschrifteten Schaltflächen, um jede Stufe zu prüfen.",
-  learningFlowLast28Days: "Letzte 28 Tage",
-  learningFlowObservedWork: "Beobachtete Arbeit",
-  learningFlowWaitingForWork: "Wartet auf Arbeit",
-  learningFlowObservedDesc:
-    "Abgeschlossene Arbeit und Fehler werden automatisch im Hintergrund ohne zusätzliche KI-Aufrufe erfasst.",
-  learningFlowNextBatch: "Nächster Batch",
-  learningFlowListening: "Beobachtet",
-  learningFlowQueuedZero: "0 / 6 vorgemerkt",
-  learningFlowQueueDesc:
-    "Bereit für neue Arbeit. Eine gebündelte Prüfung startet automatisch nach 6 ausgewählten Fällen oder 24 Stunden.",
-  learningFlowJudgeCalibrated: "Bewertung kalibriert",
-  learningFlowReviewCompare: "Prüfen & vergleichen",
   learningFlowReviewRunning: "Prüfung läuft",
   learningFlowProposalCountOne: "{{ count }} Vorschlag",
   learningFlowProposalCountOther: "{{ count }} Vorschläge",
-  learningFlowGradingBatch: "Batch wird bewertet",
-  learningFlowReadyForDecision: "Bereit zur Entscheidung",
   learningFlowReviewsRetainedOne: "{{ count }} Prüfung gespeichert",
   learningFlowReviewsRetainedOther: "{{ count }} Prüfungen gespeichert",
-  learningFlowAwaitingFirstBatch: "Wartet auf ersten Batch",
-  learningFlowEvidenceReview: "Belegprüfung",
-  learningFlowProposalsReadyOne:
-    "{{ count }} belegter Verbesserungsvorschlag steht zur Prüfung und zum Vergleich mit der Basis bereit.",
-  learningFlowProposalsReadyOther:
-    "{{ count }} belegte Verbesserungsvorschläge stehen zur Prüfung und zum Vergleich mit der Basis bereit.",
-  learningFlowGradingDesc:
-    "Eine gebündelte Prüfung bewertet gespeicherte Fälle anhand fester Kalibrierungsregeln.",
-  learningFlowReviewDesc:
-    "Gebündelte Prüfungen bewerten gespeicherte Belege und schlagen nur bei klarer Grundlage exakte, prüfbare Änderungen vor.",
-  learningFlowHumanApproval: "Manuelle Freigabe",
   learningFlowAdoptedChanges: "Übernommene Änderungen",
   learningFlowActiveCount: "{{ count }} aktiv",
-  learningFlowRevertedCount: "{{ count }} zurückgesetzt",
   learningFlowNoneActive: "Keine aktiv",
-  learningFlowActiveRules: "Aktive Regeln",
-  learningFlowAdoptedActiveOne:
-    "{{ count }} geprüfte Verbesserung ist aktiv. Jede Änderung bleibt mit vollständiger Basishistorie rückgängig machbar.",
-  learningFlowAdoptedActiveOther:
-    "{{ count }} geprüfte Verbesserungen sind aktiv. Jede Änderung bleibt mit vollständiger Basishistorie rückgängig machbar.",
-  learningFlowAdoptedDesc:
-    "Freigegebene oder geprüfte Verbesserungen greifen sauber in künftigen Sitzungen mit Ein-Klick-Rückgängig.",
-  learningFlowActivePass: "Aktiver Durchlauf",
-  learningFlowReviewingBatch: "Batch wird geprüft",
-  learningFlowBatchQueued: "Batch vorgemerkt",
-  learningFlowQueuedOf: "{{ count }} von {{ total }} vorgemerkt",
-  learningFlowClosedLoopActive: "Regelkreis aktiv",
-  learningFlowActiveRulesOne: "{{ count }} aktive Regel",
-  learningFlowActiveRulesOther: "{{ count }} aktive Regeln",
-  learningFlowCadenceAria: "28-Tage-Beobachtungsrhythmus",
-  learningFlowCadenceTip: "{{ date }} · {{ observed }} beobachtet, {{ reviewed }} geprüft",
-  learningFlowRecentDecisions: "Aktuelle Lernentscheidungen",
-  learningInspectDecision: "Entscheidung & Belege prüfen",
-  learningReviewWaitingBatch: "Wartenden Batch prüfen",
-  learningBrowseReviewHistory: "Prüfverlauf durchsuchen",
 
   // Learning history
   learningAppliedImprovementsAria: "Übernommene Verbesserungen",
@@ -497,11 +386,8 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningReviewHistoryCount: "Prüfverlauf & Belege · {{ count }}",
   learningNoReviewYet:
     "Noch keine Prüfung. Ausgewählte Arbeit wartet auf sechs Fälle, 24 Stunden oder „Jetzt prüfen“.",
-  learningJudgeCalibration: "Bewertungs-Kalibrierung",
   learningWorkCasesOne: "{{ count }} Arbeitsfall",
   learningWorkCasesOther: "{{ count }} Arbeitsfälle",
-  learningCalibrationStatusPassed: "Bestanden",
-  learningCalibrationStatusNotCalibrated: "Nicht kalibriert",
   learningHideEvidence: "Belege ausblenden",
   learningVerificationSupported: "Verifikation bestätigt",
   learningVerificationProblem: "Verifikationsproblem",
@@ -509,18 +395,14 @@ export const knowledgeDe: MatchingTranslations<typeof knowledgeEn> = {
   learningShortened: "gekürzt",
 
   // Learning review now
-  learningReviewCallsPassed: "1 Prüfaufruf",
-  learningReviewCallsRunning: "1 Prüfaufruf, nachdem die laufende Kalibrierung bestanden wurde",
-  learningReviewCallsDefault:
-    "zuerst 1 Kalibrierungsaufruf (bis zu {{ max }}, falls ein fester Fall falsch bewertet wird), danach 1 Prüfaufruf",
   learningReviewRequestedStatus:
-    "Prüfung angefordert am {{ clock }}. Sie startet innerhalb einer Minute, nachdem das Bewertungsmodell kalibriert ist. Eine Anfrage verfällt nach einer Stunde.",
+    "Prüfung angefordert am {{ clock }}. Sie startet innerhalb einer Minute. Eine Anfrage verfällt nach einer Stunde.",
   learningReviewNow: "Jetzt prüfen",
   learningConfirmReviewNowAria: "Sofortige Prüfung bestätigen",
   learningReviewNowConfirmOne:
-    "{{ count }} ausgewählten Fall jetzt prüfen? Dies löst kostenpflichtige Aufrufe des Planungsmodells aus: {{ calls }}. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung und der Pause-Einstellung, liest nur die gespeicherten Belege dieses Falls und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
+    "{{ count }} ausgewählten Fall jetzt prüfen? Dies löst 1 kostenpflichtigen Aufruf des Planungsmodells aus. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung, liest nur die gespeicherten Belege dieses Falls und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
   learningReviewNowConfirmOther:
-    "{{ count }} ausgewählte Fälle jetzt prüfen? Dies löst kostenpflichtige Aufrufe des Planungsmodells aus: {{ calls }}. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung und der Pause-Einstellung, liest nur die gespeicherten Belege dieser Fälle und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
+    "{{ count }} ausgewählte Fälle jetzt prüfen? Dies löst 1 kostenpflichtigen Aufruf des Planungsmodells aus. Es nutzt das konfigurierte Planungsmodell nach Prüfung deiner aktuellen Berechtigung, liest nur die gespeicherten Belege dieser Fälle und wiederholt niemals einen Aufruf mit verlorenem Ergebnis.",
   learningStartPaidReview: "Kostenpflichtige Prüfung starten",
 
   // Learning settings

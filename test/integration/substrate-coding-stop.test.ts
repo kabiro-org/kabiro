@@ -14,9 +14,9 @@ import {
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/workspace/lifecycle";
 import type { SubstrateSourceHandoff } from "../../apps/kabiro/src/workspace/substrate-source";
 import { buildModelID } from "../fixtures/change-agent-turns";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { nativeInstallationFixture } from "../fixtures/native-installation";
 import { pinnedOpenCode } from "../fixtures/pinned-opencode";
-import { envForgejoClient } from "../fixtures/env-forge-client";
 import { substrateFixture } from "../fixtures/substrate";
 
 test("native teardown refuses unresolved Coding, including a pending Stop with no identifiable input", async () => {
@@ -340,7 +340,6 @@ test.each([false, true])(
         originCheckpoint: null,
         actorUID,
         nativeVersion: "1",
-        stopID: null,
         attempted: true,
         outcome: { actorUID, version: "2", state: "ACTOR_STATE_RUNNING" },
       });

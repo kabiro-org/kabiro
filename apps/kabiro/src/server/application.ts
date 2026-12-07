@@ -75,7 +75,6 @@ export async function createKabiroApplication() {
     ...(config.helmRelease ? { helmRelease: config.helmRelease } : {}),
     forgeIdentityRoutes: runtime.forgeIdentityRoutes,
     idleCompute: runtime.idleCompute,
-    implementationOrders: product.implementationOrders,
     knowledgeController: product.knowledgeController,
     learningWorker: platform.learningWorker,
     mcpConnections: platform.mcpConnections,

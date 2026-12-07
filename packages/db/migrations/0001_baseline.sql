@@ -442,8 +442,6 @@ BEGIN
       change := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='knowledge.generation' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
-    ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
-      ticket := (record->>'scope_id')::uuid;
     ELSE
       RETURN NULL;
     END IF;
@@ -487,7 +485,7 @@ BEGIN
     'review_feedback','review_media','review_message')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','tickets.implementation_order')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
   END IF;
   IF TG_TABLE_NAME='project' THEN
@@ -1260,16 +1258,13 @@ CREATE TABLE "kabiro"."learning_review" (
 	"owner_id" uuid,
 	"developer_only" boolean NOT NULL,
 	"reviewer_id" uuid NOT NULL,
-	"kind" text NOT NULL,
 	"rubric" text NOT NULL,
 	"model_id" text NOT NULL,
 	"model_connection" jsonb,
-	"judge_key" text NOT NULL,
 	"state" text NOT NULL,
 	"input" jsonb NOT NULL,
 	"input_digest" text NOT NULL,
 	"result" jsonb,
-	"calibrated" boolean,
 	"reason" text,
 	"owner_token" uuid NOT NULL,
 	"owner_expires_at" timestamp with time zone NOT NULL,
@@ -1277,7 +1272,6 @@ CREATE TABLE "kabiro"."learning_review" (
 	"completed_at" timestamp with time zone,
 	CONSTRAINT "learning_review_input_check" CHECK (octet_length(("kabiro"."learning_review"."input")::text) <= 262144),
 	CONSTRAINT "learning_review_input_digest_check" CHECK ("kabiro"."learning_review"."input_digest" ~ '^[a-f0-9]{64}$'::text),
-	CONSTRAINT "learning_review_kind_check" CHECK ("kabiro"."learning_review"."kind" = ANY (ARRAY['calibration'::text, 'work'::text])),
 	CONSTRAINT "learning_review_result_check" CHECK (octet_length(("kabiro"."learning_review"."result")::text) <= 65536),
 	CONSTRAINT "learning_review_state_check" CHECK ("kabiro"."learning_review"."state" = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text]))
 );
@@ -2708,7 +2702,6 @@ CREATE INDEX "knowledge_research_idx" ON "kabiro"."knowledge_page" USING gin (re
 CREATE INDEX "knowledge_title_trgm_idx" ON "kabiro"."knowledge_page" USING gin (lower(title) gin_trgm_ops);
 CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE "kabiro"."learning_case"."selected";
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
-CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
 CREATE INDEX "library_choice_kind_library_idx" ON "kabiro"."library_choice" USING btree ("kind","library_id");
 CREATE INDEX "library_choice_revision_idx" ON "kabiro"."library_choice" USING btree ("revision_id");
 CREATE INDEX "library_choice_created_by_idx" ON "kabiro"."library_choice" USING btree ("created_by");
@@ -2904,8 +2897,8 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.knowledge_page DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_hook DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation','tickets.implementation_order')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
-CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation','tickets.implementation_order')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','knowledge.generation')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.requirement_approval DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
@@ -3015,5 +3008,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload)
 VALUES('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'f8e00ff44fa5fe4890649078038bbb8eb09929f205ea10a61794d72a5ea061fc');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'970c2cf53f1e82e2dbcfede69b2f87b92184b8c4cd749dfd5d1ec4d6a4762946');
 COMMIT;

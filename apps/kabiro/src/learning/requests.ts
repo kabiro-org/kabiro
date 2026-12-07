@@ -45,8 +45,7 @@ export type ReviewRequest = {
   requestedAt: Date;
 };
 
-// A request is pending until its visibility group starts a work review after it, or an hour
-// passes. Calibration never consumes it, so a request survives the judge's first check.
+// A request is pending until its visibility group starts a work review after it, or an hour passes.
 export function pendingReviewRequests(
   sql: Sql | TransactionSql,
   scope: { projectId: string; ownerId: string | null } | null = null,
@@ -86,7 +85,6 @@ export function pendingReviewRequests(
             .from(learningReview)
             .where(
               and(
-                eq(learningReview.kind, "work"),
                 eq(learningReview.projectId, projectId),
                 typedSQL`${learningReview.ownerId} is not distinct from ${ownerId}`,
                 eq(learningReview.developerOnly, developerOnly),

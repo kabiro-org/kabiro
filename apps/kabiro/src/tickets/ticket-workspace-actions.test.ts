@@ -25,7 +25,6 @@ function makeWorkspaceProps(overrides: Partial<TicketWorkspaceProps> = {}): Tick
       technicalDesigns: [],
       technicalDesignPresent: false,
       technicalPlanningPending: false,
-      implementationOrder: null,
     },
     ticketReference: "BILL-1",
     storageKey: "test:t-1",

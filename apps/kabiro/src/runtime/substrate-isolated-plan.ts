@@ -2,16 +2,16 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { runtimePublicationToken } from "#domain/runtime/identity";
+import type { SystemContract } from "#domain/system-contract/system-contract";
 import {
   nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { runtimeVerificationProcess } from "#runtime-kubernetes/verification-process";
-import type { SystemContract } from "#domain/system-contract/system-contract";
 import { runtimeAppOrigins } from "./app-origins";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import { stagingConfiguration } from "./staging-configuration";
 import {
   requireSubstrateActor,
@@ -94,7 +94,6 @@ export function wrapStagingCapacityCall(options: {
               !resumed?.attempted ||
               resumed.outcome !== null ||
               resumed.originCheckpoint !== null ||
-              resumed.stopID !== null ||
               resumed.actorUID !== binding.actorUid ||
               nativeActor.parse(binding.observation).metadata.version !== resumed.nativeVersion ||
               (await actorRPCIn(sql, row.runtimeAttemptId, "suspend", "initial"))

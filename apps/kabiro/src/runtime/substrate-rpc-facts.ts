@@ -12,7 +12,6 @@ export type ActorRPC = {
   originCheckpoint: unknown;
   actorUID: string;
   nativeVersion: string;
-  stopID: string | null;
   attempted: boolean;
   outcome: unknown;
 };
@@ -38,7 +37,6 @@ export async function actorRPCIn(
       originCheckpoint: query<unknown>`NULLIF(${operationTable.payload}->'originCheckpoint', 'null'::jsonb)`,
       actorUID: query<string>`${operationTable.payload}->>'actorUid'`,
       nativeVersion: query<string>`${operationTable.payload}->>'nativeVersion'`,
-      stopID: query<string | null>`${operationTable.payload}->>'stopId'`,
       attempted: query<boolean>`(${operationTable.payload}->>'attemptedAt') IS NOT NULL`,
       outcome: query<unknown>`${operationTable.result}`,
     })
@@ -62,7 +60,6 @@ export async function intendActorRPCIn(
   action: ActorRPC["action"],
   checkpoint: unknown,
   actor: NativeActor,
-  stopID?: string,
 ) {
   const originKey = actorRPCOrigin(checkpoint);
   await drizzleTransaction(sql)
@@ -81,14 +78,13 @@ export async function intendActorRPCIn(
         actorUid: actor.metadata.uid,
         nativeVersion: actor.metadata.version,
         originCheckpoint: checkpoint ?? null,
-        stopId: stopID ?? null,
       },
     })
     .onConflictDoNothing({
       target: operationTable.idempotencyKey,
     });
   const row = await actorRPCIn(sql, attemptID, action, originKey);
-  if (!row || row.actorUID !== actor.metadata.uid || row.stopID !== (stopID ?? null))
+  if (!row || row.actorUID !== actor.metadata.uid)
     throw new Error("Native lifecycle intent differs from the original Actor");
   return row;
 }

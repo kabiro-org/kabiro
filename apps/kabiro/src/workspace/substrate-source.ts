@@ -184,7 +184,7 @@ export function createSubstrateSources(
         await hosts.ensureService(state, sql);
       });
     },
-    async resume(workspaceID: string, attemptID: string, sql: SourceSQL, _inputStop = false) {
+    async resume(workspaceID: string, attemptID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {
         const current = await lease(workspaceID, sql);
         if (!current) throw new Error("Source owner is missing");

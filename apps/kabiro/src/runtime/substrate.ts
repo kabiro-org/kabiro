@@ -1,6 +1,6 @@
 import type { DatabaseTransaction } from "#db/client";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import type { CodingRuntimeShutdown, PendingWriterHandoff, RetainedStopTarget } from "../agent/api";
+import type { CodingRuntimeShutdown, PendingWriterHandoff } from "../agent/api";
 import type { SubstrateSourceHandoff } from "../workspace/api";
 import type { RuntimeHub } from "./hub";
 import {
@@ -10,17 +10,14 @@ import {
   type SubstrateIsolatedConfiguration,
   type SubstrateVerificationConfiguration,
 } from "./substrate-exec-helpers";
-import {
-  settleInputStop,
-  stoppedWorkRetainedIn,
-  supportsInitialSourceRole,
-} from "./substrate-exec-input-stop";
 import { authorizeConnectorRequest, recoverExecution } from "./substrate-exec-recovery";
 import {
   getExecution,
   resumeExecution,
   startExecution,
   stopExecution,
+  stoppedWorkRetainedIn,
+  supportsInitialSourceRole,
   suspendExecution,
 } from "./substrate-exec-workspace";
 
@@ -64,9 +61,6 @@ export function createSubstrateExecution(
     },
     async supportsInitialSourceRole(sql: DatabaseTransaction) {
       return supportsInitialSourceRole(ctx, sql);
-    },
-    async settleInputStop(target: RetainedStopTarget, signal: AbortSignal) {
-      return settleInputStop(ctx, target, signal);
     },
     async recover() {
       return recoverExecution(ctx);

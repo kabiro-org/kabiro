@@ -8,6 +8,7 @@ import {
   finishInstallationMaintenance,
   installationInMaintenance,
 } from "../../apps/kabiro/src/installation/maintenance";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { RuntimeHub } from "../../apps/kabiro/src/runtime/hub";
 import {
   dispatchActorRPCIn,
@@ -17,7 +18,6 @@ import {
   createSubstrateWorkspaces,
   type SubstrateWorkspaceConfiguration,
 } from "../../apps/kabiro/src/runtime/substrate-workspaces";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
 import { substrateFixture } from "../fixtures/substrate";
 
@@ -269,10 +269,6 @@ test.each([
           WHERE change_id=${f.changeID}`,
         ),
       ).toEqual([stop]);
-      expect(
-        await f.database.client`SELECT id AS stop_id FROM kabiro.operation
-          WHERE kind='runtime.input_stop'`,
-      ).toHaveLength(0);
       expect(
         await f.database.client`SELECT * FROM kabiro.operation
             WHERE kind='runtime.actor_rpc' AND scope_type='runtime_attempt' AND scope_id=${f.attemptID}`,

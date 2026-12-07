@@ -336,7 +336,7 @@ func (scan *openCodeArtifactScan) fingerprint() (openCodeArtifactTree, error) {
 			return tree, errOpenCodeArtifacts
 		}
 		previous = entry.Path
-		if entry.Path == "server/server.mjs" || entry.Path == "server/input-stop.mjs" {
+		if entry.Path == "server/server.mjs" {
 			if entry.Type != "file" || entry.Size == 0 {
 				return tree, errOpenCodeArtifacts
 			}
@@ -349,7 +349,7 @@ func (scan *openCodeArtifactScan) fingerprint() (openCodeArtifactTree, error) {
 			return tree, errOpenCodeArtifacts
 		}
 	}
-	if required != 2 {
+	if required != 1 {
 		return tree, errOpenCodeArtifacts
 	}
 	return openCodeArtifactTree{SHA256: hex.EncodeToString(hash.Sum(nil)), Count: len(scan.entries), Size: scan.size}, nil
