@@ -178,9 +178,8 @@ test("Build learning binds exact Verification and keeps loaded personal guidance
         VALUES(${id},${command},${owned.projectID},${owned.ticketID},${owned.changeID},${owned.userID},
           ${JSON.stringify(input)}::jsonb,${"b".repeat(64)},${JSON.stringify(authority)}::jsonb,'running',${crypto.randomUUID()},now()+interval '1 minute')`;
       if (personal)
-        await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
-          VALUES(${crypto.randomUUID()},'coding.turn_skill','agent_turn',${id},${`coding.turn_skill:${id}:${skill}`},NULL,'loaded',
-            ${JSON.stringify({ turnId: id, revisionId: skill, loadedAt: new Date().toISOString() })}::jsonb)`;
+        await database.client`INSERT INTO kabiro.agent_turn_skill(turn_id,revision_id)
+          VALUES(${id},${skill})`;
       await database.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL,
         outcome_summary=${personal ? null : "Owned completed Build summary"},updated_at=now() WHERE id=${id}`;
       await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,settled_at,outcome)
@@ -304,9 +303,8 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
           ${index === 5 ? owned.userID : null},${index === 5 ? null : owned.projectID})`;
       await database.client`INSERT INTO kabiro.skill_revision(id,skill_key,revision,content,content_digest,created_by,library_id)
         VALUES(${skill.id},${`owned-guidance-${index}`},1,${JSON.stringify(skill.content)}::jsonb,${"a".repeat(64)},${owned.userID},${skill.library})`;
-      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
-        VALUES(${crypto.randomUUID()},'coding.turn_skill','agent_turn',${turn},${`coding.turn_skill:${turn}:${skill.id}`},NULL,'loaded',
-          ${JSON.stringify({ turnId: turn, revisionId: skill.id, loadedAt: new Date().toISOString() })}::jsonb)`;
+      await database.client`INSERT INTO kabiro.agent_turn_skill(turn_id,revision_id)
+        VALUES(${turn},${skill.id})`;
     }
     await database.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, [
@@ -595,20 +593,17 @@ test("source collection retains real personal scope and never treats an unsuppor
       }),
     ).rejects.toThrow("Owned retention rollback");
     expect(
-      await database.client`SELECT (payload->>'ordinal')::int AS ordinal FROM kabiro.operation
-        WHERE kind='learning.source_artifact' AND scope_type='agent_turn' AND scope_id=${turn}`,
+      await database.client`SELECT ordinal FROM kabiro.learning_source_artifact
+        WHERE turn_id=${turn}`,
     ).toHaveLength(0);
     await database.client.begin((sql) =>
       retainLearningArtifactsIn(sql, { id: turn, command: input }, artifacts),
     );
     expect([
-      ...(await database.client`SELECT (payload->>'ordinal')::int AS ordinal,
-          payload->>'reference' AS reference,
-          payload->>'body' AS body,
-          (payload->>'truncated')::boolean AS truncated
-          FROM kabiro.operation
-          WHERE kind='learning.source_artifact' AND scope_type='agent_turn' AND scope_id=${turn}
-          ORDER BY (payload->>'ordinal')::int`),
+      ...(await database.client`SELECT ordinal,reference,body,truncated
+          FROM kabiro.learning_source_artifact
+          WHERE turn_id=${turn}
+          ORDER BY ordinal`),
     ]).toEqual(
       artifacts.slice(1, 4).map((artifact, ordinal) => ({
         ordinal,
@@ -649,8 +644,8 @@ test("source collection retains real personal scope and never treats an unsuppor
       ]),
     );
     expect(
-      await database.client`SELECT (payload->>'ordinal')::int AS ordinal FROM kabiro.operation
-        WHERE kind='learning.source_artifact' AND scope_type='agent_turn' AND scope_id=${turn}`,
+      await database.client`SELECT ordinal FROM kabiro.learning_source_artifact
+        WHERE turn_id=${turn}`,
     ).toHaveLength(3);
     await policy.set(owned.userID, {
       commandId: crypto.randomUUID(),

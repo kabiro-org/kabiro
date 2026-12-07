@@ -1,10 +1,10 @@
 import { createHmac } from "node:crypto";
-import { and, count, desc, eq, inArray, ne, or, sql as typedSQL, isNotNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNotNull, ne, or, sql as typedSQL } from "drizzle-orm";
 import { z } from "zod";
 import type { IdentityPolicy } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { authSession, operation, accountAccess } from "#db/schema";
+import { accountAccess, authSession, installationSetting, operation } from "#db/schema";
 import {
   type IdentityConfiguration,
   identityConfiguration,
@@ -17,8 +17,7 @@ import { createOpenBaoKV } from "../secrets/openbao";
 import { requireActiveAccountIn } from "./authority";
 
 const IDENTITY_SETUP_KIND = "access.identity_setup";
-const IDENTITY_CONFIGURATION_KIND = "access.identity_configuration";
-const IDENTITY_CONFIGURATION_KEY = "access.identity_configuration:singleton";
+const IDENTITY_CONFIGURATION_KEY = "identity_configuration";
 const INSTALLATION_SCOPE_ID = "00000000-0000-0000-0000-000000000000";
 const identitySetupKey = (id: string) => `${IDENTITY_SETUP_KIND}:${id}`;
 const identitySetupSecretKey = (secretKey: string) => `${IDENTITY_SETUP_KIND}.secret:${secretKey}`;
@@ -124,16 +123,11 @@ export function createIdentityConfiguration(
   async function refresh() {
     const [current] = await database.db
       .select({
-        version: typedSQL<number>`(${operation.payload}->>'version')::bigint::float8`,
-        setupID: typedSQL<string>`${operation.payload}->>'setupId'`,
+        version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
+        setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
       })
-      .from(operation)
-      .where(
-        and(
-          eq(operation.kind, IDENTITY_CONFIGURATION_KIND),
-          eq(operation.idempotencyKey, IDENTITY_CONFIGURATION_KEY),
-        ),
-      );
+      .from(installationSetting)
+      .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
     if (!current || (current.version === activeVersion && !recoveringActive)) return;
     const row = await setup(current.setupID);
     try {
@@ -313,14 +307,9 @@ export function createIdentityConfiguration(
       await database.client.begin((sql) => manager(sql, userID));
       await refresh();
       const [current] = await database.db
-        .select({ setupID: typedSQL<string>`${operation.payload}->>'setupId'` })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, IDENTITY_CONFIGURATION_KIND),
-            eq(operation.idempotencyKey, IDENTITY_CONFIGURATION_KEY),
-          ),
-        );
+        .select({ setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'` })
+        .from(installationSetting)
+        .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
       const metadata: ReturnType<typeof identityMetadata> = current
         ? (await setup(current.setupID)).metadata
         : { mode: "local", sessionDays: 7, directoryEnabled: false, directorySubjectClaim: "oid" };
@@ -394,15 +383,10 @@ export function createIdentityConfiguration(
         }
         const [current] = await db
           .select({
-            version: typedSQL<number>`(${operation.payload}->>'version')::bigint::float8`,
+            version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
           })
-          .from(operation)
-          .where(
-            and(
-              eq(operation.kind, IDENTITY_CONFIGURATION_KIND),
-              eq(operation.idempotencyKey, IDENTITY_CONFIGURATION_KEY),
-            ),
-          );
+          .from(installationSetting)
+          .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY));
         if ((current?.version ?? 0) !== input.version)
           throw new CommandError("conflict", "Sign-in settings changed. Reload before saving");
         const [unfinished] = await db
@@ -484,16 +468,11 @@ export function createIdentityConfiguration(
           .for("update");
         const [current] = await db
           .select({
-            version: typedSQL<number>`(${operation.payload}->>'version')::bigint::float8`,
-            setupID: typedSQL<string>`${operation.payload}->>'setupId'`,
+            version: typedSQL<number>`(${installationSetting.payload}->>'version')::bigint::float8`,
+            setupID: typedSQL<string>`${installationSetting.payload}->>'setupId'`,
           })
-          .from(operation)
-          .where(
-            and(
-              eq(operation.kind, IDENTITY_CONFIGURATION_KIND),
-              eq(operation.idempotencyKey, IDENTITY_CONFIGURATION_KEY),
-            ),
-          )
+          .from(installationSetting)
+          .where(eq(installationSetting.key, IDENTITY_CONFIGURATION_KEY))
           .for("update");
         if (current?.setupID === commandID) return;
         if (
@@ -520,23 +499,18 @@ export function createIdentityConfiguration(
           activatedAt: new Date().toISOString(),
         };
         await db
-          .insert(operation)
+          .insert(installationSetting)
           .values({
-            id: crypto.randomUUID(),
-            kind: IDENTITY_CONFIGURATION_KIND,
-            scopeType: "installation",
-            scopeId: INSTALLATION_SCOPE_ID,
-            idempotencyKey: IDENTITY_CONFIGURATION_KEY,
-            activeKey: null,
+            key: IDENTITY_CONFIGURATION_KEY,
             state: "active",
-            createdBy: userID,
+            updatedBy: userID,
             payload: activatedPayload,
           })
           .onConflictDoUpdate({
-            target: operation.idempotencyKey,
+            target: installationSetting.key,
             set: {
               state: "active",
-              createdBy: userID,
+              updatedBy: userID,
               payload: activatedPayload,
               updatedAt: typedSQL`now()`,
             },

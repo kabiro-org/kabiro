@@ -1,6 +1,12 @@
 -- Coding triggers. Run after all Drizzle tables, indexes and foreign keys.
 
+CREATE TRIGGER agent_turn_attachment_context_immutable BEFORE UPDATE ON kabiro.agent_turn_attachment_context FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
+
 CREATE TRIGGER agent_turn_guard BEFORE INSERT OR UPDATE ON kabiro.agent_turn FOR EACH ROW EXECUTE FUNCTION kabiro.guard_agent_turn();
+
+CREATE TRIGGER agent_turn_mcp_immutable BEFORE UPDATE ON kabiro.agent_turn_mcp FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
+
+CREATE TRIGGER agent_turn_skill_immutable BEFORE UPDATE ON kabiro.agent_turn_skill FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
 
 CREATE TRIGGER build_browser_session_guard BEFORE INSERT OR UPDATE ON kabiro.build_browser_session FOR EACH ROW EXECUTE FUNCTION kabiro.guard_build_browser_session();
 

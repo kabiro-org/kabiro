@@ -1,15 +1,13 @@
 import { and, eq, sql as expression, or } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
+import { installationSetting } from "#db/schema";
 import { reportFailure } from "../failure-log";
 import { json, readBoundedJSON } from "../http";
 import { createAccessController } from "./controller";
 import type { createIdentityConfiguration } from "./identity-configuration";
 
-const FORGE_CONNECTION_KIND = "access.forge_connection";
-const FORGE_CONNECTION_KEY = "access.forge_connection:singleton";
-const INSTALLATION_SCOPE_ID = "00000000-0000-0000-0000-000000000000";
+const FORGE_CONNECTION_KEY = "forge_connection";
 
 export function createForgeIdentityRoutes(options: {
   database: ReturnType<typeof createDatabase>;
@@ -50,16 +48,11 @@ export function createForgeIdentityRoutes(options: {
       // Record the native source identity before creating its OAuth client.
       const db = drizzleTransaction(options.database.client);
       await db
-        .insert(operation)
+        .insert(installationSetting)
         .values({
-          id: crypto.randomUUID(),
-          kind: FORGE_CONNECTION_KIND,
-          scopeType: "installation",
-          scopeId: INSTALLATION_SCOPE_ID,
-          idempotencyKey: FORGE_CONNECTION_KEY,
-          activeKey: null,
+          key: FORGE_CONNECTION_KEY,
           state: "create-intended",
-          createdBy: userID,
+          updatedBy: userID,
           payload: {
             sourceName: "Kabiro",
             discoveryUrl: input.discoveryURL,
@@ -69,19 +62,14 @@ export function createForgeIdentityRoutes(options: {
             observedAt: null,
           },
         })
-        .onConflictDoNothing({ target: operation.idempotencyKey });
+        .onConflictDoNothing({ target: installationSetting.key });
       const [intent] = await db
         .select({
-          discoveryURL: expression<string>`${operation.payload}->>'discoveryUrl'`,
-          redirectURI: expression<string>`${operation.payload}->>'redirectUri'`,
+          discoveryURL: expression<string>`${installationSetting.payload}->>'discoveryUrl'`,
+          redirectURI: expression<string>`${installationSetting.payload}->>'redirectUri'`,
         })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, FORGE_CONNECTION_KIND),
-            eq(operation.idempotencyKey, FORGE_CONNECTION_KEY),
-          ),
-        );
+        .from(installationSetting)
+        .where(eq(installationSetting.key, FORGE_CONNECTION_KEY));
       if (
         !intent ||
         intent.discoveryURL !== input.discoveryURL ||
@@ -100,27 +88,26 @@ export function createForgeIdentityRoutes(options: {
     const db = drizzleTransaction(options.database.client);
     const observedAt = new Date().toISOString();
     const [intent] = await db
-      .update(operation)
+      .update(installationSetting)
       .set({
         state: "ready",
-        payload: expression`${operation.payload} || ${JSON.stringify({
+        payload: expression`${installationSetting.payload} || ${JSON.stringify({
           sourceId: sourceID,
           observedAt,
         })}::jsonb`,
-        completedAt: expression`COALESCE(${operation.completedAt}, now())`,
+        updatedBy: userID,
         updatedAt: expression`now()`,
       })
       .where(
         and(
-          eq(operation.kind, FORGE_CONNECTION_KIND),
-          eq(operation.idempotencyKey, FORGE_CONNECTION_KEY),
+          eq(installationSetting.key, FORGE_CONNECTION_KEY),
           or(
-            expression`(${operation.payload}->>'sourceId') IS NULL`,
-            expression`(${operation.payload}->>'sourceId') = ${String(sourceID)}`,
+            expression`(${installationSetting.payload}->>'sourceId') IS NULL`,
+            expression`(${installationSetting.payload}->>'sourceId') = ${String(sourceID)}`,
           ),
         ),
       )
-      .returning({ id: operation.id });
+      .returning({ key: installationSetting.key });
     if (!intent) return json({ error: "Forge source differs from its intended identity" }, 409);
     await options.database.client`
       INSERT INTO kabiro.operation(

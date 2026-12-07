@@ -1,12 +1,12 @@
 import { and, desc, eq, exists, sql as expression, inArray, ne, or } from "drizzle-orm";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { skillChoice, skillLibrary, skillRevision, skillShareProposal } from "#db/schema";
 import {
   type SkillLibraryView,
   skillChoiceView,
   skillLibraryView,
 } from "#domain/conversation/skill-library";
 import { type SkillRevision, skillRevisionInput } from "#domain/conversation/skills";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation, skillLibrary, skillRevision } from "#db/schema";
 import { requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { libraryCoversIn } from "../library-covers/api";
@@ -54,28 +54,22 @@ export async function viewSkillLibraryIn(
   const choices = (
     await db
       .select({
-        libraryId: expression<string>`${operation.payload}->>'libraryId'`,
-        scope: operation.scopeType,
-        role: expression<string>`${operation.payload}->>'role'`,
-        state: operation.state,
-        revisionId: expression<string>`${operation.payload}->>'revisionId'`,
-        version: expression<number>`(${operation.payload}->>'version')::bigint::float8`,
+        libraryId: skillChoice.libraryId,
+        scope: skillChoice.scope,
+        role: skillChoice.role,
+        state: skillChoice.state,
+        revisionId: skillChoice.revisionId,
+        version: skillChoice.version,
       })
-      .from(operation)
+      .from(skillChoice)
       .where(
-        and(
-          eq(operation.kind, "skills.choice"),
-          or(
-            eq(operation.scopeType, "system"),
-            and(
-              eq(operation.scopeId, projectId ?? NIL_UUID),
-              or(
-                eq(operation.scopeType, "project"),
-                and(
-                  eq(operation.scopeType, "personal"),
-                  eq(expression<string>`${operation.payload}->>'userId'`, userId),
-                ),
-              ),
+        or(
+          eq(skillChoice.scope, "system"),
+          and(
+            eq(skillChoice.contextId, projectId ?? NIL_UUID),
+            or(
+              eq(skillChoice.scope, "project"),
+              and(eq(skillChoice.scope, "personal"), eq(skillChoice.userId, userId)),
             ),
           ),
         ),
@@ -84,24 +78,19 @@ export async function viewSkillLibraryIn(
   const proposals = skillLibraryView.shape.proposals.parse(
     await db
       .select({
-        id: operation.id,
-        revisionId: expression<string>`${operation.payload}->>'revisionId'`,
-        target: expression<"system" | "project">`${operation.payload}->>'target'`,
-        projectId: expression<string | null>`${operation.payload}->>'projectId'`,
+        id: skillShareProposal.id,
+        revisionId: skillShareProposal.revisionId,
+        target: skillShareProposal.target,
+        projectId: skillShareProposal.projectId,
         name: expression<string>`${skillRevision.content}->>'name'`,
       })
-      .from(operation)
-      .innerJoin(
-        skillRevision,
-        eq(expression<string>`${skillRevision.id}::text`, operation.scopeId),
-      )
+      .from(skillShareProposal)
+      .innerJoin(skillRevision, eq(skillRevision.id, skillShareProposal.revisionId))
       .where(
         and(
-          eq(operation.kind, "skills.share_proposal"),
-          eq(operation.scopeType, "skill_revision"),
-          eq(operation.state, "proposed"),
+          eq(skillShareProposal.state, "proposed"),
           or(
-            eq(expression<string>`${operation.payload}->>'proposedBy'`, userId),
+            eq(skillShareProposal.proposedBy, userId),
             proposalManagerVisibility(access, projectId),
           ),
         ),
@@ -162,13 +151,11 @@ export async function inspectSkillRevisionIn(
           sharedTurnSkillExists(db, projectId),
           exists(
             db
-              .select({ id: operation.id })
-              .from(operation)
+              .select({ id: skillShareProposal.id })
+              .from(skillShareProposal)
               .where(
                 and(
-                  eq(operation.kind, "skills.share_proposal"),
-                  eq(operation.scopeType, "skill_revision"),
-                  eq(operation.scopeId, expression<string>`${skillRevision.id}::text`),
+                  eq(skillShareProposal.revisionId, skillRevision.id),
                   proposalManagerVisibility(access, projectId),
                 ),
               ),

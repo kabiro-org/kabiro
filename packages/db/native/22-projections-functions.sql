@@ -211,6 +211,10 @@ BEGIN
     project := (record->>'project_id')::uuid;
     PERFORM kabiro.touch_read_version(project,'system',project);
     RETURN NULL;
+  ELSIF TG_TABLE_NAME='mcp_choice' THEN
+    IF record->>'scope'='personal' THEN RETURN NULL; END IF;
+    IF record->>'scope'='project' THEN project := (record->>'context_id')::uuid; END IF;
+    target_scope := 'sources';
   ELSIF TG_TABLE_NAME='operation' THEN
     IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
@@ -222,10 +226,6 @@ BEGIN
     ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'lifecycle';
-    ELSIF record->>'kind'='mcp.choice' THEN
-      IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
-      IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;
-      target_scope := 'sources';
     ELSE
       RETURN NULL;
     END IF;

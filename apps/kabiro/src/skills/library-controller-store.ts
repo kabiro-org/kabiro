@@ -1,9 +1,16 @@
 import { createHash } from "node:crypto";
 import { and, eq, exists, sql as expression, isNotNull, or } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  accountAccess,
+  agentTurn,
+  skillChoice,
+  skillLibrary,
+  skillRevision,
+  skillShareProposal,
+} from "#db/schema";
 import { skillScopeInput } from "#domain/conversation/skill-library";
 import { type SkillContent, skillContentInput } from "#domain/conversation/skills";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, operation, skillLibrary, skillRevision, accountAccess } from "#db/schema";
 import { projectAuthorityIn, requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { starterSkills } from "./starters";
@@ -108,12 +115,9 @@ export function proposalManagerVisibility(
   projectId: string | undefined,
 ) {
   return or(
+    and(eq(skillShareProposal.target, "system"), expression`${access.canManageSystem}`),
     and(
-      eq(expression<string>`${operation.payload}->>'target'`, "system"),
-      expression`${access.canManageSystem}`,
-    ),
-    and(
-      eq(expression<string>`${operation.payload}->>'projectId'`, projectId ?? NIL_UUID),
+      eq(skillShareProposal.projectId, projectId ?? NIL_UUID),
       expression`${access.canManageProject}`,
     ),
   );
@@ -206,24 +210,17 @@ export async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: stri
     );
     if (starter.enabled)
       for (const role of starter.content.roles)
-        await db.insert(operation).values({
+        await db.insert(skillChoice).values({
           id: crypto.randomUUID(),
-          kind: "skills.choice",
-          scopeType: "system",
-          scopeId: NIL_UUID,
-          idempotencyKey: `skills.choice:${library.id}:system:${NIL_UUID}:${NIL_UUID}:${role}`,
-          activeKey: null,
+          libraryId: library.id,
+          scope: "system",
+          contextId: NIL_UUID,
+          userId: NIL_UUID,
+          role,
           state: "enable",
-          payload: {
-            libraryId: library.id,
-            scope: "system",
-            contextId: NIL_UUID,
-            userId: NIL_UUID,
-            role,
-            state: "enable",
-            revisionId: starter.revisionId,
-            version: 1,
-          },
+          revisionId: starter.revisionId,
+          version: 1,
+          createdBy: admin?.id ?? userId,
         });
   }
 }

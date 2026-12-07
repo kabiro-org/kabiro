@@ -4,9 +4,9 @@ import { turnObservationInput } from "#domain/conversation/turn-observation";
 import type { createDatabase } from "#db/client";
 import {
   agentTurn,
+  agentTurnSkill,
   change,
   modelConnectionVersion,
-  operation,
   skillRevision,
   ticketConversation,
 } from "#db/schema";
@@ -75,18 +75,10 @@ export async function readTurnObservation(database: Database, target: Target) {
       digest: skillRevision.contentDigest,
       loaded: exists(
         db
-          .select({ id: operation.id })
-          .from(operation)
+          .select({ turnId: agentTurnSkill.turnId })
+          .from(agentTurnSkill)
           .where(
-            and(
-              eq(operation.kind, "coding.turn_skill"),
-              eq(operation.scopeType, "agent_turn"),
-              eq(operation.scopeId, row.id),
-              eq(
-                operation.idempotencyKey,
-                sql`'coding.turn_skill:' || ${row.id}::text || ':' || ${skillRevision.id}::text`,
-              ),
-            ),
+            and(eq(agentTurnSkill.turnId, row.id), eq(agentTurnSkill.revisionId, skillRevision.id)),
           ),
       ),
     })

@@ -87,8 +87,8 @@ test("fresh Coding retains history on the same Workspace and rejects old or unre
     });
     const intent = await admission.intent(build.turn.id);
     const [attachmentContexts] = await owned.database.client<{ count: number }[]>`
-      SELECT count(*)::integer AS count FROM kabiro.operation
-      WHERE kind='attachment.turn_context' AND scope_type='agent_turn' AND scope_id=${build.turn.id}`;
+      SELECT count(*)::integer AS count FROM kabiro.agent_turn_attachment_context
+      WHERE turn_id=${build.turn.id}`;
     expect(attachmentContexts?.count).toBe(0);
     expect(intent.bootstrap).toBe(true);
     expect(intent.sessionID).not.toBe(owned.sessionID);

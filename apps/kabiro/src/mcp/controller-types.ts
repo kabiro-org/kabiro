@@ -28,25 +28,7 @@ export const mcpDigest = (value: unknown) =>
   createHash("sha256").update(canonicalMCPJSON(value)).digest("hex");
 
 export const NIL_UUID = "00000000-0000-0000-0000-000000000000";
-export const MCP_CHOICE_KIND = "mcp.choice";
-export const MCP_SHARE_PROPOSAL_KIND = "mcp.share_proposal";
-export const MCP_SHARE_PROPOSAL_SCOPE_TYPE = "mcp_revision";
 export const MCP_OAUTH_FLOW_KIND = "mcp.oauth_flow";
-export const CODING_TURN_MCP_KIND = "coding.turn_mcp";
-export const CODING_TURN_MCP_SCOPE_TYPE = "agent_turn";
-
-export const mcpChoiceIdempotencyKey = (
-  libraryId: string,
-  scope: string,
-  contextId: string,
-  ownerId: string,
-  role: string,
-) => `${MCP_CHOICE_KIND}:${libraryId}:${scope}:${contextId}:${ownerId}:${role}`;
-
-export const mcpShareProposalIdempotencyKey = (id: string) => `${MCP_SHARE_PROPOSAL_KIND}:${id}`;
-
-export const codingTurnMCPIdempotencyKey = (turnId: string, connectionId: string) =>
-  `${CODING_TURN_MCP_KIND}:${turnId}:${connectionId}`;
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
 export type MCPEntry = typeof mcpLibrary.$inferSelect;

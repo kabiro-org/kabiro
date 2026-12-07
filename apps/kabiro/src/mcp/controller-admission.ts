@@ -9,15 +9,18 @@ import {
   validateMCPSelection,
 } from "#domain/conversation/mcp-library";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, type MCPProjectGrantRecord, mcpConnection, operation } from "#db/schema";
+import {
+  agentTurnMcp,
+  auditEvent,
+  type MCPProjectGrantRecord,
+  mcpConnection,
+  operation,
+} from "#db/schema";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { viewMCPLibraryIn } from "./controller-library";
 import {
   authorizeIn,
-  CODING_TURN_MCP_KIND,
-  CODING_TURN_MCP_SCOPE_TYPE,
-  codingTurnMCPIdempotencyKey,
   connectionIn,
   lockMCPKeyIn,
   MCP_OAUTH_FLOW_KIND,
@@ -216,15 +219,10 @@ export async function admitMCPTurnIn(
     const full = await connectionIn(sql, connection.id);
     await usableIn(sql, full, projectId, userId);
     await drizzleTransaction(sql)
-      .insert(operation)
+      .insert(agentTurnMcp)
       .values({
-        id: crypto.randomUUID(),
-        kind: CODING_TURN_MCP_KIND,
-        scopeType: CODING_TURN_MCP_SCOPE_TYPE,
-        scopeId: turnId,
-        idempotencyKey: codingTurnMCPIdempotencyKey(turnId, full.id),
-        activeKey: null,
-        state: "bound",
+        turnId,
+        connectionId: full.id,
         payload: {
           turnId,
           connectionId: full.id,
@@ -235,7 +233,7 @@ export async function admitMCPTurnIn(
           required: choice.state === "required",
         },
       })
-      .onConflictDoNothing({ target: operation.idempotencyKey });
+      .onConflictDoNothing({ target: [agentTurnMcp.turnId, agentTurnMcp.connectionId] });
   }
 }
 
@@ -245,20 +243,14 @@ export async function listMCPTurnAssignments(
 ): Promise<MCPAssignment[]> {
   return database.db
     .select({
-      connectionId: expression<string>`${operation.payload}->>'connectionId'`,
-      credentialEpoch: expression<string>`${operation.payload}->>'credentialEpoch'`,
-      revisionId: expression<string>`${operation.payload}->>'revisionId'`,
-      policyVersion: expression<number>`(${operation.payload}->>'policyVersion')::bigint::float8`,
-      tools: expression<MCPTool[]>`${operation.payload}->'tools'`,
-      required: expression<boolean>`(${operation.payload}->>'required')::boolean`,
+      connectionId: agentTurnMcp.connectionId,
+      credentialEpoch: expression<string>`${agentTurnMcp.payload}->>'credentialEpoch'`,
+      revisionId: expression<string>`${agentTurnMcp.payload}->>'revisionId'`,
+      policyVersion: expression<number>`(${agentTurnMcp.payload}->>'policyVersion')::bigint::float8`,
+      tools: expression<MCPTool[]>`${agentTurnMcp.payload}->'tools'`,
+      required: expression<boolean>`(${agentTurnMcp.payload}->>'required')::boolean`,
     })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, CODING_TURN_MCP_KIND),
-        eq(operation.scopeType, CODING_TURN_MCP_SCOPE_TYPE),
-        eq(operation.scopeId, turnId),
-      ),
-    )
-    .orderBy(asc(expression`${operation.payload}->>'connectionId'`));
+    .from(agentTurnMcp)
+    .where(eq(agentTurnMcp.turnId, turnId))
+    .orderBy(asc(agentTurnMcp.connectionId));
 }

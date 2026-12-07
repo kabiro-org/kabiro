@@ -82,11 +82,11 @@ test("personal guidance adoption changes only its Project activation and stays p
       editDigest: learningEditDigest(edit),
     })) as { revisionId: string };
     const [own] =
-      await database.client`SELECT payload->>'revisionId' AS revision_id FROM kabiro.operation WHERE kind='skills.choice' AND payload->>'libraryId'=${libraryId} AND scope_type='personal' AND scope_id=${first.projectID}`;
+      await database.client`SELECT revision_id FROM kabiro.skill_choice WHERE library_id=${libraryId} AND scope='personal' AND context_id=${first.projectID}`;
     const [other] =
-      await database.client`SELECT payload->>'revisionId' AS revision_id,payload->>'version' AS version FROM kabiro.operation WHERE kind='skills.choice' AND payload->>'libraryId'=${libraryId} AND scope_type='personal' AND scope_id=${second.projectID}`;
+      await database.client`SELECT revision_id,version FROM kabiro.skill_choice WHERE library_id=${libraryId} AND scope='personal' AND context_id=${second.projectID}`;
     expect(own?.["revision_id"]).toBe(applied.revisionId);
-    expect(other).toMatchObject({ revision_id: revisionId, version: "1" });
+    expect(other).toMatchObject({ revision_id: revisionId, version: 1 });
     expect(
       (await skills.getLibrary(second.userID, second.projectID)).entries.some(
         (item) => item.id === libraryId,

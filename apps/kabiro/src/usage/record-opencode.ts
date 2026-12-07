@@ -5,13 +5,13 @@ import {
   agentTurn,
   changeAgentTurnIntent,
   modelConnectionVersion,
-  operation as operationTable,
   usageOperation,
+  usageReplayCursor,
 } from "#db/schema";
 import { unknownCounters } from "#domain/conversation/usage";
 import type { createOpenCodeClient } from "../agent/api";
 import { createContractRates } from "./contract-rates";
-import { createUsageJournal, usageReplayCursorKey } from "./journal";
+import { createUsageJournal } from "./journal";
 import { drainOpenCodeUsage } from "./opencode";
 import { listOpenCodeSessionTree } from "./opencode-session-tree";
 
@@ -55,10 +55,15 @@ export function createRecordedOpenCodeUsage(database: Database) {
       const [boundary] = next
         ? await database.db
             .select({
-              start_sequence: sql<number>`(${operationTable.payload}->>'startSequence')::bigint::float8`,
+              start_sequence: usageReplayCursor.startSequence,
             })
-            .from(operationTable)
-            .where(eq(operationTable.idempotencyKey, usageReplayCursorKey(next.id, sessionID)))
+            .from(usageReplayCursor)
+            .where(
+              and(
+                eq(usageReplayCursor.operationId, next.id),
+                eq(usageReplayCursor.sessionId, sessionID),
+              ),
+            )
         : [];
       const ceiling = boundary ? Number(boundary.start_sequence) : null;
       await drainOpenCodeUsage({

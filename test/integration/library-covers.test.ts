@@ -95,7 +95,7 @@ test("library covers persist separately, enforce owning-scope authority and neve
       await database.client`SELECT * FROM kabiro.mcp_connection WHERE id=${libraryId}`;
     if (!connection) throw new Error("Owned MCP connection was not retained");
     const choices = [
-      ...(await database.client`SELECT * FROM kabiro.operation WHERE kind='skills.choice' AND payload->>'libraryId'=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.skill_choice WHERE library_id=${libraryId}`),
     ];
     const first = fixtureValue(
       libraryCoverCatalog.find((cover) => cover.key !== defaultLibraryCover(libraryId)),
@@ -135,7 +135,7 @@ test("library covers persist separately, enforce owning-scope authority and neve
       ...(await database.client`SELECT * FROM kabiro.mcp_connection WHERE id=${libraryId}`),
     ]).toEqual([connection]);
     expect([
-      ...(await database.client`SELECT * FROM kabiro.operation WHERE kind='skills.choice' AND payload->>'libraryId'=${libraryId}`),
+      ...(await database.client`SELECT * FROM kabiro.skill_choice WHERE library_id=${libraryId}`),
     ]).toEqual(choices);
     const skillCover = (await skillEntry()).cover,
       mcpCover = (await mcpEntry()).cover;

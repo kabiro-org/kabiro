@@ -143,7 +143,7 @@ test("activation rolls back publication and session cleanup together, and concur
       cause: expect.objectContaining({ message: "Owned identity cleanup failed" }),
     });
     expect(
-      await database.client`SELECT id FROM kabiro.operation WHERE kind='access.identity_configuration'`,
+      await database.client`SELECT key FROM kabiro.installation_setting WHERE key='identity_configuration'`,
     ).toHaveLength(0);
     const saved = await database.client<
       { id: string; state: string }[]
@@ -162,7 +162,7 @@ test("activation rolls back publication and session cleanup together, and concur
     expect(result.filter((row) => row.status === "rejected")).toHaveLength(1);
     const [current] = await database.client<{ version: number; setupID: string }[]>`
       SELECT (payload->>'version')::int AS version,payload->>'setupId' AS "setupID"
-      FROM kabiro.operation WHERE kind='access.identity_configuration'`;
+      FROM kabiro.installation_setting WHERE key='identity_configuration'`;
     expect(current?.version).toBe(1);
     if (!current) throw new Error("Owned active identity missing");
     expect((await control.activate(admin, current.setupID)).version).toBe(1);

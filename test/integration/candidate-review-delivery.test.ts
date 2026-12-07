@@ -243,7 +243,7 @@ test("Autofix records delegated Delivery provenance and merges only the exact in
     });
     expect(
       await f.database
-        .client`SELECT scope_id FROM kabiro.operation WHERE kind='coding.turn_mcp' AND scope_type='agent_turn' AND scope_id=${review?.id ?? null}`,
+        .client`SELECT turn_id FROM kabiro.agent_turn_mcp WHERE turn_id=${review?.id ?? null}`,
     ).toHaveLength(0);
     await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
     await observe(

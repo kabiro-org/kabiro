@@ -8,6 +8,7 @@ import {
   integer,
   jsonb,
   type PgTableExtraConfigValue,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -21,6 +22,7 @@ import { agentTurnState, changeAgentState } from "./enums";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
+import { skillRevision } from "./skills";
 import { ticket } from "./tickets";
 
 export const agentTurn = kabiroSchema.table(
@@ -355,6 +357,79 @@ export const changeAgentSession = kabiroSchema.table(
     check(
       "change_agent_stop_pending_state",
       sql`(NOT ${table.stopPending}) OR (${table.state} = 'stopped'::change_agent_state)`,
+    ),
+  ],
+);
+
+export const agentTurnSkill = kabiroSchema.table(
+  "agent_turn_skill",
+  {
+    turnId: uuid("turn_id").notNull(),
+    revisionId: uuid("revision_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.turnId, table.revisionId],
+      name: "agent_turn_skill_pkey",
+    }),
+    index("agent_turn_skill_revision_id_idx").using("btree", table.revisionId.asc().nullsLast()),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "agent_turn_skill_turn_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.revisionId],
+      foreignColumns: [skillRevision.id],
+      name: "agent_turn_skill_revision_id_fkey",
+    }),
+  ],
+);
+
+export const agentTurnMcp = kabiroSchema.table(
+  "agent_turn_mcp",
+  {
+    turnId: uuid("turn_id").notNull(),
+    connectionId: uuid("connection_id").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.turnId, table.connectionId],
+      name: "agent_turn_mcp_pkey",
+    }),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "agent_turn_mcp_turn_id_fkey",
+    }).onDelete("cascade"),
+    check("agent_turn_mcp_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
+  ],
+);
+
+export const agentTurnAttachmentContext = kabiroSchema.table(
+  "agent_turn_attachment_context",
+  {
+    turnId: uuid("turn_id").notNull(),
+    source: text("source").$type<"admission" | "feedback">().notNull(),
+    content: text("content").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.turnId, table.source],
+      name: "agent_turn_attachment_context_pkey",
+    }),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "agent_turn_attachment_context_turn_id_fkey",
+    }).onDelete("cascade"),
+    check(
+      "agent_turn_attachment_context_source_check",
+      sql`${table.source} = ANY (ARRAY['admission'::text, 'feedback'::text])`,
     ),
   ],
 );

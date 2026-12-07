@@ -2,9 +2,9 @@ import { and, eq, sql as expression, ne, not } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
+  agentTurnSkill,
   changeAgentSession,
   change as changeTable,
-  operation,
   runtimeAttempt,
   ticket,
 } from "#db/schema";
@@ -268,21 +268,11 @@ export async function recordNativeSkillLoads(
     await turns.validateExecution(turnID, ownerToken, async (sql) => {
       for (const id of loaded)
         await drizzleTransaction(sql)
-          .insert(operation)
+          .insert(agentTurnSkill)
           .values({
-            id: crypto.randomUUID(),
-            kind: "coding.turn_skill",
-            scopeType: "agent_turn",
-            scopeId: turnID,
-            idempotencyKey: `coding.turn_skill:${turnID}:${id}`,
-            activeKey: null,
-            state: "loaded",
-            payload: {
-              turnId: turnID,
-              revisionId: id,
-              loadedAt: new Date().toISOString(),
-            },
+            turnId: turnID,
+            revisionId: id,
           })
-          .onConflictDoNothing({ target: operation.idempotencyKey });
+          .onConflictDoNothing({ target: [agentTurnSkill.turnId, agentTurnSkill.revisionId] });
     });
 }

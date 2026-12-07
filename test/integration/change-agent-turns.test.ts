@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import { createDatabase, type DatabaseTransaction } from "#db/client";
-import { agentTurn, operation, skillRevision } from "#db/schema";
+import { agentTurn, agentTurnSkill, skillRevision } from "#db/schema";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { claimAgentWriterIn, lockChangeWriterIn } from "../../apps/kabiro/src/access/change-writer";
 import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
@@ -135,19 +135,9 @@ test("retained turn projections keep exact context, pinned provider and Skill or
         };
       }),
     );
-    await owned.database.db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: "coding.turn_skill",
-      scopeType: "agent_turn",
-      scopeId: originalID,
-      idempotencyKey: `coding.turn_skill:${originalID}:${skills[0]}`,
-      activeKey: null,
-      state: "loaded",
-      payload: {
-        turnId: originalID,
-        revisionId: skills[0],
-        loadedAt: new Date().toISOString(),
-      },
+    await owned.database.db.insert(agentTurnSkill).values({
+      turnId: originalID,
+      revisionId: skills[0],
     });
     // Seed recorded history through the existing live-load and settlement guards.
     // This checks its read projection, not actual native Skill execution.

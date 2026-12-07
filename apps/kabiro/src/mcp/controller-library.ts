@@ -1,4 +1,13 @@
-import { and, asc, desc, eq, sql as expression, max, or } from "drizzle-orm";
+import { and, asc, desc, eq, max, or } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type MCPProjectGrantRecord,
+  mcpChoice,
+  mcpConnection,
+  mcpLibrary,
+  mcpRevision as mcpRevisionTable,
+  mcpShareProposal,
+} from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   mcpDefinition,
@@ -6,14 +15,6 @@ import {
   mcpRevision,
   mcpSaveInput,
 } from "#domain/conversation/mcp-library";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import {
-  type MCPProjectGrantRecord,
-  mcpConnection,
-  mcpLibrary,
-  mcpRevision as mcpRevisionTable,
-  operation,
-} from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   initializeLibraryCoverIn,
@@ -26,9 +27,6 @@ import {
   capabilitiesIn,
   hasScopeManagerAccess,
   lockMCPKeyIn,
-  MCP_CHOICE_KIND,
-  MCP_SHARE_PROPOSAL_KIND,
-  MCP_SHARE_PROPOSAL_SCOPE_TYPE,
   type MCPConnection,
   type MCPDatabase,
   mcpDigest,
@@ -113,61 +111,48 @@ export async function viewMCPLibraryIn(
   }
   const choices = await db
     .select({
-      libraryId: expression<string>`${operation.payload}->>'libraryId'`,
-      revisionId: expression<string>`${operation.payload}->>'revisionId'`,
-      scope: operation.scopeType,
-      role: expression<"planning" | "build">`${operation.payload}->>'role'`,
-      state: operation.state,
-      version: expression<number>`(${operation.payload}->>'version')::bigint::float8`,
+      libraryId: mcpChoice.libraryId,
+      revisionId: mcpChoice.revisionId,
+      scope: mcpChoice.scope,
+      role: mcpChoice.role,
+      state: mcpChoice.state,
+      version: mcpChoice.version,
     })
-    .from(operation)
+    .from(mcpChoice)
     .where(
-      and(
-        eq(operation.kind, MCP_CHOICE_KIND),
-        or(
-          eq(operation.scopeType, "system"),
-          and(
-            eq(operation.scopeId, projectId ?? NIL_UUID),
-            or(
-              eq(operation.scopeType, "project"),
-              and(
-                eq(operation.scopeType, "personal"),
-                eq(expression<string>`${operation.payload}->>'userId'`, userId),
-              ),
-            ),
+      or(
+        eq(mcpChoice.scope, "system"),
+        and(
+          eq(mcpChoice.contextId, projectId ?? NIL_UUID),
+          or(
+            eq(mcpChoice.scope, "project"),
+            and(eq(mcpChoice.scope, "personal"), eq(mcpChoice.userId, userId)),
           ),
         ),
       ),
     );
   const proposals = await db
     .select({
-      id: operation.id,
-      target: expression<"project" | "system">`${operation.payload}->>'target'`,
-      projectId: expression<string | null>`${operation.payload}->>'projectId'`,
+      id: mcpShareProposal.id,
+      target: mcpShareProposal.target,
+      projectId: mcpShareProposal.projectId,
       revision: mcpRevisionFields,
     })
-    .from(operation)
-    .innerJoin(
-      mcpRevisionTable,
-      eq(expression<string>`${mcpRevisionTable.id}::text`, operation.scopeId),
-    )
+    .from(mcpShareProposal)
+    .innerJoin(mcpRevisionTable, eq(mcpRevisionTable.id, mcpShareProposal.revisionId))
     .where(
       and(
-        eq(operation.kind, MCP_SHARE_PROPOSAL_KIND),
-        eq(operation.scopeType, MCP_SHARE_PROPOSAL_SCOPE_TYPE),
-        eq(operation.state, "proposed"),
+        eq(mcpShareProposal.state, "proposed"),
         or(
-          eq(expression<string>`${operation.payload}->>'proposedBy'`, userId),
-          access.canManageSystem
-            ? eq(expression<string>`${operation.payload}->>'target'`, "system")
-            : undefined,
+          eq(mcpShareProposal.proposedBy, userId),
+          access.canManageSystem ? eq(mcpShareProposal.target, "system") : undefined,
           projectId && access.canManageProject
-            ? eq(expression<string>`${operation.payload}->>'projectId'`, projectId)
+            ? eq(mcpShareProposal.projectId, projectId)
             : undefined,
         ),
       ),
     )
-    .orderBy(asc(operation.id));
+    .orderBy(asc(mcpShareProposal.id));
   return mcpLibraryView.parse({
     ...access,
     entries: result,

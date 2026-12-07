@@ -29,8 +29,8 @@ test("native Forge connection confirms independently while failed account reconc
                 payload->>'redirectUri' AS redirect_uri,
                 payload->>'intendedBy' AS intended_by,
                 state
-              FROM kabiro.operation
-              WHERE kind='access.forge_connection'`
+              FROM kabiro.installation_setting
+              WHERE key='forge_connection'`
             )[0],
           ).toEqual({
             discovery_url: discoveryURL,
@@ -60,7 +60,7 @@ test("native Forge connection confirms independently while failed account reconc
     fresh = false;
     await expect(route(clientRequest(), id)).rejects.toThrow("not fresh");
     expect(
-      await database.client`SELECT id FROM kabiro.operation WHERE kind='access.forge_connection'`,
+      await database.client`SELECT key FROM kabiro.installation_setting WHERE key='forge_connection'`,
     ).toHaveLength(0);
     fresh = true;
     expect((await route(clientRequest("https://other.test/discovery"), id))?.status).toBe(400);
@@ -78,7 +78,7 @@ test("native Forge connection confirms independently while failed account reconc
     expect(
       (
         await database.client`SELECT state,payload->>'sourceId' AS source_id
-        FROM kabiro.operation WHERE kind='access.forge_connection'`
+        FROM kabiro.installation_setting WHERE key='forge_connection'`
       )[0],
     ).toMatchObject({ state: "ready", source_id: "7" });
     expect(

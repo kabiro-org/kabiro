@@ -1,17 +1,13 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type UsageRate, usageRate } from "#domain/conversation/usage";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, operation } from "#db/schema";
+import { auditEvent, modelRateOverride } from "#db/schema";
+import { usageRate } from "#domain/conversation/usage";
 import { requireSystemManagerIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockUsageIn } from "./policy";
 import { usageCatalogue } from "./rates";
-
-const RATE_OVERRIDE_KIND = "usage.rate_override";
-const rateOverrideKey = (provider: string, model: string) =>
-  `${RATE_OVERRIDE_KIND}:${encodeURIComponent(provider)}:${encodeURIComponent(model)}`;
 
 export const contractRateCommand = z
   .object({
@@ -33,26 +29,22 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
     async get(provider: string, model: string, transaction?: DatabaseTransaction) {
       const db = transaction ? drizzleTransaction(transaction) : database.db;
       const [row] = await db
-        .select({ rate: sql<UsageRate | null>`${operation.payload}->'rate'` })
-        .from(operation)
-        .where(eq(operation.idempotencyKey, rateOverrideKey(provider, model)));
+        .select({ rate: modelRateOverride.rate })
+        .from(modelRateOverride)
+        .where(and(eq(modelRateOverride.provider, provider), eq(modelRateOverride.model, model)));
       return row?.rate ? usageRate.parse(row.rate) : usageCatalogue.get(provider, model);
     },
     async list(userID: string) {
       await manager(userID);
       return database.db
         .select({
-          provider: sql<string>`${operation.payload}->>'provider'`,
-          model: sql<string>`${operation.payload}->>'model'`,
-          version: sql<number>`(${operation.payload}->>'version')::bigint::float8`,
-          rate: sql<UsageRate | null>`${operation.payload}->'rate'`,
+          provider: modelRateOverride.provider,
+          model: modelRateOverride.model,
+          version: modelRateOverride.version,
+          rate: modelRateOverride.rate,
         })
-        .from(operation)
-        .where(and(eq(operation.kind, RATE_OVERRIDE_KIND), eq(operation.scopeType, "model")))
-        .orderBy(
-          asc(sql`${operation.payload}->>'provider'`),
-          asc(sql`${operation.payload}->>'model'`),
-        );
+        .from(modelRateOverride)
+        .orderBy(asc(modelRateOverride.provider), asc(modelRateOverride.model));
     },
     async set(userID: string, raw: unknown) {
       const input = contractRateCommand.parse(raw);
@@ -85,11 +77,15 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
             throw new CommandError("conflict", "Contract price command changed input");
           return old.result;
         }
-        const key = rateOverrideKey(input.provider, input.model);
         const [current] = await db
-          .select({ version: sql<number>`(${operation.payload}->>'version')::bigint::float8` })
-          .from(operation)
-          .where(eq(operation.idempotencyKey, key));
+          .select({ version: modelRateOverride.version })
+          .from(modelRateOverride)
+          .where(
+            and(
+              eq(modelRateOverride.provider, input.provider),
+              eq(modelRateOverride.model, input.model),
+            ),
+          );
         if ((current?.version ?? 0) !== input.version)
           throw new CommandError("conflict", "Contract prices changed; reload before saving");
         const rate = input.tiers
@@ -107,29 +103,23 @@ export function createContractRates(database: ReturnType<typeof createDatabase>)
           version: input.version + 1,
           rate,
         };
-        const payload = {
-          provider: input.provider,
-          model: input.model,
-          version: result.version,
-          rate,
-          updatedBy: userID,
-        };
         await db
-          .insert(operation)
+          .insert(modelRateOverride)
           .values({
-            id: crypto.randomUUID(),
-            kind: RATE_OVERRIDE_KIND,
-            scopeType: "model",
-            scopeId: `${input.provider}:${input.model}`,
-            idempotencyKey: key,
-            activeKey: null,
-            state: "active",
-            createdBy: userID,
-            payload,
+            provider: input.provider,
+            model: input.model,
+            version: result.version,
+            rate,
+            updatedBy: userID,
           })
           .onConflictDoUpdate({
-            target: operation.idempotencyKey,
-            set: { createdBy: userID, payload, updatedAt: sql`now()` },
+            target: [modelRateOverride.provider, modelRateOverride.model],
+            set: {
+              version: result.version,
+              rate,
+              updatedBy: userID,
+              updatedAt: sql`now()`,
+            },
           });
         await db.insert(auditEvent).values({
           id: input.commandID,

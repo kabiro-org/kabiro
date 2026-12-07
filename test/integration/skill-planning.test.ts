@@ -391,7 +391,7 @@ test("System publication is immutable, idempotent and role-scoped; Plan really l
     expect(owned.observations[0]?.tools).toContain("skill_read");
     const loaded = await owned.database.client<
       Array<{ revisionID: string }>
-    >`SELECT payload->>'revisionId' AS "revisionID" FROM kabiro.operation WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = ${turn?.id ?? null}`;
+    >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill WHERE turn_id = ${turn?.id ?? null}`;
     expect([...loaded]).toEqual([{ revisionID: id }]);
     await expect(
       Promise.resolve(
@@ -402,9 +402,9 @@ test("System publication is immutable, idempotent and role-scoped; Plan really l
     await expect(
       Promise.resolve(
         owned.database
-          .client`UPDATE kabiro.operation SET payload = jsonb_set(payload, '{revisionId}', to_jsonb(${crypto.randomUUID()}::text)) WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = ${turn?.id ?? null}`,
+          .client`UPDATE kabiro.agent_turn_skill SET revision_id = ${crypto.randomUUID()} WHERE turn_id = ${turn?.id ?? null}`,
       ),
-    ).rejects.toThrow("Loaded Skill identities are immutable");
+    ).rejects.toThrow("agent_turn_skill is immutable");
     await expect(
       Promise.resolve(
         owned.database
@@ -516,7 +516,7 @@ test("withdrawn content remains exact for a pending admitted Plan; fresh work bl
       .client`DELETE FROM kabiro.ticket_conversation WHERE id = ${conversation.id}`;
     expect(
       await owned.database
-        .client`SELECT scope_id FROM kabiro.operation WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = ${turn.id}`,
+        .client`SELECT turn_id FROM kabiro.agent_turn_skill WHERE turn_id = ${turn.id}`,
     ).toHaveLength(0);
   } finally {
     await owned.dispose();
@@ -699,7 +699,7 @@ test("Build installs exact native packages, records actual loading and keeps the
     expect((await controller.get(owned.changeID, crypto.randomUUID())).turn).toBeUndefined();
     const loaded = await owned.database.client<
       Array<{ revisionID: string }>
-    >`SELECT payload->>'revisionId' AS "revisionID" FROM kabiro.operation WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = ${turn?.id ?? null}`;
+    >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill WHERE turn_id = ${turn?.id ?? null}`;
     expect([...loaded]).toEqual([{ revisionID }]);
     expect(owned.commitCalls).toEqual(["git-prepare-commit", "git-push"]);
     const modelID = turn?.authority.modelId;
@@ -770,8 +770,8 @@ test.skipIf(process.env["KABIRO_LIVE_SKILL_PLAN"] !== "1")(
       expect(response?.turn?.usage.outputTokens).toBeGreaterThan(0);
       const loaded = await owned.database.client<
         Array<{ revisionID: string }>
-      >`SELECT payload->>'revisionId' AS "revisionID" FROM kabiro.operation
-        WHERE kind='coding.turn_skill' AND scope_type='agent_turn' AND scope_id = ${turn?.id ?? null}`;
+      >`SELECT revision_id AS "revisionID" FROM kabiro.agent_turn_skill
+        WHERE turn_id = ${turn?.id ?? null}`;
       expect([...loaded]).toEqual([{ revisionID }]);
       console.log(
         `Genuine Plan loaded approved Skill ${revisionID} with ${turn?.authority.modelId}; isolated database cleanup follows.`,

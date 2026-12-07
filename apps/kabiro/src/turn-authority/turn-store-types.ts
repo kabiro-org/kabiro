@@ -34,7 +34,6 @@ export type TurnAuthorityScope =
     };
 
 export const CODING_PAUSE_KIND = "usage.coding_pause";
-export const CODING_TURN_MCP_KIND = "coding.turn_mcp";
 
 export type CodingPauseReason =
   | "accounting-incomplete"

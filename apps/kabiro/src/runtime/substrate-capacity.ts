@@ -48,8 +48,7 @@ import {
 type Database = ReturnType<typeof createDatabase>;
 type TransactionDB = ReturnType<typeof drizzleTransaction>;
 
-const CAPACITY_INSTALLATION_KIND = "runtime.capacity_installation";
-const CAPACITY_INSTALLATION_SCOPE_TYPE = "installation";
+const RUNTIME_CAPACITY_KEY = "runtime_capacity";
 const WORKER_CAPACITY_KIND = "runtime.worker_capacity";
 const WORKER_CAPACITY_SCOPE_TYPE = "worker";
 const OWNER_HEX_PATTERN = /^[a-f0-9]{32}$/;
@@ -185,12 +184,8 @@ export function createSubstrateCapacity(
       ) {
         throw new Error("Native capacity requires its observed installation identity");
       }
-      await options.db.insert(operation).values({
-        id: crypto.randomUUID(),
-        kind: CAPACITY_INSTALLATION_KIND,
-        scopeType: CAPACITY_INSTALLATION_SCOPE_TYPE,
-        scopeId: owner,
-        idempotencyKey: `${CAPACITY_INSTALLATION_KIND}:${owner}`,
+      await options.db.insert(installationSetting).values({
+        key: RUNTIME_CAPACITY_KEY,
         state: "active",
         payload: { owner, intent: original },
       });
@@ -405,15 +400,9 @@ export function createSubstrateCapacity(
     const saved = await facts(sql);
     const ready: SubstrateCapacityResources[] = [];
     const [installed] = await db
-      .select({ payload: operation.payload })
-      .from(operation)
-      .where(
-        and(
-          eq(operation.kind, CAPACITY_INSTALLATION_KIND),
-          eq(operation.scopeType, CAPACITY_INSTALLATION_SCOPE_TYPE),
-          eq(operation.scopeId, owner),
-        ),
-      );
+      .select({ payload: installationSetting.payload })
+      .from(installationSetting)
+      .where(eq(installationSetting.key, RUNTIME_CAPACITY_KEY));
     const baseReadyReplicas = nativeCapacityReadyReplicas(base);
     if (
       !installed &&

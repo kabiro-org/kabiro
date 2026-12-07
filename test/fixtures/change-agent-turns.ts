@@ -28,13 +28,11 @@ export async function disableStarterSkillsIn(
   for (const choice of view.choices.filter(
     (item) => item.scope === "system" && item.state === "enable",
   ))
-    await sql`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,state,payload)
-      VALUES(${crypto.randomUUID()},'skills.choice','project',${projectID},
-        ${`skills.choice:${choice.libraryId}:project:${projectID}:00000000-0000-0000-0000-000000000000:${choice.role}`},
-        'disable',
-        ${JSON.stringify({ libraryId: choice.libraryId, scope: "project", contextId: projectID, userId: "00000000-0000-0000-0000-000000000000", role: choice.role, state: "disable", revisionId: choice.revisionId, version: 1 })}::jsonb)
-      ON CONFLICT (idempotency_key) DO NOTHING`;
+    await sql`INSERT INTO kabiro.skill_choice(
+        id,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
+      VALUES(${crypto.randomUUID()},${choice.libraryId},'project',${projectID},
+        '00000000-0000-0000-0000-000000000000',${choice.role},'disable',${choice.revisionId},1,${userID})
+      ON CONFLICT (library_id, scope, context_id, user_id, role) DO NOTHING`;
 }
 
 // Actual controller, published OpenCode client and PostgreSQL. External acceptance is injected.
@@ -610,7 +608,7 @@ export async function fixture(
             WHERE kind='mcp.observation' AND payload->>'turnId' IN
               (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.operation
-            WHERE kind IN ('coding.turn_mcp','coding.turn_skill','coding.session_archive','attachment.turn_context','learning.source_artifact')
+            WHERE kind = 'coding.session_archive'
               AND scope_type='agent_turn' AND scope_id IN
                 (SELECT id::text FROM kabiro.agent_turn WHERE project_id=${projectID})`;
           await sql`DELETE FROM kabiro.attachment_reference WHERE attachment_id IN
@@ -627,6 +625,10 @@ export async function fixture(
             WHERE kind IN ('mcp.secret_write','mcp.token_refresh','mcp.connect','mcp.oauth_flow')
               AND scope_type='connection' AND scope_id IN
                 (SELECT id::text FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
+          await sql`DELETE FROM kabiro.mcp_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
+          await sql`DELETE FROM kabiro.mcp_choice WHERE context_id=${projectID} OR created_by=${userID}`;
+          await sql`DELETE FROM kabiro.skill_share_proposal WHERE project_id=${projectID} OR proposed_by=${userID}`;
+          await sql`DELETE FROM kabiro.skill_choice WHERE context_id=${projectID} OR created_by=${userID}`;
           await sql`DELETE FROM kabiro.mcp_connection WHERE id IN
             (SELECT id FROM kabiro.mcp_library WHERE scope='project' AND project_id=${projectID})`;
           await sql`DELETE FROM kabiro.mcp_revision WHERE library_id IN

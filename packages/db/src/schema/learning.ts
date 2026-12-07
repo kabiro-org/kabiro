@@ -7,12 +7,14 @@ import {
   integer,
   jsonb,
   type PgTableExtraConfigValue,
+  primaryKey,
   text,
   timestamp,
   unique,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
+import { agentTurn } from "./coding";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { ticket } from "./tickets";
@@ -247,5 +249,29 @@ export const learningPolicy = kabiroSchema.table(
       name: "learning_policy_updated_by_fkey",
     }),
     check("learning_policy_version_check", sql`${table.version} >= 0`),
+  ],
+);
+
+export const learningSourceArtifact = kabiroSchema.table(
+  "learning_source_artifact",
+  {
+    turnId: uuid("turn_id").notNull(),
+    ordinal: integer("ordinal").notNull(),
+    reference: text("reference").notNull(),
+    body: text("body").notNull(),
+    truncated: boolean("truncated").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.turnId, table.ordinal],
+      name: "learning_source_artifact_pkey",
+    }),
+    foreignKey({
+      columns: [table.turnId],
+      foreignColumns: [agentTurn.id],
+      name: "learning_source_artifact_turn_id_fkey",
+    }).onDelete("cascade"),
+    check("learning_source_artifact_ordinal_check", sql`${table.ordinal} >= 0`),
   ],
 );

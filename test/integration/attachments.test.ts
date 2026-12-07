@@ -572,11 +572,9 @@ test.each(["agent", "integration"] as const)(
             { label: `Implementation reference ${index}`, content: attachmentMarkdown(file) },
           ],
         });
-        await f.database.client`INSERT INTO kabiro.operation(
-          id,kind,scope_type,scope_id,idempotency_key,state,payload)
-          VALUES(${crypto.randomUUID()},'attachment.turn_context','agent_turn',${id},
-            ${`attachment.turn_context:${id}:admission`},'recorded',
-            ${JSON.stringify({ turnId: id, source: "admission", content })}::jsonb)`;
+        await f.database.client`INSERT INTO kabiro.agent_turn_attachment_context(
+          turn_id,source,content)
+          VALUES(${id},'admission',${content})`;
       }
       const producerID =
         source === "agent" ? fixtureValue(ids[0], "Exact producer") : crypto.randomUUID();

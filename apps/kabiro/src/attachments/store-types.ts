@@ -1,7 +1,7 @@
-import { and, eq, sql as expression, type SQL } from "drizzle-orm";
+import { and, eq, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { attachment, attachmentReference, operation } from "#db/schema";
+import { agentTurnAttachmentContext, attachment, attachmentReference, operation } from "#db/schema";
 import { attachmentLimits, attachmentSummary } from "#domain/conversation/attachments";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -22,11 +22,6 @@ export const attachmentDraftIdempotencyKey = (draftID: string, userID: string) =
   `${ATTACHMENT_DRAFT_KIND}:${draftID}:${userID}`;
 
 export const ATTACHMENT_STORAGE_SETTING_KEY = "attachment_storage";
-
-const ATTACHMENT_TURN_CONTEXT_KIND = "attachment.turn_context";
-const ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE = "agent_turn";
-const attachmentTurnContextIdempotencyKey = (turnID: string, source: string) =>
-  `${ATTACHMENT_TURN_CONTEXT_KIND}:${turnID}:${source}`;
 
 export const attachmentFields = {
   id: attachment.id,
@@ -120,17 +115,6 @@ export async function requireReadyProjectAttachmentIn(
   return asset;
 }
 
-export function turnContextWhere(scopeId: string | SQL<string>) {
-  return and(
-    eq(operation.kind, ATTACHMENT_TURN_CONTEXT_KIND),
-    eq(operation.scopeType, ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE),
-    eq(operation.scopeId, scopeId),
-  );
-}
-
-export const turnContextSourceExpr = () => expression<string>`${operation.payload}->>'source'`;
-export const turnContextContentExpr = () => expression<string>`${operation.payload}->>'content'`;
-
 export async function insertTurnReferenceIn(
   db: AttachmentDrizzle,
   attachmentId: string,
@@ -148,20 +132,18 @@ export async function recordTurnContextIn(
   turnId: string,
   source: "admission" | "feedback",
   content: string,
-  createdBy: string,
   ignoreConflict: boolean,
 ) {
-  const query = db.insert(operation).values({
-    id: crypto.randomUUID(),
-    kind: ATTACHMENT_TURN_CONTEXT_KIND,
-    scopeType: ATTACHMENT_TURN_CONTEXT_SCOPE_TYPE,
-    scopeId: turnId,
-    idempotencyKey: attachmentTurnContextIdempotencyKey(turnId, source),
-    state: "recorded",
-    payload: { turnId, source, content },
-    createdBy,
+  const query = db.insert(agentTurnAttachmentContext).values({
+    turnId,
+    source,
+    content,
   });
-  await (ignoreConflict ? query.onConflictDoNothing({ target: operation.idempotencyKey }) : query);
+  await (ignoreConflict
+    ? query.onConflictDoNothing({
+        target: [agentTurnAttachmentContext.turnId, agentTurnAttachmentContext.source],
+      })
+    : query);
 }
 
 export function draftOperationMatchesAttachment(attachmentMatcher: SQL, projectMatcher?: SQL) {

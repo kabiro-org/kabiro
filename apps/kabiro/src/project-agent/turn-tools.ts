@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { drizzleTransaction } from "#db/client";
-import { auditEvent, operation } from "#db/schema";
+import { agentTurnSkill, auditEvent } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation/attachments";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
@@ -107,22 +107,12 @@ async function recordLoadedSkills(
   const owned = await deps.turns.validateExecution(ownerID, token, async (tx) => {
     for (const revisionID of revisionIDs) {
       await drizzleTransaction(tx)
-        .insert(operation)
+        .insert(agentTurnSkill)
         .values({
-          id: crypto.randomUUID(),
-          kind: "coding.turn_skill",
-          scopeType: "agent_turn",
-          scopeId: ownerID,
-          idempotencyKey: `coding.turn_skill:${ownerID}:${revisionID}`,
-          activeKey: null,
-          state: "loaded",
-          payload: {
-            turnId: ownerID,
-            revisionId: revisionID,
-            loadedAt: new Date().toISOString(),
-          },
+          turnId: ownerID,
+          revisionId: revisionID,
         })
-        .onConflictDoNothing({ target: operation.idempotencyKey });
+        .onConflictDoNothing({ target: [agentTurnSkill.turnId, agentTurnSkill.revisionId] });
     }
   });
   if (!owned) throw new CommandError("conflict", "The Agent no longer owns this Skill load");

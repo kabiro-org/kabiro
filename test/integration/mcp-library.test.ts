@@ -69,9 +69,8 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
         await sql`INSERT INTO kabiro.mcp_connection(id,revision_id,state,version,credential_epoch,tools,allowed_tools,authorized_by)
           VALUES(${libraryId},${revisionId},'ready',${policyVersion},${credentialEpoch},
             ${JSON.stringify(tools)}::jsonb,${JSON.stringify(tools.map(({ name, digest }) => ({ name, digest })))}::jsonb,${userId})`;
-        await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
-          VALUES(${crypto.randomUUID()},'mcp.choice','personal',${projectId},${`mcp.choice:${libraryId}:personal:${projectId}:${userId}:planning`},NULL,'enable',
-            ${JSON.stringify({ libraryId, scope: "personal", contextId: projectId, userId, role: "planning", state: "enable", revisionId, version: 1 })}::jsonb)`;
+        await sql`INSERT INTO kabiro.mcp_choice(id,library_id,scope,context_id,user_id,role,state,revision_id,version,created_by)
+          VALUES(${crypto.randomUUID()},${libraryId},'personal',${projectId},${userId},'planning','enable',${revisionId},1,${userId})`;
         expect(await library.connectionIn(sql, libraryId)).toMatchObject({
           version: policyVersion,
           credentialEpoch,
@@ -85,8 +84,8 @@ test("MCP admission reads native writes and rolls back typed assignments in the 
         await library.admitIn(sql, turn.id, projectId, userId, "planning");
         await library.admitIn(sql, turn.id, projectId, userId, "planning");
         expect([
-          ...(await sql`SELECT payload->>'connectionId' AS connection_id,(payload->>'policyVersion')::float8 AS policy_version,payload->'tools' AS tools
-            FROM kabiro.operation WHERE kind='coding.turn_mcp' AND scope_type='agent_turn' AND scope_id=${turn.id}`),
+          ...(await sql`SELECT connection_id,(payload->>'policyVersion')::float8 AS policy_version,payload->'tools' AS tools
+            FROM kabiro.agent_turn_mcp WHERE turn_id=${turn.id}`),
         ]).toEqual([{ connection_id: libraryId, policy_version: policyVersion, tools }]);
         expect(await library.assignments(turn.id)).toEqual([]);
         if (rollbackAfterWrite) throw rollback;
@@ -452,8 +451,8 @@ test("MCP library keeps private definitions private, grants exact read tools and
     expect(assignments[0]?.tools).toEqual(assignment.tools);
     await expect(
       (async () =>
-        await database.client`UPDATE kabiro.operation SET payload=jsonb_set(payload,'{required}','false'::jsonb)
-          WHERE kind='coding.turn_mcp' AND scope_type='agent_turn' AND scope_id=${admitted.turn.id}`)(),
+        await database.client`UPDATE kabiro.agent_turn_mcp SET payload=jsonb_set(payload,'{required}','false'::jsonb)
+          WHERE turn_id=${admitted.turn.id}`)(),
     ).rejects.toThrow();
     expect(await call()).toEqual({ content: "Owned issue 42", isError: false });
     expect(calls).toBe(1);

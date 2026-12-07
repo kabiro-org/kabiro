@@ -4,6 +4,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   type PgTableExtraConfigValue,
   primaryKey,
@@ -131,5 +132,54 @@ export const usageEntry = kabiroSchema.table(
       "usage_entry_source_check",
       sql`${table.source} = ANY (ARRAY['step'::text, 'title'::text, 'compaction'::text, 'unobserved'::text])`,
     ),
+  ],
+);
+
+export const modelRateOverride = kabiroSchema.table(
+  "model_rate_override",
+  {
+    provider: text("provider").notNull(),
+    model: text("model").notNull(),
+    version: integer("version").default(1).notNull(),
+    rate: jsonb("rate").$type<UsageRate>(),
+    updatedBy: uuid("updated_by"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({ columns: [table.provider, table.model], name: "model_rate_override_pkey" }),
+    foreignKey({
+      columns: [table.updatedBy],
+      foreignColumns: [authUser.id],
+      name: "model_rate_override_updated_by_fkey",
+    }),
+    check("model_rate_override_version_check", sql`${table.version} >= 1`),
+    check(
+      "model_rate_override_rate_check",
+      sql`(${table.rate} IS NULL) OR (jsonb_typeof(${table.rate}) = 'object'::text)`,
+    ),
+  ],
+);
+
+export const usageReplayCursor = kabiroSchema.table(
+  "usage_replay_cursor",
+  {
+    operationId: text("operation_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    sequence: integer("sequence").default(0).notNull(),
+    startSequence: integer("start_sequence").default(0).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    primaryKey({
+      columns: [table.operationId, table.sessionId],
+      name: "usage_replay_cursor_pkey",
+    }),
+    foreignKey({
+      columns: [table.operationId],
+      foreignColumns: [usageOperation.id],
+      name: "usage_replay_cursor_operation_id_fkey",
+    }).onDelete("cascade"),
+    check("usage_replay_cursor_sequence_check", sql`${table.sequence} >= 0`),
+    check("usage_replay_cursor_start_sequence_check", sql`${table.startSequence} >= 0`),
   ],
 );

@@ -90,10 +90,8 @@ test("commissioned Coding finishes its in-flight call, blocks subsequent inferen
       fetchedAt: new Date().toISOString(),
       tiers: [{ above: 0, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }],
     };
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,created_by,payload)
-      VALUES(${crypto.randomUUID()},'usage.rate_override','model','openai:owned-model',
-        ${`usage.rate_override:${encodeURIComponent("openai")}:${encodeURIComponent("owned-model")}`},NULL,'active',${owned.userID},
-        ${JSON.stringify({ provider: "openai", model: "owned-model", version: 1, rate: rateOverride, updatedBy: owned.userID })}::jsonb)`;
+    await database.client`INSERT INTO kabiro.model_rate_override(provider,model,version,rate,updated_by)
+      VALUES('openai','owned-model',1,${JSON.stringify(rateOverride)}::jsonb,${owned.userID})`;
     const accepted = await admission.admit(owned.changeID, owned.userID, {
       kind: "change-prompt",
       commandId: crypto.randomUUID(),

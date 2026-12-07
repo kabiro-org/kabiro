@@ -78,8 +78,8 @@ test.each(["amd64", "arm64"] as const)(
           WHERE kind='runtime.worker_capacity' AND scope_type='worker'`,
       ).toHaveLength(0);
       expect(
-        await f.database.client`SELECT payload->>'owner' AS owner FROM kabiro.operation
-          WHERE kind='runtime.capacity_installation' AND scope_type='installation'`,
+        await f.database.client`SELECT payload->>'owner' AS owner FROM kabiro.installation_setting
+          WHERE key='runtime_capacity'`,
       ).toHaveLength(1);
       expect(fixture.base).toEqual(original);
       expect(calls.every((args) => args[0] === "get")).toBe(true);
@@ -94,8 +94,8 @@ test.each(["amd64", "arm64"] as const)(
       node.status.nodeInfo.bootID = crypto.randomUUID();
       await restarted.requireReady(resources);
       const [retained] = await f.database.client`
-        SELECT payload->'intent' AS intent FROM kabiro.operation
-        WHERE kind='runtime.capacity_installation' AND scope_type='installation'`;
+        SELECT payload->'intent' AS intent FROM kabiro.installation_setting
+        WHERE key='runtime_capacity'`;
       expect(retained?.["intent"].node.bootID).toBe(bootID);
       expect(calls.every((args) => args[0] === "get")).toBe(true);
       node.status.nodeInfo.bootID = bootID;

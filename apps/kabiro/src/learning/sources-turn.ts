@@ -12,11 +12,12 @@ import {
 } from "drizzle-orm";
 import {
   agentTurn,
+  agentTurnSkill,
   candidateReview,
   changeAgentTurnIntent,
   changeCommitOperation,
   conversationEntry,
-  operation as operationRecord,
+  learningSourceArtifact,
   skillLibrary,
   skillRevision,
   technicalDesignRevision,
@@ -118,22 +119,10 @@ async function collectTurnSkills(
         'instructions',${skillRevision.content}->'instructions',
         'omitted','Bundled references and executable resources are not copied into this review.')`,
     })
-    .from(operationRecord)
-    .innerJoin(
-      skillRevision,
-      eq(
-        typedSQL<string>`${skillRevision.id}::text`,
-        typedSQL<string>`${operationRecord.payload}->>'revisionId'`,
-      ),
-    )
+    .from(agentTurnSkill)
+    .innerJoin(skillRevision, eq(skillRevision.id, agentTurnSkill.revisionId))
     .leftJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(
-      and(
-        eq(operationRecord.kind, "coding.turn_skill"),
-        eq(operationRecord.scopeType, "agent_turn"),
-        eq(operationRecord.scopeId, turnId),
-      ),
-    )
+    .where(eq(agentTurnSkill.turnId, turnId))
     .orderBy(asc(skillRevision.id))
     .limit(6);
   let personal = false;
@@ -225,20 +214,14 @@ export async function collectTurnEvidence(
 
   const artifacts = await db
     .select({
-      ordinal: typedSQL<number>`(${operationRecord.payload}->>'ordinal')::int`,
-      reference: typedSQL<string>`${operationRecord.payload}->>'reference'`,
-      body: typedSQL<string>`${operationRecord.payload}->>'body'`,
-      truncated: typedSQL<boolean>`(${operationRecord.payload}->>'truncated')::boolean`,
+      ordinal: learningSourceArtifact.ordinal,
+      reference: learningSourceArtifact.reference,
+      body: learningSourceArtifact.body,
+      truncated: learningSourceArtifact.truncated,
     })
-    .from(operationRecord)
-    .where(
-      and(
-        eq(operationRecord.kind, "learning.source_artifact"),
-        eq(operationRecord.scopeType, "agent_turn"),
-        eq(operationRecord.scopeId, turn.id),
-      ),
-    )
-    .orderBy(asc(typedSQL<number>`(${operationRecord.payload}->>'ordinal')::int`));
+    .from(learningSourceArtifact)
+    .where(eq(learningSourceArtifact.turnId, turn.id))
+    .orderBy(asc(learningSourceArtifact.ordinal));
 
   if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
 

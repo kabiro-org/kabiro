@@ -1,4 +1,4 @@
-import { and, eq, exists, isNull, notExists, or, sql as typedSQL, isNotNull } from "drizzle-orm";
+import { and, eq, exists, isNotNull, isNull, notExists, or, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import {
   type createDatabase,
@@ -10,6 +10,7 @@ import {
   accountAccess,
   authUser,
   change as changeTable,
+  installationSetting,
   operation,
   projectMembership,
   project as projectTable,
@@ -318,14 +319,13 @@ export function createForgeAccessReconciliation(options: {
     async reconcile(userID: string) {
       const [connection] = await database.db
         .select({
-          sourceID: typedSQL<number>`(${operation.payload}->>'sourceId')::integer`,
+          sourceID: typedSQL<number>`(${installationSetting.payload}->>'sourceId')::integer`,
         })
-        .from(operation)
+        .from(installationSetting)
         .where(
           and(
-            eq(operation.kind, "access.forge_connection"),
-            eq(operation.idempotencyKey, "access.forge_connection:singleton"),
-            eq(operation.state, "ready"),
+            eq(installationSetting.key, "forge_connection"),
+            eq(installationSetting.state, "ready"),
           ),
         );
       if (!connection) return;

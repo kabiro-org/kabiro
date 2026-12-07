@@ -9,7 +9,6 @@ export {
 export {
   assertCodingPauseReason,
   assertOutcomeSummary,
-  CODING_TURN_MCP_KIND,
   type Database,
   DISPATCHED_TURN_STATES,
   fingerprintCommand,

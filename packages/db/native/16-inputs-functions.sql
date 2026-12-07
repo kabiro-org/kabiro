@@ -1,15 +1,5 @@
 -- Inputs routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.cascade_deleted_agent_turn_skills() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  DELETE FROM kabiro.operation
-  WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = OLD.id::text;
-  RETURN OLD;
-END;
-$$;
-
 CREATE FUNCTION kabiro.protect_model_connection_version() RETURNS trigger
     LANGUAGE plpgsql
     AS $$

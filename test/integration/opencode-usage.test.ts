@@ -104,14 +104,10 @@ test("recorded usage keeps native microsecond operation ordering, inclusive curs
           ELSE '2026-11-20T12:34:56.123457Z'::timestamptz END
       FROM kabiro.agent_turn WHERE id IN (${owned.initial.id},${review.id})`;
     await owned.database
-      .client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload)
+      .client`INSERT INTO kabiro.usage_replay_cursor(operation_id,session_id,sequence,start_sequence)
       VALUES
-        (${crypto.randomUUID()},'usage.replay_cursor','usage_operation',${initialID},
-          ${`usage.replay_cursor:${encodeURIComponent(initialID)}:${encodeURIComponent(owned.sessionID)}`},NULL,'active',
-          ${JSON.stringify({ operationId: initialID, sessionId: owned.sessionID, sequence: 5, startSequence: 5 })}::jsonb),
-        (${crypto.randomUUID()},'usage.replay_cursor','usage_operation',${nextID},
-          ${`usage.replay_cursor:${encodeURIComponent(nextID)}:${encodeURIComponent(owned.sessionID)}`},NULL,'active',
-          ${JSON.stringify({ operationId: nextID, sessionId: owned.sessionID, sequence: 10, startSequence: 10 })}::jsonb)`;
+        (${initialID},${owned.sessionID},5,5),
+        (${nextID},${owned.sessionID},10,10)`;
     await recorder.prepare(owned.initial.id, client, owned.sessionID);
     await recorder.prepare(review.id, client, review.sessionID);
     observing = true;

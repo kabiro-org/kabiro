@@ -82,8 +82,8 @@ test("account reconciliation preserves initial import setup's workflow ownership
   const database = host.connect(1);
   try {
     const owned = await fixture(undefined, undefined, database);
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,created_by,payload,completed_at)
-      VALUES(${crypto.randomUUID()},'access.forge_connection','installation','00000000-0000-0000-0000-000000000000','access.forge_connection:singleton','ready',${owned.userID},
+    await database.client`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
+      VALUES('forge_connection','ready',${owned.userID},
         ${JSON.stringify({
           sourceName: "Kabiro",
           discoveryUrl: "https://example.invalid/oidc",
@@ -91,7 +91,7 @@ test("account reconciliation preserves initial import setup's workflow ownership
           sourceId: 1,
           intendedBy: owned.userID,
           observedAt: new Date().toISOString(),
-        })}::jsonb,now())`;
+        })}::jsonb)`;
     const protections: Array<{ branch: string; protectedFiles?: string }> = [];
     const forge = createForgeAccessReconciliation({
       database,
@@ -148,8 +148,8 @@ test.each(["private", "public"] as const)(
         VALUES(${other},${`foreign-${other}`},'External Project',${`https://foreign.invalid/kabiro/foreign-${other}`},'main','.kabiro/actor-template.json',${owned.userID})`;
       await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
         VALUES(${other},${owned.userID},'developer',${owned.userID})`;
-      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,created_by,payload,completed_at)
-        VALUES(${crypto.randomUUID()},'access.forge_connection','installation','00000000-0000-0000-0000-000000000000','access.forge_connection:singleton','ready',${owned.userID},
+      await database.client`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
+        VALUES('forge_connection','ready',${owned.userID},
           ${JSON.stringify({
             sourceName: "Kabiro",
             discoveryUrl: "https://example.invalid/oidc",
@@ -157,7 +157,7 @@ test.each(["private", "public"] as const)(
             sourceId: 1,
             intendedBy: owned.userID,
             observedAt: new Date().toISOString(),
-          })}::jsonb,now())`;
+          })}::jsonb)`;
       const grants: Array<{ repository: string; enabled: boolean }> = [];
       const access = createForgeAccessReconciliation({
         database,
@@ -216,8 +216,8 @@ test.each(["lost-grant", "authority-loss"] as const)(
       const owned = await fixture(undefined, undefined, database);
       const repository = `build-turn-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
       await database.client`UPDATE kabiro.project SET repository_url=${`https://git.owned.test/kabiro/${repository}.git`} WHERE id=${owned.projectID}`;
-      await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,created_by,payload,completed_at)
-        VALUES(${crypto.randomUUID()},'access.forge_connection','installation','00000000-0000-0000-0000-000000000000','access.forge_connection:singleton','ready',${owned.userID},
+      await database.client`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
+        VALUES('forge_connection','ready',${owned.userID},
           ${JSON.stringify({
             sourceName: "Kabiro",
             discoveryUrl: "https://kabiro.owned.test/oidc",
@@ -225,7 +225,7 @@ test.each(["lost-grant", "authority-loss"] as const)(
             sourceId: 7,
             intendedBy: owned.userID,
             observedAt: new Date().toISOString(),
-          })}::jsonb,now())`;
+          })}::jsonb)`;
       let fail = true;
       let accountCreated = false;
       const enabled: boolean[] = [];

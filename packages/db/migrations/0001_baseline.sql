@@ -97,13 +97,8 @@ BEGIN
   END IF;
 
   CASE op_kind
-    WHEN 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
+    WHEN 'runtime.environment_intent' THEN
       IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
-      END IF;
-
-    WHEN 'learning.source_artifact' THEN
-      IF TG_OP = 'UPDATE' THEN
         RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
       END IF;
 
@@ -188,18 +183,6 @@ BEGIN
           IS DISTINCT FROM (OLD.scope_id,OLD.payload->>'runtimeAttemptId',OLD.payload->>'sessionId',
             OLD.payload->>'promptId',OLD.payload->'sourceRefs',OLD.created_at)
       THEN RAISE EXCEPTION 'Native transcript checkpoint identity is immutable'; END IF;
-
-    WHEN 'coding.turn_skill' THEN
-      IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE id = (OLD.scope_id)::uuid) THEN
-        RETURN OLD;
-      END IF;
-      IF TG_OP <> 'INSERT' THEN
-        RAISE EXCEPTION 'Loaded Skill identities are immutable';
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE id = (NEW.scope_id)::uuid
-        AND state IN ('dispatching', 'running') AND authority->'skillRevisionIds' ? (NEW.payload->>'revisionId')) THEN
-        RAISE EXCEPTION 'Loaded Skill revision was not admitted';
-      END IF;
 
     WHEN 'workspace.developer_ide' THEN
       IF TG_OP = 'UPDATE' THEN
@@ -779,16 +762,6 @@ END $$;
 
 -- Native 16-inputs-functions.sql.
 -- Inputs routines. Run before Drizzle tables, with check_function_bodies disabled.
-
-CREATE FUNCTION kabiro.cascade_deleted_agent_turn_skills() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-  DELETE FROM kabiro.operation
-  WHERE kind = 'coding.turn_skill' AND scope_type = 'agent_turn' AND scope_id = OLD.id::text;
-  RETURN OLD;
-END;
-$$;
 
 CREATE FUNCTION kabiro.protect_model_connection_version() RETURNS trigger
     LANGUAGE plpgsql
@@ -1554,6 +1527,10 @@ BEGIN
     project := (record->>'project_id')::uuid;
     PERFORM kabiro.touch_read_version(project,'system',project);
     RETURN NULL;
+  ELSIF TG_TABLE_NAME='mcp_choice' THEN
+    IF record->>'scope'='personal' THEN RETURN NULL; END IF;
+    IF record->>'scope'='project' THEN project := (record->>'context_id')::uuid; END IF;
+    target_scope := 'sources';
   ELSIF TG_TABLE_NAME='operation' THEN
     IF record->>'kind'='releases.access' AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
@@ -1565,10 +1542,6 @@ BEGIN
     ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'lifecycle';
-    ELSIF record->>'kind'='mcp.choice' THEN
-      IF record->>'scope_type'='personal' THEN RETURN NULL; END IF;
-      IF record->>'scope_type'='project' THEN project := (record->>'scope_id')::uuid; END IF;
-      target_scope := 'sources';
     ELSE
       RETURN NULL;
     END IF;
@@ -1666,6 +1639,31 @@ CREATE TABLE "kabiro"."agent_turn" (
 	CONSTRAINT "agent_turn_input_digest_check" CHECK ("kabiro"."agent_turn"."input_digest" ~ '^[a-f0-9]{64}$'::text),
 	CONSTRAINT "agent_turn_outcome_summary_check" CHECK (length("kabiro"."agent_turn"."outcome_summary") <= 2000),
 	CONSTRAINT "agent_turn_review_authority" CHECK ((("kabiro"."agent_turn"."input" ->> 'kind'::text) = 'change-review'::text) = ("kabiro"."agent_turn"."authority" ? 'review'::text))
+);
+
+CREATE TABLE "kabiro"."agent_turn_attachment_context" (
+	"turn_id" uuid NOT NULL,
+	"source" text NOT NULL,
+	"content" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "agent_turn_attachment_context_pkey" PRIMARY KEY("turn_id","source"),
+	CONSTRAINT "agent_turn_attachment_context_source_check" CHECK ("kabiro"."agent_turn_attachment_context"."source" = ANY (ARRAY['admission'::text, 'feedback'::text]))
+);
+
+CREATE TABLE "kabiro"."agent_turn_mcp" (
+	"turn_id" uuid NOT NULL,
+	"connection_id" uuid NOT NULL,
+	"payload" jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "agent_turn_mcp_pkey" PRIMARY KEY("turn_id","connection_id"),
+	CONSTRAINT "agent_turn_mcp_payload_check" CHECK (jsonb_typeof("kabiro"."agent_turn_mcp"."payload") = 'object'::text)
+);
+
+CREATE TABLE "kabiro"."agent_turn_skill" (
+	"turn_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "agent_turn_skill_pkey" PRIMARY KEY("turn_id","revision_id")
 );
 
 CREATE TABLE "kabiro"."attachment" (
@@ -2293,6 +2291,37 @@ CREATE TABLE "kabiro"."learning_review" (
 	CONSTRAINT "learning_review_state_check" CHECK ("kabiro"."learning_review"."state" = ANY (ARRAY['running'::text, 'completed'::text, 'failed'::text, 'uncertain'::text]))
 );
 
+CREATE TABLE "kabiro"."learning_source_artifact" (
+	"turn_id" uuid NOT NULL,
+	"ordinal" integer NOT NULL,
+	"reference" text NOT NULL,
+	"body" text NOT NULL,
+	"truncated" boolean NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "learning_source_artifact_pkey" PRIMARY KEY("turn_id","ordinal"),
+	CONSTRAINT "learning_source_artifact_ordinal_check" CHECK ("kabiro"."learning_source_artifact"."ordinal" >= 0)
+);
+
+CREATE TABLE "kabiro"."mcp_choice" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"library_id" uuid NOT NULL,
+	"scope" text NOT NULL,
+	"context_id" uuid NOT NULL,
+	"user_id" uuid NOT NULL,
+	"role" text NOT NULL,
+	"state" text NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "mcp_choice_library_scope_context_user_role_key" UNIQUE("library_id","scope","context_id","user_id","role"),
+	CONSTRAINT "mcp_choice_scope_check" CHECK ("kabiro"."mcp_choice"."scope" = ANY (ARRAY['personal'::text, 'project'::text, 'system'::text])),
+	CONSTRAINT "mcp_choice_role_check" CHECK ("kabiro"."mcp_choice"."role" = ANY (ARRAY['planning'::text, 'build'::text])),
+	CONSTRAINT "mcp_choice_state_check" CHECK ("kabiro"."mcp_choice"."state" = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])),
+	CONSTRAINT "mcp_choice_version_check" CHECK ("kabiro"."mcp_choice"."version" > 0)
+);
+
 CREATE TABLE "kabiro"."mcp_connection" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"revision_id" uuid NOT NULL,
@@ -2339,6 +2368,24 @@ CREATE TABLE "kabiro"."mcp_revision" (
 	CONSTRAINT "mcp_revision_revision_check" CHECK ("kabiro"."mcp_revision"."revision" > 0)
 );
 
+CREATE TABLE "kabiro"."mcp_share_proposal" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"target" text NOT NULL,
+	"project_id" uuid,
+	"state" text DEFAULT 'proposed' NOT NULL,
+	"proposed_by" uuid NOT NULL,
+	"accepted_library_id" uuid,
+	"accepted_by" uuid,
+	"accepted_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "mcp_share_proposal_target_check" CHECK ("kabiro"."mcp_share_proposal"."target" = ANY (ARRAY['project'::text, 'system'::text])),
+	CONSTRAINT "mcp_share_proposal_state_check" CHECK ("kabiro"."mcp_share_proposal"."state" = ANY (ARRAY['proposed'::text, 'accepted'::text])),
+	CONSTRAINT "mcp_share_proposal_target_project_check" CHECK ((("kabiro"."mcp_share_proposal"."target" = 'project'::text) AND ("kabiro"."mcp_share_proposal"."project_id" IS NOT NULL)) OR (("kabiro"."mcp_share_proposal"."target" = 'system'::text) AND ("kabiro"."mcp_share_proposal"."project_id" IS NULL)))
+);
+
 CREATE TABLE "kabiro"."model_connection_version" (
 	"connection_id" uuid NOT NULL,
 	"version" bigint NOT NULL,
@@ -2351,6 +2398,18 @@ CREATE TABLE "kabiro"."model_connection_version" (
 	CONSTRAINT "model_connection_version_secret_key_key" UNIQUE("secret_key"),
 	CONSTRAINT "model_connection_version_provider_check" CHECK ("kabiro"."model_connection_version"."provider" = ANY (ARRAY['openai'::text, 'anthropic'::text, 'deepseek'::text])),
 	CONSTRAINT "model_connection_version_version_check" CHECK ("kabiro"."model_connection_version"."version" > 0)
+);
+
+CREATE TABLE "kabiro"."model_rate_override" (
+	"provider" text NOT NULL,
+	"model" text NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"rate" jsonb,
+	"updated_by" uuid,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "model_rate_override_pkey" PRIMARY KEY("provider","model"),
+	CONSTRAINT "model_rate_override_version_check" CHECK ("kabiro"."model_rate_override"."version" >= 1),
+	CONSTRAINT "model_rate_override_rate_check" CHECK (("kabiro"."model_rate_override"."rate" IS NULL) OR (jsonb_typeof("kabiro"."model_rate_override"."rate") = 'object'::text))
 );
 
 CREATE TABLE "kabiro"."model_settings" (
@@ -3012,6 +3071,26 @@ CREATE TABLE "auth"."scimUser" (
 	CONSTRAINT "scimUser_orderKey_key" UNIQUE("orderKey")
 );
 
+CREATE TABLE "kabiro"."skill_choice" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"library_id" uuid NOT NULL,
+	"scope" text NOT NULL,
+	"context_id" uuid NOT NULL,
+	"user_id" uuid NOT NULL,
+	"role" text NOT NULL,
+	"state" text NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"version" integer DEFAULT 1 NOT NULL,
+	"created_by" uuid,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "skill_choice_library_scope_context_user_role_key" UNIQUE("library_id","scope","context_id","user_id","role"),
+	CONSTRAINT "skill_choice_scope_check" CHECK ("kabiro"."skill_choice"."scope" = ANY (ARRAY['system'::text, 'project'::text, 'personal'::text])),
+	CONSTRAINT "skill_choice_role_check" CHECK ("kabiro"."skill_choice"."role" = ANY (ARRAY['planning'::text, 'build'::text])),
+	CONSTRAINT "skill_choice_state_check" CHECK ("kabiro"."skill_choice"."state" = ANY (ARRAY['inherit'::text, 'enable'::text, 'disable'::text, 'required'::text])),
+	CONSTRAINT "skill_choice_version_check" CHECK ("kabiro"."skill_choice"."version" > 0)
+);
+
 CREATE TABLE "kabiro"."skill_library" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"storage_key" text NOT NULL,
@@ -3047,6 +3126,24 @@ CREATE TABLE "kabiro"."skill_revision" (
 	CONSTRAINT "skill_revision_content_check" CHECK ((jsonb_typeof("kabiro"."skill_revision"."content") = 'object'::text) AND (octet_length(("kabiro"."skill_revision"."content")::text) <= 2100000)),
 	CONSTRAINT "skill_revision_content_digest_check" CHECK ("kabiro"."skill_revision"."content_digest" ~ '^[a-f0-9]{64}$'::text),
 	CONSTRAINT "skill_revision_revision_check" CHECK ("kabiro"."skill_revision"."revision" > 0)
+);
+
+CREATE TABLE "kabiro"."skill_share_proposal" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"target" text NOT NULL,
+	"project_id" uuid,
+	"state" text DEFAULT 'proposed' NOT NULL,
+	"proposed_by" uuid NOT NULL,
+	"accepted_library_id" uuid,
+	"accepted_by" uuid,
+	"accepted_at" timestamp with time zone,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"completed_at" timestamp with time zone,
+	CONSTRAINT "skill_share_proposal_target_check" CHECK ("kabiro"."skill_share_proposal"."target" = ANY (ARRAY['project'::text, 'system'::text])),
+	CONSTRAINT "skill_share_proposal_state_check" CHECK ("kabiro"."skill_share_proposal"."state" = ANY (ARRAY['proposed'::text, 'accepted'::text])),
+	CONSTRAINT "skill_share_proposal_target_project_check" CHECK ((("kabiro"."skill_share_proposal"."target" = 'project'::text) AND ("kabiro"."skill_share_proposal"."project_id" IS NOT NULL)) OR (("kabiro"."skill_share_proposal"."target" = 'system'::text) AND ("kabiro"."skill_share_proposal"."project_id" IS NULL)))
 );
 
 CREATE TABLE "auth"."ssoProvider" (
@@ -3300,6 +3397,17 @@ CREATE TABLE "kabiro"."usage_operation" (
 	CONSTRAINT "usage_operation_purpose_check" CHECK ("kabiro"."usage_operation"."purpose" = ANY (ARRAY['coding'::text, 'research'::text, 'requirements'::text, 'wiki'::text, 'setup'::text, 'probe'::text, 'learning'::text]))
 );
 
+CREATE TABLE "kabiro"."usage_replay_cursor" (
+	"operation_id" text NOT NULL,
+	"session_id" text NOT NULL,
+	"sequence" integer DEFAULT 0 NOT NULL,
+	"start_sequence" integer DEFAULT 0 NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "usage_replay_cursor_pkey" PRIMARY KEY("operation_id","session_id"),
+	CONSTRAINT "usage_replay_cursor_sequence_check" CHECK ("kabiro"."usage_replay_cursor"."sequence" >= 0),
+	CONSTRAINT "usage_replay_cursor_start_sequence_check" CHECK ("kabiro"."usage_replay_cursor"."start_sequence" >= 0)
+);
+
 CREATE TABLE "kabiro"."user_desktop_state" (
 	"user_id" uuid NOT NULL,
 	"project_id" uuid NOT NULL,
@@ -3410,6 +3518,10 @@ ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_conversation_id_fke
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_attachment_context" ADD CONSTRAINT "agent_turn_attachment_context_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_mcp" ADD CONSTRAINT "agent_turn_mcp_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_skill" ADD CONSTRAINT "agent_turn_skill_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."agent_turn_skill" ADD CONSTRAINT "agent_turn_skill_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."skill_revision"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."attachment_reference" ADD CONSTRAINT "attachment_reference_attachment_id_fkey" FOREIGN KEY ("attachment_id") REFERENCES "kabiro"."attachment"("id") ON DELETE no action ON UPDATE no action;
@@ -3501,6 +3613,10 @@ ALTER TABLE "kabiro"."learning_proposal" ADD CONSTRAINT "learning_proposal_ticke
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."learning_review" ADD CONSTRAINT "learning_review_reviewer_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."learning_source_artifact" ADD CONSTRAINT "learning_source_artifact_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_choice" ADD CONSTRAINT "mcp_choice_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."mcp_library"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_choice" ADD CONSTRAINT "mcp_choice_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."mcp_revision"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_choice" ADD CONSTRAINT "mcp_choice_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."mcp_connection" ADD CONSTRAINT "mcp_connection_authorized_by_fkey" FOREIGN KEY ("authorized_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."mcp_connection" ADD CONSTRAINT "mcp_connection_id_fkey" FOREIGN KEY ("id") REFERENCES "kabiro"."mcp_library"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."mcp_connection" ADD CONSTRAINT "mcp_connection_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."mcp_revision"("id") ON DELETE no action ON UPDATE no action;
@@ -3509,7 +3625,13 @@ ALTER TABLE "kabiro"."mcp_library" ADD CONSTRAINT "mcp_library_project_id_fkey" 
 ALTER TABLE "kabiro"."mcp_library" ADD CONSTRAINT "mcp_library_cover_updated_by_fkey" FOREIGN KEY ("cover_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."mcp_revision" ADD CONSTRAINT "mcp_revision_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."mcp_revision" ADD CONSTRAINT "mcp_revision_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."mcp_library"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_share_proposal" ADD CONSTRAINT "mcp_share_proposal_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."mcp_revision"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_share_proposal" ADD CONSTRAINT "mcp_share_proposal_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_share_proposal" ADD CONSTRAINT "mcp_share_proposal_proposed_by_fkey" FOREIGN KEY ("proposed_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_share_proposal" ADD CONSTRAINT "mcp_share_proposal_accepted_library_id_fkey" FOREIGN KEY ("accepted_library_id") REFERENCES "kabiro"."mcp_library"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."mcp_share_proposal" ADD CONSTRAINT "mcp_share_proposal_accepted_by_fkey" FOREIGN KEY ("accepted_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."model_connection_version" ADD CONSTRAINT "model_connection_version_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."model_rate_override" ADD CONSTRAINT "model_rate_override_updated_by_fkey" FOREIGN KEY ("updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."model_settings" ADD CONSTRAINT "model_settings_connection_id_connection_version_fkey" FOREIGN KEY ("connection_id","connection_version") REFERENCES "kabiro"."model_connection_version"("connection_id","version") ON DELETE no action ON UPDATE no action;
@@ -3584,6 +3706,9 @@ ALTER TABLE "auth"."scimProjectionGrant" ADD CONSTRAINT "scimProjectionGrant_sci
 ALTER TABLE "auth"."scimProjectionGrant" ADD CONSTRAINT "scimProjectionGrant_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."scimSubject" ADD CONSTRAINT "scimSubject_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "auth"."scimUser" ADD CONSTRAINT "scimUser_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_choice" ADD CONSTRAINT "skill_choice_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."skill_library"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_choice" ADD CONSTRAINT "skill_choice_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."skill_revision"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_choice" ADD CONSTRAINT "skill_choice_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_library" ADD CONSTRAINT "skill_library_owner_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_library" ADD CONSTRAINT "skill_library_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_library" ADD CONSTRAINT "skill_library_cover_updated_by_fkey" FOREIGN KEY ("cover_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
@@ -3591,6 +3716,11 @@ ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_created_by_
 ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_library_id_fkey" FOREIGN KEY ("library_id") REFERENCES "kabiro"."skill_library"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_copied_from_fkey" FOREIGN KEY ("copied_from") REFERENCES "kabiro"."skill_revision"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."skill_revision" ADD CONSTRAINT "skill_revision_published_updated_by_fkey" FOREIGN KEY ("published_updated_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_share_proposal" ADD CONSTRAINT "skill_share_proposal_revision_id_fkey" FOREIGN KEY ("revision_id") REFERENCES "kabiro"."skill_revision"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_share_proposal" ADD CONSTRAINT "skill_share_proposal_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_share_proposal" ADD CONSTRAINT "skill_share_proposal_proposed_by_fkey" FOREIGN KEY ("proposed_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_share_proposal" ADD CONSTRAINT "skill_share_proposal_accepted_library_id_fkey" FOREIGN KEY ("accepted_library_id") REFERENCES "kabiro"."skill_library"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."skill_share_proposal" ADD CONSTRAINT "skill_share_proposal_accepted_by_fkey" FOREIGN KEY ("accepted_by") REFERENCES "auth"."user"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "auth"."ssoProvider" ADD CONSTRAINT "ssoProvider_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."staging_promotion" ADD CONSTRAINT "staging_promotion_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."staging_promotion" ADD CONSTRAINT "staging_promotion_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
@@ -3626,6 +3756,7 @@ ALTER TABLE "kabiro"."ticket_follower" ADD CONSTRAINT "ticket_follower_user_id_f
 ALTER TABLE "kabiro"."usage_entry" ADD CONSTRAINT "usage_entry_operation_id_fkey" FOREIGN KEY ("operation_id") REFERENCES "kabiro"."usage_operation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."usage_operation" ADD CONSTRAINT "usage_operation_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "kabiro"."usage_replay_cursor" ADD CONSTRAINT "usage_replay_cursor_operation_id_fkey" FOREIGN KEY ("operation_id") REFERENCES "kabiro"."usage_operation"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."user_desktop_state" ADD CONSTRAINT "user_desktop_state_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."user_desktop_state" ADD CONSTRAINT "user_desktop_state_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."user_desktop_state" ADD CONSTRAINT "user_desktop_state_active_thread_ticket_id_fkey" FOREIGN KEY ("active_thread_ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE set null ON UPDATE no action;
@@ -3650,6 +3781,7 @@ CASE
 END) text_ops) WHERE ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state]));
 CREATE INDEX "agent_turn_recovery_idx" ON "kabiro"."agent_turn" USING btree ("state","owner_expires_at") WHERE ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state]));
 CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" USING btree ("project_id","ticket_id") WHERE (("kabiro"."agent_turn"."change_id" IS NOT NULL) AND ("kabiro"."agent_turn"."state" = ANY (ARRAY['pending'::agent_turn_state, 'dispatching'::agent_turn_state, 'running'::agent_turn_state, 'uncertain'::agent_turn_state])));
+CREATE INDEX "agent_turn_skill_revision_id_idx" ON "kabiro"."agent_turn_skill" USING btree ("revision_id");
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" USING btree ("project_id","state");
 CREATE INDEX "attachment_reference_target" ON "kabiro"."attachment_reference" USING btree ("kind","reference_id");
 CREATE INDEX "audit_event_scope_idx" ON "kabiro"."audit_event" USING btree ("kind","scope_type","scope_id","created_at" DESC NULLS FIRST);
@@ -3687,9 +3819,18 @@ CREATE INDEX "learning_case_observed" ON "kabiro"."learning_case" USING btree ("
 CREATE INDEX "learning_case_pending" ON "kabiro"."learning_case" USING btree ("project_id","owner_id","developer_only","settled_at") WHERE ("kabiro"."learning_case"."selected" AND ("kabiro"."learning_case"."batch_id" IS NULL));
 CREATE INDEX "learning_policy_project_idx" ON "kabiro"."learning_policy" USING btree ("project_id");
 CREATE INDEX "learning_review_judge" ON "kabiro"."learning_review" USING btree ("judge_key","kind","state");
+CREATE INDEX "mcp_choice_library_idx" ON "kabiro"."mcp_choice" USING btree ("library_id");
+CREATE INDEX "mcp_choice_revision_idx" ON "kabiro"."mcp_choice" USING btree ("revision_id");
+CREATE INDEX "mcp_choice_created_by_idx" ON "kabiro"."mcp_choice" USING btree ("created_by");
+CREATE INDEX "mcp_choice_scope_context_idx" ON "kabiro"."mcp_choice" USING btree ("scope","context_id");
 CREATE INDEX "mcp_library_project_idx" ON "kabiro"."mcp_library" USING btree ("project_id");
 CREATE INDEX "mcp_library_owner_idx" ON "kabiro"."mcp_library" USING btree ("owner_id");
 CREATE INDEX "mcp_revision_library_idx" ON "kabiro"."mcp_revision" USING btree ("library_id");
+CREATE INDEX "mcp_share_proposal_revision_idx" ON "kabiro"."mcp_share_proposal" USING btree ("revision_id");
+CREATE INDEX "mcp_share_proposal_project_idx" ON "kabiro"."mcp_share_proposal" USING btree ("project_id");
+CREATE INDEX "mcp_share_proposal_proposed_by_idx" ON "kabiro"."mcp_share_proposal" USING btree ("proposed_by");
+CREATE INDEX "mcp_share_proposal_accepted_library_idx" ON "kabiro"."mcp_share_proposal" USING btree ("accepted_library_id");
+CREATE INDEX "mcp_share_proposal_accepted_by_idx" ON "kabiro"."mcp_share_proposal" USING btree ("accepted_by");
 CREATE INDEX "monitoring_pending" ON "kabiro"."monitoring_incident" USING btree ("project_id","received_at","id") WHERE ("kabiro"."monitoring_incident"."state" = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'implementing'::text]));
 CREATE UNIQUE INDEX "monitoring_ticket" ON "kabiro"."monitoring_incident" USING btree ("ticket_id") WHERE ("kabiro"."monitoring_incident"."ticket_id" IS NOT NULL);
 CREATE INDEX "oauthAccessToken_authorizationCodeId_idx" ON "auth"."oauthAccessToken" USING btree ("authorizationCodeId");
@@ -3743,9 +3884,18 @@ CREATE INDEX "scimSubject_profileSourceId_idx" ON "auth"."scimSubject" USING btr
 CREATE INDEX "scimUser_connectionId_idx" ON "auth"."scimUser" USING btree ("connectionId");
 CREATE INDEX "scimUser_provisioningDomainId_idx" ON "auth"."scimUser" USING btree ("provisioningDomainId");
 CREATE INDEX "scimUser_userId_idx" ON "auth"."scimUser" USING btree ("userId");
+CREATE INDEX "skill_choice_library_idx" ON "kabiro"."skill_choice" USING btree ("library_id");
+CREATE INDEX "skill_choice_revision_idx" ON "kabiro"."skill_choice" USING btree ("revision_id");
+CREATE INDEX "skill_choice_created_by_idx" ON "kabiro"."skill_choice" USING btree ("created_by");
+CREATE INDEX "skill_choice_scope_context_idx" ON "kabiro"."skill_choice" USING btree ("scope","context_id");
 CREATE INDEX "skill_library_project_idx" ON "kabiro"."skill_library" USING btree ("project_id");
 CREATE INDEX "skill_library_owner_idx" ON "kabiro"."skill_library" USING btree ("owner_id");
 CREATE INDEX "skill_revision_library_idx" ON "kabiro"."skill_revision" USING btree ("library_id");
+CREATE INDEX "skill_share_proposal_revision_idx" ON "kabiro"."skill_share_proposal" USING btree ("revision_id");
+CREATE INDEX "skill_share_proposal_project_idx" ON "kabiro"."skill_share_proposal" USING btree ("project_id");
+CREATE INDEX "skill_share_proposal_proposed_by_idx" ON "kabiro"."skill_share_proposal" USING btree ("proposed_by");
+CREATE INDEX "skill_share_proposal_accepted_library_idx" ON "kabiro"."skill_share_proposal" USING btree ("accepted_library_id");
+CREATE INDEX "skill_share_proposal_accepted_by_idx" ON "kabiro"."skill_share_proposal" USING btree ("accepted_by");
 CREATE INDEX "staging_promotion_change_ordinal_idx" ON "kabiro"."staging_promotion" USING btree ("change_id","ordinal" DESC NULLS FIRST);
 CREATE INDEX "staging_promotion_project_idx" ON "kabiro"."staging_promotion" USING btree ("project_id");
 CREATE INDEX "ticket_epic_idx" ON "kabiro"."ticket" USING btree ("project_id","epic_id");
@@ -3845,7 +3995,13 @@ CREATE TRIGGER conversation_entry_no_update BEFORE DELETE OR UPDATE ON kabiro.co
 -- Native 55-coding-triggers.sql.
 -- Coding triggers. Run after all Drizzle tables, indexes and foreign keys.
 
+CREATE TRIGGER agent_turn_attachment_context_immutable BEFORE UPDATE ON kabiro.agent_turn_attachment_context FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
+
 CREATE TRIGGER agent_turn_guard BEFORE INSERT OR UPDATE ON kabiro.agent_turn FOR EACH ROW EXECUTE FUNCTION kabiro.guard_agent_turn();
+
+CREATE TRIGGER agent_turn_mcp_immutable BEFORE UPDATE ON kabiro.agent_turn_mcp FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
+
+CREATE TRIGGER agent_turn_skill_immutable BEFORE UPDATE ON kabiro.agent_turn_skill FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
 
 CREATE TRIGGER build_browser_session_guard BEFORE INSERT OR UPDATE ON kabiro.build_browser_session FOR EACH ROW EXECUTE FUNCTION kabiro.guard_build_browser_session();
 
@@ -3863,8 +4019,6 @@ CREATE TRIGGER ticket_execution_revision BEFORE INSERT ON kabiro.runtime_attempt
 
 -- Native 56-inputs-triggers.sql.
 -- Inputs triggers. Run after all Drizzle tables, indexes and foreign keys.
-
-CREATE TRIGGER agent_turn_skill_cascade_delete AFTER DELETE ON kabiro.agent_turn FOR EACH ROW EXECUTE FUNCTION kabiro.cascade_deleted_agent_turn_skills();
 
 CREATE TRIGGER mcp_library_identity_immutable BEFORE DELETE OR UPDATE ON kabiro.mcp_library FOR EACH ROW EXECUTE FUNCTION kabiro.guard_immutable_columns('mcp_library identity is immutable', 'no-delete', 'cover_key', 'cover_version', 'cover_updated_by');
 
@@ -3884,6 +4038,8 @@ CREATE TRIGGER learning_case_guard BEFORE UPDATE ON kabiro.learning_case FOR EAC
 CREATE TRIGGER learning_proposal_guard BEFORE UPDATE ON kabiro.learning_proposal FOR EACH ROW EXECUTE FUNCTION kabiro.guard_learning_record();
 
 CREATE TRIGGER learning_review_guard BEFORE UPDATE ON kabiro.learning_review FOR EACH ROW EXECUTE FUNCTION kabiro.guard_learning_record();
+
+CREATE TRIGGER learning_source_artifact_immutable BEFORE UPDATE ON kabiro.learning_source_artifact FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();
 
 -- Native 58-usage-triggers.sql.
 -- Usage triggers. Run after all Drizzle tables, indexes and foreign keys.
@@ -3984,6 +4140,8 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.verification DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
+CREATE CONSTRAINT TRIGGER settings_read_version_mcp_choice AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_choice DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_connection DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.mcp_library DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
@@ -3998,9 +4156,9 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.deploy_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
@@ -4089,5 +4247,5 @@ INSERT INTO kabiro.installation_setting(key,state,payload)
 VALUES('attachment_storage','ready',jsonb_build_object('id',gen_random_uuid()));
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'acc01a4b66ca6c0090f58a53ad440b1b5fadac1de80ed1314c1ffb8160ec0f85');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'2b4fac09fbd62274d29f6fc9b1a78fd9c16ac315ad57f50e990787a682985f23');
 COMMIT;

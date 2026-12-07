@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql as expression } from "drizzle-orm";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { skillChoice, skillLibrary, skillRevision, skillShareProposal } from "#db/schema";
 import { defaultLibraryCover, libraryCoverInput } from "#domain/conversation/library-covers";
 import {
   resolveLibraryChoice,
@@ -8,8 +10,6 @@ import {
   skillScopeInput,
 } from "#domain/conversation/skill-library";
 import { skillContentInput } from "#domain/conversation/skills";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation, skillLibrary, skillRevision } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   initializeLibraryCoverIn,
@@ -108,42 +108,47 @@ export async function chooseSkillIn(sql: DatabaseTransaction, value: unknown, us
   const context = input.scope === "system" ? NIL_UUID : (input.projectId ?? NIL_UUID);
   const owner = input.scope === "personal" ? userId : NIL_UUID;
   const db = drizzleTransaction(sql);
-  const choiceKey = `skills.choice:${entry.id}:${input.scope}:${context}:${owner}:${input.role}`;
   const [current] = await db
-    .select({
-      version: expression<number>`(${operation.payload}->>'version')::bigint::float8`,
-    })
-    .from(operation)
-    .where(and(eq(operation.kind, "skills.choice"), eq(operation.idempotencyKey, choiceKey)));
+    .select({ version: skillChoice.version })
+    .from(skillChoice)
+    .where(
+      and(
+        eq(skillChoice.libraryId, entry.id),
+        eq(skillChoice.scope, input.scope),
+        eq(skillChoice.contextId, context),
+        eq(skillChoice.userId, owner),
+        eq(skillChoice.role, input.role),
+      ),
+    );
   if ((current?.version ?? 0) !== input.expectedVersion)
     throw new CommandError("conflict", "Skill choices changed elsewhere. Reload before saving.");
-  const payload = {
-    libraryId: entry.id,
-    scope: input.scope,
-    contextId: context,
-    userId: owner,
-    role: input.role,
-    state: input.state,
-    revisionId: revision.id,
-    version: (current?.version ?? 0) + 1,
-  };
+  const nextVersion = (current?.version ?? 0) + 1;
   await db
-    .insert(operation)
+    .insert(skillChoice)
     .values({
       id: crypto.randomUUID(),
-      kind: "skills.choice",
-      scopeType: input.scope,
-      scopeId: context,
-      idempotencyKey: choiceKey,
-      activeKey: null,
+      libraryId: entry.id,
+      scope: input.scope,
+      contextId: context,
+      userId: owner,
+      role: input.role,
       state: input.state,
-      payload,
+      revisionId: revision.id,
+      version: nextVersion,
+      createdBy: userId,
     })
     .onConflictDoUpdate({
-      target: operation.idempotencyKey,
+      target: [
+        skillChoice.libraryId,
+        skillChoice.scope,
+        skillChoice.contextId,
+        skillChoice.userId,
+        skillChoice.role,
+      ],
       set: {
         state: input.state,
-        payload,
+        revisionId: revision.id,
+        version: nextVersion,
         updatedAt: expression`now()`,
       },
     });
@@ -169,42 +174,35 @@ export async function proposeSkillSharingIn(
     .innerJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
     .where(and(eq(skillRevision.id, revisionId), eq(skillLibrary.ownerId, userId)));
   if (!owned) throw new CommandError("not-found", "Personal skill version not found");
+  const targetProjectId = target === "project" ? (projectId ?? null) : null;
   const [existing] = await db
     .select({
-      kind: operation.kind,
-      payload: operation.payload,
+      revisionId: skillShareProposal.revisionId,
+      proposedBy: skillShareProposal.proposedBy,
+      target: skillShareProposal.target,
+      projectId: skillShareProposal.projectId,
     })
-    .from(operation)
-    .where(eq(operation.id, id));
+    .from(skillShareProposal)
+    .where(eq(skillShareProposal.id, id));
   if (existing) {
-    const payload = existing.payload;
     if (
-      existing.kind !== "skills.share_proposal" ||
-      payload["revisionId"] !== revisionId ||
-      payload["proposedBy"] !== userId ||
-      payload["target"] !== target ||
-      (payload["projectId"] ?? null) !== (target === "project" ? (projectId ?? null) : null)
+      existing.revisionId !== revisionId ||
+      existing.proposedBy !== userId ||
+      existing.target !== target ||
+      existing.projectId !== targetProjectId
     )
       throw new CommandError("conflict", "Sharing identity reused with different input");
     return { id };
   }
   await db
-    .insert(operation)
+    .insert(skillShareProposal)
     .values({
       id,
-      kind: "skills.share_proposal",
-      scopeType: "skill_revision",
-      scopeId: revisionId,
-      idempotencyKey: `skills.share_proposal:${id}`,
+      revisionId,
+      target,
+      projectId: targetProjectId,
       state: "proposed",
-      createdBy: userId,
-      payload: {
-        revisionId,
-        proposedBy: userId,
-        target,
-        projectId: target === "project" ? (projectId ?? null) : null,
-        acceptedLibraryId: null,
-      },
+      proposedBy: userId,
     })
     .onConflictDoNothing();
   return { id };
@@ -217,31 +215,19 @@ export async function acceptSkillSharingIn(
 ) {
   await lockSkillsIn(sql);
   const db = drizzleTransaction(sql);
-  const [proposalRow] = await db
+  const [proposal] = await db
     .select({
-      payload: operation.payload,
+      revisionId: skillShareProposal.revisionId,
+      target: skillShareProposal.target,
+      projectId: skillShareProposal.projectId,
+      accepted: skillShareProposal.acceptedLibraryId,
       content: skillRevision.content,
       sourceLibraryId: skillRevision.libraryId,
     })
-    .from(operation)
-    .innerJoin(skillRevision, eq(expression<string>`${skillRevision.id}::text`, operation.scopeId))
-    .where(
-      and(
-        eq(operation.id, proposalId),
-        eq(operation.kind, "skills.share_proposal"),
-        eq(operation.scopeType, "skill_revision"),
-      ),
-    );
-  if (!proposalRow) throw new CommandError("not-found", "Sharing proposal not found");
-  const payload = proposalRow.payload;
-  const proposal = {
-    revisionId: String(payload["revisionId"]),
-    target: payload["target"],
-    projectId: (payload["projectId"] as string | null) ?? null,
-    accepted: (payload["acceptedLibraryId"] as string | null) ?? null,
-    content: proposalRow.content,
-    sourceLibraryId: proposalRow.sourceLibraryId,
-  };
+    .from(skillShareProposal)
+    .innerJoin(skillRevision, eq(skillRevision.id, skillShareProposal.revisionId))
+    .where(eq(skillShareProposal.id, proposalId));
+  if (!proposal) throw new CommandError("not-found", "Sharing proposal not found");
   const target = skillScopeInput.extract(["system", "project"]).parse(proposal.target);
   await authorizeSkillScopeIn(sql, userId, target, proposal.projectId ?? undefined);
   if (proposal.accepted) return { libraryId: proposal.accepted };
@@ -278,13 +264,15 @@ export async function acceptSkillSharingIn(
     proposal.revisionId,
   );
   await db
-    .update(operation)
+    .update(skillShareProposal)
     .set({
       state: "accepted",
-      payload: { ...payload, acceptedLibraryId: library.id },
+      acceptedLibraryId: library.id,
+      acceptedBy: userId,
+      acceptedAt: expression<Date>`now()`,
       updatedAt: expression<Date>`now()`,
       completedAt: expression<Date>`now()`,
     })
-    .where(eq(operation.id, proposalId));
+    .where(eq(skillShareProposal.id, proposalId));
   return { libraryId: library.id };
 }

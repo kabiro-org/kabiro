@@ -452,8 +452,8 @@ test("attachment context pins authored sources to the exact turn and feedback so
       }),
     ).rejects.toThrow("Owned admission rollback");
     expect(
-      await sql`SELECT scope_id FROM kabiro.operation
-        WHERE kind='attachment.turn_context' AND scope_type='agent_turn' AND scope_id=${record.id}`,
+      await sql`SELECT turn_id FROM kabiro.agent_turn_attachment_context
+        WHERE turn_id=${record.id}`,
     ).toHaveLength(0);
     expect(
       await sql`SELECT attachment_id FROM kabiro.attachment_reference WHERE reference_id=${record.id}`,
@@ -507,15 +507,14 @@ test("attachment context pins authored sources to the exact turn and feedback so
       ]);
     });
     const [feedback] = await sql<{ content: string }[]>`
-      SELECT payload->>'content' AS content FROM kabiro.operation
-      WHERE kind='attachment.turn_context' AND scope_type='agent_turn'
-        AND scope_id=${record.id} AND payload->>'source'='feedback'`;
+      SELECT content FROM kabiro.agent_turn_attachment_context
+      WHERE turn_id=${record.id} AND source='feedback'`;
     expect(feedback?.content).toContain(later.file.id);
     expect(feedback?.content).not.toContain(first.file.id);
     await expect(
-      sql`UPDATE kabiro.operation
-        SET payload=jsonb_set(payload,'{content}','"rewritten"'::jsonb)
-        WHERE kind='attachment.turn_context' AND scope_type='agent_turn' AND scope_id=${record.id}`,
+      sql`UPDATE kabiro.agent_turn_attachment_context
+        SET content='rewritten'
+        WHERE turn_id=${record.id}`,
     ).rejects.toThrow("immutable");
   } finally {
     await f.dispose();

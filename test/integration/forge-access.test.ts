@@ -216,8 +216,8 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
       VALUES(${id},${repository.name},'Owned product',${`${origin}/${repository.owner}/${repository.name}`},'main','.kabiro/actor-template.json',${id})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${id},${id},'developer',${id})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,created_by,payload,completed_at)
-      VALUES(${crypto.randomUUID()},'access.forge_connection','installation','00000000-0000-0000-0000-000000000000','access.forge_connection:singleton','ready',${id},
+    await database.client`INSERT INTO kabiro.installation_setting(key,state,updated_by,payload)
+      VALUES('forge_connection','ready',${id},
         ${JSON.stringify({
           sourceName: "Kabiro",
           discoveryUrl: `http://host.docker.internal:${discovery.port}/.well-known/openid-configuration`,
@@ -225,7 +225,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
           sourceId: sourceID,
           intendedBy: id,
           observedAt: new Date().toISOString(),
-        })}::jsonb,now())`;
+        })}::jsonb)`;
     const reconcile = createForgeAccessReconciliation({
       database,
       forge: access,
@@ -502,7 +502,7 @@ test("pinned Forgejo recovers passwordless identity creation and confirms privat
     const wiredDatabase = wiredKabiro.connect();
     try {
       expect(
-        await wiredDatabase.client`SELECT id FROM kabiro.operation WHERE kind='access.forge_connection' AND state='ready'`,
+        await wiredDatabase.client`SELECT key FROM kabiro.installation_setting WHERE key='forge_connection' AND state='ready'`,
       ).toHaveLength(1);
       expect(await wiredDatabase.client`SELECT "clientId" FROM auth."oauthClient"`).toHaveLength(1);
       expect(

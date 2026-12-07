@@ -8,13 +8,12 @@ import {
   assertAgentTurnAuthority,
 } from "#domain/conversation/agent-turn";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, operation } from "#db/schema";
+import { agentTurn, agentTurnMcp } from "#db/schema";
 import { freezeAttachmentContextIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { inputTicketAssignmentsIn, monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {
-  CODING_TURN_MCP_KIND,
   type Database,
   fingerprintCommand,
   LIVE_TURN_STATES,
@@ -49,41 +48,20 @@ async function bindAdmittedTurnMcpIn(
           .limit(1)
       : [];
   if (initial) {
-    await db.insert(operation).select(
+    await db.insert(agentTurnMcp).select(
       db
         .select({
-          id: expression<string>`gen_random_uuid()`.as("id"),
-          kind: expression<string>`'coding.turn_mcp'::text`.as("kind"),
-          scopeType: expression<string>`'agent_turn'::text`.as("scope_type"),
-          scopeId: expression<string>`${record.id}::text`.as("scope_id"),
-          idempotencyKey:
-            expression<string>`'coding.turn_mcp:' || ${record.id}::text || ':' || (${operation.payload}->>'connectionId')`.as(
-              "idempotency_key",
-            ),
-          activeKey: expression<null>`NULL::text`.as("active_key"),
-          state: expression<string>`'bound'::text`.as("state"),
+          turnId: expression<string>`${record.id}::uuid`.as("turn_id"),
+          connectionId: agentTurnMcp.connectionId,
           payload: expression<
             Record<string, unknown>
-          >`jsonb_set(${operation.payload}, '{turnId}', to_jsonb(${record.id}::text))`.as(
+          >`jsonb_set(${agentTurnMcp.payload}, '{turnId}', to_jsonb(${record.id}::text))`.as(
             "payload",
           ),
-          result: expression<null>`NULL::jsonb`.as("result"),
-          error: expression<null>`NULL::text`.as("error"),
-          createdBy: expression<null>`NULL::uuid`.as("created_by"),
-          leaseOwner: expression<null>`NULL::text`.as("lease_owner"),
-          leaseExpiresAt: expression<null>`NULL::timestamptz`.as("lease_expires_at"),
           createdAt: expression<Date>`now()`.as("created_at"),
-          updatedAt: expression<Date>`now()`.as("updated_at"),
-          completedAt: expression<null>`NULL::timestamptz`.as("completed_at"),
         })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, CODING_TURN_MCP_KIND),
-            eq(operation.scopeType, "agent_turn"),
-            eq(operation.scopeId, initial.id),
-          ),
-        ),
+        .from(agentTurnMcp)
+        .where(eq(agentTurnMcp.turnId, initial.id)),
     );
     return;
   }
@@ -99,14 +77,9 @@ async function bindAdmittedTurnMcpIn(
         )
       : []);
   for (const source of inputSources) {
-    await db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: CODING_TURN_MCP_KIND,
-      scopeType: "agent_turn",
-      scopeId: record.id,
-      idempotencyKey: `${CODING_TURN_MCP_KIND}:${record.id}:${source.connectionId}`,
-      activeKey: null,
-      state: "bound",
+    await db.insert(agentTurnMcp).values({
+      turnId: record.id,
+      connectionId: source.connectionId,
       payload: {
         turnId: record.id,
         connectionId: source.connectionId,

@@ -58,13 +58,8 @@ BEGIN
   END IF;
 
   CASE op_kind
-    WHEN 'attachment.turn_context', 'coding.turn_mcp', 'runtime.environment_intent' THEN
+    WHEN 'runtime.environment_intent' THEN
       IF TG_OP IN ('UPDATE', 'DELETE') THEN
-        RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
-      END IF;
-
-    WHEN 'learning.source_artifact' THEN
-      IF TG_OP = 'UPDATE' THEN
         RAISE EXCEPTION '% is immutable', TG_TABLE_NAME;
       END IF;
 
@@ -149,18 +144,6 @@ BEGIN
           IS DISTINCT FROM (OLD.scope_id,OLD.payload->>'runtimeAttemptId',OLD.payload->>'sessionId',
             OLD.payload->>'promptId',OLD.payload->'sourceRefs',OLD.created_at)
       THEN RAISE EXCEPTION 'Native transcript checkpoint identity is immutable'; END IF;
-
-    WHEN 'coding.turn_skill' THEN
-      IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE id = (OLD.scope_id)::uuid) THEN
-        RETURN OLD;
-      END IF;
-      IF TG_OP <> 'INSERT' THEN
-        RAISE EXCEPTION 'Loaded Skill identities are immutable';
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE id = (NEW.scope_id)::uuid
-        AND state IN ('dispatching', 'running') AND authority->'skillRevisionIds' ? (NEW.payload->>'revisionId')) THEN
-        RAISE EXCEPTION 'Loaded Skill revision was not admitted';
-      END IF;
 
     WHEN 'workspace.developer_ide' THEN
       IF TG_OP = 'UPDATE' THEN
