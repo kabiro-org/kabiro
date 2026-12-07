@@ -41,6 +41,7 @@ export type ChangeContext = {
   projectID: string;
   ticketID: string;
   revisionID: string;
+  monitoringIncidentID: string | null;
   title: string;
   description: string;
   canonicalContent: string;
@@ -116,7 +117,7 @@ export async function loadLockedChangeContextIn(
     );
   const rows = await sql<ChangeContext[]>`
     SELECT change.project_id AS "projectID", change.ticket_id AS "ticketID",
-      revision.id AS "revisionID", ticket.title, ticket.description,
+      revision.id AS "revisionID", approval.monitoring_incident_id AS "monitoringIncidentID",ticket.title, ticket.description,
       revision.canonical_content AS "canonicalContent", conversation.id AS "conversationID",
       (SELECT json_build_object('sourceCommit',source_commit,'content',canonical_content::jsonb,'sources',citations)::text
         FROM kabiro.technical_design_revision WHERE id=approval.technical_design_revision_id) AS "technicalDesign",

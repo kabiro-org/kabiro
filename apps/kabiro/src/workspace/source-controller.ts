@@ -1,14 +1,16 @@
-import { and, eq, sql as expression, gt, notExists } from "drizzle-orm";
+import { and, eq, sql as expression, gt, ne, notExists, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { developmentWorkspace, project, runtimeAttempt, substrateSource, ticket } from "#db/schema";
+import {
+  developmentWorkspace,
+  project,
+  runtimeAttempt,
+  substrateSource,
+  ticket,
+  workspaceSharedDocument,
+} from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import type { WorkspaceSourceState } from "#domain/workspace/source";
-import {
-  initialSourceRoleIn,
-  retainedSourcePreparationIn,
-  type SourceRoleFence,
-} from "../access/api";
 import { workspaceWriteAuthorityIn } from "../access/change-writer";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { createAgentTurnStore } from "../agent/api";
@@ -16,6 +18,11 @@ import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { boundedSourceBody } from "./source-body";
 import { admitInitialSource } from "./source-initialization";
+import {
+  initialSourceRoleIn,
+  retainedSourcePreparationIn,
+  type SourceRoleFence,
+} from "../access/api";
 import type { createSubstrateSources } from "./substrate-source";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -220,6 +227,48 @@ export function createWorkspaceSourceController(
       );
     }
     await sql`SELECT set_config('lock_timeout',${policy?.timeout ?? "0"},true)`;
+  }
+
+  async function assertNoDirtySharedDocument(
+    sql: DatabaseTransaction,
+    workspaceID: string,
+    operation: string,
+    content: Uint8Array | undefined,
+    sharedSave: boolean,
+  ) {
+    if (sharedSave || !["write", "rename", "delete"].includes(operation) || !content) return;
+    const input = JSON.parse(new TextDecoder().decode(content)) as {
+      path?: string;
+      destination?: string;
+    };
+    if (typeof input.path !== "string") return;
+    const paths = [
+      input.path,
+      ...(typeof input.destination === "string" ? [input.destination] : []),
+    ];
+    const [dirty] = await drizzleTransaction(sql)
+      .select({ path: workspaceSharedDocument.path })
+      .from(workspaceSharedDocument)
+      .where(
+        and(
+          eq(workspaceSharedDocument.workspaceId, workspaceID),
+          ne(workspaceSharedDocument.syncState, "clean"),
+          or(
+            ...paths.map((path) =>
+              or(
+                eq(workspaceSharedDocument.path, path),
+                expression`starts_with(${workspaceSharedDocument.path},${path}||'/')`,
+              ),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    if (dirty)
+      throw new CommandError(
+        "conflict",
+        "Shared unsaved edits are retained for this path. Save or resolve the shared document instead of overwriting it.",
+      );
   }
 
   async function admitSourceMutation(input: {
@@ -438,6 +487,7 @@ export function createWorkspaceSourceController(
       userID: string,
       operation: string,
       request: Request,
+      sharedSave = false,
       wakeCompute = true,
     ) {
       if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
@@ -473,6 +523,7 @@ export function createWorkspaceSourceController(
         const result = await database.client.begin(async (sql) => {
           await acquireSourceForwardLock(sql, workspaceID);
           const workspace = await authority(workspaceID, userID, sql);
+          await assertNoDirtySharedDocument(sql, workspaceID, operation, content, sharedSave);
           const current = await nativeRow(workspaceID, sql);
           if (!current || (!current.attemptID && current.sourceOwner !== "service"))
             throw new CommandError(
@@ -522,6 +573,10 @@ export function createWorkspaceSourceController(
     async revokeMember(projectID: string, userID: string) {
       for (const [controller, stream] of streams)
         if (stream.userID === userID && stream.projectID === projectID) controller.abort();
+    },
+    revokeSharedMember(workspaceID: string, userID: string) {
+      for (const [controller, stream] of streams)
+        if (stream.userID === userID && stream.workspaceID === workspaceID) controller.abort();
     },
     revokeUser(userID: string) {
       for (const [controller, stream] of streams) if (stream.userID === userID) controller.abort();

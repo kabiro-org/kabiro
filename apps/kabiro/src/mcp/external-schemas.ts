@@ -1,25 +1,30 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import type { createIdentityConfiguration } from "../access/api";
+import type { createChangeWriterController } from "../writer/api";
 import type { createRuntimeAccess } from "../access/runtime";
 import { CommandError } from "../command-error";
 import type { createProjectService } from "../projects/service";
-import type { createRuntimeController, RuntimeHub } from "../runtime/api";
+import type { createRuntimeController } from "../runtime/api";
+import type { RuntimeHub } from "../runtime/api";
 import type {
+  createWorkspaceCollaboration,
   createWorkspaceCommands,
   createWorkspaceContainerFiles,
-  createWorkspaceSourceController,
+  createWorkspaceSharing,
   createWorkspaceSubmission,
 } from "../workspace/api";
-import type { createChangeWriterController } from "../writer/api";
+import type { createWorkspaceSourceController } from "../workspace/api";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
   kabiroAuth: ReturnType<typeof createIdentityConfiguration>;
   kabiroOrigin: string;
   workspaceSources: ReturnType<typeof createWorkspaceSourceController>;
+  workspaceSharing: ReturnType<typeof createWorkspaceSharing>;
   workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
   workspaceFiles: ReturnType<typeof createWorkspaceContainerFiles>;
+  workspaceCollaboration: ReturnType<typeof createWorkspaceCollaboration>;
   workspaceSubmission: ReturnType<typeof createWorkspaceSubmission>;
   writers: Pick<ReturnType<typeof createChangeWriterController>, "view" | "takeOver"> &
     Partial<Pick<ReturnType<typeof createChangeWriterController>, "release">>;

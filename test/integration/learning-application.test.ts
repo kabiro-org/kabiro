@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
 import { editKnowledgeIn } from "../../apps/kabiro/src/knowledge/edit";
+import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import { createWorkReviewOutput } from "../../apps/kabiro/src/learning/judge-output";
 import { createLearningService } from "../../apps/kabiro/src/learning/service";
 import { learningEditDigest } from "../../apps/kabiro/src/learning/targets";
@@ -9,7 +10,7 @@ import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
 import { createSkillController } from "../../apps/kabiro/src/skills/controller";
 import { fixture } from "../fixtures/change-agent-turns";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { sampleWorkCases } from "../fixtures/learning";
+import { calibratedResult } from "../fixtures/learning";
 import { retainedEditProposal } from "../fixtures/learning-edit";
 import { fixtureValue } from "../fixtures/value";
 
@@ -211,7 +212,7 @@ test("private setup lessons do not flow into a later non-manager research review
     });
     await database.client`UPDATE kabiro.project_membership SET manage_project=false WHERE project_id=${value.projectID} AND user_id=${value.userID}`;
     const source = {
-      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
       id: "owned:later-private-research",
       projectId: value.projectID,
       ownerId: value.userID,
@@ -225,6 +226,8 @@ test("private setup lessons do not flow into a later non-manager research review
     worker = createLearningWorker(database, {
       signingKey: "owned",
       review: async (input) => {
+        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:"))
+          return calibratedResult();
         packets.push(JSON.stringify(input.cases));
         return {
           cases: input.cases.map((item) => ({
@@ -240,6 +243,7 @@ test("private setup lessons do not flow into a later non-manager research review
         };
       },
     });
+    await worker.sweep();
     await worker.sweep();
     expect(packets).toHaveLength(1);
     expect(packets[0]).not.toContain("PRIVATE-SETUP-NOTE-CONTENT");
@@ -367,6 +371,7 @@ test("work review retains a reverted proposal's exact edit separately from a dif
     worker = createLearningWorker(database, {
       signingKey: "owned",
       review: async (input) => {
+        if (input.cases[0]?.id.startsWith("calibration:")) return calibratedResult();
         packets.push(input.cases);
         // Inspect the admitted context, not a simulated model decision or proposal.
         return {
@@ -385,10 +390,11 @@ test("work review retains a reverted proposal's exact edit separately from a dif
     });
     await worker.sweep();
     await worker.sweep();
+    await worker.sweep();
     expect(packets).toHaveLength(1);
     const cases = fixtureValue(packets[0], "packets[0]");
     const [review] = await database.client<{ input: LearningCase[]; state: string }[]>`
-      SELECT input,state FROM kabiro.learning_review WHERE input->0->>'id'=${source.id}`;
+      SELECT input,state FROM kabiro.learning_review WHERE kind='work' AND input->0->>'id'=${source.id}`;
     expect(review?.state).toBe("completed");
     expect(review?.input).toEqual(cases);
     const wire = createWorkReviewOutput(cases).cases;
@@ -416,6 +422,60 @@ test("work review retains a reverted proposal's exact edit separately from a dif
     else process.env["KABIRO_MODEL_BASE_URL"] = previous.url;
     if (previous.key === undefined) delete process.env["KABIRO_MODEL_API_KEY"];
     else process.env["KABIRO_MODEL_API_KEY"] = previous.key;
+    await database.client.end({ timeout: 2 });
+    await host.dispose();
+  }
+}, 60_000);
+
+test("concurrent Learning policy saves retain one version and exact immutable command input", async () => {
+  const host = await kabiroProcess(),
+    database = host.connect();
+  try {
+    const owned = await fixture(undefined, undefined, database);
+    await database.client`UPDATE kabiro.project_membership SET manage_project=true
+      WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+    const service = createLearningService(database);
+    const commands = [false, true].map((enabled) => ({
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "project",
+      expectedVersion: 0,
+      enabled,
+      automaticSkills: !enabled,
+    }));
+    const results = await Promise.allSettled(
+      commands.map((command) => service.set(owned.userID, command)),
+    );
+    const winningIndex = results.findIndex((result) => result.status === "fulfilled");
+    const winner = fixtureValue(commands[winningIndex], "winning policy command");
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(await service.set(owned.userID, winner)).toEqual({ version: 1 });
+    await expect(
+      service.set(owned.userID, { ...winner, enabled: !winner.enabled }),
+    ).rejects.toThrow("identity was reused");
+    const [policy] = await database.client<
+      { enabled: boolean; automatic: boolean; version: number }[]
+    >`
+      SELECT (learning_policy->'project'->>'enabled')::boolean AS enabled,
+        (learning_policy->'project'->>'automaticSkills')::boolean AS automatic,
+        (learning_policy->'project'->>'version')::int AS version
+      FROM kabiro.project
+      WHERE id=${owned.projectID}`;
+    expect(policy).toEqual({
+      enabled: winner.enabled,
+      automatic: winner.automaticSkills,
+      version: 1,
+    });
+    const saved = await database.client<{ input: unknown; result: unknown }[]>`
+      SELECT payload->'input' AS input,payload->'result' AS result
+      FROM kabiro.audit_event
+      WHERE kind='learning.command' AND id=ANY(${commands.map((command) => command.commandId)}::uuid[])`;
+    expect([...saved]).toEqual([{ input: winner, result: { version: 1 } }]);
+    expect(
+      await database.client`SELECT id FROM kabiro.usage_operation WHERE purpose='learning'`,
+    ).toHaveLength(0);
+  } finally {
     await database.client.end({ timeout: 2 });
     await host.dispose();
   }
@@ -761,8 +821,8 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
     const hook = crypto.randomUUID(),
       policy = crypto.randomUUID(),
       incident = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions,source_assignments)
-      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},${instructions},'[]'::jsonb)`;
+    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
+      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
     await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
       VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
     const edit: LearningEdit = {
@@ -790,9 +850,10 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       revisionId: string;
     };
     const [saved] =
-      await database.client`SELECT delegated_by,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
+      await database.client`SELECT delegated_by,delegation,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
     expect(saved).toMatchObject({
       delegated_by: owned.userID,
+      delegation: "prepare-ticket",
       source_assignments: [],
       enabled: true,
       secret_digest: "a".repeat(64),

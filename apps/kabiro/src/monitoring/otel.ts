@@ -28,7 +28,7 @@ export function deriveDeployOtelToken(input: {
 
 /**
  * Parses standard OTLP/HTTP JSON (`resourceSpans`) into two unified Kabiro streams:
- * 1. `signals` — non-GenAI application error spans routed to `monitoring_incident` (diagnosis -> ticket).
+ * 1. `signals` — non-GenAI application error spans routed to `monitoring_incident` (diagnosis -> ticket/autofix).
  * 2. `agentTraces` — GenAI/agent spans grouped by traceId routed to `project_agent_run` (`source: "production"`).
  */
 export function parseOtlpTraces(

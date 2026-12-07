@@ -108,11 +108,16 @@ export function createLearningTargets(database: Database) {
       return { scope: "project", ownerId: null, label: page.title };
     }
     const [hook] = await db
-      .select({ name: monitoringHook.name })
+      .select({ delegation: monitoringHook.delegation, name: monitoringHook.name })
       .from(monitoringHook)
       .where(and(eq(monitoringHook.id, target.id), eq(monitoringHook.projectId, projectId)));
     if (!hook) throw new CommandError("not-found", "Improvement target not found");
-    await manageMonitoringIn(sql, userId, projectId);
+    await manageMonitoringIn(
+      sql,
+      userId,
+      projectId,
+      z.enum(["prepare-ticket", "application-fix-and-delivery"]).parse(hook.delegation),
+    );
     return { scope: "project", ownerId: null, label: hook.name };
   }
   async function current(

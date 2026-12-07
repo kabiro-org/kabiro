@@ -12,6 +12,7 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/aut
 import { requireDeliveredPrerequisites } from "../change/api";
 import { CommandError } from "../command-error";
 import { codingReasoningIn } from "../models/api";
+import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import type { createSkillController } from "../skills/api";
 import { codingBudgetIn, createContractRates } from "../usage/api";
 import type {
@@ -76,6 +77,7 @@ async function resolveModelConfigIn(
   db: ReturnType<typeof drizzleTransaction>,
   firstTurn: { modelId: string; authority: unknown } | undefined,
   firstAuthority: ReturnType<typeof agentTurnAuthorityInput.parse> | undefined,
+  monitoringIncidentID: string | null | undefined,
   budget: Awaited<ReturnType<typeof codingBudgetIn>>,
 ) {
   const { database, sql, defaultModel, resolveConnection, userID, input, current } = params;
@@ -86,7 +88,7 @@ async function resolveModelConfigIn(
       : await defaultModel(sql, {
           projectID: current.projectID,
           userID,
-          personal: true,
+          personal: !monitoringIncidentID,
         }));
   const modelConnection = firstTurn
     ? firstAuthority?.modelConnection
@@ -154,7 +156,7 @@ async function assertSessionReadyForAdmissionIn(
 }
 
 export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
-  const { sql, skills, changeID, userID, input, current } = params;
+  const { database, sql, skills, changeID, userID, input, current } = params;
   const db = drizzleTransaction(sql);
   if ((input.contextId ?? null) !== current.contextID && input.kind !== "change-repair")
     throw new CommandError(
@@ -195,11 +197,28 @@ export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
     .orderBy(agentTurn.createdAt, agentTurn.id)
     .limit(1);
   const firstAuthority = firstTurn ? agentTurnAuthorityInput.parse(firstTurn.authority) : undefined;
+  const monitoringIncidentID =
+    input.kind === "change-start"
+      ? current.monitoringIncidentID
+      : input.kind === "change-repair" && firstAuthority?.mode === "build"
+        ? firstAuthority.monitoringIncidentId
+        : undefined;
+  if (monitoringIncidentID) {
+    const delegated = await monitoringChangeAuthorityIn(
+      database,
+      sql,
+      changeID,
+      monitoringIncidentID,
+    );
+    if (delegated.userId !== userID)
+      throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
+  }
   const { modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
     params,
     db,
     firstTurn,
     firstAuthority,
+    monitoringIncidentID,
     budget,
   );
   const assignedSkills = firstAuthority
@@ -210,12 +229,13 @@ export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
     : await skills.resolveAssignment("build", sql, {
         projectID: current.projectID,
         userID,
-        personal: true,
+        personal: !monitoringIncidentID,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
   await assertSessionReadyForAdmissionIn(db, changeID, current, input);
   return {
     budget,
+    monitoringIncidentID,
     modelID,
     modelConnection,
     codingReasoning,

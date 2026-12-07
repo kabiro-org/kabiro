@@ -390,6 +390,7 @@ export async function executeProjectTurn(
           : {}),
         readCodeSources: state.readCodeSources,
         projectSources: state.projectSources,
+        learningArtifacts: state.learningArtifacts,
       },
     );
   } finally {

@@ -1,10 +1,14 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
+  boolean,
   check,
+  customType,
   foreignKey,
   index,
   jsonb,
   type PgTableExtraConfigValue,
+  primaryKey,
   text,
   timestamp,
   unique,
@@ -18,6 +22,8 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
 export const developmentWorkspace = kabiroSchema.table(
   "development_workspace",
@@ -33,6 +39,7 @@ export const developmentWorkspace = kabiroSchema.table(
     createdBy: uuid("created_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    collaborationEnabled: boolean("collaboration_enabled").default(false).notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     uniqueIndex("development_workspace_one_per_ticket")
@@ -85,6 +92,73 @@ export const developmentWorkspace = kabiroSchema.table(
       "development_workspace_source_revision_check",
       sql`${table.sourceRevision} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
     ),
+  ],
+);
+
+export const workspaceShare = kabiroSchema.table(
+  "workspace_share",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    permission: text("permission").$type<"observe" | "collaborate">().notNull(),
+    version: bigint("version", { mode: "number" }).default(1).notNull(),
+    grantedBy: uuid("granted_by").notNull(),
+    grantedAt: timestamp("granted_at", { withTimezone: true }).defaultNow().notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.grantedBy],
+      foreignColumns: [authUser.id],
+      name: "workspace_share_granted_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [authUser.id],
+      name: "workspace_share_user_id_fkey",
+    }),
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [developmentWorkspace.id],
+      name: "workspace_share_workspace_id_fkey",
+    }),
+    primaryKey({ columns: [table.workspaceId, table.userId], name: "workspace_share_pkey" }),
+    check(
+      "workspace_share_permission_check",
+      sql`${table.permission} = ANY (ARRAY['observe'::text, 'collaborate'::text])`,
+    ),
+    check("workspace_share_version_check", sql`${table.version} > 0`),
+  ],
+);
+
+export const workspaceSharedDocument = kabiroSchema.table(
+  "workspace_shared_document",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    path: text("path").notNull(),
+    yState: bytea("y_state").notNull(),
+    diskVersion: text("disk_version").notNull(),
+    syncState: text("sync_state")
+      .$type<"clean" | "dirty" | "conflict">()
+      .default("clean")
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    foreignKey({
+      columns: [table.workspaceId],
+      foreignColumns: [developmentWorkspace.id],
+      name: "workspace_shared_document_workspace_id_fkey",
+    }),
+    primaryKey({
+      columns: [table.workspaceId, table.path],
+      name: "workspace_shared_document_pkey",
+    }),
+    check(
+      "workspace_shared_document_sync_state_check",
+      sql`${table.syncState} = ANY (ARRAY['clean'::text, 'dirty'::text, 'conflict'::text])`,
+    ),
+    check("workspace_shared_document_y_state_check", sql`octet_length(${table.yState}) <= 8388608`),
   ],
 );
 

@@ -207,6 +207,9 @@ export function sampleLearningCase(
   for (const character of id) hash = Math.imul(hash ^ character.charCodeAt(0), 16777619);
   return (hash >>> 0) % 5 === 0;
 }
+// A model can grade the fixed calibration cases wrongly once and rightly the next time. Repeat a
+// completed failing grade this many times in all; an unknown or rejected call is never repeated.
+export const maxCalibrationGrades = 3;
 export const learningBatchSize = 6;
 export const learningBatchAgeMs = 24 * 60 * 60_000;
 export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
@@ -220,7 +223,7 @@ export function learningBatchDue(cases: LearningCase[], now = Date.now()) {
 // is neither counted nor selected, because dozens of calls from one generation skewed the rates.
 export const legacyWikiCallPattern = "^wiki:[0-9a-f-]{36}:";
 // An explicit request to review now. It is only an authorized intent; the worker starts the
-// same bounded review as the automatic batch and never repeats a lost call.
+// same calibrated, bounded review as the automatic batch and never repeats a lost call.
 export const learningReviewWindowMs = 60 * 60_000;
 export const learningReviewNowCommand = z
   .object({
@@ -233,6 +236,16 @@ export const learningReviewNowCommand = z
   })
   .strict();
 
+export const learningPolicyCommand = z
+  .object({
+    commandId: z.uuid(),
+    projectId: z.uuid(),
+    scope: learningScope,
+    expectedVersion: z.number().int().nonnegative(),
+    enabled: z.boolean(),
+    automaticSkills: z.boolean().default(false),
+  })
+  .strict();
 export const learningDecisionCommand = z
   .object({
     commandId: z.uuid(),
@@ -276,19 +289,32 @@ export const learningView = z.object({
   projectId: z.uuid().nullable(),
   scope: learningScope,
   detailScope: z.enum(["kabiro", "project", "own"]),
+  enabled: z.boolean(),
+  automaticSkills: z.boolean().default(false),
+  parentEnabled: z.boolean(),
   canManage: z.boolean(),
+  version: z.number().int().nonnegative(),
   waiting: z.number().int().nonnegative().default(0),
   waitingSince: z.iso.datetime().nullable().default(null),
   waitingDeveloperOnly: z.boolean().default(false),
   reviewRunning: z.boolean().default(false),
   reviewRequestedAt: z.iso.datetime().nullable().default(null),
+  calibration: z
+    .object({
+      state: z.enum(["none", "running", "passed", "retrying", "closed", "unconfirmed"]),
+      attempts: z.number().int().nonnegative(),
+      modelId: z.string().nullable(),
+    })
+    .default({ state: "none", attempts: 0, modelId: null }),
   days: z.array(learningDay),
   reviews: z.array(
     z.object({
       id: z.uuid(),
+      kind: z.enum(["calibration", "work"]),
       state: z.string(),
       modelId: z.string(),
       rubric: z.string(),
+      calibrated: z.boolean().nullable(),
       reason: z.string().nullable(),
       createdAt: z.iso.datetime(),
       completedAt: z.iso.datetime().nullable(),
@@ -310,6 +336,9 @@ export const learningView = z.object({
       targetScope: z.enum(["personal", "project", "system"]).nullable().optional(),
       requiresPrivateRelease: z.boolean().optional(),
       targetLabel: z.string().nullable().optional(),
+      comparisonState: z
+        .enum(["untested", "running", "not-demonstrated", "unconfirmed"])
+        .default("untested"),
     }),
   ),
   applications: z
@@ -326,6 +355,8 @@ export const learningView = z.object({
         canRevert: z.boolean().optional(),
         createdAt: z.iso.datetime(),
         revertedAt: z.iso.datetime().nullable(),
+        automatic: z.boolean().default(false),
+        automaticRecovery: z.boolean().default(false),
         targetLabel: z.string().nullable().optional(),
         targetScope: z.enum(["personal", "project", "system"]).nullable().optional(),
         subsequent: z
@@ -345,6 +376,40 @@ export const learningView = z.object({
               .default([]),
           })
           .default({ sampled: 0, reviewed: 0, problems: 0, cases: [] }),
+      }),
+    )
+    .default([]),
+  comparisons: z
+    .array(
+      z.object({
+        id: z.uuid(),
+        proposalId: z.uuid(),
+        phase: z.enum(["adopt", "recover"]),
+        title: z.string(),
+        state: z.enum(["running", "completed", "failed", "uncertain"]),
+        reason: z.string().nullable(),
+        modelId: z.string(),
+        rubric: z.string(),
+        createdAt: z.iso.datetime(),
+        result: z
+          .object({
+            passed: z.boolean(),
+            decision: z.enum(["applied", "reverted", "kept", "blocked"]),
+            cases: learningResult.shape.cases,
+          })
+          .nullable(),
+        candidateFirst: z.boolean(),
+        baselineTarget: learningTarget,
+        before: z.string(),
+        after: z.string(),
+        evidence: z.array(learningCase).max(3),
+        responses: z
+          .array(
+            z.object({
+              answers: z.array(z.object({ caseId: z.string(), body: z.string() })),
+            }),
+          )
+          .max(2),
       }),
     )
     .default([]),

@@ -29,6 +29,7 @@ export type MonitoringScreen =
   | {
       kind: "edit";
       draft: MonitoringDraft;
+      confirmedBasis: string;
       sourcePickerOpen: boolean;
     }
   | {
@@ -50,6 +51,8 @@ const incidentStateKeys: Record<MonitoringView["incidents"][number]["state"], Tr
   prepared: "settingsOps.monitoringIncidentPrepared",
   "insufficient-context": "settingsOps.monitoringIncidentInsufficientContext",
   "not-application-defect": "settingsOps.monitoringIncidentNotAppDefect",
+  implementing: "settingsOps.monitoringIncidentImplementing",
+  delivered: "settingsOps.monitoringIncidentDelivered",
   blocked: "settingsOps.monitoringIncidentBlocked",
   uncertain: "settingsOps.monitoringIncidentUncertain",
 };
@@ -96,6 +99,7 @@ export function createMonitoringDraft(
       ],
       enabled: true,
       captureOtelPayloads: hook?.captureOtelPayloads ?? false,
+      delegation: hook?.delegation ?? "prepare-ticket",
     },
   };
 }

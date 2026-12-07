@@ -121,6 +121,7 @@ test("Input intake retains plain-text requests and does not coalesce different f
       expectedVersion: 0,
       name: "Product feedback",
       enabled: true,
+      delegation: "prepare-ticket",
       connectionIds: [],
     });
     if (!saved.url) throw new Error("Owned Input URL missing");

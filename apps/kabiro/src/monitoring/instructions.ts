@@ -31,6 +31,7 @@ export async function editInputInstructionsIn(
       policyId: monitoringHook.policyId,
       version: monitoringHook.version,
       delegatedBy: monitoringHook.delegatedBy,
+      delegation: monitoringHook.delegation,
       instructions: monitoringHook.instructions,
       sourceAssignments: monitoringHook.sourceAssignments,
     })
@@ -38,8 +39,8 @@ export async function editInputInstructionsIn(
     .where(eq(monitoringHook.id, input.hookId))
     .for("update");
   if (!hook) throw new CommandError("not-found", "Input not found");
-  await manageMonitoringIn(sql, input.userId, hook.projectId);
-  await manageMonitoringIn(sql, hook.delegatedBy, hook.projectId);
+  await manageMonitoringIn(sql, input.userId, hook.projectId, hook.delegation);
+  await manageMonitoringIn(sql, hook.delegatedBy, hook.projectId, hook.delegation);
   if (hook.version !== input.version || hook.policyId !== input.policyId)
     throw new CommandError(
       "conflict",
@@ -53,7 +54,7 @@ export async function editInputInstructionsIn(
     .where(
       and(
         eq(monitoringIncident.hookId, input.hookId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing"]),
+        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
       ),
     )
     .limit(1);

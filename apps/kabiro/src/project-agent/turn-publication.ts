@@ -5,6 +5,7 @@ import type { createAgentTurnStore } from "../agent/api";
 import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
 import type { BroadcastPhraser } from "../conversations/api";
+import { type LearningSourceArtifact, retainLearningArtifactsIn } from "../learning/api";
 import {
   knownModelRejection,
   ModelExecutionBoundError,
@@ -124,6 +125,7 @@ export async function publishProjectOutput(
     fullPlanningSourceCommit?: string;
     readCodeSources: Set<string>;
     projectSources: Set<string>;
+    learningArtifacts: LearningSourceArtifact[];
   },
 ) {
   const { database, turns, knowledge } = deps;
@@ -136,6 +138,7 @@ export async function publishProjectOutput(
     fullPlanningSourceCommit,
     readCodeSources,
     projectSources,
+    learningArtifacts,
   } = params;
   const { command } = owner;
   let publicationStep = "source validation";
@@ -189,6 +192,7 @@ export async function publishProjectOutput(
           fullPlanningSourceCommit,
           deps.broadcastPhraser,
         );
+        await retainLearningArtifactsIn(transaction, owner, learningArtifacts);
       },
     );
     if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");

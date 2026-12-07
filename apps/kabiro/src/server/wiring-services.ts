@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { createDatabase } from "#db/client";
+import { createWriterService } from "../writer/writer-service";
 import { createAgentService } from "../agent/service";
 import { convertAttachment } from "../attachments/conversion";
 import { createBootstrapService } from "../bootstrap/service";
@@ -29,7 +30,6 @@ import { createSystemTopologyController } from "../system-topology/controller";
 import { createVoiceRoutes } from "../voice/routes";
 import { createVoiceStreamHandler } from "../voice/stream";
 import { createWorkspaceService } from "../workspace/service";
-import { createWriterService } from "../writer/writer-service";
 import type { ServerConfig } from "./config";
 import { createPageHint } from "./page-hints";
 import type { PlatformSubsystem } from "./wiring-platform";
@@ -112,9 +112,11 @@ export async function wireServices({
     kabiroAuth: platform.kabiroAuth,
     kabiroOrigin,
     workspaceSources: runtime.workspaceSources,
+    workspaceSharing: runtime.workspaceSharing,
     workspaceCommands: runtime.workspaceCommands,
     workspaceFiles: runtime.workspaceFiles,
     runtimeController: runtime.runtimeController,
+    workspaceCollaboration: runtime.workspaceCollaboration,
     runtimeAccess: runtime.runtimeAccess,
     workspaceSubmission: runtime.workspaceSubmission,
     runtimeHub: runtime.runtimeHub,
@@ -223,8 +225,11 @@ export async function wireServices({
         sources: runtime.workspaceSources,
         editors: runtime.developerEditors,
         revokeEditor: (userID) => runtime.developerIDEEdge.revokeUser(userID),
+        sharing: runtime.workspaceSharing,
+        collaboration: runtime.workspaceCollaboration,
         submission: runtime.workspaceSubmission,
         personalCoding: runtime.personalCoding,
+        database,
       }),
       knowledge: createKnowledgeService({
         controller: product.knowledgeController,

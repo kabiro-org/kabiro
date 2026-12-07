@@ -24,6 +24,16 @@ export type ProjectStagingPreview = {
   runtimeAttemptId: string | null;
 };
 
+export type ProjectLearningPolicyEntry = {
+  enabled: boolean;
+  automaticSkills: boolean;
+  version: number;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type ProjectLearningPolicyMap = Record<string, ProjectLearningPolicyEntry>;
+
 export type ProjectSetupReadinessEntry = {
   id: string;
   state: "pending" | "running" | "ready" | "failed";
@@ -56,6 +66,7 @@ export const project = kabiroSchema.table(
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
     deliveryQueueChangeId: uuid("delivery_queue_change_id"),
     stagingPreview: jsonb("staging_preview").$type<ProjectStagingPreview | null>(),
+    learningPolicy: jsonb("learning_policy").$type<ProjectLearningPolicyMap | null>(),
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})
@@ -89,6 +100,10 @@ export const project = kabiroSchema.table(
     check(
       "project_staging_preview_check",
       sql`${table.stagingPreview} IS NULL OR (jsonb_typeof(${table.stagingPreview}) = 'object'::text AND (${table.stagingPreview}->>'state') = ANY (ARRAY['pending'::text, 'attached'::text]))`,
+    ),
+    check(
+      "project_learning_policy_check",
+      sql`${table.learningPolicy} IS NULL OR jsonb_typeof(${table.learningPolicy}) = 'object'::text`,
     ),
     check(
       "project_setup_readiness_check",

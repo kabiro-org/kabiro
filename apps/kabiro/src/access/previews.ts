@@ -21,6 +21,7 @@ import {
   projectMembership,
   runtimeAttempt,
   ticket,
+  workspaceShare,
 } from "#db/schema";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
 import { createForgejoClient } from "#forge/forge";
@@ -169,7 +170,21 @@ export function createProjectAppPreviews(
                     ),
                 ),
               ),
-              eq(developmentWorkspace.ownerUserId, userID),
+              or(
+                eq(developmentWorkspace.ownerUserId, userID),
+                exists(
+                  db
+                    .select({ userID: workspaceShare.userId })
+                    .from(workspaceShare)
+                    .where(
+                      and(
+                        eq(workspaceShare.workspaceId, developmentWorkspace.id),
+                        eq(workspaceShare.userId, userID),
+                        isNull(workspaceShare.revokedAt),
+                      ),
+                    ),
+                ),
+              ),
             ),
           ),
         ),

@@ -1,10 +1,10 @@
+import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
 import { FrontendApplicationContribution } from "@theia/core/lib/browser/frontend-application-contribution";
 import { LabelProviderContribution } from "@theia/core/lib/browser/label-provider";
 import { ApplicationShellOptions } from "@theia/core/lib/browser/shell/application-shell";
 import { bindViewContribution } from "@theia/core/lib/browser/shell/view-contribution";
 import { StatusBar, StatusBarImpl } from "@theia/core/lib/browser/status-bar/status-bar";
 import { WidgetFactory } from "@theia/core/lib/browser/widget-manager";
-import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
 import { ResourceResolver } from "@theia/core/lib/common/resource";
 import { ContainerModule } from "@theia/core/shared/inversify";
 import { FileSearchService } from "@theia/file-search/lib/common/file-search-service";
@@ -19,6 +19,7 @@ import { SearchInWorkspaceServer } from "@theia/search-in-workspace/lib/common/s
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
 import { KabiroActivityNavigation } from "./kabiro-activity-navigation";
 import { KabiroChromeContribution } from "./kabiro-chrome";
+import { KabiroCollaboration } from "./kabiro-collaboration";
 import { KabiroComputeStatusContribution } from "./kabiro-compute-status";
 import { KabiroLanguageGrammars } from "./kabiro-language-grammars";
 import { KabiroLanguageTools } from "./kabiro-language-tools";
@@ -30,7 +31,7 @@ import {
 import { KabiroSourceClient } from "./kabiro-source-client";
 import { KabiroStatusBar } from "./kabiro-status-bar";
 import { KabiroWorkspaceFileSearch } from "./kabiro-workspace-file-search";
-import { KabiroWorkspaceFileContribution, KabiroWorkspaceFiles } from "./kabiro-workspace-files";
+import { KabiroWorkspaceFiles, KabiroWorkspaceFileContribution } from "./kabiro-workspace-files";
 import { KabiroWorkspaceLabels } from "./kabiro-workspace-labels";
 import { KabiroWorkspaceNavigator } from "./kabiro-workspace-navigator";
 import { KabiroWorkspaceSearch } from "./kabiro-workspace-search";
@@ -119,6 +120,8 @@ export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
     },
   }));
   bind(KabiroWriterContribution).toSelf().inSingletonScope();
+  bind(KabiroCollaboration).toSelf().inSingletonScope();
+  bind(FrontendApplicationContribution).toService(KabiroCollaboration);
   bind(FrontendApplicationContribution).toService(KabiroWriterContribution);
 
   bind(KabiroLanguageTools).toSelf().inSingletonScope();

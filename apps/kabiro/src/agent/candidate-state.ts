@@ -46,6 +46,9 @@ export function submittedCandidate(
       AND state IN ('pending','dispatching','running','uncertain'))
     AND NOT EXISTS(SELECT 1 FROM kabiro.change_commit_operation WHERE change_id=change.id
       AND state NOT IN ('succeeded','failed'))
+    AND NOT EXISTS(SELECT 1 FROM kabiro.workspace_shared_document document
+      JOIN kabiro.development_workspace workspace ON workspace.id=document.workspace_id
+      WHERE workspace.change_id=change.id AND document.sync_state<>'clean')
     AND EXISTS(
       SELECT 1 FROM kabiro.change_commit_operation submitted
       WHERE submitted.change_id=change.id AND submitted.state='succeeded'

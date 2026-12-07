@@ -3,7 +3,10 @@ import type { MCPLibraryView } from "./mcp-library";
 
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
+export const defaultAutofixInstructions =
+  "Investigate incoming application errors. Verify the reported incident against the connected sources and application code, then prepare a minimal regression fix. Do not turn operational alerts into code changes.";
 export const inputInstructions = z.string().trim().min(1).max(6000);
+export const inputDelegation = z.enum(["prepare-ticket", "application-fix-and-delivery"]);
 
 export const monitoringSave = z
   .object({
@@ -19,6 +22,7 @@ export const monitoringSave = z
       .refine((ids) => new Set(ids).size === ids.length),
     enabled: z.boolean(),
     captureOtelPayloads: z.boolean().default(false),
+    delegation: inputDelegation.default("prepare-ticket"),
   })
   .strict();
 
@@ -32,12 +36,15 @@ const monitoringIncidentState = z.enum([
   "insufficient-context",
   "not-application-defect",
   "prepared",
+  "implementing",
+  "delivered",
   "blocked",
   "uncertain",
 ]);
 
 export const monitoringView = z.object({
   canManage: z.boolean(),
+  canDelegate: z.boolean(),
   canDisable: z.boolean(),
   prodTraceCount: z.number().int().nonnegative().default(0),
   hooks: z.array(
@@ -51,6 +58,7 @@ export const monitoringView = z.object({
       instructions: inputInstructions,
       connectionIds: z.array(z.uuid()),
       sourceIds: z.array(z.uuid()),
+      delegation: inputDelegation,
       delegatedBy: z.uuid(),
       policyId: z.uuid(),
       delegationCurrent: z.boolean(),

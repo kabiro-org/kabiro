@@ -8,6 +8,7 @@ import {
   getLearning,
   reviewLearningNow,
   rollbackLearning,
+  saveLearning,
 } from "../server-functions/learning";
 import { serverCall } from "../server-functions/result";
 import {
@@ -251,6 +252,50 @@ export function LearningSettings(props: {
             refreshBusy={busy()}
             onRefresh={() => setRevision((value) => value + 1)}
             onOpenTicket={props.onOpenTicket}
+            onToggle={() => {
+              const projectId = activeProjectID();
+              if (!projectId) return;
+              const value = current();
+              void command(`policy:${target()}:${value.version}:${!value.enabled}`, (id) =>
+                serverCall(
+                  saveLearning({
+                    data: [
+                      {
+                        commandId: id,
+                        projectId,
+                        scope: personal() ? "personal" : "project",
+                        expectedVersion: value.version,
+                        enabled: !value.enabled,
+                        automaticSkills: value.automaticSkills,
+                      },
+                    ],
+                  }),
+                ),
+              );
+            }}
+            onAutomaticToggle={() => {
+              const projectId = activeProjectID();
+              if (!projectId) return;
+              const value = current();
+              void command(
+                `automatic:${target()}:${value.version}:${!value.automaticSkills}`,
+                (id) =>
+                  serverCall(
+                    saveLearning({
+                      data: [
+                        {
+                          commandId: id,
+                          projectId,
+                          scope: personal() ? "personal" : "project",
+                          expectedVersion: value.version,
+                          enabled: value.enabled,
+                          automaticSkills: !value.automaticSkills,
+                        },
+                      ],
+                    }),
+                  ),
+              );
+            }}
             onReviewNow={({ developerOnly, cases }) => {
               const projectId = activeProjectID();
               if (!projectId) return;

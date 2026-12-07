@@ -5,6 +5,7 @@ import {
   createPersonalGit,
   personalGitRepository,
 } from "../../apps/kabiro/src/workspace/personal-git";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
@@ -111,9 +112,23 @@ test("personal Git retains intent before dispatch, rechecks authority and never 
     await database.client`INSERT INTO auth."user"(id,name,email)VALUES(${peer},'Git collaborator',${`${peer}@kabiro.invalid`})`;
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)VALUES(${owned.projectID},${peer},'developer',${owned.userID})`;
     await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
+    await createWorkspaceSharing(database, () => {}).decide(owned.userID, {
+      commandID: crypto.randomUUID(),
+      workspaceID,
+      userID: peer,
+      permission: "collaborate",
+      expectedVersion: 0,
+    });
+    expect(await git.read(workspaceID, peer)).toEqual({
+      head,
+      branch: "main",
+      defaultBranch: "main",
+      workspaceKind: "personal",
+      files: [],
+    });
     expect(
       (
-        await git.mutate(workspaceID, owned.userID, "fetch", {
+        await git.mutate(workspaceID, peer, "fetch", {
           commandID: crypto.randomUUID(),
           expectedHead: head,
         })

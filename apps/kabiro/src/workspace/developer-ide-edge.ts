@@ -5,11 +5,13 @@ import { CommandError } from "../command-error";
 import { json } from "../http";
 import { kabiroRequestURL } from "../request-origin";
 import { scopeRuntimeEmbedding, theiaConnectionToken } from "../runtime/api";
+import type { createWorkspaceCollaboration } from "./collaboration";
 import { createDeveloperIDEAccess, developerIDEPath } from "./developer-ide-access";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
 import { proxyEditorUpstream, reconnectingEditorDocument } from "./developer-ide-proxy";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
+import { boundedSourceBody } from "./source-body";
 import type { createWorkspaceSourceController } from "./source-controller";
 
 export interface DeveloperEditorSocketData {
@@ -33,6 +35,8 @@ interface Connection {
 }
 const editorRoute =
   /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([1-9][0-9]*)(\/.*)$/;
+const collaborationRoute =
+  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/;
 const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
 const sourceActionRoute =
   /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
@@ -79,6 +83,42 @@ function trackStreamingResponse(
     }),
     { status: response.status, statusText: response.statusText, headers: response.headers },
   );
+}
+
+async function handleCollaborationRequest(
+  suffix: string,
+  request: Request,
+  collaboration: ReturnType<typeof createWorkspaceCollaboration> | undefined,
+  userID: string,
+  sessionID: string,
+): Promise<Response | null> {
+  const shared = suffix.match(collaborationRoute);
+  if (!shared?.[1] || !shared[2]) return null;
+  if (!collaboration) throw new CommandError("unavailable", "Shared editing is unavailable");
+  const workspaceID = shared[1];
+  const action = shared[2];
+  if (action === "participants" && request.method === "GET")
+    return json(await collaboration.participants(workspaceID, userID));
+  if (request.method !== "POST") return new Response(null, { status: 405 });
+  const bytes = await boundedSourceBody(request, request.signal);
+  let input: unknown;
+  try {
+    input = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new CommandError("invalid", "Invalid JSON request body");
+  }
+  if (action === "read") {
+    return json(
+      await collaboration.read(
+        userID,
+        workspaceID,
+        String((input as { path?: string }).path ?? ""),
+      ),
+    );
+  }
+  if (action === "resolve") return json(await collaboration.resolve(userID, workspaceID, input));
+  if (action === "save") return json(await collaboration.save(userID, workspaceID, input));
+  return json(await collaboration.sync({ userID, sessionID, kind: "person" }, workspaceID, input));
 }
 
 async function handleSourceContextRequest(
@@ -174,11 +214,21 @@ async function handleImmediateEditorRoutes(
   parsed: ParsedEditorRoute,
   request: Request,
   kabiroOrigin: string,
+  sessionID: string,
+  collaboration: ReturnType<typeof createWorkspaceCollaboration> | undefined,
   sources: ReturnType<typeof createWorkspaceSourceController>,
 ): Promise<Response | null> {
   if (parsed.suffix === "/__kabiro/context" && request.method === "GET") {
     return json({ kabiroOrigin, userID: parsed.userID, epoch: parsed.epoch });
   }
+  const collabResponse = await handleCollaborationRequest(
+    parsed.suffix,
+    request,
+    collaboration,
+    parsed.userID,
+    sessionID,
+  );
+  if (collabResponse) return collabResponse;
   return handleSourceContextRequest(parsed.suffix, request, sources, parsed.userID);
 }
 
@@ -188,6 +238,7 @@ export function createDeveloperIDEEdge(
   sources: ReturnType<typeof createWorkspaceSourceController>,
   kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
+  collaboration?: ReturnType<typeof createWorkspaceCollaboration>,
 ) {
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
@@ -314,7 +365,14 @@ export function createDeveloperIDEEdge(
       const gate = await authorizeEditorRoute(request, kabiroOrigin, access);
       if (gate.kind === "response") return gate.response;
       const { parsed, authorized } = gate;
-      const immediate = await handleImmediateEditorRoutes(parsed, request, kabiroOrigin, sources);
+      const immediate = await handleImmediateEditorRoutes(
+        parsed,
+        request,
+        kabiroOrigin,
+        authorized.grant.sessionID,
+        collaboration,
+        sources,
+      );
       if (immediate) return immediate;
 
       const { controller, finish } = createAbortTracker(request, requests, authorized.token);

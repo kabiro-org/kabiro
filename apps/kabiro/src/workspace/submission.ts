@@ -5,6 +5,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  ne,
   notExists,
   notInArray,
   sql as query,
@@ -22,8 +23,8 @@ import {
   operation,
   project,
   runtimeAttempt,
+  workspaceSharedDocument,
 } from "#db/schema";
-import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { lockChangeWriterIn, workspaceWriteAuthorityIn } from "../access/change-writer";
@@ -32,6 +33,8 @@ import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/a
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
 import type { RuntimeHub } from "../runtime/api";
+import { substrateRepositoryCloneURL } from "#domain/runtime/endpoints";
+import type { createWorkspaceCollaboration } from "./collaboration";
 import { personalGitStatus } from "./personal-git";
 
 const WORKSPACE_SUBMISSION_KIND = "workspace.submission";
@@ -69,6 +72,7 @@ type Operation = Omit<Saved, "base"> & {
 export function createWorkspaceSubmission(
   database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "parentOperation" | "connected">,
+  collaboration: Pick<ReturnType<typeof createWorkspaceCollaboration>, "assertSaved">,
   forge: Pick<ReturnType<typeof createForgejoClient>, "getBranch">,
   credentials: { username: string; password: string },
   writing: {
@@ -354,10 +358,26 @@ export function createWorkspaceSubmission(
               and(eq(operation.id, input.requestID), eq(operation.kind, WORKSPACE_SUBMISSION_KIND)),
             );
           if (!exists) {
+            await collaboration.assertSaved(input.workspaceID);
             await database.client.begin(async (sql) => {
               await workspaceWriteAuthorityIn(sql, input.workspaceID, userID);
               const writer = await lockChangeWriterIn(sql, saved.changeID);
               const db = drizzleTransaction(sql);
+              const [draft] = await db
+                .select({ path: workspaceSharedDocument.path })
+                .from(workspaceSharedDocument)
+                .where(
+                  and(
+                    eq(workspaceSharedDocument.workspaceId, input.workspaceID),
+                    ne(workspaceSharedDocument.syncState, "clean"),
+                  ),
+                )
+                .limit(1);
+              if (draft)
+                throw new CommandError(
+                  "conflict",
+                  "Save or resolve shared editor buffers before submitting the saved checkout.",
+                );
               const [work] = await db
                 .select({ id: agentTurn.id })
                 .from(agentTurn)

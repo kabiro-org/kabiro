@@ -5,6 +5,7 @@ import { runtimeIdentity } from "#domain/runtime/identity";
 import { utf8TextPage } from "#domain/workspace/text-page";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceContainerFiles } from "../../apps/kabiro/src/workspace/container-files";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { createWorkspaceTransferRoutes } from "../../apps/kabiro/src/workspace/transfer-routes";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
@@ -160,6 +161,7 @@ async function fileFixture() {
     }),
   );
   const files = createWorkspaceContainerFiles(database, hub, runtime, "files-fixture");
+  const sharing = createWorkspaceSharing(database, () => {});
   return {
     database,
     owner,
@@ -167,6 +169,7 @@ async function fileFixture() {
     workspaceID,
     attemptID,
     files,
+    sharing,
     actions,
     native,
     published,
@@ -414,32 +417,59 @@ test("large files use bounded chunks and verify the assembled download without r
   }
 }, 30000);
 
-test("container access enforces owner access, preserves actor ownership and refuses explicit Stop", async () => {
+test("container access rechecks sharing, preserves actor ownership and refuses explicit Stop", async () => {
   const f = await fileFixture();
   try {
-    await expect(f.files.context(f.guest, f.workspaceID)).rejects.toThrow("Workspace not found");
+    await f.sharing.decide(f.owner, {
+      commandID: crypto.randomUUID(),
+      workspaceID: f.workspaceID,
+      userID: f.guest,
+      permission: "observe",
+      expectedVersion: 0,
+    });
+    await expect(f.files.context(f.guest, f.workspaceID)).rejects.toThrow("observation only");
     await expect(
       f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }),
-    ).rejects.toThrow("Workspace not found");
-    expect(await f.files.context(f.owner, f.workspaceID)).toEqual({
+    ).rejects.toThrow("observation only");
+    await f.sharing.decide(f.owner, {
+      commandID: crypto.randomUUID(),
+      workspaceID: f.workspaceID,
+      userID: f.guest,
+      permission: "collaborate",
+      expectedVersion: 1,
+    });
+    expect(await f.files.context(f.guest, f.workspaceID)).toEqual({
       workspaceFolder: "/workspaces/project/services/python",
       checkoutFolder: "/workspaces/project",
       userID: 1000,
     });
     expect(
-      (await f.files.read(f.owner, { workspaceID: f.workspaceID, path: "/text", limit: 4 }))
+      (await f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }))
         .content,
     ).toBe("A€");
-    const download = await f.files.begin(f.owner, {
+    const download = await f.files.begin(f.guest, {
       requestID: crypto.randomUUID(),
       workspaceID: f.workspaceID,
       path: "/artifact",
       direction: "download",
     });
-    await expect(f.files.download(f.guest, download.transferID, 0)).rejects.toThrow("not found");
-    expect((await f.files.download(f.owner, download.transferID, 0)).content.toString()).toBe(
+    await expect(f.files.download(f.owner, download.transferID, 0)).rejects.toThrow("not found");
+    expect((await f.files.download(f.guest, download.transferID, 0)).content.toString()).toBe(
       "pinned-download",
     );
+    await f.sharing.decide(f.owner, {
+      commandID: crypto.randomUUID(),
+      workspaceID: f.workspaceID,
+      userID: f.guest,
+      permission: null,
+      expectedVersion: 2,
+    });
+    await expect(f.files.download(f.guest, download.transferID, 0)).rejects.toThrow(
+      "Workspace not found",
+    );
+    await expect(
+      f.files.read(f.guest, { workspaceID: f.workspaceID, path: "/text", limit: 4 }),
+    ).rejects.toThrow("Workspace not found");
     const [attempt] = await f.database.client<
       { state: string }[]
     >`SELECT state FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;

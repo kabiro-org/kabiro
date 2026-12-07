@@ -6,6 +6,7 @@ import { lockChangeWriterIn } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { lockConversation } from "../conversations/api";
+import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import {
   type BuildTurnAuthority,
   type BuildTurnCommand,
@@ -150,7 +151,7 @@ async function validateBuildAuthorityIn(
 }
 
 export async function currentAuthorityIn(
-  _database: Database,
+  database: Database,
   sql: DatabaseTransaction,
   record: AgentTurnRecord,
   renewingPreparation = false,
@@ -174,6 +175,15 @@ export async function currentAuthorityIn(
   }
   try {
     await projectAuthorityIn(sql, command.createdBy, command.projectId);
+    if (scope?.kind === "build" && scope.authority.monitoringIncidentId) {
+      const delegated = await monitoringChangeAuthorityIn(
+        database,
+        sql,
+        scope.command.changeId,
+        scope.authority.monitoringIncidentId,
+      );
+      if (delegated.userId !== command.createdBy) return false;
+    }
   } catch (cause) {
     if (cause instanceof CommandError) return false;
     throw cause;

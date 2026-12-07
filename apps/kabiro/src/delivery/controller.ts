@@ -360,11 +360,12 @@ export function createDeliveryController(
       closing ??= Promise.allSettled([...pending]).then(() => {});
       return closing;
     },
-    async approve(changeID: string, userID: string) {
+    async approve(changeID: string, userID: string, monitoringIncidentID?: string) {
       await approveDelivery(
         { database, db, forge, coordination, integration, reconcile, access },
         changeID,
         userID,
+        monitoringIncidentID,
       );
       return this.get(changeID);
     },

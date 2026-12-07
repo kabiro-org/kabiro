@@ -22,6 +22,7 @@ import { ticket } from "./tickets";
 
 export type MonitoringPolicySnapshot = {
   delegatedBy: string;
+  delegation: "prepare-ticket" | "application-fix-and-delivery";
   instructions: string | null;
   captureOtelPayloads: boolean;
   sourceIds: string[];
@@ -39,6 +40,9 @@ export const monitoringHook = kabiroSchema.table(
     secretDigest: text("secret_digest").notNull(),
     policyId: uuid("policy_id").notNull(),
     delegatedBy: uuid("delegated_by").notNull(),
+    delegation: text("delegation")
+      .$type<"prepare-ticket" | "application-fix-and-delivery">()
+      .notNull(),
     instructions: text("instructions"),
     captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
     sourceIds: uuid("source_ids").array().default([]).notNull(),
@@ -57,6 +61,10 @@ export const monitoringHook = kabiroSchema.table(
       foreignColumns: [project.id],
       name: "monitoring_hook_project_id_fkey",
     }),
+    check(
+      "monitoring_hook_delegation_check",
+      sql`${table.delegation} = ANY (ARRAY['prepare-ticket'::text, 'application-fix-and-delivery'::text])`,
+    ),
     check(
       "monitoring_hook_instructions_check",
       sql`(length(${table.instructions}) >= 1) AND (length(${table.instructions}) <= 6000)`,
@@ -95,6 +103,8 @@ export const monitoringIncident = kabiroSchema.table(
         | "insufficient-context"
         | "not-application-defect"
         | "prepared"
+        | "implementing"
+        | "delivered"
         | "blocked"
         | "uncertain"
       >()
@@ -121,7 +131,9 @@ export const monitoringIncident = kabiroSchema.table(
         table.receivedAt.asc().nullsLast(),
         table.id.asc().nullsLast(),
       )
-      .where(sql`(${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text]))`),
+      .where(
+        sql`(${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'implementing'::text]))`,
+      ),
     uniqueIndex("monitoring_ticket")
       .using("btree", table.ticketId.asc().nullsLast())
       .where(sql`(${table.ticketId} IS NOT NULL)`),
@@ -153,7 +165,7 @@ export const monitoringIncident = kabiroSchema.table(
     ),
     check(
       "monitoring_incident_state_check",
-      sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'blocked'::text, 'uncertain'::text])`,
+      sql`${table.state} = ANY (ARRAY['queued'::text, 'diagnosing'::text, 'insufficient-context'::text, 'not-application-defect'::text, 'prepared'::text, 'implementing'::text, 'delivered'::text, 'blocked'::text, 'uncertain'::text])`,
     ),
   ],
 );

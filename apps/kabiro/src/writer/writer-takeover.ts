@@ -1,6 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, changeWriter } from "#db/schema";
+import { auditEvent, change, changeWriter, monitoringIncident } from "#db/schema";
 import { forgeUsername } from "#forge/access";
 import { lockChangeWriterIn } from "../access/api";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
@@ -221,6 +221,21 @@ async function intendTakeoverIn(
     }
     if (writer.state === "handoff")
       return resolveExistingHandoffIn(sql, db, changeID, userID, commandID, writer, continuing);
+    await db
+      .update(monitoringIncident)
+      .set({
+        state: "blocked",
+        reason: "A developer took over source editing. Automatic Delivery is disabled.",
+        settledAt: query`now()`,
+      })
+      .from(change)
+      .where(
+        and(
+          eq(change.id, changeID),
+          eq(monitoringIncident.ticketId, change.ticketId),
+          eq(monitoringIncident.state, "implementing"),
+        ),
+      );
     if (!humanTransfer) {
       await recordEditingDecision(db, {
         commandID,

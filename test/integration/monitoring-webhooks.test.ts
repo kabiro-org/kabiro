@@ -78,7 +78,9 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
       name: "Owned alerts",
       connectionIds: [connection],
       enabled: true,
+      delegation: "application-fix-and-delivery" as const,
     };
+    await expect(controller.save(project, contributor, input)).rejects.toThrow("Developer");
     await expect(controller.save(foreign, manager, input)).rejects.toThrow("another Project");
     const created = await controller.save(project, manager, input);
     expect(created.url).toMatch(/^https:\/\/kabiro.example\/hooks\/inputs\//);
@@ -146,7 +148,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     expect(view.incidents[0]?.occurrences).toBe(10);
     // Re-enabling does not re-commission the old incident or replace its frozen policy.
     await expect(controller.authorize(fixtureValue(incident, "incident").id)).rejects.toThrow(
-      "policy",
+      "delegation",
     );
     const [stored] = await database.client<
       { data: string }[]
@@ -166,6 +168,7 @@ test("monitoring binds a shared source and Project, deduplicates occurrences and
     await expect(controller.authorize(newest.id)).rejects.toThrow("Reconnect");
     expect(await controller.view(project, contributor)).toMatchObject({
       canManage: true,
+      canDelegate: false,
       canDisable: true,
     });
     await controller.change(project, hook, contributor, "disable", {
@@ -202,10 +205,10 @@ test("Input intake serializes the fifty-unsettled bound, rolls back overflow and
     ).toMatchObject({
       accepted: 49,
     });
-    // Both unsettled states consume the same bound.
+    // All three unsettled states consume the same bound.
     await f.database.client`UPDATE kabiro.monitoring_incident SET state='diagnosing'
       WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-0" })[0]?.fingerprint ?? ""}`;
-    await f.database.client`UPDATE kabiro.monitoring_incident SET state='diagnosing'
+    await f.database.client`UPDATE kabiro.monitoring_incident SET state='implementing'
       WHERE hook_id=${f.hookId} AND fingerprint=${monitoringSignals({ fingerprint: "request-1" })[0]?.fingerprint ?? ""}`;
     await expect(receive(["overflow-first", "overflow-second"])).rejects.toThrow("50 unsettled");
     expect(await count()).toBe(49);

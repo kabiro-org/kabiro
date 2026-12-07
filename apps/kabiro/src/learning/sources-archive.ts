@@ -1,4 +1,5 @@
 import { and, eq, sql as typedSQL } from "drizzle-orm";
+import type { LearningCase } from "#domain/conversation/learning";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -7,10 +8,9 @@ import {
   runtimeAttempt,
   learningCase as savedCase,
 } from "#db/schema";
-import type { LearningCase } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
 import type { PrivateObjects } from "../storage/objects";
-import { learningAuthorityIn } from "./authority";
+import { learningAuthorityIn, learningEnabledIn } from "./authority";
 import { readNativeToolEvidence } from "./native-tool-evidence";
 import type { LearningDatabase } from "./sources-types";
 
@@ -21,6 +21,7 @@ export async function authorizedForCaseIn(
   reviewerId: string,
   snapshot: LearningCase,
 ) {
+  if (!(await learningEnabledIn(sql, snapshot.projectId, snapshot.ownerId))) return false;
   try {
     await learningAuthorityIn(sql, reviewerId, {
       ...snapshot,

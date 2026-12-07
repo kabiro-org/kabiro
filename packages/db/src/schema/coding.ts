@@ -52,6 +52,10 @@ export const agentTurn = kabiroSchema.table(
       .$type<Record<string, string>>()
       .default({})
       .notNull(),
+    learningArtifacts: jsonb("learning_artifacts")
+      .$type<Array<{ ordinal: number; reference: string; body: string; truncated: boolean }>>()
+      .default([])
+      .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

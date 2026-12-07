@@ -1,7 +1,13 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { auditEvent, operation, project, substrateSource } from "#db/schema";
+import {
+  auditEvent,
+  operation,
+  project,
+  substrateSource,
+  workspaceSharedDocument,
+} from "#db/schema";
 import type { SetupInspectionOutput } from "#domain/project/setup";
 import { sourceStartupConfiguration } from "../../apps/kabiro/src/workspace/source-startup";
 import type { SubstrateSourceLease } from "../../apps/kabiro/src/workspace/substrate-source";
@@ -247,6 +253,13 @@ test("Source seeded before setup confirmation gains only missing approved files 
     const before = await f.database.db.select().from(substrateSource);
     const id = await inspection(f, { state: "proposal" }, false);
     f.source.files.set("README.md", "Human edit saved after Source was seeded — keep me.\n");
+    await f.database.db.insert(workspaceSharedDocument).values({
+      workspaceId: f.workspaceID,
+      path: "README.md",
+      yState: Buffer.alloc(0),
+      diskVersion: "owned-readme-version",
+      syncState: "dirty",
+    });
     const original = new Map(f.source.files);
     await f.database.db.insert(auditEvent).values({
       id: crypto.randomUUID(),
@@ -399,6 +412,38 @@ test.each(proposal.files)(
       ).rejects.toThrow();
       expect(f.source.files).toEqual(before);
       expect(f.source.mutations()).toEqual([]);
+    } finally {
+      await f.dispose();
+    }
+  },
+  60_000,
+);
+
+test.each(
+  proposal.files.flatMap(({ path }) => [
+    { path, syncState: "dirty" as const },
+    { path, syncState: "conflict" as const },
+  ]),
+)(
+  "initial setup preserves shared config $path (syncState=$syncState)",
+  async (document) => {
+    const f = await fixture();
+    try {
+      await inspection(f);
+      await f.database.db.insert(workspaceSharedDocument).values({
+        workspaceId: f.workspaceID,
+        ...document,
+        yState: Buffer.alloc(0),
+        diskVersion: "",
+      });
+      const documents = await f.database.db.select().from(workspaceSharedDocument);
+      const before = new Map(f.source.files);
+      await expect(
+        savedSystemContract(f.database.client, f.lease, f.source.forward),
+      ).rejects.toThrow();
+      expect(f.source.files).toEqual(before);
+      expect(f.source.mutations()).toEqual([]);
+      expect(await f.database.db.select().from(workspaceSharedDocument)).toEqual(documents);
     } finally {
       await f.dispose();
     }

@@ -248,7 +248,7 @@ async function readWorkspaceSsh(ctx: ExternalToolContext, workspaceID: string) {
   return {
     workspaceID,
     kind: access.kind,
-    canConnect: true,
+    canConnect: access.permission === "collaborate",
     sshEnabled: ssh.enabled,
     sshHost: ssh.host,
     sshPort: ssh.port,

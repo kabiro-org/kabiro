@@ -259,6 +259,9 @@ export async function getDeliveryView(database: Database, changeID: string) {
       (SELECT count(*)::int FROM kabiro.review_feedback
         WHERE change_id=change.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
       approval.approved_at AS "approvedAt",
+      approval.monitoring_policy_id AS "monitoringPolicyId",
+      autofix.id AS "monitoringIncidentId",autofix.state AS "monitoringState",
+      autofix.reason AS "monitoringReason",
       merge.state AS "mergeState", merge.result->>'mergeSha' AS "mergedCommitSha",
       promotion.id AS "promotionId",promotion.state AS "promotionState",
       promotion.last_error AS "cleanupError",
@@ -266,6 +269,7 @@ export async function getDeliveryView(database: Database, changeID: string) {
       replacement.state AS "replacementRuntimeState",
       left(replacement.failure,2000) AS "promotionFailure"
     FROM kabiro.change change
+    LEFT JOIN kabiro.monitoring_incident autofix ON autofix.ticket_id=change.ticket_id
     LEFT JOIN kabiro.change_agent_session session ON session.change_id=change.id
     LEFT JOIN kabiro.change_writer writer ON writer.change_id=change.id
     LEFT JOIN LATERAL (

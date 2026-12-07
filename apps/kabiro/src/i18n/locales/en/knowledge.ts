@@ -225,14 +225,68 @@ export const knowledgeEn = {
   learningScopeProject: "Project",
   learningScopeExact: "Exact",
 
-  // Learning dashboard
+  // Learning work chart
+  learningMetricOutcomes: "Work",
+  learningMetricQuality: "Reviewed quality",
+  learningMetricCost: "Model cost",
+  learningMetricElapsed: "Elapsed time",
+  learningDurationMin: "{{ value }} min",
+  learningDurationSec: "{{ value }} sec",
+  learningChartDayCost: "{{ date }}. {{ cost }} known estimate",
+  learningChartDayCostIncomplete: "{{ date }}. {{ cost }} plus unknown costs",
+  learningChartDayNoOps: "{{ date }}. No settled operations",
+  learningChartDayElapsed: "{{ date }}. Median {{ duration }}, including queue and execution",
+  learningChartDayQuality:
+    "{{ date }}. {{ supported }} supported, {{ problems }} problems, {{ unknown }} unknown, of {{ reviewed }} reviewed cases",
+  learningChartDayOutcomes:
+    "{{ date }}. {{ completed }} completed, {{ failed }} failed or interrupted, {{ unknown }} unknown, of {{ operations }} settled operations",
   learningSupported: "Supported",
   learningProblem: "Problem",
   learningInsufficientEvidence: "Insufficient evidence",
+  learningCompleted: "Completed",
+  learningFailedInterrupted: "Failed / interrupted",
   learningUnknown: "Unknown",
+  learningKnownEstimate: "Known estimate",
+  learningMedianElapsed: "Median operation elapsed",
+  learningWorkTrends: "Work trends",
+  learningMetric: "Metric",
+  learningChartMetric: "Chart metric",
+  learningPeriod28Days: "28 days · UTC",
+  learningViewDailyData: "View daily data",
+  learningMetricByDay: "{{ metric }} by day",
+  learningIncompleteCost: "Incomplete cost",
+  learningChartHintQuality:
+    "Judged cases only. Missing evidence stays unknown; this is not the quality of all work.",
+  learningChartHintElapsed:
+    "Queue to settlement, not active model time. Different activities are not a matched benchmark.",
+  learningChartHintCost:
+    "Saved model-price estimates, including work review. Missing prices are not zero.",
+  learningChartHintOutcomes:
+    "Settled model operations. Completed does not mean independently verified.",
+  learningDailyData: "Daily data",
+  learningDailyDataSubtitle: "Last 28 days, UTC. Empty quality cells mean no reviewed evidence.",
+  learningColDate: "Date",
+  learningColOperations: "Operations",
+  learningColReviewed: "Reviewed",
+  learningColSupportedProblems: "Supported / problems",
+  learningColAvoidableRework: "Avoidable rework",
+  learningColKnownCost: "Known cost",
+  learningColElapsedMedian: "Elapsed median",
+  learningReworkKnownRatio: "{{ avoidable }} / {{ known }} known",
   learningPlusUnknown: "+ unknown",
+  learningNoObservation: "No observation",
+
+  // Learning dashboard
   learningWaitingStartsAt: "Starts at 6 selected cases or {{ clock }}.",
   learningWaitingPassed: "24h threshold passed ({{ clock }}); starts on the next background pass.",
+  learningCalibrationRunning: "Calibrating judge on fixed cases before work review starts.",
+  learningCalibrationPassed: "Judge calibrated on fixed cases.",
+  learningCalibrationRetrying:
+    "Calibration retrying ({{ attempts }} of {{ max }} attempts) before next review.",
+  learningCalibrationClosed:
+    "Calibration failed after {{ max }} attempts. Update the Planning model or judge instructions to resume.",
+  learningCalibrationUnconfirmed: "Last calibration call is unconfirmed and will not auto-retry.",
+  learningCalibrationDefault: "First review starts with fixed judge calibration cases.",
   learningDashboardAria: "Kabiro monitoring",
   learningPendingProposalsCount: "Pending proposals · {{ count }}",
   learningActiveReview: "Active review",
@@ -241,6 +295,7 @@ export const knowledgeEn = {
     "Review grounded suggestions before applying or sharing as a Ticket.",
   learningWaitingCaseOne: "{{ count }} selected case is waiting for a review.",
   learningWaitingCaseOther: "{{ count }} selected cases are waiting for a review.",
+  learningWaitingPaused: "Paused while learning is off.",
   learningWaitingDefault: "Starts at 6 selected cases or after 24 hours.",
   learningReviewRunning: "A review of this work is running.",
   learningWhyThisChange: "Why this change",
@@ -248,12 +303,23 @@ export const knowledgeEn = {
   learningCreateTicket: "Create Ticket",
   learningDismissProposal: "Dismiss",
   learningPolicyTitle: "Learning policy",
+  learningPolicyDesc: "Control automatic background reviews and compared Skill updates.",
   learningPolicyCounts:
     "{{ observed }} observed · {{ selected }} selected · {{ reviewed }} reviewed",
   learningHowReviewsWork: "How reviews work",
   learningHistoryEvidenceCount: "History & evidence ({{ count }})",
   learningAutoReviewOn: "Automatic review on",
+  learningPaused: "Learning paused",
+  learningParentPausedHint: "Project learning is paused. Your personal setting cannot override it.",
   learningBatchCadenceHint: "Batched review after 6 selected cases or 24 hours.",
+  learningPauseAction: "Pause learning",
+  learningResumeAction: "Resume learning",
+  learningAutoSkillsAllowed: "Automatic Skill updates · Allowed",
+  learningAutoSkillsOff: "Automatic Skill updates · Off",
+  learningAutoSkillsDesc:
+    "Small compared edits to enabled Planning Skills after isolated replays and judge pass.",
+  learningStopAutoSkills: "Stop automatic Skill updates",
+  learningAllowAutoSkills: "Allow compared Skill updates",
   learningWorkQualityCost: "Work, quality & cost",
   learningWorkSummaryPersonal: "Last 28 days of your private work.",
   learningWorkSummaryShared: "Last 28 days of settled work and review coverage.",
@@ -269,10 +335,10 @@ export const knowledgeEn = {
   learningEstimated: "estimated",
   learningFewCasesOne: "Only {{ count }} case reviewed so far — too few for a trend.",
   learningFewCasesOther: "Only {{ count }} cases reviewed so far — too few for a trend.",
-  learningNoWork28Days: "No work settled in the last 28 days.",
+  learningNoWork28Days: "No work settled in the last 28 days. Charts fill in as work settles.",
   learningDetailScopeOwnHint:
     "Costs and operation counts are yours; review coverage reflects shared work.",
-  learningMethodSubtitle: "Observations, batched work reviews, and compared Skill updates.",
+  learningMethodSubtitle: "Observations, judge calibration, and compared Skill updates.",
   learningMethodCadence:
     "One batched review runs after 6 selected cases or 24 hours, sampling failed work with retained evidence and 1 in 5 completed operations. Opening this page never starts an AI call.",
   learningMethodAuthorityPersonal:
@@ -302,6 +368,14 @@ export const knowledgeEn = {
   learningBefore: "Before",
   learningProposedPassage: "Proposed passage",
   learningAfter: "After",
+  learningComparisonNotDemonstrated:
+    "The matched text comparison did not demonstrate improvement. Manual application remains your decision.",
+  learningComparisonRunning:
+    "A matched text comparison is running. Applying now makes an explicit human decision instead.",
+  learningComparisonUnconfirmed:
+    "The comparison did not establish a result and will not repeat automatically. Manual application remains your decision.",
+  learningComparisonNotBenchmarked:
+    "This edit has not been benchmarked. Applying it records your explicit decision, not a proven improvement.",
   learningEditEffectSkill:
     "New work adopts the owning scope's version. Admitted turns keep their exact Skill revisions.",
   learningEditEffectKnowledge:
@@ -318,14 +392,71 @@ export const knowledgeEn = {
   // Learning flow
   learningFlowAria: "Learning history overview",
   learningPipelineTitle: "Learning pipeline",
+  learningFlowDecisionsOne: "{{ count }} decision · Click any node to inspect",
+  learningFlowDecisionsOther: "{{ count }} decisions · Click any node to inspect",
+  learningFlowLiveHint: "Live observation flow · Click any stage for status",
+  learningFlowPagerAria: "Browse earlier learning records",
+  learningFlowEarlier: "← Earlier",
+  learningFlowNewer: "Newer →",
+  learningFlowDiagramAria:
+    "Self-learning pipeline from observed work through review decisions to the active batch. Use the labeled buttons to inspect each stage.",
+  learningFlowLast28Days: "Last 28 days",
+  learningFlowObservedWork: "Observed work",
+  learningFlowWaitingForWork: "Waiting for work",
+  learningFlowObservedDesc:
+    "Completed work and failures are collected automatically in the background without extra AI calls.",
+  learningFlowNextBatch: "Next batch",
+  learningFlowListening: "Listening",
+  learningFlowQueuedZero: "0 / 6 queued",
+  learningFlowQueueDesc:
+    "Ready for new work. One batched review runs automatically after 6 selected cases or 24 hours.",
+  learningFlowJudgeCalibrated: "Judge calibrated",
+  learningFlowReviewCompare: "Review & compare",
   learningFlowReviewRunning: "Review running",
   learningFlowProposalCountOne: "{{ count }} proposal",
   learningFlowProposalCountOther: "{{ count }} proposals",
+  learningFlowGradingBatch: "Grading batch",
+  learningFlowReadyForDecision: "Ready for decision",
   learningFlowReviewsRetainedOne: "{{ count }} review retained",
   learningFlowReviewsRetainedOther: "{{ count }} reviews retained",
+  learningFlowAwaitingFirstBatch: "Awaiting first batch",
+  learningFlowEvidenceReview: "Evidence review",
+  learningFlowProposalsReadyOne:
+    "{{ count }} grounded improvement proposal is ready to inspect and compare against the baseline.",
+  learningFlowProposalsReadyOther:
+    "{{ count }} grounded improvement proposals are ready to inspect and compare against the baseline.",
+  learningFlowGradingDesc:
+    "A batched review is grading retained cases against fixed calibration rules.",
+  learningFlowReviewDesc:
+    "Batched reviews grade retained evidence and propose exact, reviewable edits only when grounded.",
+  learningFlowAutoAdoptOn: "Auto-adopt on",
+  learningFlowHumanApproval: "Human approval",
   learningFlowAdoptedChanges: "Adopted changes",
   learningFlowActiveCount: "{{ count }} active",
+  learningFlowRevertedCount: "{{ count }} reverted",
   learningFlowNoneActive: "None active",
+  learningFlowActiveRules: "Active rules",
+  learningFlowAdoptedActiveOne:
+    "{{ count }} verified improvement is active. Every edit remains reversible with full baseline history.",
+  learningFlowAdoptedActiveOther:
+    "{{ count }} verified improvements are active. Every edit remains reversible with full baseline history.",
+  learningFlowAdoptedDesc:
+    "Approved or verified improvements apply cleanly to future sessions with one-click Undo.",
+  learningFlowActivePass: "Active pass",
+  learningFlowReviewingBatch: "Reviewing batch",
+  learningFlowLoopPaused: "Loop paused",
+  learningFlowPaused: "Paused",
+  learningFlowBatchQueued: "Batch queued",
+  learningFlowQueuedOf: "{{ count }} of {{ total }} queued",
+  learningFlowClosedLoopActive: "Closed loop active",
+  learningFlowActiveRulesOne: "{{ count }} active rule",
+  learningFlowActiveRulesOther: "{{ count }} active rules",
+  learningFlowCadenceAria: "28-day observation cadence",
+  learningFlowCadenceTip: "{{ date }} · {{ observed }} observed, {{ reviewed }} reviewed",
+  learningFlowRecentDecisions: "Recent learning decisions",
+  learningInspectDecision: "Inspect decision & evidence",
+  learningReviewWaitingBatch: "Review waiting batch",
+  learningBrowseReviewHistory: "Browse review history",
 
   // Learning history
   learningAppliedImprovementsAria: "Applied improvements",
@@ -335,7 +466,9 @@ export const knowledgeEn = {
   learningStateReverted: "Reverted",
   learningStateApplied: "Applied",
   learningAppliedMeta: "{{ scope }} {{ kind }} · {{ label }} · version {{ version }} · {{ date }}",
+  learningAdoptedAuto: "Adopted under saved permission after a matched text replay.",
   learningAppliedHuman: "Applied by an explicit human decision.",
+  learningRevertedRecovery: "Reverted after a matched recovery comparison.",
   learningLaterUse:
     "Later use: {{ sampled }} sampled · {{ reviewed }} reviewed · {{ problems }} with problems.",
   learningInspectEditUses: "Inspect edit & sampled uses",
@@ -358,12 +491,31 @@ export const knowledgeEn = {
   learningCreatedTicketsAria: "Created improvement tickets",
   learningImprovementTickets: "Improvement Tickets",
   learningTicketCreatedApproval: "Ticket created · approval still required",
+  learningComparedChanges: "Compared changes",
+  learningComparedChangesCount: "Compared changes · {{ count }}",
+  learningComparedChangesDesc:
+    "Matched, tool-free text replays under one fixed model and rubric. This checks the observed instruction problem, not end-to-end Kabiro quality or live tool behavior.",
+  learningPhaseRecovery: "Recovery",
+  learningPhaseAdoption: "Adoption",
+  learningHideDetails: "Hide details",
   learningInspect: "Inspect",
+  learningSkillPersonal: "Personal Skill",
+  learningSkillProject: "Project Skill",
+  learningBaselineVersion: "baseline version {{ version }}",
+  learningBaselineInstruction: "Baseline instruction",
+  learningCandidateInstruction: "Candidate instruction",
+  learningTaskNumber: "Task {{ number }}",
+  learningCandidateResponse: "Candidate response",
+  learningBaselineResponse: "Baseline response",
+  learningNotJudged: "Not judged",
   learningReviewHistoryAria: "Review history and evidence",
   learningReviewHistoryCount: "Review history & evidence · {{ count }}",
   learningNoReviewYet: "No review yet. Selected work waits for six cases, 24 hours or Review now.",
+  learningJudgeCalibration: "Judge calibration",
   learningWorkCasesOne: "{{ count }} work case",
   learningWorkCasesOther: "{{ count }} work cases",
+  learningCalibrationStatusPassed: "Passed",
+  learningCalibrationStatusNotCalibrated: "Not calibrated",
   learningHideEvidence: "Hide evidence",
   learningVerificationSupported: "Verification supported",
   learningVerificationProblem: "Verification problem",
@@ -371,14 +523,18 @@ export const knowledgeEn = {
   learningShortened: "shortened",
 
   // Learning review now
+  learningReviewCallsPassed: "1 review call",
+  learningReviewCallsRunning: "1 review call after the running calibration passes",
+  learningReviewCallsDefault:
+    "1 calibration call first (up to {{ max }} if the judge grades a fixed case wrongly), then 1 review call",
   learningReviewRequestedStatus:
-    "Review requested {{ clock }}. It starts within a minute. A request expires after an hour.",
+    "Review requested {{ clock }}. It starts within a minute, after the judge is calibrated. A request expires after an hour.",
   learningReviewNow: "Review now",
   learningConfirmReviewNowAria: "Confirm review now",
   learningReviewNowConfirmOne:
-    "Review {{ count }} selected case now? This makes 1 paid Planning-model call. It uses the configured Planning model after checking your current authority, reads only the retained evidence of this case, and never repeats a call whose outcome is lost.",
+    "Review {{ count }} selected case now? This makes paid Planning-model calls: {{ calls }}. It uses the configured Planning model after checking your current authority and the pause setting, reads only the retained evidence of this case, and never repeats a call whose outcome is lost.",
   learningReviewNowConfirmOther:
-    "Review {{ count }} selected cases now? This makes 1 paid Planning-model call. It uses the configured Planning model after checking your current authority, reads only the retained evidence of these cases, and never repeats a call whose outcome is lost.",
+    "Review {{ count }} selected cases now? This makes paid Planning-model calls: {{ calls }}. It uses the configured Planning model after checking your current authority and the pause setting, reads only the retained evidence of these cases, and never repeats a call whose outcome is lost.",
   learningStartPaidReview: "Start paid review",
 
   // Learning settings

@@ -162,6 +162,51 @@ export function MonitoringHookEditor(props: {
                 {t("settingsOps.monitoringCaptureOtelPayloadsHelp")}
               </p>
             </section>
+            <section
+              class="input-advanced grid gap-2 border-t border-line-subtle pt-3"
+              aria-label={t("settingsOps.monitoringAutoImplAria")}
+            >
+              <label class="control-check">
+                <Checkbox
+                  checked={props.state.automatic()}
+                  disabled={!props.state.view()?.canDelegate && !props.state.automatic()}
+                  onCheckedChange={(checked) =>
+                    props.state.change({
+                      delegation:
+                        checked === true ? "application-fix-and-delivery" : "prepare-ticket",
+                    })
+                  }
+                />
+                <span>{t("settingsOps.monitoringEnableAutofix")}</span>
+              </label>
+              <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
+                {t("settingsOps.monitoringAutofixDesc")}
+              </p>
+              <Show when={props.state.automatic()}>
+                <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
+                  {t("settingsOps.monitoringAutofixEligibility")}
+                </p>
+                <Show when={!props.state.selected().length}>
+                  <p class="input-error m-0 wrap-anywhere max-w-[70ch] text-danger">
+                    {t("settingsOps.monitoringAutofixNeedSource")}
+                  </p>
+                </Show>
+                <label class="control-check">
+                  <Checkbox
+                    checked={current()?.confirmedBasis === props.state.basis()}
+                    onCheckedChange={(checked) =>
+                      props.state.setConfirmedBasis(checked === true ? props.state.basis() : "")
+                    }
+                  />
+                  <span>{t("settingsOps.monitoringAutofixAuthorize")}</span>
+                </label>
+              </Show>
+              <Show when={!props.state.view()?.canDelegate}>
+                <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
+                  {t("settingsOps.monitoringAutofixRequiresAccess")}
+                </p>
+              </Show>
+            </section>
           </fieldset>
           <Show when={props.state.error()}>
             <p class="input-error m-0 wrap-anywhere max-w-[70ch] text-danger" role="alert">

@@ -1,22 +1,30 @@
-import type { createDatabase } from "#db/client";
 import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
+import type { createDatabase } from "#db/client";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agent/opencode-adapter";
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { buildModelID, fixture } from "./change-agent-turns";
+import { seedMonitoringDelegation } from "./monitoring";
 
 export async function candidateReviewFixture(
   canonical?: string,
   database?: ReturnType<typeof createDatabase>,
+  autofix = false,
   environmentSetup?: Parameters<typeof fixture>[5],
 ) {
+  let monitoring: Awaited<ReturnType<typeof seedMonitoringDelegation>> | undefined;
   const owned = await fixture(
     canonical,
     undefined,
     database,
     undefined,
-    undefined,
+    autofix
+      ? async (sql, context) => {
+          monitoring = await seedMonitoringDelegation(sql, context);
+          return monitoring;
+        }
+      : undefined,
     environmentSetup,
   );
   await owned.database
@@ -108,6 +116,7 @@ export async function candidateReviewFixture(
         restoreEnvironment();
       }
     },
+    monitoring,
     turns,
     initial: initial.turn,
     commit,

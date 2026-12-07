@@ -105,10 +105,11 @@ export async function fixture(
       VALUES (${ticketID}, ${projectID}, 'Owned Build regression', ${userID})`;
       await sql`INSERT INTO kabiro.requirement_revision(id, ticket_id, ordinal, canonical_content, content_digest, created_by)
       VALUES (${revisionID}, ${ticketID}, 1, ${canonical}, ${createHash("sha256").update(canonical).digest("hex")}, ${userID})`;
-      await approvalSetup?.(sql, { userID, projectID, ticketID });
+      const basis = await approvalSetup?.(sql, { userID, projectID, ticketID });
       await environmentSetup?.(sql, { userID, projectID });
-      await sql`INSERT INTO kabiro.requirement_approval(id, ticket_id, requirement_revision_id, approved_by)
-      VALUES (${approvalID}, ${ticketID}, ${revisionID}, ${userID})`;
+      await sql`INSERT INTO kabiro.requirement_approval(id, ticket_id, requirement_revision_id, approved_by,
+        monitoring_incident_id,monitoring_policy_id)
+      VALUES (${approvalID}, ${ticketID}, ${revisionID}, ${userID},${basis?.incidentID ?? null},${basis?.policyID ?? null})`;
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, requirement_approval_id, branch_name, base_sha, state, created_by)
         VALUES (${changeID}, ${projectID}, ${ticketID}, ${approvalID}, ${`kabiro/change-${suffix}`}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id,

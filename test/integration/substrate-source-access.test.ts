@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
+import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
 import { createWorkspaceCommands } from "../../apps/kabiro/src/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../apps/kabiro/src/workspace/compute-access";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
@@ -370,6 +371,84 @@ test("source-only owner read wakes personal compute, but revocation during wake 
   }
 }, 30_000);
 
+test("background shared-editor synchronization never resumes paused canonical Source", async () => {
+  const f = await retainedReadFixture("personal");
+  const collaboration = createWorkspaceCollaboration(f.database, f.controller);
+  const actor = { userID: f.userID, sessionID: crypto.randomUUID(), kind: "person" as const };
+  const input = {
+    path: "README.md",
+    participantID: crypto.randomUUID(),
+    clientID: 1,
+    vector: "",
+  };
+  f.hub.request = async (_attemptID, _channel, _request, path) => {
+    f.requests.push(path);
+    return Response.json({
+      kind: "file",
+      content: "cmV0YWluZWQ=",
+      version: "retained-version",
+      size: 8,
+      mtime: 1,
+      ctime: 1,
+    });
+  };
+  try {
+    await collaboration.enable(f.userID, f.workspaceID, crypto.randomUUID());
+    const lease = await f.source.lease(f.workspaceID);
+    await expect(collaboration.sync(actor, f.workspaceID, input)).rejects.toThrow("paused");
+    expect(f.resumes()).toBe(1); // Initial Start only, never the passive poll.
+    expect(f.actor()?.status.state).toBe("ACTOR_STATE_SUSPENDED");
+    expect(f.requests).toEqual([]);
+    expect(await f.source.lease(f.workspaceID)).toEqual(lease);
+    // Deliberate current-file access still wakes the original Actor, not inference.
+    expect(
+      (
+        await f.controller.forward(
+          f.workspaceID,
+          f.userID,
+          "read",
+          new Request("https://kabiro.test/read", {
+            method: "POST",
+            body: '{"path":"README.md"}',
+          }),
+        )
+      ).status,
+    ).toBe(200);
+    const synchronized = await collaboration.sync(actor, f.workspaceID, input);
+    expect(synchronized.canWrite).toBe(true);
+    await collaboration.edit(actor, f.workspaceID, {
+      path: input.path,
+      revision: synchronized.revision,
+      edits: [{ offset: 8, deleteCount: 0, text: " unsaved shared buffer" }],
+    });
+    const savedBuffer = await f.database
+      .client`SELECT y_state,sync_state,disk_version FROM kabiro.workspace_shared_document
+        WHERE workspace_id=${f.workspaceID} AND path=${input.path}`;
+    await f.runtime.pause(f.attemptID);
+    const reads = f.requests.length;
+    for (let poll = 0; poll < 3; poll++)
+      await expect(collaboration.sync(actor, f.workspaceID, input)).rejects.toThrow("paused");
+    expect(f.requests).toHaveLength(reads);
+    expect(await f.source.lease(f.workspaceID)).toEqual(lease);
+    expect(
+      await f.database
+        .client`SELECT y_state,sync_state,disk_version FROM kabiro.workspace_shared_document
+        WHERE workspace_id=${f.workspaceID} AND path=${input.path}`,
+    ).toEqual(savedBuffer);
+    expect(f.resumes()).toBe(2);
+    expect(f.creates()).toBe(1);
+    // Explicit current-file reads, unlike background synchronization, still wake.
+    const retained = await collaboration.read(f.userID, f.workspaceID, input.path);
+    expect(retained.content).toBe("retained unsaved shared buffer");
+    expect(retained.dirty).toBe(true);
+    expect(f.resumes()).toBe(3);
+    expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
+  } finally {
+    await collaboration.close();
+    await f.dispose();
+  }
+}, 30_000);
+
 test("a connected cold-start Source is readable before Work readiness, without admitting a new writer", async () => {
   const f = await substrateFixture("a".repeat(40), "ticket");
   const source = createSubstrateSources(f.database, f.hub);
@@ -603,6 +682,38 @@ test.each(["personal", "ticket"] as const)(
   },
   30_000,
 );
+
+test("Source shared-edit conflicts match literal path boundaries and rename destinations", async () => {
+  const f = await substrateFixture();
+  const source = createSubstrateSources(f.database, f.hub);
+  const controller = createWorkspaceSourceController(f.database, f.hub, source);
+  try {
+    await f.database.client`INSERT INTO kabiro.workspace_shared_document
+      (workspace_id,path,y_state,disk_version,sync_state)
+      VALUES(${f.workspaceID},'dir%/unsaved.ts',${Buffer.alloc(0)},'owned-version','conflict')`;
+    const request = (path: string, destination?: string) =>
+      new Request("https://kabiro.test/source", {
+        method: "POST",
+        body: JSON.stringify({ path, destination }),
+      });
+    await expect(
+      controller.forward(f.workspaceID, f.userID, "delete", request("dir%")),
+    ).rejects.toThrow("Shared unsaved edits");
+    await expect(
+      controller.forward(f.workspaceID, f.userID, "write", request("dir%/unsaved.ts")),
+    ).rejects.toThrow("Shared unsaved edits");
+    await expect(
+      controller.forward(f.workspaceID, f.userID, "rename", request("clean", "dir%")),
+    ).rejects.toThrow("Shared unsaved edits");
+    // The literal prefix does not treat '%' as a wildcard or match 'dir' to 'dir%'.
+    await expect(
+      controller.forward(f.workspaceID, f.userID, "delete", request("dir")),
+    ).rejects.toThrow("Source is not initialized");
+  } finally {
+    await controller.close();
+    await f.dispose();
+  }
+}, 30_000);
 
 async function mutationFixture(
   state: "paused" | "pausing" | "resuming" | "stopped" | "failed" | "new" = "paused",
@@ -925,9 +1036,10 @@ test.each([
   "revoked",
   "unauthorized",
 ] as const)(
-  "unconfirmed Source wake (%s) preserves saved bytes",
+  "unconfirmed Source wake (%s) preserves saved bytes and shared buffers",
   async (scenario) => {
     const f = await mutationFixture();
+    const buffer = Buffer.from("retained unsaved shared buffer");
     let wakes = 0;
     const controller = createWorkspaceSourceController(
       f.database,
@@ -954,6 +1066,9 @@ test.each([
           },
     );
     try {
+      await f.database
+        .client`INSERT INTO kabiro.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
+        VALUES(${f.workspaceID},'app.ts',${buffer},'saved-v1','dirty')`;
       if (scenario === "unauthorized")
         await f.database.client`UPDATE kabiro.project_membership SET role='product-contributor'
           WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
@@ -966,11 +1081,17 @@ test.each([
         unauthorized: "Developer access required",
       };
       await expect(
-        controller.forward(f.workspaceID, f.userID, "write", f.request()),
+        controller.forward(f.workspaceID, f.userID, "write", f.request(), true),
       ).rejects.toThrow(expected[scenario]);
       expect(wakes).toBe(scenario === "missing-callback" || scenario === "unauthorized" ? 0 : 1);
       expect(f.calls).toEqual([]);
       expect(f.saved).toEqual({ content: "saved bytes", version: "saved-v1" });
+      const [shared] = await f.database.client<
+        { state: Buffer; syncState: string; version: string }[]
+      >`
+        SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM kabiro.workspace_shared_document
+        WHERE workspace_id=${f.workspaceID} AND path='app.ts'`;
+      expect(shared).toEqual({ state: buffer, syncState: "dirty", version: "saved-v1" });
     } finally {
       await controller.close();
       await f.dispose();
@@ -1043,12 +1164,13 @@ test("Source keeps the caller's saved-file version fence after wake", async () =
 }, 30_000);
 
 test.each(["request-abort", "controller-close", "wake-ignores-abort"] as const)(
-  "cancelled Source wake (%s) cannot dispatch a save",
+  "cancelled Source wake (%s) cannot dispatch a save or discard shared buffers",
   async (scenario) => {
     const f = await mutationFixture();
     const entered = Promise.withResolvers<AbortSignal>();
     const finish = Promise.withResolvers<void>();
     const requestAbort = new AbortController();
+    const buffer = Buffer.from("unsaved buffer retained across cancelled wake");
     const controller = createWorkspaceSourceController(f.database, f.hub, f.source, {
       async wakeForAccess(_workspaceID, _userID, signal) {
         if (!signal) throw new Error("Source wake signal missing");
@@ -1069,12 +1191,16 @@ test.each(["request-abort", "controller-close", "wake-ignores-abort"] as const)(
     let outcome: Promise<string> | undefined;
     let closed = false;
     try {
+      await f.database
+        .client`INSERT INTO kabiro.workspace_shared_document(workspace_id,path,y_state,disk_version,sync_state)
+        VALUES(${f.workspaceID},'app.ts',${buffer},'saved-v1','dirty')`;
       outcome = controller
         .forward(
           f.workspaceID,
           f.userID,
           "write",
           new Request(f.request(), { signal: requestAbort.signal }),
+          true,
         )
         .then(
           () => "unexpected mutation",
@@ -1091,6 +1217,11 @@ test.each(["request-abort", "controller-close", "wake-ignores-abort"] as const)(
       expect(await outcome).toBe("AbortError");
       expect(f.calls).toEqual([]);
       expect(f.saved).toEqual({ content: "saved bytes", version: "saved-v1" });
+      const [shared] = await f.database.client<
+        { state: Buffer; syncState: string; version: string }[]
+      >`SELECT y_state AS state,sync_state AS "syncState",disk_version AS version FROM kabiro.workspace_shared_document
+        WHERE workspace_id=${f.workspaceID} AND path='app.ts'`;
+      expect(shared).toEqual({ state: buffer, syncState: "dirty", version: "saved-v1" });
     } finally {
       requestAbort.abort();
       finish.resolve();

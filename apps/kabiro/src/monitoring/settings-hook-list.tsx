@@ -141,7 +141,9 @@ export function MonitoringHookList(props: {
                         ? hook().sourceIds.map(props.state.sourceName).join(" · ")
                         : t("settingsOps.monitoringProjectContext")}
                       {" · "}
-                      {t("settingsOps.monitoringDelegationHuman")}
+                      {hook().delegation === "prepare-ticket"
+                        ? t("settingsOps.monitoringDelegationHuman")
+                        : t("settingsOps.monitoringDelegationAutofix")}
                       {" · "}
                       <span class="tabular-nums">{receivedLabel(hook())}</span>
                     </p>
@@ -262,7 +264,9 @@ export function MonitoringHookList(props: {
                   {hook().instructions}
                 </p>
                 <p class="input-help m-0 wrap-anywhere max-w-[70ch] text-ink-muted text-xs">
-                  {t("settingsOps.monitoringDetailDelegationHuman")}
+                  {hook().delegation === "prepare-ticket"
+                    ? t("settingsOps.monitoringDetailDelegationHuman")
+                    : t("settingsOps.monitoringDetailDelegationAutofix")}
                 </p>
               </section>
               <section class="input-payload grid content-start gap-2 min-w-0">
@@ -312,7 +316,7 @@ export function MonitoringHookList(props: {
                       </small>
                     </div>
                     <span
-                      class="input-state text-xs text-ink-muted wrap-anywhere tabular-nums data-[state=enabled]:text-success data-[state=prepared]:text-success data-[state=attention]:text-danger data-[state=blocked]:text-danger data-[state=uncertain]:text-danger @max-[600px]/workspace:max-w-[10rem] @max-[600px]/workspace:text-right"
+                      class="input-state text-xs text-ink-muted wrap-anywhere tabular-nums data-[state=enabled]:text-success data-[state=prepared]:text-success data-[state=delivered]:text-success data-[state=attention]:text-danger data-[state=blocked]:text-danger data-[state=uncertain]:text-danger @max-[600px]/workspace:max-w-[10rem] @max-[600px]/workspace:text-right"
                       data-state={event().state}
                     >
                       {incidentStateLabel(event().state)}

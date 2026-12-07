@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { sampleWorkCases, sampleWorkResult } from "../../../../test/fixtures/learning";
+import {
+  calibrationCases,
+  calibrationPassed,
+} from "../../../../apps/kabiro/src/learning/calibration";
+import { calibratedResult } from "../../../../test/fixtures/learning";
 import { fixtureValue } from "../../../../test/fixtures/value";
 import {
   applyLearningEdit,
@@ -28,11 +32,11 @@ test("concrete improvements are bound to observed revisions and exact unique pas
   expect(() => applyLearningEdit("newer human writing", { before: "foo", after: "bar" })).toThrow(
     "no longer matches",
   );
-  const cases = structuredClone(sampleWorkCases);
+  const cases = structuredClone(calibrationCases);
   fixtureValue(cases[0], "cases[0]").targets = [
     { target, evidenceId: "healthy:source", text: "Start\n  foo\nEnd", truncated: false },
   ];
-  const result = sampleWorkResult();
+  const result = calibratedResult();
   result.proposals = [
     {
       title: "Use an exact passage",
@@ -56,32 +60,48 @@ test("concrete improvements are bound to observed revisions and exact unique pas
   fixtureValue(changed.proposals[0], "changed.proposals[0]").target = "input";
   expect(() => validateLearningResult(changed, cases)).toThrow("declared target");
 });
-
+test("work-review calibration checks real defects, healthy work, false alarms and missing evidence", () => {
+  const result = validateLearningResult(calibratedResult(), calibrationCases);
+  expect(calibrationPassed(result)).toBe(true);
+  for (let index = 0; index < result.cases.length; index++) {
+    const changed = structuredClone(result);
+    const item = fixtureValue(changed.cases[index], "changed.cases[index]");
+    item.fulfillment = item.fulfillment === "problem" ? "supported" : "problem";
+    expect(calibrationPassed(changed)).toBe(false);
+  }
+  for (const item of result.cases.filter((item) => item.verification !== "unknown")) {
+    const changed = structuredClone(result);
+    fixtureValue(
+      changed.cases.find((value) => value.caseId === item.caseId),
+      item.caseId,
+    ).verification = "unknown";
+    expect(calibrationPassed(changed)).toBe(false);
+  }
+});
 test("the reviewer cannot invent identities, omit cases or use a task as outcome evidence", () => {
-  const result = sampleWorkResult();
+  const result = calibratedResult();
   const missing = structuredClone(result);
   missing.cases.pop();
-  expect(() => validateLearningResult(missing, sampleWorkCases)).toThrow("every admitted case");
+  expect(() => validateLearningResult(missing, calibrationCases)).toThrow("every admitted case");
   const duplicate = structuredClone(result);
   duplicate.cases[1] = fixtureValue(duplicate.cases[0], "duplicate.cases[0]");
-  expect(() => validateLearningResult(duplicate, sampleWorkCases)).toThrow("every admitted case");
+  expect(() => validateLearningResult(duplicate, calibrationCases)).toThrow("every admitted case");
   const invented = structuredClone(result);
   fixtureValue(invented.cases[0], "invented.cases[0]").evidenceIds = ["not-observed"];
-  expect(() => validateLearningResult(invented, sampleWorkCases)).toThrow("unobserved evidence");
+  expect(() => validateLearningResult(invented, calibrationCases)).toThrow("unobserved evidence");
   const task = structuredClone(result);
   fixtureValue(task.cases[0], "task.cases[0]").evidenceIds = ["healthy:task"];
-  expect(() => validateLearningResult(task, sampleWorkCases)).toThrow("Missing work evidence");
+  expect(() => validateLearningResult(task, calibrationCases)).toThrow("Missing work evidence");
   const finding = structuredClone(result);
   finding.findings.push({
-    caseIds: ["work:healthy"],
+    caseIds: ["calibration:healthy"],
     evidenceIds: ["healthy:task"],
     dimension: "method",
     cause: "Guess",
     observation: "Unsupported",
   });
-  expect(() => validateLearningResult(finding, sampleWorkCases)).toThrow("observed work");
+  expect(() => validateLearningResult(finding, calibrationCases)).toThrow("observed work");
 });
-
 test("sampling is stable, every failed outcome is eligible, and quiet projects reach the age trigger", () => {
   const selected = Array.from({ length: 1000 }, (_, index) =>
     sampleLearningCase(`turn:${index}`, "completed"),
@@ -96,7 +116,7 @@ test("sampling is stable, every failed outcome is eligible, and quiet projects r
   expect(sampleLearningCase("any", "completed", ["skipped-checks"])).toBe(true);
   const now = Date.parse("2026-10-26T12:00:00Z");
   const young = {
-    ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+    ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
     settledAt: new Date(now).toISOString(),
   };
   expect(learningBatchDue([], now)).toBe(false);

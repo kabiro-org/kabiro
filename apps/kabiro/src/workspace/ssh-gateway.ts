@@ -150,9 +150,12 @@ export function createWorkspaceSSHGateway(services: {
           return json({ error: "Unauthorized" }, 401);
         }
 
-        await services.database.client.begin((sql) =>
+        const auth = await services.database.client.begin((sql) =>
           workspaceAuthorityIn(sql, workspaceID, keyOwner.userID),
         );
+        if (auth.permission !== "collaborate") {
+          throw new CommandError("forbidden", "Developer Workspace access is required for SSH");
+        }
         const attemptID = await demandCompute(workspaceID, keyOwner.userID, true);
         if (!services.runtimeHub.ready(attemptID)) {
           throw new CommandError("unavailable", "Workspace SSH runtime is not connected");

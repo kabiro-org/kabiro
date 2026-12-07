@@ -6,13 +6,16 @@ import {
   learningCase,
   sampleLearningCase,
 } from "#domain/conversation/learning";
+import { retainLearningArtifactsIn } from "../../apps/kabiro/src/learning/artifacts";
+import { learningEnabledIn } from "../../apps/kabiro/src/learning/authority";
+import { calibrationCases } from "../../apps/kabiro/src/learning/calibration";
 import { pendingReviewRequests } from "../../apps/kabiro/src/learning/requests";
 import { createLearningService } from "../../apps/kabiro/src/learning/service";
 import { collectLearningCases } from "../../apps/kabiro/src/learning/sources";
 import { createLearningWorker } from "../../apps/kabiro/src/learning/worker";
 import { fixture } from "../fixtures/change-agent-turns";
 import { kabiroProcess } from "../fixtures/kabiro-process";
-import { sampleWorkCases } from "../fixtures/learning";
+import { calibratedResult } from "../fixtures/learning";
 import { fixtureValue } from "../fixtures/value";
 import { verificationReceipt } from "../fixtures/verification";
 
@@ -29,8 +32,8 @@ test("Input learning uses published outcomes and saved instructions, never raw w
     while (!sampleLearningCase(`monitoring:${incident}`, "completed"))
       incident = crypto.randomUUID();
     await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
-        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${owned.userID},'Inspect the connected source and prepare requirements.')`;
+      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
+        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket','Inspect the connected source and prepare requirements.')`;
       await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,
         title,context,state,reason,diagnosis,skill_assignment,settled_at)
         VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},
@@ -71,7 +74,7 @@ test("setup evidence requires current management, independently of Developer sta
     const review = crypto.randomUUID(),
       proposal = crypto.randomUUID();
     const source: LearningCase = {
-      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
       id: "owned:setup-review",
       projectId: owned.projectID,
       ownerId: owned.userID,
@@ -101,9 +104,9 @@ test("setup evidence requires current management, independently of Developer sta
       findings: [],
       proposals: [content],
     };
-    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,
+    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,
       input,input_digest,result,owner_token,owner_expires_at,completed_at)
-      VALUES(${review},${owned.projectID},${owned.userID},false,${owned.userID},'work-review/v1','owned','completed',
+      VALUES(${review},${owned.projectID},${owned.userID},false,${owned.userID},'work','work-review/v1','owned','owned-setup','completed',
         ${JSON.stringify([source])}::jsonb,${"a".repeat(64)},${JSON.stringify(result)}::jsonb,${crypto.randomUUID()},now(),now())`;
     await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected,batch_id)
       VALUES(${source.id},${owned.projectID},${owned.userID},${owned.userID},false,'setup','completed',${source.settledAt},${JSON.stringify(source)}::jsonb,true,${review})`;
@@ -303,6 +306,13 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
         SET loaded_skill_revision_ids = loaded_skill_revision_ids || to_jsonb(${skill.id}::text)
         WHERE id=${turn}`;
     }
+    await database.client.begin((sql) =>
+      retainLearningArtifactsIn(sql, { id: turn, command: input }, [
+        { reference: "code:first:src/a.ts", body: "ログ".repeat(1_500), truncated: false },
+        { reference: "code:second:src/b.ts", body: "ログ".repeat(1_500), truncated: false },
+        { reference: "code:third:src/c.ts", body: "ログ".repeat(1_500), truncated: false },
+      ]),
+    );
     await database.client`UPDATE kabiro.agent_turn SET state='completed',owner_token=NULL,owner_expires_at=NULL
       WHERE id=${turn}`;
     const branch = `kabiro/change-${owned.projectID.replaceAll("-", "").slice(0, 12)}`;
@@ -357,6 +367,9 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
     ).toBe(true);
     for (const target of snapshot.targets)
       expect(snapshot.evidence.some((item) => item.id === target.evidenceId)).toBe(true);
+    expect(snapshot.evidence.some((item) => item.id.endsWith(":source:0") && item.truncated)).toBe(
+      true,
+    );
     const native = fixtureValue(
       snapshot.evidence.find((item) => item.id === `turn:${turn}:native-tools`),
       "reserved native evidence",
@@ -391,7 +404,7 @@ test("long source excerpts cannot starve approved scope, Verification or editabl
   }
 }, 60_000);
 
-test("retrospective review is batched, private, immutable and never inferred by Settings reads", async () => {
+test("retrospective review is calibrated, batched, private, immutable and never inferred by Settings reads", async () => {
   const host = await kabiroProcess();
   const database = host.connect();
   const previous = {
@@ -407,7 +420,7 @@ test("retrospective review is batched, private, immutable and never inferred by 
     await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
       VALUES(${owned.projectID},${other},'developer',true,${owned.userID})`;
     const source: LearningCase = {
-      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
       id: "owned:case",
       projectId: owned.projectID,
       ownerId: null,
@@ -434,6 +447,8 @@ test("retrospective review is batched, private, immutable and never inferred by 
         await input.authorize();
         await input.usage.begin();
         await input.usage.settle("completed");
+        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:"))
+          return calibratedResult();
         return {
           cases: input.cases.map((item) => ({
             caseId: item.id,
@@ -462,8 +477,11 @@ test("retrospective review is batched, private, immutable and never inferred by 
     workers.push(worker);
     await Promise.all([worker.sweep(), worker.sweep()]);
     expect(calls).toBe(1);
+    expect((await service.get(owned.userID, owned.projectID)).reviews[0]?.calibrated).toBe(true);
     await worker.sweep();
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
+    await worker.sweep();
+    expect(calls).toBe(2);
     const view = await service.get(owned.userID, owned.projectID);
     expect(view.proposals).toHaveLength(1);
     const proposal = fixtureValue(view.proposals[0], "view.proposals[0]");
@@ -487,15 +505,28 @@ test("retrospective review is batched, private, immutable and never inferred by 
       await database.client`SELECT author_kind FROM kabiro.ticket_document_revision WHERE ticket_id=${created.ticketId}`;
     expect(document?.["author_kind"]).toBe("ai");
     for (let index = 0; index < 13; index++)
-      await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,
-        state,input,input_digest,owner_token,owner_expires_at,completed_at)
-        VALUES(${crypto.randomUUID()},${owned.projectID},NULL,false,${owned.userID},'work-review/v1','owned',
-          'failed','[]'::jsonb,${"c".repeat(64)},${crypto.randomUUID()},now(),now())`;
+      await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,
+        judge_key,state,input,input_digest,owner_token,owner_expires_at,completed_at)
+        VALUES(${crypto.randomUUID()},${owned.projectID},NULL,false,${owned.userID},'calibration','work-review/v1','owned',
+          ${`owned:recent:${index}`},'failed','[]'::jsonb,${"c".repeat(64)},${crypto.randomUUID()},now(),now())`;
     expect(
       (await service.get(owned.userID, owned.projectID)).reviews.some(
         (review) => review.id === proposal.reviewId,
       ),
     ).toBe(true);
+    const pause = {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "project",
+      expectedVersion: 0,
+      enabled: false,
+    };
+    await service.set(owned.userID, pause);
+    await service.set(owned.userID, pause);
+    expect((await service.get(owned.userID, owned.projectID, true)).enabled).toBe(false);
+    await expect(service.set(owned.userID, { ...pause, enabled: true })).rejects.toThrow(
+      "identity",
+    );
     // A private proposal cannot leak even to another Project manager.
     const privateSource = { ...source, id: "owned:private", ownerId: owned.userID };
     await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
@@ -539,6 +570,85 @@ test("source collection retains real personal scope and never treats an unsuppor
     await database.client`INSERT INTO kabiro.agent_turn(id,command_id,project_id,conversation_id,created_by,input,input_digest,authority,state,outcome_summary)
       VALUES(${turn},${command},${owned.projectID},${conversation},${owned.userID},${JSON.stringify(input)}::jsonb,${"a".repeat(64)},
       ${JSON.stringify({ mode: "plan", conversationVersion: 1, modelId: "owned" })}::jsonb,'completed','Private observation')`;
+    const artifacts = [
+      { reference: "knowledge:empty:v1", body: " \n ", truncated: false },
+      {
+        reference: "knowledge:owned:v1",
+        body: "Actual source read. MAX_RETRIES = 3.",
+        truncated: false,
+      },
+      { reference: "knowledge:bounded:v1", body: "x".repeat(2_100), truncated: false },
+      { reference: "r".repeat(410), body: "Retained excerpt.", truncated: true },
+      { reference: "knowledge:ignored:v1", body: "Outside the artifact count.", truncated: false },
+    ];
+    await expect(
+      database.client.begin(async (sql) => {
+        await retainLearningArtifactsIn(sql, { id: turn, command: input }, artifacts);
+        throw new Error("Owned retention rollback");
+      }),
+    ).rejects.toThrow("Owned retention rollback");
+    const [rolledBack] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(rolledBack?.learning_artifacts).toEqual([]);
+    await database.client.begin((sql) =>
+      retainLearningArtifactsIn(sql, { id: turn, command: input }, artifacts),
+    );
+    const [retained] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(retained?.learning_artifacts).toEqual(
+      artifacts.slice(1, 4).map((artifact, ordinal) => ({
+        ordinal,
+        reference: artifact.reference.slice(0, 400),
+        body: artifact.body.slice(0, 2_000),
+        truncated: artifact.truncated || artifact.body.length > 2_000,
+      })),
+    );
+    const policy = createLearningService(database);
+    await policy.set(owned.userID, {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "personal",
+      expectedVersion: 0,
+      enabled: false,
+    });
+    await database.client.begin(async (sql) => {
+      expect(await learningEnabledIn(sql, owned.projectID, owned.userID)).toBe(false);
+      expect(await learningEnabledIn(sql, owned.projectID, null)).toBe(true);
+      expect(await learningEnabledIn(sql, owned.projectID, crypto.randomUUID())).toBe(true);
+    });
+    await expect(
+      database.client.begin(async (sql) => {
+        await sql`UPDATE kabiro.project
+          SET learning_policy=jsonb_set(
+            coalesce(learning_policy,'{}'::jsonb),
+            ARRAY['project']::text[],
+            jsonb_build_object('enabled',false,'automaticSkills',false,'version',1,'updatedBy',${owned.userID}::text,'updatedAt',to_jsonb(now()))
+          )
+          WHERE id=${owned.projectID}`;
+        expect(await learningEnabledIn(sql, owned.projectID, null)).toBe(false);
+        expect(await learningEnabledIn(sql, owned.projectID, crypto.randomUUID())).toBe(false);
+        throw new Error("Owned policy rollback");
+      }),
+    ).rejects.toThrow("Owned policy rollback");
+    await database.client.begin(async (sql) => {
+      expect(await learningEnabledIn(sql, owned.projectID, null)).toBe(true);
+    });
+    // Pausing fences new retention even if called from an already admitted Turn.
+    await database.client.begin((sql) =>
+      retainLearningArtifactsIn(sql, { id: turn, command: input }, [
+        { reference: "knowledge:paused:v1", body: "Must not be retained.", truncated: false },
+      ]),
+    );
+    const [paused] = await database.client<{ learning_artifacts: unknown[] }[]>`
+      SELECT learning_artifacts FROM kabiro.agent_turn WHERE id=${turn}`;
+    expect(paused?.learning_artifacts).toHaveLength(3);
+    await policy.set(owned.userID, {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "personal",
+      expectedVersion: 1,
+      enabled: true,
+    });
     await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,settled_at,outcome)
       VALUES(${`turn:${turn}`},${owned.projectID},${owned.userID},'research','mastra','owned','owned',now(),'completed'),
       ('unsupported:owned',${owned.projectID},${owned.userID},'research','mastra','owned','owned',now(),'completed')`;
@@ -552,6 +662,11 @@ test("source collection retains real personal scope and never treats an unsuppor
       rows.find((row) => row["id"] === `turn:${turn}`)?.["snapshot"],
     );
     expect(saved.activity).toBe("project-message");
+    expect(saved.evidence.find((item) => item.id.endsWith(":source:0"))).toMatchObject({
+      body: "knowledge:owned:v1\nActual source read. MAX_RETRIES = 3.",
+      truncated: false,
+    });
+    expect(saved.evidence.find((item) => item.id.endsWith(":source:1"))?.truncated).toBe(true);
     expect(JSON.stringify(rows.find((row) => row["id"] === "unsupported:owned"))).not.toContain(
       '"kind":"outcome"',
     );
@@ -647,6 +762,100 @@ test("a Wiki generation is one reviewed case with the generation outcome, even a
   }
 }, 60_000);
 
+async function calibrationSweeps(wrongGrades: number, lostCall = false) {
+  const host = await kabiroProcess();
+  const database = host.connect();
+  const previous = {
+    url: process.env["KABIRO_MODEL_BASE_URL"],
+    key: process.env["KABIRO_MODEL_API_KEY"],
+  };
+  const workers: ReturnType<typeof createLearningWorker>[] = [];
+  try {
+    const owned = await fixture(undefined, undefined, database);
+    await database.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+    const source: LearningCase = {
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
+      id: "owned:calibration-retry",
+      projectId: owned.projectID,
+      ownerId: null,
+      settledAt: new Date(Date.now() - 25 * 60 * 60_000).toISOString(),
+    };
+    await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected)
+      VALUES(${source.id},${owned.projectID},NULL,${owned.userID},false,'research','completed',${source.settledAt},${JSON.stringify(source)}::jsonb,true)`;
+    process.env["KABIRO_MODEL_BASE_URL"] = "https://owned.invalid/v1";
+    process.env["KABIRO_MODEL_API_KEY"] = "owned-not-a-real-key";
+    const calls: string[] = [];
+    let remaining = wrongGrades;
+    const worker = createLearningWorker(database, {
+      signingKey: "owned-signing-key",
+      review: async (input) => {
+        await input.authorize();
+        await input.usage.begin();
+        await input.usage.settle("completed");
+        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:")) {
+          calls.push("calibration");
+          if (lostCall) throw new Error("The connection was lost after the request was sent");
+          const result = calibratedResult();
+          if (remaining-- > 0)
+            fixtureValue(
+              result.cases.find((item) => item.caseId === "calibration:defect"),
+              "defect verdict",
+            ).fulfillment = "supported";
+          return result;
+        }
+        calls.push("work");
+        return {
+          cases: input.cases.map((item) => ({
+            caseId: item.id,
+            fulfillment: "supported",
+            rework: "necessary",
+            verification: "unknown",
+            explanation: "The answer agrees with the exact source.",
+            evidenceIds: item.evidence.map((value) => value.id),
+          })),
+          findings: [],
+          proposals: [],
+        } satisfies LearningResult;
+      },
+    });
+    workers.push(worker);
+    for (let sweep = 0; sweep < 6; sweep++) await worker.sweep();
+    const reviews = await database.client<
+      { kind: string; state: string; calibrated: boolean | null }[]
+    >`
+      SELECT kind,state,calibrated FROM kabiro.learning_review ORDER BY created_at`;
+    return { calls, reviews };
+  } finally {
+    for (const worker of workers) worker.close();
+    if (previous.url === undefined) delete process.env["KABIRO_MODEL_BASE_URL"];
+    else process.env["KABIRO_MODEL_BASE_URL"] = previous.url;
+    if (previous.key === undefined) delete process.env["KABIRO_MODEL_API_KEY"];
+    else process.env["KABIRO_MODEL_API_KEY"] = previous.key;
+    await database.client.end({ timeout: 2 });
+    await host.dispose();
+  }
+}
+
+test("one unlucky calibration grade is repeated, then work review proceeds", async () => {
+  const { calls, reviews } = await calibrationSweeps(2);
+  expect(calls).toEqual(["calibration", "calibration", "calibration", "work"]);
+  expect(reviews.map((item) => item.calibrated)).toEqual([false, false, true, null]);
+}, 60_000);
+
+test("a judge that keeps grading the fixed cases wrongly stops after three paid calibrations", async () => {
+  const { calls, reviews } = await calibrationSweeps(10);
+  expect(calls).toEqual(["calibration", "calibration", "calibration"]);
+  expect(reviews.every((item) => item.kind === "calibration" && item.calibrated === false)).toBe(
+    true,
+  );
+}, 60_000);
+
+test("a calibration call with an unknown outcome is never repeated", async () => {
+  const { calls, reviews } = await calibrationSweeps(0, true);
+  expect(calls).toEqual(["calibration"]);
+  expect(reviews.map((item) => item.state)).toEqual(["uncertain"]);
+}, 60_000);
+
 async function reviewNowFixture<T>(
   run: (context: {
     database: ReturnType<Awaited<ReturnType<typeof kabiroProcess>>["connect"]>;
@@ -679,6 +888,10 @@ async function reviewNowFixture<T>(
         await input.authorize();
         await input.usage.begin();
         await input.usage.settle("completed");
+        if (fixtureValue(input.cases[0], "input.cases[0]").id.startsWith("calibration:")) {
+          calls.push("calibration");
+          return calibratedResult();
+        }
         calls.push("work");
         batches.push(input.cases.length);
         if (workResult) return workResult(input.cases);
@@ -706,7 +919,7 @@ async function reviewNowFixture<T>(
       worker,
       fresh: async (id, ownerId = null) => {
         const source: LearningCase = {
-          ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+          ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
           id,
           projectId: owned.projectID,
           ownerId,
@@ -790,22 +1003,27 @@ test("pending Review now requests preserve exact visibility, strict timestamps a
       expect(
         await pendingReviewRequests(sql, { projectId: owned.projectID, ownerId: owned.userID }),
       ).toEqual([personal]);
-      async function review(scope: typeof shared, equalToRequest = false) {
-        await sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,
-          rubric,model_id,state,input,input_digest,owner_token,owner_expires_at,created_at)
+      async function review(
+        scope: typeof shared,
+        kind: "work" | "calibration",
+        equalToRequest = false,
+      ) {
+        await sql`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,
+          rubric,model_id,judge_key,state,input,input_digest,owner_token,owner_expires_at,created_at)
           VALUES(${crypto.randomUUID()},${scope.projectId},${scope.ownerId},${scope.developerOnly},${owned.userID},
-            'work-review/v1','owned','uncertain','[]'::jsonb,
+            ${kind},'work-review/v1','owned','owned-request-selector','uncertain','[]'::jsonb,
             ${"a".repeat(64)},${crypto.randomUUID()},now(),
             CASE WHEN ${equalToRequest} THEN
               (SELECT created_at FROM kabiro.audit_event WHERE id=${scope.id})
               ELSE now()-interval '1 second' END)`;
       }
-      await review(shared, true);
-      await review(developer);
-      await review(otherPersonal);
-      await review(otherProject);
+      await review(shared, "calibration");
+      await review(shared, "work", true);
+      await review(developer, "work");
+      await review(otherPersonal, "work");
+      await review(otherProject, "work");
       expect(await pendingReviewRequests(sql)).toEqual([shared, personal]);
-      await review(shared);
+      await review(shared, "work");
       expect(await pendingReviewRequests(sql)).toEqual([personal]);
       const fresh = [];
       for (let index = 0; index < 10; index++)
@@ -833,9 +1051,13 @@ test.each(["allowlisted", "unknown", "proposal-link"] as const)(
       async ({ database, owned, service, calls, worker, fresh }) => {
         await fresh("rejection:owned-original");
         await service.reviewNow(owned.userID, reviewNow(owned.projectID, 1));
+        await worker.sweep(); // The existing calibration gate is unchanged.
         await worker.sweep();
         const view = await service.get(owned.userID, owned.projectID);
-        const failed = fixtureValue(view.reviews[0], "failed review");
+        const failed = fixtureValue(
+          view.reviews.find((item) => item.kind === "work"),
+          "failed review",
+        );
         expect(failed.state).toBe("failed");
         expect(failed.result).toBeNull();
         expect(failed.reason).toBe(reason);
@@ -849,11 +1071,17 @@ test.each(["allowlisted", "unknown", "proposal-link"] as const)(
         expect(usage?.outcome).toBe("completed");
         expect(view.waiting).toBe(0);
         expect(view.proposals).toHaveLength(0);
+        expect(view.comparisons).toHaveLength(0);
         expect(view.applications).toHaveLength(0);
         expect(await database.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
+        expect(
+          await database.client`SELECT id FROM kabiro.operation WHERE kind='learning.trial'`,
+        ).toHaveLength(0);
         for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
-        expect(calls).toEqual(["work"]);
-        expect(await database.client`SELECT id FROM kabiro.learning_review`).toHaveLength(1);
+        expect(calls).toEqual(["calibration", "work"]);
+        expect(
+          await database.client`SELECT id FROM kabiro.learning_review WHERE kind='work'`,
+        ).toHaveLength(1);
       },
       (cases) => {
         if (kind === "unknown")
@@ -907,19 +1135,20 @@ test("a new Review now command cannot re-review retained completed cases", async
     await fresh("reviewed:original");
     await service.reviewNow(owned.userID, reviewNow(owned.projectID, 1));
     for (let sweep = 0; sweep < 4; sweep++) await worker.sweep();
-    const original = await database.client`SELECT id,input,result FROM kabiro.learning_review`;
+    const original =
+      await database.client`SELECT id,input,result FROM kabiro.learning_review WHERE kind='work'`;
     expect(original).toHaveLength(1);
     await expect(service.reviewNow(owned.userID, reviewNow(owned.projectID, 1))).rejects.toThrow(
       "No selected case is waiting for a review.",
     );
-    expect(calls).toEqual(["work"]);
-    expect(await database.client`SELECT id,input,result FROM kabiro.learning_review`).toEqual(
-      original,
-    );
+    expect(calls).toEqual(["calibration", "work"]);
+    expect(
+      await database.client`SELECT id,input,result FROM kabiro.learning_review WHERE kind='work'`,
+    ).toEqual(original);
   });
 }, 60_000);
 
-test("Review now starts a bounded batch for fresh cases once, idempotently, within the confirmed size", async () => {
+test("Review now starts the calibrated batch for fresh cases once, idempotently, within the confirmed size", async () => {
   await reviewNowFixture(async ({ database, owned, service, calls, batches, worker, fresh }) => {
     for (const id of ["now:1", "now:2", "now:3"]) await fresh(id);
     for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
@@ -927,6 +1156,7 @@ test("Review now starts a bounded batch for fresh cases once, idempotently, with
     const before = await service.get(owned.userID, owned.projectID);
     expect(before.waiting).toBe(3);
     expect(before.reviewRequestedAt).toBeNull();
+    expect(before.calibration.state).toBe("none");
 
     const command = reviewNow(owned.projectID, 2);
     expect(await service.reviewNow(owned.userID, command)).toEqual({ cases: 2 });
@@ -943,27 +1173,29 @@ test("Review now starts a bounded batch for fresh cases once, idempotently, with
     const requested = await service.get(owned.userID, owned.projectID);
     expect(requested.reviewRequestedAt).not.toBeNull();
 
+    // The request survives the judge's first calibration, then reviews only the confirmed cases.
     for (let sweep = 0; sweep < 4; sweep++) await worker.sweep();
-    expect(calls).toEqual(["work"]);
+    expect(calls).toEqual(["calibration", "work"]);
     expect(batches).toEqual([2]);
     const after = await service.get(owned.userID, owned.projectID);
     expect(after.reviewRequestedAt).toBeNull();
     expect(after.waiting).toBe(1);
+    expect(after.calibration).toMatchObject({ state: "passed", attempts: 0 });
     // A consumed request never starts another review for the remaining young case.
     for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
-    expect(calls).toEqual(["work"]);
+    expect(calls).toEqual(["calibration", "work"]);
     expect(
       await database.client`SELECT id FROM kabiro.learning_case WHERE batch_id IS NOT NULL`,
     ).toHaveLength(2);
     // Retrying the same receipt after settlement still answers, without another request.
     expect(await service.reviewNow(owned.userID, command)).toEqual({ cases: 2 });
     await worker.sweep();
-    expect(calls).toEqual(["work"]);
+    expect(calls).toEqual(["calibration", "work"]);
   });
 }, 90_000);
 
-test("Review now keeps authority and eligibility rules of the automatic batch", async () => {
-  await reviewNowFixture(async ({ database, owned, service, fresh }) => {
+test("Review now keeps authority, pause and eligibility rules of the automatic batch", async () => {
+  await reviewNowFixture(async ({ database, owned, service, calls, worker, fresh }) => {
     await expect(service.reviewNow(owned.userID, reviewNow(owned.projectID, 1))).rejects.toThrow(
       "No selected case",
     );
@@ -978,6 +1210,37 @@ test("Review now keeps authority and eligibility rules of the automatic batch", 
     await expect(
       service.reviewNow(owned.userID, reviewNow(owned.projectID, 1, true)),
     ).rejects.toThrow();
+
+    const policy = {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "project" as const,
+      expectedVersion: 0,
+      enabled: false,
+      automaticSkills: false,
+    };
+    await service.set(owned.userID, policy);
+    await expect(service.reviewNow(owned.userID, reviewNow(owned.projectID, 1))).rejects.toThrow(
+      "paused",
+    );
+    await service.set(owned.userID, {
+      ...policy,
+      commandId: crypto.randomUUID(),
+      expectedVersion: 1,
+      enabled: true,
+    });
+
+    // Pausing after the request fences the paid call the request would have started.
+    await service.reviewNow(owned.userID, reviewNow(owned.projectID, 1));
+    await service.set(owned.userID, {
+      ...policy,
+      commandId: crypto.randomUUID(),
+      expectedVersion: 2,
+      enabled: false,
+    });
+    for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
+    expect(calls).toEqual([]);
+    expect(await database.client`SELECT id FROM kabiro.learning_review`).toHaveLength(0);
   });
 }, 90_000);
 
@@ -989,10 +1252,10 @@ test("Review now of private work needs only its owner and never reviews shared c
       service.reviewNow(owned.userID, { ...reviewNow(owned.projectID, 1), scope: "personal" }),
     ).resolves.toEqual({ cases: 1 });
     for (let sweep = 0; sweep < 4; sweep++) await worker.sweep();
-    expect(calls).toEqual(["work"]);
+    expect(calls).toEqual(["calibration", "work"]);
     expect(batches).toEqual([1]);
     const reviews = await database.client<{ ownerId: string | null; reviewerId: string }[]>`
-      SELECT owner_id AS "ownerId",reviewer_id AS "reviewerId" FROM kabiro.learning_review`;
+      SELECT owner_id AS "ownerId",reviewer_id AS "reviewerId" FROM kabiro.learning_review WHERE kind='work'`;
     expect([...reviews]).toEqual([{ ownerId: owned.userID, reviewerId: owned.userID }]);
     expect(
       await database.client`SELECT id FROM kabiro.learning_case WHERE id='shared:1' AND batch_id IS NULL`,
@@ -1005,13 +1268,14 @@ test("proposal persistence failure rolls back review settlement without releasin
     async ({ database, owned, service, calls, worker, fresh }) => {
       await fresh("rollback:work-review");
       await service.reviewNow(owned.userID, reviewNow(owned.projectID, 1));
+      await worker.sweep();
       await database.client`CREATE FUNCTION kabiro.reject_owned_learning_proposal() RETURNS trigger
         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Owned proposal persistence failed'; END $$`;
       await database.client`CREATE TRIGGER reject_owned_learning_proposal BEFORE INSERT
         ON kabiro.learning_proposal FOR EACH ROW EXECUTE FUNCTION kabiro.reject_owned_learning_proposal()`;
       await worker.sweep();
       const [review] = await database.client<{ id: string; state: string; result: unknown }[]>`
-        SELECT id,state,result FROM kabiro.learning_review`;
+        SELECT id,state,result FROM kabiro.learning_review WHERE kind='work'`;
       expect(review).toMatchObject({ state: "uncertain", result: null });
       const [source] = await database.client<{ batch: string; snapshot: LearningCase }[]>`
         SELECT batch_id AS batch,snapshot FROM kabiro.learning_case WHERE id='rollback:work-review'`;
@@ -1020,10 +1284,13 @@ test("proposal persistence failure rolls back review settlement without releasin
       expect(await database.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
       await database.client`DROP TRIGGER reject_owned_learning_proposal ON kabiro.learning_proposal`;
       await database.client`DROP FUNCTION kabiro.reject_owned_learning_proposal()`;
-      const retained = await database.client`SELECT * FROM kabiro.learning_review`;
+      const retained =
+        await database.client`SELECT * FROM kabiro.learning_review WHERE kind='work'`;
       for (let sweep = 0; sweep < 3; sweep++) await worker.sweep();
-      expect(calls).toEqual(["work"]);
-      expect(await database.client`SELECT * FROM kabiro.learning_review`).toEqual(retained);
+      expect(calls).toEqual(["calibration", "work"]);
+      expect(await database.client`SELECT * FROM kabiro.learning_review WHERE kind='work'`).toEqual(
+        retained,
+      );
     },
     (cases) => ({
       cases: cases.map((source) => ({
@@ -1056,7 +1323,7 @@ test("legacy per-call Wiki cases stay retained but no longer count toward metric
     const legacy = `wiki:${generation}:${crypto.randomUUID()}`;
     const settled = new Date(Date.now() - 26 * 60 * 60_000).toISOString();
     const snapshot = {
-      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
       id: legacy,
       projectId: owned.projectID,
       ownerId: null,
@@ -1082,9 +1349,9 @@ test("legacy per-call Wiki cases stay retained but no longer count toward metric
       proposals: [],
     };
     const old = { ...snapshot, id: `wiki:${generation}:${crypto.randomUUID()}` };
-    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,
+    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,
       input,input_digest,result,owner_token,owner_expires_at,completed_at)
-      VALUES(${reviewed},${owned.projectID},NULL,false,${owned.userID},'work-review/v1','owned','completed',
+      VALUES(${reviewed},${owned.projectID},NULL,false,${owned.userID},'work','work-review/v1','owned','owned-legacy','completed',
         ${JSON.stringify([old])}::jsonb,${"a".repeat(64)},${JSON.stringify({ ...result, cases: [{ ...result.cases[0], caseId: old.id }] })}::jsonb,
         ${crypto.randomUUID()},now(),now())`;
     await database.client`INSERT INTO kabiro.learning_case(id,project_id,owner_id,reviewer_id,developer_only,activity,outcome,settled_at,snapshot,selected,batch_id)
@@ -1104,20 +1371,37 @@ test("legacy per-call Wiki cases stay retained but no longer count toward metric
       cases: 1,
     });
     for (let sweep = 0; sweep < 4; sweep++) await worker.sweep();
-    expect(calls).toEqual(["work"]);
+    expect(calls).toEqual(["calibration", "work"]);
     expect(
       await database.client`SELECT id FROM kabiro.learning_case WHERE id=${legacy} AND batch_id IS NOT NULL`,
     ).toHaveLength(0);
   });
 }, 90_000);
 
-test("revoking Project membership fences new private learning evidence", async () => {
+test("pausing private learning fences new retained evidence without changing shared Project authority", async () => {
   const host = await kabiroProcess();
   const database = host.connect();
   try {
     const owned = await fixture(undefined, undefined, database);
+    const service = createLearningService(database);
+    await service.set(owned.userID, {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "personal",
+      expectedVersion: 0,
+      enabled: false,
+    });
     await database.client`INSERT INTO kabiro.usage_operation(id,project_id,user_id,purpose,engine,provider,model,settled_at,outcome)
-      VALUES('owned:private-member',${owned.projectID},${owned.userID},'research','mastra','owned','owned',now(),'completed')`;
+      VALUES('owned:paused-private',${owned.projectID},${owned.userID},'research','mastra','owned','owned',now(),'completed')`;
+    await collectLearningCases(database);
+    expect(await database.client`SELECT id FROM kabiro.learning_case`).toHaveLength(0);
+    await service.set(owned.userID, {
+      commandId: crypto.randomUUID(),
+      projectId: owned.projectID,
+      scope: "personal",
+      expectedVersion: 1,
+      enabled: true,
+    });
     await collectLearningCases(database);
     expect(await database.client`SELECT id FROM kabiro.learning_case`).toHaveLength(1);
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
@@ -1144,7 +1428,7 @@ test("an uncertain paid review is never replayed, and private proposals require 
     process.env["KABIRO_MODEL_BASE_URL"] = "https://owned.invalid/v1";
     process.env["KABIRO_MODEL_API_KEY"] = "owned-not-a-real-key";
     const source: LearningCase = {
-      ...fixtureValue(sampleWorkCases[0], "sampleWorkCases[0]"),
+      ...fixtureValue(calibrationCases[0], "calibrationCases[0]"),
       id: "owned:uncertain",
       projectId: owned.projectID,
       ownerId: owned.userID,
@@ -1158,16 +1442,21 @@ test("an uncertain paid review is never replayed, and private proposals require 
       review: async (input) => {
         calls++;
         await input.usage.begin();
+        if (calls === 1) {
+          await input.usage.settle("completed");
+          return calibratedResult();
+        }
         throw new Error("Response lost after paid acceptance");
       },
     });
     await worker.sweep();
     await worker.sweep();
     await worker.sweep();
-    expect(calls).toBe(1);
+    await worker.sweep();
+    expect(calls).toBe(2);
     const [uncertain] = await database.client<
       { id: string; state: string }[]
-    >`SELECT id,state FROM kabiro.learning_review`;
+    >`SELECT id,state FROM kabiro.learning_review WHERE kind='work'`;
     expect(uncertain?.state).toBe("uncertain");
     expect(await database.client`SELECT id FROM kabiro.learning_proposal`).toHaveLength(0);
     const [usage] =
@@ -1185,8 +1474,8 @@ test("an uncertain paid review is never replayed, and private proposals require 
       expectedEffect: "Avoid a repeated lookup.",
       validation: "Compare an answer against the cited source.",
     };
-    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
-      VALUES(${review},${owned.projectID},${owned.userID},false,${owned.userID},'work-review/v1','owned','completed',
+    await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,judge_key,state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
+      VALUES(${review},${owned.projectID},${owned.userID},false,${owned.userID},'work','work-review/v1','owned','owned-private','completed',
         ${JSON.stringify([source])}::jsonb,${"a".repeat(64)},${JSON.stringify({
           cases: [
             {

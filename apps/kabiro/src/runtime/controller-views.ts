@@ -5,6 +5,7 @@ import {
   exists,
   inArray,
   isNotNull,
+  isNull,
   notInArray,
   or,
   sql as query,
@@ -18,6 +19,7 @@ import {
   projectMembership,
   runtimeAttempt,
   substrateProvision,
+  workspaceShare,
 } from "#db/schema";
 import { nativeLifecycleWindowMS } from "#domain/runtime/timing";
 import { parseSystemContract } from "#domain/system-contract/system-contract";
@@ -103,6 +105,30 @@ export async function listRuntimeAttempts(
         or(
           query`${developmentWorkspace.kind} IS DISTINCT FROM 'personal'`,
           eq(developmentWorkspace.ownerUserId, userID),
+          exists(
+            database.db
+              .select({ id: workspaceShare.workspaceId })
+              .from(workspaceShare)
+              .where(
+                and(
+                  eq(workspaceShare.workspaceId, developmentWorkspace.id),
+                  eq(workspaceShare.userId, userID),
+                  isNull(workspaceShare.revokedAt),
+                  exists(
+                    database.db
+                      .select({ id: projectMembership.projectId })
+                      .from(projectMembership)
+                      .where(
+                        and(
+                          eq(projectMembership.projectId, runtimeAttempt.projectId),
+                          eq(projectMembership.userId, userID),
+                          eq(projectMembership.role, "developer"),
+                        ),
+                      ),
+                  ),
+                ),
+              ),
+          ),
         ),
         or(
           exists(

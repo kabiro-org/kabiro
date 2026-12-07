@@ -93,4 +93,7 @@ export type WorkReviewInput = {
     }): Promise<void>;
     settle(outcome: "completed" | "failed" | "interrupted" | "unknown"): Promise<void>;
   };
+  // A comparison grades the replayed responses only. Its findings and proposals are
+  // never retained, and a finding naturally cites the other arm's response.
+  comparison?: boolean;
 };

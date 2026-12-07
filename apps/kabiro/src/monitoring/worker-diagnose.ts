@@ -4,6 +4,7 @@ import { drizzleTransaction } from "#db/client";
 import {
   auditEvent,
   monitoringIncident,
+  requirementApproval,
   requirementRevision,
   ticket,
   ticketConversation,
@@ -30,6 +31,7 @@ import {
 import type { createSkillController } from "../skills/api";
 import { recordedMastraUsage } from "../usage/record-mastra";
 import { monitoringAuthorityIn } from "./authority";
+import { diagnoseMonitoringIncident } from "./diagnosis";
 import { MonitoringDiagnosisError } from "./diagnosis-contract";
 import {
   createIncidentLease,
@@ -48,6 +50,7 @@ type DiagnosisDeps = {
   models: ReturnType<typeof createModelSettingsController>;
   skills: ReturnType<typeof createSkillController>;
   connections: ReturnType<typeof createModelConnections>;
+  diagnose?: typeof diagnoseMonitoringIncident;
   prepare?: typeof clarifyProjectInput;
   broadcastPhraser?: BroadcastPhraser;
 };
@@ -86,10 +89,13 @@ async function insertClarifiedTicketIn(
     incident: Incident;
     result: InputClarification;
     userId: string;
+    policyId: string;
+    automatic: boolean;
   },
 ): Promise<string> {
-  const { incident, result, userId } = params;
-  if (!result.requirements) throw new MonitoringDiagnosisError();
+  const { incident, result, userId, policyId, automatic } = params;
+  if (!result.requirements || (automatic && !result.code.length))
+    throw new MonitoringDiagnosisError();
   const ticketId = crypto.randomUUID();
   const revision = createRequirementRevision({
     id: crypto.randomUUID(),
@@ -97,8 +103,9 @@ async function insertClarifiedTicketIn(
     ordinal: 1,
     content: result.requirements,
   });
-  const intro =
-    "Prepared by the Project Harness from an external Input. Implementation requires approval.";
+  const intro = automatic
+    ? "Autofix commissioned by an explicit Project Input delegation."
+    : "Prepared by the Project Harness from an external Input. Implementation requires approval.";
   const referenceSuffix = incident.reference ? `\n\nSource: ${incident.reference}` : "";
   const description = `${intro}\n\n${result.explanation}${referenceSuffix}`;
   await db.insert(ticket).values({
@@ -117,6 +124,16 @@ async function insertClarifiedTicketIn(
     contentDigest: revision.contentDigest,
     createdBy: userId,
   });
+  if (automatic) {
+    await db.insert(requirementApproval).values({
+      id: crypto.randomUUID(),
+      ticketId,
+      requirementRevisionId: revision.id,
+      approvedBy: userId,
+      monitoringIncidentId: incident.id,
+      monitoringPolicyId: policyId,
+    });
+  }
   await db.insert(ticketDocumentRevision).values({
     id: crypto.randomUUID(),
     ticketId,
@@ -134,7 +151,7 @@ async function insertClarifiedTicketIn(
     id: crypto.randomUUID(),
     projectId: incident.projectId,
     ticketId,
-    mode: "plan",
+    mode: automatic ? "build" : "plan",
     createdBy: userId,
   });
   return ticketId;
@@ -276,34 +293,40 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           .where(eq(monitoringIncident.id, incident.id));
         return;
       }
+      const automatic =
+        current.delegation === "application-fix-and-delivery" && result.outcome === "fix";
       const ticketId = await insertClarifiedTicketIn(db, {
         incident,
         result,
         userId: current.userId,
+        policyId: current.policyId,
+        automatic,
       });
       await db
         .update(monitoringIncident)
         .set({
-          state: "prepared",
+          state: automatic ? "implementing" : "prepared",
           ticketId,
           diagnosis: result,
           reason: null,
           ownerToken: null,
           ownerExpiresAt: null,
-          settledAt: query<Date>`now()`,
+          settledAt: automatic ? null : query<Date>`now()`,
         })
         .where(eq(monitoringIncident.id, incident.id));
-      await broadcastWorkerGateIn(
-        sql,
-        {
-          projectId: incident.projectId,
-          ticketId,
-          gate: "needs-reply",
-          gateKey: `monitoring-prepared:${incident.id}`,
-          summary: result.title,
-        },
-        deps.broadcastPhraser,
-      );
+      if (!automatic) {
+        await broadcastWorkerGateIn(
+          sql,
+          {
+            projectId: incident.projectId,
+            ticketId,
+            gate: "needs-reply",
+            gateKey: `monitoring-prepared:${incident.id}`,
+            summary: result.title,
+          },
+          deps.broadcastPhraser,
+        );
+      }
     });
   }
 
@@ -320,34 +343,47 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
             admitted.reference.version,
           )
         : installationPlanningConnection();
-      const result = inputClarification.parse(
-        await (deps.prepare ?? clarifyProjectInput)({
-          ...authority,
-          title: incident.title,
-          context: incident.context,
-          modelId: admitted.modelId,
-          connection,
-          code: deps.code,
-          mcp: deps.mcp,
-          signal: controller.signal,
-          authorize: async () => {
-            await lease.authorize();
-          },
-          usage: recordedMastraUsage(database, {
-            id: monitoringUsageId(incident.id),
-            projectID: incident.projectId,
-            userID: authority.userId,
-            purpose: "research",
-            engine: "mastra",
-            provider: connection.provider ?? "openai",
-            model: admitted.modelId,
-          }),
-          observe: (value: { kind: string; digest: string; path?: string; commitSha?: string }) =>
-            recordObservation(incident.id, token, value),
-          database,
-          skills: await deps.skills.load(admitted.skillAssignment.revisionIds),
-          skillAssignment: admitted.skillAssignment,
+      const common = {
+        ...authority,
+        title: incident.title,
+        reference: incident.reference,
+        context: incident.context,
+        modelId: admitted.modelId,
+        connection,
+        code: deps.code,
+        mcp: deps.mcp,
+        signal: controller.signal,
+        authorize: async () => {
+          await lease.authorize();
+        },
+        usage: recordedMastraUsage(database, {
+          id: monitoringUsageId(incident.id),
+          projectID: incident.projectId,
+          userID: authority.userId,
+          purpose: "research",
+          engine: "mastra",
+          provider: connection.provider ?? "openai",
+          model: admitted.modelId,
         }),
+        observe: (value: { kind: string; digest: string; path?: string; commitSha?: string }) =>
+          recordObservation(incident.id, token, value),
+      };
+      const [assignment] = authority.assignments;
+      if (authority.delegation === "application-fix-and-delivery" && !assignment)
+        throw new CommandError("conflict", "Delegated Autofix requires an admitted source");
+      const result = inputClarification.parse(
+        authority.delegation === "application-fix-and-delivery" && assignment
+          ? await (deps.diagnose ?? diagnoseMonitoringIncident)({
+              ...common,
+              assignment,
+              assignments: authority.assignments,
+            })
+          : await (deps.prepare ?? clarifyProjectInput)({
+              ...common,
+              database,
+              skills: await deps.skills.load(admitted.skillAssignment.revisionIds),
+              skillAssignment: admitted.skillAssignment,
+            }),
       );
       await lease.authorize();
       await persistOutcome(incident, token, result);

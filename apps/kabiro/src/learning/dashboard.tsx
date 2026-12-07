@@ -1,36 +1,19 @@
 import { createSignal, For, Show } from "solid-js";
 import {
-  type LearningDay,
   type LearningView,
   learningBatchAgeMs,
+  maxCalibrationGrades,
 } from "#domain/conversation/learning";
-import { formatCurrency, formatNumber, formatPlural, t } from "../i18n/client";
+import { formatNumber, formatPlural, t } from "../i18n/client";
 import { SettingsCard } from "../ui/settings-controls";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { type LearningDecision, LearningEditPreview } from "./edit-preview";
 import { LearningFlow } from "./learning-flow";
 import { LearningEvidenceDetails, LearningHistory } from "./learning-history";
-import { type LearningReviewNow, ReviewNow, waitingDate } from "./review-now";
+import { type LearningReviewNow, ReviewNow } from "./review-now";
+import { money, sum, WorkChart, waitingDate } from "./work-chart";
 
 export type { LearningReviewNow };
-
-const money = (nano: string | number) =>
-  formatCurrency(Number(nano) / 1e9, "USD", {
-    maximumFractionDigits: Number(nano) < 1e9 ? 4 : 2,
-  });
-
-const sum = (
-  days: LearningDay[],
-  key:
-    | "operations"
-    | "reviewed"
-    | "supported"
-    | "problems"
-    | "avoidable"
-    | "reworkKnown"
-    | "selected"
-    | "observed",
-) => days.reduce((total, day) => total + day[key], 0);
 
 const targetLabel = (target: LearningView["proposals"][number]["content"]["target"]): string => {
   switch (target) {
@@ -59,6 +42,27 @@ const waitingClock = (since: string) => {
     : t("knowledge.learningWaitingPassed", { clock });
 };
 const fewCases = 10;
+const calibrationNote = (calibration: LearningView["calibration"]) => {
+  switch (calibration.state) {
+    case "running":
+      return t("knowledge.learningCalibrationRunning");
+    case "passed":
+      return t("knowledge.learningCalibrationPassed");
+    case "retrying":
+      return t("knowledge.learningCalibrationRetrying", {
+        attempts: formatNumber(calibration.attempts),
+        max: formatNumber(maxCalibrationGrades),
+      });
+    case "closed":
+      return t("knowledge.learningCalibrationClosed", {
+        max: formatNumber(maxCalibrationGrades),
+      });
+    case "unconfirmed":
+      return t("knowledge.learningCalibrationUnconfirmed");
+    default:
+      return t("knowledge.learningCalibrationDefault");
+  }
+};
 
 function pendingCardTitle(proposedCount: number, reviewRunning: boolean): string {
   if (proposedCount > 0)
@@ -68,7 +72,8 @@ function pendingCardTitle(proposedCount: number, reviewRunning: boolean): string
     : t("knowledge.learningQueuedForReview");
 }
 
-function waitingStatusText(waitingSince: string | null): string {
+function waitingStatusText(enabled: boolean, waitingSince: string | null): string {
+  if (!enabled) return t("knowledge.learningWaitingPaused");
   return waitingSince ? waitingClock(waitingSince) : t("knowledge.learningWaitingDefault");
 }
 
@@ -161,26 +166,32 @@ function ProposalEvidenceDialog(props: {
   );
 }
 
-function ReviewStatusCard(props: {
+function AutomationPolicyCard(props: {
   view: LearningView;
+  busy?: boolean | undefined;
   observed: number;
   selected: number;
   reviewed: number;
+  onToggle?: (() => void) | undefined;
+  onAutomaticToggle?: (() => void) | undefined;
   onOpenMethod: () => void;
   onOpenHistory: () => void;
 }) {
+  const showCalibration = () => !["passed", "none"].includes(props.view.calibration.state);
   return (
     <SettingsCard
       title={t("knowledge.learningPolicyTitle")}
       titleId="work-learning-title"
-      description={t("knowledge.learningBatchCadenceHint")}
+      description={t("knowledge.learningPolicyDesc")}
       footerHint={
-        <span>
-          {t("knowledge.learningPolicyCounts", {
-            observed: formatNumber(props.observed),
-            selected: formatNumber(props.selected),
-            reviewed: formatNumber(props.reviewed),
-          })}
+        <span data-calibration={showCalibration() ? props.view.calibration.state : undefined}>
+          {showCalibration()
+            ? calibrationNote(props.view.calibration)
+            : t("knowledge.learningPolicyCounts", {
+                observed: formatNumber(props.observed),
+                selected: formatNumber(props.selected),
+                reviewed: formatNumber(props.reviewed),
+              })}
         </span>
       }
       footer={
@@ -200,11 +211,63 @@ function ReviewStatusCard(props: {
         <div class="settings-row">
           <div class="settings-row-copy">
             <span class="work-learning-inline inline-flex items-center gap-2">
-              <span class="work-state-dot size-[7px] rounded-pill bg-success" data-enabled="true" />
-              <strong>{t("knowledge.learningAutoReviewOn")}</strong>
+              <span
+                class="work-state-dot size-[7px] rounded-pill bg-ink-faint data-[enabled=true]:bg-success"
+                data-enabled={props.view.enabled ? "true" : "false"}
+              />
+              <strong>
+                {props.view.enabled
+                  ? t("knowledge.learningAutoReviewOn")
+                  : t("knowledge.learningPaused")}
+              </strong>
             </span>
-            <small>{t("knowledge.learningBatchCadenceHint")}</small>
+            <small>
+              {!props.view.parentEnabled && props.view.scope === "personal"
+                ? t("knowledge.learningParentPausedHint")
+                : t("knowledge.learningBatchCadenceHint")}
+            </small>
           </div>
+          <Show when={props.view.canManage}>
+            <div class="settings-row-control">
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={
+                  props.busy || (!props.view.parentEnabled && props.view.scope === "personal")
+                }
+                onClick={props.onToggle}
+              >
+                {props.view.enabled
+                  ? t("knowledge.learningPauseAction")
+                  : t("knowledge.learningResumeAction")}
+              </button>
+            </div>
+          </Show>
+        </div>
+
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <strong>
+              {props.view.automaticSkills
+                ? t("knowledge.learningAutoSkillsAllowed")
+                : t("knowledge.learningAutoSkillsOff")}
+            </strong>
+            <small>{t("knowledge.learningAutoSkillsDesc")}</small>
+          </div>
+          <Show when={props.view.canManage}>
+            <div class="settings-row-control">
+              <button
+                type="button"
+                class="quiet-button"
+                disabled={props.busy || (!props.view.enabled && !props.view.automaticSkills)}
+                onClick={props.onAutomaticToggle}
+              >
+                {props.view.automaticSkills
+                  ? t("knowledge.learningStopAutoSkills")
+                  : t("knowledge.learningAllowAutoSkills")}
+              </button>
+            </div>
+          </Show>
         </div>
       </div>
     </SettingsCard>
@@ -216,16 +279,20 @@ export function LearningDashboard(props: {
   busy?: boolean;
   refreshBusy?: boolean;
   onRefresh?: (() => void) | undefined;
+  onToggle?: (() => void) | undefined;
+  onAutomaticToggle?: (() => void) | undefined;
   onDecide?: LearningDecision | undefined;
   onRollback?: ((id: string, revisionId: string) => void) | undefined;
   onReviewNow?: LearningReviewNow | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
 }) {
+  let dashboard: HTMLElement | undefined;
   let reviewNowAnchor: HTMLDivElement | undefined;
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [methodOpen, setMethodOpen] = createSignal(false);
   const [evidenceProposalId, setEvidenceProposalId] = createSignal<string | undefined>();
   const [focusedReviewId, setFocusedReviewId] = createSignal<string | undefined>();
+  const [focusedComparisonId, setFocusedComparisonId] = createSignal<string | undefined>();
 
   const total = (key: Parameters<typeof sum>[1]) => sum(props.view.days, key);
   const knownCost = () =>
@@ -236,14 +303,32 @@ export function LearningDashboard(props: {
       ? props.view.proposals.find((item) => item.id === evidenceProposalId())
       : undefined;
 
-  function openHistory(reviewId?: string) {
+  function openHistory(reviewId?: string, comparisonId?: string) {
     setFocusedReviewId(reviewId);
+    setFocusedComparisonId(comparisonId);
     setHistoryOpen(true);
+  }
+
+  function inspectRecord(id: string) {
+    if (id.startsWith("work-review-")) {
+      openHistory(id.slice("work-review-".length), undefined);
+      return;
+    }
+    if (id.startsWith("work-comparison-")) {
+      openHistory(undefined, id.slice("work-comparison-".length));
+      return;
+    }
+    setHistoryOpen(false);
+    queueMicrotask(() => {
+      const target = dashboard?.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
+      target?.scrollIntoView({ block: "center", behavior: "instant" });
+      target?.focus({ preventScroll: true });
+    });
   }
 
   function inspectSource(reviewId: string, reference: string, kind: "case" | "evidence") {
     setEvidenceProposalId(undefined);
-    openHistory(reviewId);
+    openHistory(reviewId, undefined);
     const review = props.view.reviews.find((item) => item.id === reviewId);
     if (!review) return;
     let targetId: string | undefined;
@@ -266,13 +351,19 @@ export function LearningDashboard(props: {
     <section
       class="learning-dashboard min-w-0 text-sm text-ink [&_code]:text-xs [&_code]:[overflow-wrap:anywhere] [&_summary]:cursor-pointer [&_summary]:[overflow-wrap:anywhere] [&_summary]:hover:text-river-deep pointer-coarse:[&_summary]:box-border pointer-coarse:[&_summary]:min-h-11 pointer-coarse:[&_summary]:py-3"
       aria-label={t("knowledge.learningDashboardAria")}
+      ref={dashboard}
     >
-      {/* 1. Self-Learning Summary Bar */}
+      {/* 1. Hero Self-Learning Pipeline Visualization */}
       <Show when={props.view.projectId}>
         <SettingsCard class="work-hero-card">
           <LearningFlow
             view={props.view}
+            busy={props.busy}
+            onInspect={inspectRecord}
             onOpenHistory={() => openHistory()}
+            onResumeLearning={
+              props.view.canManage && !props.view.enabled ? props.onToggle : undefined
+            }
             onScrollToReviewNow={() => {
               reviewNowAnchor?.scrollIntoView({ block: "center", behavior: "smooth" });
               reviewNowAnchor?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -311,9 +402,9 @@ export function LearningDashboard(props: {
                   },
                   { count: formatNumber(props.view.waiting) },
                 )}{" "}
-                {waitingStatusText(props.view.waitingSince)}
+                {waitingStatusText(props.view.enabled, props.view.waitingSince)}
               </p>
-              <Show when={props.view.canManage}>
+              <Show when={props.view.canManage && props.view.enabled}>
                 <ReviewNow view={props.view} busy={props.busy} onReviewNow={props.onReviewNow} />
               </Show>
             </div>
@@ -390,13 +481,16 @@ export function LearningDashboard(props: {
         </SettingsCard>
       </Show>
 
-      {/* 3. Review Status & History */}
+      {/* 3. Automation Policy Card (Vercel-style rows + footer) */}
       <Show when={props.view.projectId}>
-        <ReviewStatusCard
+        <AutomationPolicyCard
           view={props.view}
+          busy={props.busy}
           observed={total("observed")}
           selected={total("selected")}
           reviewed={total("reviewed")}
+          onToggle={props.onToggle}
+          onAutomaticToggle={props.onAutomaticToggle}
           onOpenMethod={() => setMethodOpen(true)}
           onOpenHistory={() => openHistory()}
         />
@@ -498,6 +592,9 @@ export function LearningDashboard(props: {
               {t("knowledge.learningDetailScopeOwnHint")}
             </p>
           </Show>
+          <Show when={total("operations") || total("observed") || total("reviewed")}>
+            <WorkChart days={props.view.days} />
+          </Show>
         </div>
       </SettingsCard>
 
@@ -516,6 +613,12 @@ export function LearningDashboard(props: {
         >
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {t("knowledge.learningMethodCadence")}
+          </p>
+          <p
+            class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted"
+            data-calibration={props.view.calibration.state}
+          >
+            {calibrationNote(props.view.calibration)}
           </p>
           <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
             {props.view.scope === "personal"
@@ -542,7 +645,11 @@ export function LearningDashboard(props: {
             </button>
           }
         >
-          <LearningEvidenceDetails view={props.view} selectedReviewId={focusedReviewId()} />
+          <LearningEvidenceDetails
+            view={props.view}
+            selectedReviewId={focusedReviewId()}
+            selectedComparisonId={focusedComparisonId()}
+          />
         </SettingsDialog>
       </Show>
     </section>

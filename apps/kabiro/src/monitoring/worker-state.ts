@@ -14,12 +14,14 @@ export type IncidentState =
   | "insufficient-context"
   | "not-application-defect"
   | "prepared"
+  | "implementing"
+  | "delivered"
   | "blocked"
   | "uncertain";
 
-const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
-const BUSY_INCIDENT_STATES = ["diagnosing"] as const;
-export const SWEEPABLE_INCIDENT_STATES = ["queued"] as const;
+const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing", "implementing"] as const;
+const BUSY_INCIDENT_STATES = ["diagnosing", "implementing"] as const;
+export const SWEEPABLE_INCIDENT_STATES = ["queued", "implementing"] as const;
 
 export type Incident = {
   id: string;
@@ -111,6 +113,13 @@ export async function settleIncidentFailure(
         options.token === undefined ? undefined : eq(monitoringIncident.ownerToken, options.token),
       ),
     );
+}
+
+export async function markIncidentDelivered(database: Database, id: string): Promise<void> {
+  await database.db
+    .update(monitoringIncident)
+    .set({ state: "delivered", reason: null, settledAt: query<Date>`now()` })
+    .where(and(eq(monitoringIncident.id, id), eq(monitoringIncident.state, "implementing")));
 }
 
 export async function expireStaleDiagnoses(database: Database): Promise<{ id: string }[]> {

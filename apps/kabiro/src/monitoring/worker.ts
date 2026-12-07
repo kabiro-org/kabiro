@@ -1,7 +1,11 @@
 import { and, asc, eq, gt, inArray, lt, lte, sql as query } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { monitoringIncident, projectAgentRun } from "#db/schema";
+import type { createAgentController } from "../agent/api";
+import type { createChangeController } from "../change/api";
+import { CommandError } from "../command-error";
 import type { BroadcastPhraser } from "../conversations/api";
+import type { createDeliveryController } from "../delivery/api";
 import { reportFailure } from "../failure-log";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/api";
@@ -13,6 +17,8 @@ import {
 import type { clarifyProjectInput } from "../project-agent/api";
 import { createSkillController } from "../skills/api";
 import { createUsageJournal } from "../usage/api";
+import type { diagnoseMonitoringIncident } from "./diagnosis";
+import { createIncidentAutofix } from "./worker-autofix";
 import { createIncidentDiagnoser } from "./worker-diagnose";
 import {
   type Database,
@@ -22,6 +28,7 @@ import {
   lockMonitoringProjectIn,
   monitoringUsageId,
   SWEEPABLE_INCIDENT_STATES,
+  settleIncidentFailure,
 } from "./worker-state";
 
 export function createMonitoringWorker(
@@ -29,12 +36,16 @@ export function createMonitoringWorker(
   input: {
     mcp: ReturnType<typeof createMCPConnections>;
     code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
+    changes: Pick<ReturnType<typeof createChangeController>, "start">;
+    agent: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
+    delivery: Pick<ReturnType<typeof createDeliveryController>, "get" | "approve">;
     signingKey: string;
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
     modelAllowedOrigins?: readonly string[];
     broadcastPhraser?: BroadcastPhraser;
     // Controlled controller tests replace inference, never production engines.
+    diagnose?: typeof diagnoseMonitoringIncident;
     prepare?: typeof clarifyProjectInput;
   },
 ) {
@@ -55,7 +66,14 @@ export function createMonitoringWorker(
     models,
     skills,
     connections,
+    ...(input.diagnose ? { diagnose: input.diagnose } : {}),
     ...(input.prepare ? { prepare: input.prepare } : {}),
+    ...(input.broadcastPhraser ? { broadcastPhraser: input.broadcastPhraser } : {}),
+  });
+  const advanceImplementation = createIncidentAutofix(database, {
+    changes: input.changes,
+    agent: input.agent,
+    delivery: input.delivery,
     ...(input.broadcastPhraser ? { broadcastPhraser: input.broadcastPhraser } : {}),
   });
 
@@ -83,6 +101,27 @@ export function createMonitoringWorker(
     const controller = new AbortController();
     running.set(projectId, controller);
     try {
+      const [active] = await database.db
+        .select(incidentColumns)
+        .from(monitoringIncident)
+        .where(
+          and(
+            eq(monitoringIncident.projectId, projectId),
+            eq(monitoringIncident.state, "implementing"),
+          ),
+        )
+        .orderBy(asc(monitoringIncident.receivedAt), asc(monitoringIncident.id))
+        .limit(1);
+      if (active) {
+        try {
+          await advanceImplementation(active);
+        } catch (cause) {
+          if (cause instanceof CommandError)
+            await settleIncidentFailure(database, active.id, cause.message);
+          else throw cause;
+        }
+        return;
+      }
       const incident = await database.client.begin(async (sql) => {
         const db = drizzleTransaction(sql);
         await lockMonitoringProjectIn(db, projectId);

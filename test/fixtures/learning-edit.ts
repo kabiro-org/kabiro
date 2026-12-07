@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { createDatabase } from "#db/client";
 import type { LearningCase, LearningEdit } from "#domain/conversation/learning";
+import type { createDatabase } from "#db/client";
 
 export async function retainedEditProposal(
   database: ReturnType<typeof createDatabase>,
@@ -73,10 +73,10 @@ export async function retainedEditProposal(
     proposals: [content],
   };
   const snapshot = JSON.stringify([source]);
-  await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,rubric,model_id,
-    state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
-    VALUES(${reviewId},${input.projectId},${source.ownerId},${source.developerOnly},${input.userId},'work-review/v1','owned-model',
-      'completed',${snapshot}::jsonb,${createHash("sha256").update(snapshot).digest("hex")},
+  await database.client`INSERT INTO kabiro.learning_review(id,project_id,owner_id,developer_only,reviewer_id,kind,rubric,model_id,
+    judge_key,state,input,input_digest,result,owner_token,owner_expires_at,completed_at)
+    VALUES(${reviewId},${input.projectId},${source.ownerId},${source.developerOnly},${input.userId},'work','work-review/v1','owned-model',
+      'owned-judge','completed',${snapshot}::jsonb,${createHash("sha256").update(snapshot).digest("hex")},
       ${JSON.stringify(result)}::jsonb,${crypto.randomUUID()},now(),now())`;
   await database.client`INSERT INTO kabiro.learning_proposal(id,review_id,ordinal,content)
     VALUES(${id},${reviewId},0,${JSON.stringify(content)}::jsonb)`;

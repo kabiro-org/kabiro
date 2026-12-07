@@ -4,6 +4,7 @@ import { formatDateTime, formatNumber, formatPlural, t } from "../i18n/client";
 import { SettingsDialog } from "../ui/settings-dialog";
 
 type Application = LearningView["applications"][number];
+type Comparison = LearningView["comparisons"][number];
 type Review = LearningView["reviews"][number];
 
 const WORK_NOTE_CLASS =
@@ -65,7 +66,12 @@ function AppliedImprovements(props: {
                   })}
                 </p>
                 <p class={WORK_NOTE_CLASS}>
-                  {t("knowledge.learningAppliedHuman")}{" "}
+                  {application.automatic
+                    ? t("knowledge.learningAdoptedAuto")
+                    : t("knowledge.learningAppliedHuman")}
+                  {application.automaticRecovery
+                    ? ` ${t("knowledge.learningRevertedRecovery")}`
+                    : ""}{" "}
                   {t("knowledge.learningLaterUse", {
                     sampled: formatNumber(application.subsequent.sampled),
                     reviewed: formatNumber(application.subsequent.reviewed),
@@ -227,8 +233,16 @@ function CreatedTickets(props: {
 export function LearningEvidenceDetails(props: {
   view: LearningView;
   selectedReviewId?: string | undefined;
+  selectedComparisonId?: string | undefined;
 }) {
+  const [activeComparison, setActiveComparison] = createSignal<Comparison | undefined>();
   const [activeReview, setActiveReview] = createSignal<Review | undefined>();
+
+  const focusedComparison = () =>
+    activeComparison() ??
+    (props.selectedComparisonId
+      ? props.view.comparisons.find((item) => item.id === props.selectedComparisonId)
+      : undefined);
 
   const focusedReview = () =>
     activeReview() ??
@@ -238,6 +252,133 @@ export function LearningEvidenceDetails(props: {
 
   return (
     <div class="work-evidence-drawer grid gap-5">
+      <Show when={props.view.comparisons.length}>
+        <section class="work-comparisons my-3" aria-label={t("knowledge.learningComparedChanges")}>
+          <h4>
+            {t("knowledge.learningComparedChangesCount", {
+              count: formatNumber(props.view.comparisons.length),
+            })}
+          </h4>
+          <p class={WORK_NOTE_CLASS}>{t("knowledge.learningComparedChangesDesc")}</p>
+          <div class="settings-rows">
+            <For each={props.view.comparisons}>
+              {(comparison) => (
+                <div class="settings-row" id={`work-comparison-${comparison.id}`}>
+                  <div class="settings-row-copy">
+                    <strong>
+                      {comparison.title} ·{" "}
+                      {comparison.phase === "recover"
+                        ? t("knowledge.learningPhaseRecovery")
+                        : t("knowledge.learningPhaseAdoption")}
+                    </strong>
+                    <small>
+                      {comparison.result?.decision ?? comparison.state} · {comparison.modelId} ·{" "}
+                      {formatDateTime(comparison.createdAt)}
+                    </small>
+                  </div>
+                  <div class="settings-row-control">
+                    <button
+                      type="button"
+                      class="quiet-button"
+                      onClick={() =>
+                        setActiveComparison(
+                          focusedComparison()?.id === comparison.id ? undefined : comparison,
+                        )
+                      }
+                    >
+                      {focusedComparison()?.id === comparison.id
+                        ? t("knowledge.learningHideDetails")
+                        : t("knowledge.learningInspect")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+          <Show when={focusedComparison()}>
+            {(comparison) => (
+              <article class="work-review mt-3 border-b border-line-subtle py-2 [&_.work-note]:my-3 [&>summary]:list-item [&>summary>span:last-child]:float-right [&>summary>span:last-child]:ml-3">
+                <p class={WORK_NOTE_CLASS}>
+                  {comparison().modelId} · {comparison().rubric} ·{" "}
+                  {formatDateTime(comparison().createdAt)}
+                </p>
+                <Show when={comparison().reason}>
+                  <p>{comparison().reason}</p>
+                </Show>
+                <p class={WORK_NOTE_CLASS}>
+                  {props.view.scope === "personal"
+                    ? t("knowledge.learningSkillPersonal")
+                    : t("knowledge.learningSkillProject")}{" "}
+                  <code>{comparison().baselineTarget.id}</code> ·{" "}
+                  {t("knowledge.learningBaselineVersion", {
+                    version: comparison().baselineTarget.version,
+                  })}{" "}
+                  · <code>{comparison().baselineTarget.revisionId}</code>
+                </p>
+                <div class={WORK_EDIT_PASSAGES_CLASS}>
+                  <section>
+                    <h5>{t("knowledge.learningBaselineInstruction")}</h5>
+                    <pre>{comparison().before}</pre>
+                  </section>
+                  <section>
+                    <h5>{t("knowledge.learningCandidateInstruction")}</h5>
+                    <pre>{comparison().after}</pre>
+                  </section>
+                </div>
+                <For each={comparison().evidence}>
+                  {(item, index) => (
+                    <section class={WORK_EVIDENCE_CASE_CLASS}>
+                      <h5>
+                        {t("knowledge.learningTaskNumber", { number: index() + 1 })} ·{" "}
+                        <code>{item.id}</code>
+                      </h5>
+                      <For
+                        each={item.evidence.filter(
+                          (source) => source.kind === "task" || source.kind === "artifact",
+                        )}
+                      >
+                        {(source) => (
+                          <section>
+                            <p class={WORK_NOTE_CLASS}>
+                              {source.kind} · {source.id}
+                            </p>
+                            <pre>{source.body}</pre>
+                          </section>
+                        )}
+                      </For>
+                      <For each={comparison().responses}>
+                        {(arm, armIndex) => {
+                          const verdict = () =>
+                            comparison().result?.cases.find(
+                              (grade) => grade.caseId === `replay:${armIndex()}:${index()}`,
+                            );
+                          return (
+                            <section>
+                              <h5>
+                                {(armIndex() === 0) === comparison().candidateFirst
+                                  ? t("knowledge.learningCandidateResponse")
+                                  : t("knowledge.learningBaselineResponse")}
+                              </h5>
+                              <pre>
+                                {arm.answers.find((answer) => answer.caseId === item.id)?.body}
+                              </pre>
+                              <p>
+                                {verdict()?.fulfillment ?? t("knowledge.learningNotJudged")} ·{" "}
+                                {verdict()?.explanation}
+                              </p>
+                            </section>
+                          );
+                        }}
+                      </For>
+                    </section>
+                  )}
+                </For>
+              </article>
+            )}
+          </Show>
+        </section>
+      </Show>
+
       <section
         class="work-review-history border-t border-line-subtle pt-3 text-sm [&>summary]:list-item [&>summary>span]:ml-3"
         aria-label={t("knowledge.learningReviewHistoryAria")}
@@ -257,17 +398,24 @@ export function LearningEvidenceDetails(props: {
                 <div class="settings-row" id={`work-review-${review.id}`}>
                   <div class="settings-row-copy">
                     <strong>
-                      {formatPlural(
-                        review.cases.length,
-                        {
-                          one: "knowledge.learningWorkCasesOne",
-                          other: "knowledge.learningWorkCasesOther",
-                        },
-                        { count: formatNumber(review.cases.length) },
-                      )}
+                      {review.kind === "calibration"
+                        ? t("knowledge.learningJudgeCalibration")
+                        : formatPlural(
+                            review.cases.length,
+                            {
+                              one: "knowledge.learningWorkCasesOne",
+                              other: "knowledge.learningWorkCasesOther",
+                            },
+                            { count: formatNumber(review.cases.length) },
+                          )}
                     </strong>
                     <small>
-                      {review.state} · {review.modelId} · {formatDateTime(review.createdAt)}
+                      {review.kind === "calibration" && review.state === "completed"
+                        ? review.calibrated
+                          ? t("knowledge.learningCalibrationStatusPassed")
+                          : t("knowledge.learningCalibrationStatusNotCalibrated")
+                        : review.state}{" "}
+                      · {review.modelId} · {formatDateTime(review.createdAt)}
                     </small>
                   </div>
                   <div class="settings-row-control">

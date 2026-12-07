@@ -19,7 +19,9 @@ import {
   projectMembership,
   runtimeAttempt,
   ticket,
+  workspaceShare,
 } from "#db/schema";
+import { workspaceShareInput } from "#domain/workspace/sharing";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
@@ -52,8 +54,15 @@ export function registerWorkspaceTools(
   { services, actor, tool }: ExternalToolContext,
   lifecycle: ReturnType<typeof createWorkspaceLifecycle>,
 ) {
-  const { database, kabiroOrigin, workspaceSources, runtimeController, runtimeAccess, runtimeHub } =
-    services;
+  const {
+    database,
+    kabiroOrigin,
+    workspaceSources,
+    workspaceSharing,
+    runtimeController,
+    runtimeAccess,
+    runtimeHub,
+  } = services;
   const userID = actor.userID;
 
   tool(
@@ -111,7 +120,8 @@ export function registerWorkspaceTools(
         ? services.writers.view(access.changeID, userID)
         : {
             kind: "personal",
-            canWrite: true,
+            canWrite: access.permission === "collaborate",
+            collaborative: access.collaborative,
           };
     },
   );
@@ -154,7 +164,7 @@ export function registerWorkspaceTools(
 
   tool(
     "listWorkspaces",
-    "List authorized retained Workspaces. Does not start compute.",
+    "List authorized retained Workspaces, including explicitly shared personal Workspaces. Does not start compute.",
     z.strictObject({ projectID: z.uuid().optional() }),
     false,
     async ({ projectID }) => {
@@ -168,6 +178,7 @@ export function registerWorkspaceTools(
           kind: developmentWorkspace.kind,
           ownerID: developmentWorkspace.ownerUserId,
           changeID: developmentWorkspace.changeId,
+          collaborative: developmentWorkspace.collaborationEnabled,
         })
         .from(developmentWorkspace)
         .where(
@@ -201,6 +212,18 @@ export function registerWorkspaceTools(
             or(
               eq(developmentWorkspace.kind, "ticket"),
               eq(developmentWorkspace.ownerUserId, userID),
+              exists(
+                db
+                  .select({ userID: workspaceShare.userId })
+                  .from(workspaceShare)
+                  .where(
+                    and(
+                      eq(workspaceShare.workspaceId, developmentWorkspace.id),
+                      eq(workspaceShare.userId, userID),
+                      isNull(workspaceShare.revokedAt),
+                    ),
+                  ),
+              ),
             ),
           ),
         )
@@ -266,10 +289,18 @@ export function registerWorkspaceTools(
 
   tool(
     "pauseWorkspace",
-    "Durably pause Workspace compute, retaining its native Actor and files. startWorkspace resumes it. This is not deletion or Coding Stop. Use one requestID per deliberate operation; reuse it only to observe that operation. Unknown outcomes are not success.",
+    "Durably pause shared Workspace compute for all participants, retaining its native Actor and files. startWorkspace resumes it. This is not deletion or Coding Stop. Use one requestID per deliberate operation; reuse it only to observe that operation. Unknown outcomes are not success.",
     lifecycleInput,
     true,
     (input) => lifecycle.pause(userID, input),
+  );
+
+  tool(
+    "shareWorkspace",
+    "Record an explicit owner decision granting observation/collaboration or removing access. Removal never stops shared compute or admitted jobs.",
+    workspaceShareInput,
+    true,
+    (input) => workspaceSharing.decide(userID, input),
   );
 
   tool(

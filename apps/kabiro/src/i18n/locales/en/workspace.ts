@@ -15,8 +15,72 @@ export const workspaceEn = {
   ideOpeningEditor: "Opening your editor…",
   ideReconnectingShort: "Reconnecting…",
 
+  // Workspace Sharing
+  sharingBarLabel: "Workspace collaboration",
+  sharingWorkspaceLabel: "Workspace",
+  sharingChooseAria: "Choose shared Workspace",
+  sharingChoosePlaceholder: "Choose Workspace",
+  sharingMyWorkspace: "My workspace",
+  sharingOwnersWorkspace: "{{ name }}'s workspace",
+  sharingShareWorkspace: "Share Workspace",
+  sharingEnableSharedEditing: "Enable shared editing",
+  sharingSubmitSavedCheckout: "Submit saved checkout",
+  sharingActionAvailabilityAria: "Workspace action availability",
+  sharingPersonalWorkspaceEyebrow: "Personal Workspace",
+  sharingCloseDialogAria: "Close Share Workspace",
+  sharingInviteBody:
+    "Invite current Project Developers to observe or collaborate. You share one Workspace, its files, processes and native environment.",
+  sharingRemoveWarning:
+    "Removing access does not stop code they already started. Cancel individual commands or pause shared compute separately.",
+  sharingNoDevelopers: "No other current Project Developers are available.",
+  sharingAccessForMember: "Access for {{ name }}",
+  sharingPermissionNone: "No access",
+  sharingPermissionObserve: "Observe",
+  sharingPermissionCollaborate: "Collaborate",
+  sharingAccessUnavailable: "Workspace access is unavailable",
+  sharingCouldNotOpen: "Sharing could not open",
+  sharingOutcomeUnconfirmed:
+    "Sharing outcome is unconfirmed. Reopen sharing to see its recorded state.",
+  sharingSubmitConfirmTitle: "Submit saved checkout?",
+  sharingSubmitConfirm:
+    "Submit the saved shared checkout with {{ count }} changed files for Verification and independent review? This does not save anyone's unsent editor buffer or approve Delivery.",
+  sharingSubmittedSuccess: "Saved checkout submitted for Verification and independent review.",
+  sharingSubmittedState: "Submission recorded as {{ state }}. No Delivery approval was granted.",
+  sharingSubmissionUnconfirmed:
+    "Submission outcome is unconfirmed. Keep this request identity and observe it.",
+  sharingShareTip: "Share this Workspace",
+  sharingShareShort: "Share",
+  sharingShareEditingShort: "Share editing",
+  sharingSubmitCheckoutShort: "Submit checkout",
+  sharingCheckingAccess: "Checking Workspace access…",
+  sharingEditingStatusUnavailable: "Editing status unavailable",
+  sharingSharedEditingEnabled: "Shared editing enabled",
+  sharingPrivateEditing: "Private editing",
+  sharingReasonChooseWorkspace: "Choose a Workspace to check file access.",
+  sharingReasonAccessUnconfirmed:
+    "Workspace access is not confirmed. Writing authority has not changed.",
+  sharingReasonStopPending: "Agent Stop is unconfirmed. Check Stop in this Ticket.",
+  sharingReasonNeedsHumanWriter:
+    "{{ status }}. Shared editing and submission need a confirmed human writer.",
+  sharingReasonHandoffUnconfirmed:
+    "Editing handoff is not confirmed. Writing authority has not changed.",
+  sharingReasonTakeOverFirst:
+    "Take over editing in this Ticket before enabling shared editing or submitting saved source.",
+  sharingReasonFileAccessUnavailable:
+    "File access is unavailable. Keep your editor buffer and retry the file access check.",
+  sharingReasonPausedCompute:
+    "Source is retained in paused compute. Open current files to resume it before shared editing or submission. Your editor buffers are kept.",
+  sharingReasonComputeStarting:
+    "Compute is starting or resuming. File access is not ready; keep your editor buffer.",
+  sharingReasonFileAccessNotReady:
+    "File access is not ready. The current Source may still be starting or unreachable; keep your editor buffer.",
+  sharingReasonWorkspaceMustRun:
+    "The Ticket Workspace must be running before submitting saved source. Starting compute is a separate action.",
+
   // Local Coding Agent (MCP)
+  localAgentShortButton: "MCP",
   localAgentMenuAction: "Connect local agent",
+  localAgentTip: "Connect an external coding agent via MCP",
   localAgentTitle: "Connect local agent",
   localAgentPromptLabel: "Prompt for your coding agent",
   localAgentCopyPrompt: "Copy prompt",
@@ -338,7 +402,11 @@ export const workspaceEn = {
   runtimeRemoteDesktopTitle:
     "Switch between embedded browser preview and interactive remote desktop (VNC)",
 
-  // IDE source checks
+  // Additional workspace sharing & IDE source checks
+  sharingReasonEditingStatusUnavailable:
+    "Editing status unavailable. Editing permissions haven't changed.",
+  sharingListingUnavailable: "Workspace list is unavailable.",
+  sharingAccessChanged: "Workspace access changed. Check the selected workspace again.",
   ideSourceCheckRunning: "File access check {{ check }}: checking workspace files…",
   ideSourceStopped: "Workspace files are stopped. Reopen this workspace to prepare them.",
   ideSourceCheckUnavailable:

@@ -347,7 +347,7 @@ test("execution history uses only recorded implementation ancestry, bounded page
       return incorrectFingerprint && value ? { ...value, fingerprint: "e".repeat(64) } : value;
     },
   };
-  const f = await candidateReviewFixture(undefined, undefined, async (sql, context) => {
+  const f = await candidateReviewFixture(undefined, undefined, false, async (sql, context) => {
     const commandID = crypto.randomUUID();
     const key = `projects/${context.projectID}/development/${commandID}`;
     const value: StoredEnvironment = {

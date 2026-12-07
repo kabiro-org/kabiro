@@ -117,8 +117,10 @@ export async function createKabiroApplication() {
     voiceStreamHandler: services.voiceStreamHandler,
     wikiSourceUpdates: product.wikiSourceUpdates,
     workspaceSources: runtime.workspaceSources,
+    workspaceSharing: runtime.workspaceSharing,
     workspaceCommands: runtime.workspaceCommands,
     accessRevocation: runtime.accessRevocation,
+    workspaceCollaboration: runtime.workspaceCollaboration,
     workspaceSubmission: runtime.workspaceSubmission,
     workspaceFiles: runtime.workspaceFiles,
   };

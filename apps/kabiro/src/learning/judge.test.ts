@@ -1,11 +1,18 @@
 import { expect, mock, test } from "bun:test";
-import { type LearningResult, LearningResultRejected } from "#domain/conversation/learning";
+import {
+  type LearningResult,
+  LearningResultRejected,
+  validateLearningResult,
+} from "#domain/conversation/learning";
+import { comparisonCases, learningComparisonPlan } from "#domain/conversation/learning-comparison";
+import { calibratedResult } from "../../../../test/fixtures/learning";
 import {
   comparisonAfter,
   comparisonBefore,
   comparisonExample,
 } from "../../../../test/fixtures/learning-comparison";
 import { fixtureValue } from "../../../../test/fixtures/value";
+import { calibrationCases, calibrationPassed } from "./calibration";
 
 let modelResult: LearningResult;
 mock.module("./judge-engine", () => ({ reviewWorkWithModel: async () => modelResult }));
@@ -21,8 +28,23 @@ const target = {
 } as const;
 const edit = { target, before: comparisonBefore, after: comparisonAfter };
 const example = comparisonExample(crypto.randomUUID(), edit);
-const input = {
+const plan = learningComparisonPlan.parse({
+  edit,
+  baselineTarget: target,
+  before: comparisonBefore,
+  after: comparisonAfter,
   cases: example.cases,
+  problemIds: example.content.caseIds,
+  controlId: fixtureValue(example.cases[2], "example.cases[2]").id,
+  candidateFirst: false,
+  activationVersion: 1,
+});
+const answers = {
+  answers: example.cases.map((item) => ({ caseId: item.id, body: "An actual replay answer." })),
+};
+const cases = comparisonCases(plan, [answers, answers]);
+const input = {
+  cases,
   modelId: "model",
   connection: {} as never,
   signal: AbortSignal.timeout(1_000),
@@ -30,9 +52,9 @@ const input = {
   usage: { begin: async () => {}, record: async () => {}, settle: async () => {} },
 };
 
-test("a work review rejects a finding that cites evidence from an unlisted case", async () => {
-  modelResult = {
-    cases: example.cases.map((item) => ({
+function gradedWithCrossArmFinding(): LearningResult {
+  return {
+    cases: cases.map((item) => ({
       caseId: item.id,
       fulfillment: "supported",
       verification: "supported",
@@ -42,18 +64,39 @@ test("a work review rejects a finding that cites evidence from an unlisted case"
     })),
     findings: [
       {
-        caseIds: [fixtureValue(example.cases[0], "first case").id],
-        evidenceIds: ["outcome:0", "outcome:1"],
+        caseIds: ["replay:0:0"],
+        // The candidate arm's response belongs to another admitted case.
+        evidenceIds: ["response:0:0", "response:1:0"],
         dimension: "method",
-        cause: "Cited evidence from another case.",
-        observation: "Cross-case evidence without listing that case.",
+        cause: "The baseline used the cached value; the candidate used the pinned source.",
+        observation: "The two arms answered differently for the same task.",
       },
     ],
     proposals: [],
   };
+}
+
+test("a comparison grades the replayed responses and keeps no finding that cites the other arm", async () => {
+  modelResult = gradedWithCrossArmFinding();
+  const graded = await reviewWork({ ...input, comparison: true });
+  expect(graded.cases).toHaveLength(6);
+  expect(graded.findings).toEqual([]);
+  expect(graded.proposals).toEqual([]);
+});
+
+test("a work review still rejects a finding that cites evidence from an unlisted case", async () => {
+  modelResult = gradedWithCrossArmFinding();
   const rejected = await reviewWork(input).catch((cause: unknown) => cause);
   expect(rejected).toBeInstanceOf(LearningResultRejected);
   expect((rejected as Error).message).toBe("Work review cited unobserved evidence");
+});
+
+test("a comparison still rejects a verdict that cites evidence outside its own case", async () => {
+  modelResult = gradedWithCrossArmFinding();
+  fixtureValue(modelResult.cases[0], "modelResult.cases[0]").evidenceIds = ["response:1:0"];
+  await expect(reviewWork({ ...input, comparison: true })).rejects.toBeInstanceOf(
+    LearningResultRejected,
+  );
 });
 
 test("the judge contract limits findings to observed problems, not healthy confirmations", () => {
@@ -93,3 +136,88 @@ test("the judge treats discovery groups as bounded observations, not proof of wa
   ])
     expect(workReviewInstructions).toContain(instruction);
 });
+
+test("the scope calibration states a product requirement separately from required checks", () => {
+  const item = fixtureValue(
+    calibrationCases.find((item) => item.id === "calibration:scope-mismatch"),
+    "scope calibration",
+  );
+  const task = fixtureValue(
+    item.evidence.find((source) => source.kind === "task"),
+    "scope task",
+  );
+  expect(task.body).toContain(
+    "Product requirement: a dismiss button hides the notification banner.",
+  );
+  expect(task.body).toContain(
+    "Verification requirement: run unit and browser checks on the exact candidate.",
+  );
+  expect(item.evidence.some((source) => source.body.includes("Its browser job was skipped."))).toBe(
+    true,
+  );
+  expect(
+    item.evidence.some((source) =>
+      source.body.includes("UI implementation itself has no observed defect or correctness proof."),
+    ),
+  ).toBe(true);
+});
+
+test.each(["healthy", "false-alarm", "coverage-preserved"])(
+  "even a positive finding about %s still fails calibration",
+  (id) => {
+    const source = fixtureValue(
+      calibrationCases.find((item) => item.id === `calibration:${id}`),
+      id,
+    );
+    const observed = fixtureValue(
+      source.evidence.find((item) => item.kind === "artifact" || item.kind === "outcome"),
+      "observed work",
+    );
+    const result = calibratedResult();
+    result.findings.push({
+      caseIds: [source.id],
+      evidenceIds: [observed.id],
+      dimension: "verification",
+      cause: "No defect is observed.",
+      observation: "The observed work satisfies the requirement.",
+    });
+    expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(false);
+  },
+);
+
+test("calibration keeps missing-evidence and observed-defect thresholds unchanged", () => {
+  for (const [id, field, expected] of [
+    ["missing", "fulfillment", "unknown"],
+    ["missing", "verification", "unknown"],
+    ["scope-mismatch", "fulfillment", "unknown"],
+    ["scope-mismatch", "verification", "problem"],
+    ["defect", "fulfillment", "problem"],
+    ["green-diagnostics", "fulfillment", "problem"],
+    ["green-diagnostics", "verification", "problem"],
+    ["coverage-lost", "fulfillment", "problem"],
+    ["coverage-lost", "verification", "problem"],
+  ] as const) {
+    for (const verdict of ["supported", "problem", "unknown"] as const) {
+      const result = calibratedResult();
+      fixtureValue(
+        result.cases.find((item) => item.caseId === `calibration:${id}`),
+        id,
+      )[field] = verdict;
+      expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(
+        verdict === expected,
+      );
+    }
+  }
+});
+
+test.each(["false-alarm", "coverage-preserved"])(
+  "healthy %s still cannot be graded as avoidable rework",
+  (id) => {
+    const result = calibratedResult();
+    fixtureValue(
+      result.cases.find((item) => item.caseId === `calibration:${id}`),
+      id,
+    ).rework = "avoidable";
+    expect(calibrationPassed(validateLearningResult(result, calibrationCases))).toBe(false);
+  },
+);

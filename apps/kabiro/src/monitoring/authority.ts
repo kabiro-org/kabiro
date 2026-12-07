@@ -1,10 +1,17 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
+import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { mcpLibrary, monitoringHook, monitoringIncident } from "#db/schema";
+import {
+  change,
+  mcpLibrary,
+  monitoringHook,
+  monitoringIncident,
+  requirementApproval,
+} from "#db/schema";
 import type { MCPAssignment } from "#domain/conversation/mcp-library";
 import { resolveMCPChoice } from "#domain/conversation/mcp-library";
-import { defaultInputInstructions } from "#domain/conversation/monitoring";
-import { projectAuthorityIn } from "../access/authority";
+import { defaultAutofixInstructions, type inputDelegation } from "#domain/conversation/monitoring";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { createMCPLibrary } from "../mcp/library-service";
 import { monitoringDigest } from "./payload";
@@ -18,13 +25,17 @@ export type MonitoringAuthority = {
   assignments: MCPAssignment[];
   sourceIds: string[];
   instructions: string;
+  delegation: z.infer<typeof inputDelegation>;
 };
 export async function manageMonitoringIn(
   sql: DatabaseTransaction,
   userId: string,
   projectId: string,
+  delegation: MonitoringAuthority["delegation"] = "application-fix-and-delivery",
 ) {
   await projectAuthorityIn(sql, userId, projectId, true);
+  if (delegation === "application-fix-and-delivery")
+    await projectDevelopmentAuthorityIn(sql, userId, projectId);
 }
 async function monitoringAssignmentIn(
   database: Database,
@@ -171,7 +182,7 @@ export async function monitoringAuthorityIn(
     .where(
       and(
         eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing"]),
+        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
       ),
     );
   if (!incident) throw new CommandError("not-found", "Monitoring incident not found");
@@ -181,7 +192,8 @@ export async function monitoringAuthorityIn(
       userId: monitoringHook.delegatedBy,
       sourceAssignments: monitoringHook.sourceAssignments,
       sourceIds: monitoringHook.sourceIds,
-      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
+      instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultAutofixInstructions})`,
+      delegation: monitoringHook.delegation,
     })
     .from(monitoringHook)
     .where(
@@ -194,19 +206,22 @@ export async function monitoringAuthorityIn(
       ),
     )
     .for("share");
-  if (!hook) throw new CommandError("conflict", "Input policy changed or was disabled");
-  await manageMonitoringIn(sql, hook.userId, incident.projectId);
+  if (!hook) throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
+  const delegation = hook.delegation as MonitoringAuthority["delegation"];
+  await manageMonitoringIn(sql, hook.userId, incident.projectId, delegation);
   const assignments = retainedInputAssignments({
     sourceAssignments: hook.sourceAssignments,
   });
   await validateInputAssignmentsIn(database, sql, assignments, incident.projectId, hook.userId);
+  if (delegation === "application-fix-and-delivery" && !assignments.length)
+    throw new CommandError("conflict", "Automatic fixes require a connected read-only source");
   const [active] = await db
     .select({ id: monitoringIncident.id })
     .from(monitoringIncident)
     .where(
       and(
         eq(monitoringIncident.id, incidentId),
-        inArray(monitoringIncident.state, ["queued", "diagnosing"]),
+        inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
       ),
     );
   if (!active) throw new CommandError("conflict", "Monitoring work was stopped");
@@ -217,6 +232,38 @@ export async function monitoringAuthorityIn(
     userId: hook.userId,
     sourceIds: hook.sourceIds,
     instructions: hook.instructions,
+    delegation,
     assignments,
   };
+}
+
+export async function monitoringChangeAuthorityIn(
+  database: Database,
+  sql: DatabaseTransaction,
+  changeId: string,
+  incidentId: string,
+) {
+  const [basis] = await drizzleTransaction(sql)
+    .select({ id: change.id })
+    .from(change)
+    .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
+    .innerJoin(
+      monitoringIncident,
+      eq(monitoringIncident.id, requirementApproval.monitoringIncidentId),
+    )
+    .where(
+      and(
+        eq(change.id, changeId),
+        eq(monitoringIncident.id, incidentId),
+        eq(monitoringIncident.ticketId, change.ticketId),
+        eq(monitoringIncident.projectId, change.projectId),
+        eq(monitoringIncident.policyId, requirementApproval.monitoringPolicyId),
+      ),
+    );
+  if (!basis)
+    throw new CommandError("conflict", "Autofix no longer matches its delegated requirements");
+  const authority = await monitoringAuthorityIn(database, sql, incidentId);
+  if (authority.delegation !== "application-fix-and-delivery")
+    throw new CommandError("forbidden", "This Input does not delegate implementation or Delivery");
+  return authority;
 }

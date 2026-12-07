@@ -4,6 +4,8 @@ import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
   learningReview,
+  operation,
+  project,
   learningProposal as proposalRecord,
 } from "#db/schema";
 import { learningProposal, learningTarget, learningView } from "#domain/conversation/learning";
@@ -22,15 +24,113 @@ import { learningEditDigest } from "./targets";
 
 const reviewFields = {
   id: learningReview.id,
+  kind: learningReview.kind,
   state: learningReview.state,
   modelId: learningReview.modelId,
   rubric: learningReview.rubric,
+  calibrated: learningReview.calibrated,
   reason: learningReview.reason,
   createdAt: learningReview.createdAt,
   completedAt: learningReview.completedAt,
   result: learningReview.result,
   cases: learningReview.input,
 };
+
+type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
+
+function comparisonStateFor(trial: Record<string, unknown> | undefined) {
+  if (!trial) return "untested";
+  if (trial["state"] === "running") return "running";
+  return trial["state"] === "completed" ? "not-demonstrated" : "unconfirmed";
+}
+
+async function loadPoliciesForView(
+  db: ViewDrizzle,
+  projectId: string | null,
+  ownerId: string | null,
+) {
+  if (!projectId) return [];
+  const [row] = await db
+    .select({ learningPolicy: project.learningPolicy })
+    .from(project)
+    .where(eq(project.id, projectId));
+  const policies = row?.learningPolicy;
+  if (!policies) return [];
+  const result: Array<{
+    ownerId: string | null;
+    enabled: boolean;
+    automaticSkills: boolean;
+    version: number;
+  }> = [];
+  const projectPolicy = policies["project"];
+  if (projectPolicy) {
+    result.push({
+      ownerId: null,
+      enabled: projectPolicy.enabled,
+      automaticSkills: projectPolicy.automaticSkills,
+      version: projectPolicy.version,
+    });
+  }
+  const personalPolicy = ownerId ? policies[ownerId] : undefined;
+  if (ownerId && personalPolicy) {
+    result.push({
+      ownerId,
+      enabled: personalPolicy.enabled,
+      automaticSkills: personalPolicy.automaticSkills,
+      version: personalPolicy.version,
+    });
+  }
+  return result;
+}
+
+async function loadComparisonsForView(
+  db: ViewDrizzle,
+  projectId: string | null,
+  reviewVisible: ReturnType<typeof reviewVisibility>,
+): Promise<Array<Record<string, unknown>>> {
+  if (!projectId) return [];
+  const rows = await db
+    .select({
+      id: operation.id,
+      proposalId: typedSQL<string>`${operation.payload}->>'proposalId'`,
+      phase: typedSQL<"adopt" | "recover">`${operation.payload}->>'phase'`,
+      title: typedSQL<string>`${proposalRecord.content}->>'title'`,
+      state: operation.state,
+      reason: typedSQL<
+        string | null
+      >`coalesce(${operation.error}, ${operation.payload}->>'reason')`,
+      modelId: typedSQL<string>`${operation.payload}->>'modelId'`,
+      rubric: typedSQL<string>`${operation.payload}->>'rubric'`,
+      createdAt: operation.createdAt,
+      result: typedSQL<unknown>`coalesce(NULLIF(${operation.payload}->'result', 'null'::jsonb), ${operation.result})`,
+      candidateFirst: typedSQL<boolean>`(${operation.payload}->'input'->>'candidateFirst')::boolean`,
+      evidence: typedSQL<unknown>`${operation.payload}->'input'->'cases'`,
+      baselineTarget: typedSQL<unknown>`${operation.payload}->'input'->'baselineTarget'`,
+      before: typedSQL<string>`${operation.payload}->'input'->>'before'`,
+      after: typedSQL<string>`${operation.payload}->'input'->>'after'`,
+      responses: typedSQL<unknown[]>`coalesce((
+        SELECT jsonb_agg(step->'result' ORDER BY (step->>'stage')::int)
+        FROM jsonb_array_elements(coalesce(${operation.payload}->'steps', '[]'::jsonb)) AS step
+        WHERE (step->>'stage')::int < 2 AND step->>'state' = 'completed'
+      ),'[]'::jsonb)`,
+    })
+    .from(operation)
+    .innerJoin(proposalRecord, eq(typedSQL<string>`${proposalRecord.id}::text`, operation.scopeId))
+    .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
+    .where(
+      and(
+        eq(operation.kind, "learning.trial"),
+        eq(operation.scopeType, "learning_proposal"),
+        reviewVisible,
+      ),
+    )
+    .orderBy(desc(operation.createdAt))
+    .limit(24);
+  return rows.map((row) => ({
+    ...row,
+    createdAt: new Date(row.createdAt).toISOString(),
+  }));
+}
 
 export async function loadLearningView(
   database: LearningDatabase,
@@ -45,6 +145,9 @@ export async function loadLearningView(
   const ownerId = personal ? userId : null;
   const reviewVisible = reviewVisibility(projectId, ownerId, permitted);
   const caseVisible = caseVisibility(projectId, ownerId, permitted);
+  const policies = await loadPoliciesForView(db, projectId, ownerId);
+  const policy = policies.find((item) => item.ownerId === ownerId);
+  const parentEnabled = policies.find((item) => item.ownerId === null)?.enabled ?? true;
   const metrics = await loadLearningMetrics(database, {
     userId,
     projectId,
@@ -105,7 +208,10 @@ export async function loadLearningView(
         ),
     })
     .from(caseRecord)
-    .leftJoin(later, and(eq(later.id, caseRecord.batchId), eq(later.state, "completed")))
+    .leftJoin(
+      later,
+      and(eq(later.id, caseRecord.batchId), eq(later.state, "completed"), eq(later.kind, "work")),
+    )
     .leftJoin(
       typedSQL`LATERAL jsonb_array_elements(${later.result}->'cases') verdict(value)`,
       typedSQL`verdict.value->>'caseId'=${caseRecord.id}`,
@@ -149,6 +255,8 @@ export async function loadLearningView(
           state: typedSQL<"applied" | "reverted">`${proposalRecord.application}->>'state'`,
           createdAt: typedSQL<string>`${proposalRecord.application}->>'createdAt'`,
           revertedAt: typedSQL<string | null>`${proposalRecord.application}->>'revertedAt'`,
+          automatic: typedSQL<boolean>`(${proposalRecord.application}->>'comparisonId') IS NOT NULL`,
+          automaticRecovery: typedSQL<boolean>`(${proposalRecord.application}->>'revertedComparisonId') IS NOT NULL`,
           subsequent: typedSQL<unknown>`jsonb_build_object(
         'sampled',coalesce(${subsequent.sampled},0),'reviewed',coalesce(${subsequent.reviewed},0),
         'problems',coalesce(${subsequent.problems},0),'cases',coalesce(${subsequent.cases},'[]'::jsonb))`,
@@ -200,6 +308,7 @@ export async function loadLearningView(
       };
     }),
   );
+  const comparisons = await loadComparisonsForView(db, projectId, reviewVisible);
   const fresh = await resolveLearningRights(database, userId, projectId, personal, access);
   if ((permitted.developer && !fresh.developer) || (permitted.manager && !fresh.manager))
     throw new CommandError(
@@ -210,14 +319,27 @@ export async function loadLearningView(
     projectId,
     scope: personal ? "personal" : "project",
     detailScope: !projectId ? "kabiro" : permitted.ownUsage ? "own" : "project",
+    enabled: (policy?.enabled ?? true) && parentEnabled,
+    automaticSkills: policy?.automaticSkills ?? false,
+    parentEnabled,
     canManage: Boolean(projectId && (personal || permitted.manager)),
+    version: policy?.version ?? 0,
     ...metrics,
     reviews: reviews.map((row) => ({
       ...row,
       createdAt: new Date(row["createdAt"] as Date).toISOString(),
       completedAt: row["completedAt"] ? new Date(row["completedAt"] as Date).toISOString() : null,
     })),
-    proposals: proposalViews,
+    proposals: proposalViews.map((proposal) => {
+      const trial = comparisons.find(
+        (item) => item["proposalId"] === proposal["id"] && item["phase"] === "adopt",
+      );
+      return {
+        ...proposal,
+        comparisonState: comparisonStateFor(trial),
+      };
+    }),
     applications: applicationViews,
+    comparisons,
   });
 }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +22,8 @@ import { createRuntimeController } from "../../apps/kabiro/src/runtime/controlle
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/runtime/substrate-workspaces";
+import { createWorkspaceCollaboration } from "../../apps/kabiro/src/workspace/collaboration";
+import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/workspace/ssh-gateway";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
@@ -218,6 +220,7 @@ async function mcpFirstStartFixture(
         },
       },
       workspaceSources,
+      workspaceSharing: createWorkspaceSharing(f.database, () => {}),
       runtimeAccess: {
         async issue(input: { attemptID: string; appChannel: string }) {
           probe.previewGrants.push(input);
@@ -749,8 +752,24 @@ test("MCP retained lists keep personal privacy and current Project grants separa
         kind: "ticket",
         ownerID: null,
         changeID: f.changeID,
+        collaborative: false,
       },
     ]);
+    const share = async (permission: "observe" | null, expectedVersion: number) =>
+      f.client.callTool({
+        name: "shareWorkspace",
+        arguments: {
+          commandID: crypto.randomUUID(),
+          workspaceID: personalID,
+          userID: guest,
+          permission,
+          expectedVersion,
+        },
+      });
+    expect((await share("observe", 0)).isError).not.toBe(true);
+    expect((await list()).map((row: { workspaceID: string }) => row.workspaceID).sort()).toEqual(
+      [personalID, f.workspaceID].sort(),
+    );
     await f.database
       .client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${guest}`;
     await f.database
@@ -764,6 +783,8 @@ test("MCP retained lists keep personal privacy and current Project grants separa
     expect(mcpValue(denied).error.code).toBe("forbidden");
     await f.database.client`UPDATE kabiro.project_membership SET role='developer'
       WHERE project_id=${f.projectID} AND user_id=${guest}`;
+    expect((await list()).length).toBe(2);
+    expect((await share(null, 1)).isError).not.toBe(true);
     expect((await list()).map((row: { workspaceID: string }) => row.workspaceID)).toEqual([
       f.workspaceID,
     ]);
@@ -846,7 +867,7 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
     const readClient = await connect(readGrant.accessToken);
     const tools = await ownerClient.listTools();
     expect(tools.tools.map((tool) => tool.name)).toContain("runCommand");
-    expect(tools.tools.map((tool) => tool.name)).not.toContain("shareWorkspace");
+    expect(tools.tools.map((tool) => tool.name)).toContain("shareWorkspace");
     expect(tools.tools.map((tool) => tool.name)).toContain("beginFileTransfer");
     expect(tools.tools.map((tool) => tool.name)).toContain("downloadFileChunk");
     expect(tools.tools.map((tool) => tool.name)).toContain("listTicketWorkspaces");
@@ -892,18 +913,47 @@ test("public Kabiro MCP uses explicit OAuth and current Workspace grants through
         await guestClient.callTool({ name: "listWorkspaces", arguments: { projectID: project } }),
       ).workspaces,
     ).toHaveLength(0);
+    const commandID = crypto.randomUUID();
+    const shared = await ownerClient.callTool({
+      name: "shareWorkspace",
+      arguments: {
+        commandID,
+        workspaceID,
+        userID: guest,
+        permission: "observe",
+        expectedVersion: 0,
+      },
+    });
+    expect(shared.isError).not.toBe(true);
+    expect(
+      value(
+        await guestClient.callTool({ name: "listWorkspaces", arguments: { projectID: project } }),
+      ).workspaces,
+    ).toHaveLength(1);
     const denied = await guestClient.callTool({
       name: "runCommand",
       arguments: { requestID: crypto.randomUUID(), workspaceID, command: "must-not-run" },
     });
     expect(denied.isError).toBe(true);
-    expect(value(denied).error.code).toBe("not-found");
-    const unauthorized = await guestClient.callTool({
-      name: "getWorkspace",
-      arguments: { workspaceID },
+    expect(value(denied).error.code).toBe("forbidden");
+    expect(
+      value(
+        await guestClient.callTool({ name: "getWorkspaceEditing", arguments: { workspaceID } }),
+      ),
+    ).toMatchObject({ kind: "personal", canWrite: false });
+    await ownerClient.callTool({
+      name: "shareWorkspace",
+      arguments: {
+        commandID: crypto.randomUUID(),
+        workspaceID,
+        userID: guest,
+        permission: null,
+        expectedVersion: 1,
+      },
     });
-    expect(unauthorized.isError).toBe(true);
-    expect(value(unauthorized).error.code).toBe("not-found");
+    const kicked = await guestClient.callTool({ name: "getWorkspace", arguments: { workspaceID } });
+    expect(kicked.isError).toBe(true);
+    expect(value(kicked).error.code).toBe("not-found");
     const anonymous = await fetch(`${fixture.base}/api/mcp`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1528,13 +1578,112 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     const rejected = await Bun.$`ssh ${baseSSHArgs(rogueKeyPath)} "echo nope"`.nothrow();
     expect(rejected.exitCode).not.toBe(0);
 
-    // 6. Edit files over 100% VANILLA OpenSSH (ZERO CLI, ZERO ProxyCommand)!
+    // 6. Wire real WorkspaceCollaboration directly over workspaceDir (canonical Actor filesystem).
+    const collaboration = createWorkspaceCollaboration(f.database, {
+      async forward(_workspaceID, _userID, operation, request) {
+        const body = (await request.json()) as {
+          path: string;
+          content?: string;
+          expectedVersion?: string;
+        };
+        const filePath = join(workspaceDir, body.path);
+        if (operation === "read") {
+          try {
+            const [bytes, info] = await Promise.all([readFile(filePath), stat(filePath)]);
+            const version = createHash("sha256").update(bytes).digest("hex");
+            return new Response(
+              JSON.stringify({
+                kind: "file",
+                size: bytes.length,
+                mtime: Math.trunc(info.mtimeMs),
+                ctime: Math.trunc(info.ctimeMs),
+                content: bytes.toString("base64"),
+                version,
+              }),
+              { headers: { "content-type": "application/json" } },
+            );
+          } catch {
+            return new Response(null, { status: 404 });
+          }
+        }
+        if (operation === "write") {
+          const bytes = Buffer.from(body.content ?? "", "base64");
+          await writeFile(filePath, bytes);
+          const info = await stat(filePath);
+          const version = createHash("sha256").update(bytes).digest("hex");
+          return new Response(
+            JSON.stringify({
+              kind: "file",
+              size: bytes.length,
+              mtime: Math.trunc(info.mtimeMs),
+              ctime: Math.trunc(info.ctimeMs),
+              version,
+            }),
+            { headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(null, { status: 400 });
+      },
+    });
+
+    await collaboration.enable(f.userID, f.workspaceID, crypto.randomUUID());
+    const cleanBefore = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(cleanBefore.content).toBe("initial note\n");
+    expect(cleanBefore.conflict).toBe(false);
+
+    // 7. Edit files over 100% VANILLA OpenSSH (ZERO CLI, ZERO ProxyCommand)!
     const editRes =
       await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'export const version = 2;\n' > app.ts && printf 'clean ssh update\n' > notes.md"`.nothrow();
     expect(editRes.exitCode).toBe(0);
-    expect(await readFile(join(workspaceDir, "notes.md"), "utf8")).toBe("clean ssh update\n");
 
-    // 7. Vanilla OpenSSH loopback port forwarding (-L) reaches the Workspace's live dev server!
+    // 8. Clean Yjs buffer sees the SSH disk edit live immediately with no conflict!
+    const afterCleanEdit = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(afterCleanEdit.content).toBe("clean ssh update\n");
+    expect(afterCleanEdit.conflict).toBe(false);
+
+    // 9. Unsaved browser/Yjs edit + concurrent vanilla SSH edit -> conflict detected & browser draft preserved!
+    await collaboration.edit(
+      { userID: f.userID, sessionID: crypto.randomUUID(), kind: "person" },
+      f.workspaceID,
+      {
+        path: "notes.md",
+        revision: afterCleanEdit.revision,
+        edits: [
+          {
+            offset: 0,
+            deleteCount: afterCleanEdit.content.length,
+            text: "unsaved browser draft\n",
+          },
+        ],
+      },
+    );
+    const sshOverwrite =
+      await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "printf 'ssh concurrent edit\n' > notes.md"`.nothrow();
+    expect(sshOverwrite.exitCode).toBe(0);
+
+    const conflicted = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(conflicted.conflict).toBe(true);
+    expect(conflicted.content).toBe("unsaved browser draft\n");
+    expect(conflicted.savedContent).toBe("ssh concurrent edit\n");
+    await expect(
+      collaboration.save(f.userID, f.workspaceID, {
+        path: "notes.md",
+        revision: conflicted.revision,
+      }),
+    ).rejects.toThrow(/conflict|outside shared editing/i);
+
+    await collaboration.resolve(f.userID, f.workspaceID, {
+      requestID: crypto.randomUUID(),
+      path: "notes.md",
+      revision: conflicted.revision,
+      diskVersion: conflicted.diskVersion,
+      choice: "use-saved",
+    });
+    const afterResolve = await collaboration.read(f.userID, f.workspaceID, "notes.md");
+    expect(afterResolve.conflict).toBe(false);
+    expect(afterResolve.content).toBe("ssh concurrent edit\n");
+
+    // 10. Vanilla OpenSSH loopback port forwarding (-L) reaches the Workspace's live dev server!
     const localForwardPort = await freeTCPPort();
     const tunnelProc = Bun.spawn(
       [
@@ -1582,6 +1731,8 @@ test("Vanilla OpenSSH (zero CLI, SSH keys) reflects live file edits, loopback ap
     await sshKeys.remove(f.userID, savedKey.id);
     const afterKeyRemoved = await Bun.$`ssh ${baseSSHArgs(devKeyPath)} "echo blocked"`.nothrow();
     expect(afterKeyRemoved.exitCode).not.toBe(0);
+
+    await collaboration.close();
   } finally {
     await gatewayProc?.stop();
     connector?.kill();

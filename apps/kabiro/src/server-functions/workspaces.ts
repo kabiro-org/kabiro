@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
+import { workspaceShareInput } from "#domain/workspace/sharing";
 import {
   personalCodingPromptInput,
   personalCodingShipInput,
@@ -21,6 +22,48 @@ export const submitWorkspace = createServerFn({ method: "POST" })
   .handler(async ({ data: [input] }) =>
     kabiroWrite((context) =>
       context.workspaces.submit(context.actorID, workspaceSubmissionInput.parse(input)),
+    ),
+  );
+
+export const getAvailableWorkspaces = createServerFn({ method: "POST" })
+  .validator((args: [projectID: string]) => args)
+  .handler(async ({ data: [projectID] }) =>
+    kabiroRead((context) =>
+      context.workspaces.available(context.actorID, z.uuid().parse(projectID)),
+    ),
+  );
+export const getWorkspaceCollaboration = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string]) => args)
+  .handler(async ({ data: [workspaceID] }) =>
+    kabiroRead((context) =>
+      context.workspaces.collaboration(context.actorID, z.uuid().parse(workspaceID)),
+    ),
+  );
+export const enableWorkspaceCollaboration = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string, commandID: string]) => args)
+  .handler(async ({ data: [workspaceID, commandID] }) =>
+    kabiroWrite((context) =>
+      context.workspaces.enableCollaboration(
+        context.actorID,
+        z.uuid().parse(workspaceID),
+        z.uuid().parse(commandID),
+      ),
+    ),
+  );
+
+export const getWorkspaceSharing = createServerFn({ method: "POST" })
+  .validator((args: [workspaceID: string]) => args)
+  .handler(async ({ data: [workspaceID] }) =>
+    kabiroRead((context) =>
+      context.workspaces.getSharing(context.actorID, z.uuid().parse(workspaceID)),
+    ),
+  );
+
+export const shareWorkspace = createServerFn({ method: "POST" })
+  .validator((args: [input: unknown]) => args)
+  .handler(async ({ data: [input] }) =>
+    kabiroWrite((context) =>
+      context.workspaces.share(context.actorID, workspaceShareInput.parse(input)),
     ),
   );
 
@@ -189,5 +232,8 @@ registerSharedReads(
   inspectWorkspaceSubmission,
   getWorkspaceSource,
   getDeveloperIDE,
+  getWorkspaceSharing,
+  getAvailableWorkspaces,
+  getWorkspaceCollaboration,
   getPersonalCodingView,
 );

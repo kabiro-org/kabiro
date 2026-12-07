@@ -16,6 +16,7 @@ export async function seedMonitoringDelegation(
     userID: string;
     projectID: string;
     ticketID: string;
+    delegation?: "prepare-ticket" | "application-fix-and-delivery";
   },
 ) {
   const connectionID = crypto.randomUUID(),
@@ -57,19 +58,21 @@ export async function seedMonitoringDelegation(
         allowed_tools=${JSON.stringify([{ name: tool.name, digest: tool.digest }])}::jsonb,
         authorized_by=${context.userID}
     WHERE id=${connectionID}`;
+  const delegation = context.delegation ?? "application-fix-and-delivery";
   const policySnapshot = {
     delegatedBy: context.userID,
+    delegation,
     instructions: null,
     captureOtelPayloads: false,
     sourceIds: [connectionID],
     sourceAssignments: [assignment],
   };
-  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,source_ids,source_assignments)
-    VALUES(${hookID},${context.projectID},'Owned Monitoring Input',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},
+  await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,source_ids,source_assignments)
+    VALUES(${hookID},${context.projectID},'Owned delegated Autofix',1,true,${monitoringDigest("owned-key")},${policyID},${context.userID},${delegation},
       ARRAY[${connectionID}]::uuid[],${JSON.stringify([assignment])}::jsonb)`;
   await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,policy_snapshot,hook_version,fingerprint,payload_digest,title,context,state,ticket_id)
     VALUES(${incidentID},${hookID},${context.projectID},${policyID},${JSON.stringify(policySnapshot)}::jsonb,1,${monitoringDigest("owned-defect")},
-      ${monitoringDigest("owned-payload")},'Owned monitoring defect','Owned diagnostic context','prepared',${context.ticketID})`;
+      ${monitoringDigest("owned-payload")},'Owned delegated defect','Owned diagnostic context','implementing',${context.ticketID})`;
   return { incidentID, policyID, hookID, connectionID };
 }
 
@@ -163,19 +166,20 @@ export async function monitoringFixture(options: { readIssue?: (id: string) => s
   }
   try {
     await database.client`INSERT INTO auth."user"(id,name,email,email_verified)
-      VALUES(${userId},'Owned Monitoring manager',${`${userId}@monitoring.test`},true)`;
+      VALUES(${userId},'Owned Autofix manager',${`${userId}@monitoring.test`},true)`;
     await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${userId}`;
     await database.client`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-      VALUES(${projectId},${`monitoring-${projectId}`},'Owned Monitoring Project',
+      VALUES(${projectId},${`monitoring-${projectId}`},'Owned Autofix Project',
       'https://forge.example/owned/monitoring.git','main','.kabiro/actor-template.json',${userId})`;
     const source = await addSource("project");
     const saved = await controller.save(projectId, userId, {
       id: hookId,
       commandId: crypto.randomUUID(),
       expectedVersion: 0,
-      name: "Owned Monitoring",
+      name: "Owned Autofix",
       connectionIds: [source.id],
       enabled: true,
+      delegation: "application-fix-and-delivery",
     });
     if (!saved.url) throw new Error("Owned webhook URL missing");
     const url = saved.url;

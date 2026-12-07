@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, notInArray, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, notInArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
@@ -9,6 +9,7 @@ import {
   developmentWorkspace,
   runtimeAttempt,
   ticket,
+  workspaceSharedDocument,
 } from "#db/schema";
 import { CommandError } from "../command-error";
 import { projectDevelopmentAuthorityIn } from "./authority";
@@ -58,6 +59,25 @@ export async function claimAgentWriterIn(
 ) {
   const writer = await lockChangeWriterIn(sql, changeID);
   const db = drizzleTransaction(sql);
+  const [sharedDraft] = await db
+    .select({ path: workspaceSharedDocument.path })
+    .from(workspaceSharedDocument)
+    .innerJoin(
+      developmentWorkspace,
+      eq(developmentWorkspace.id, workspaceSharedDocument.workspaceId),
+    )
+    .where(
+      and(
+        eq(developmentWorkspace.changeId, changeID),
+        ne(workspaceSharedDocument.syncState, "clean"),
+      ),
+    )
+    .limit(1);
+  if (sharedDraft)
+    throw new CommandError(
+      "conflict",
+      "Save or resolve shared editor buffers before commissioning background Coding.",
+    );
   const [integration] = await db
     .select({ id: changeCommitOperation.id })
     .from(changeCommitOperation)
@@ -173,15 +193,20 @@ export async function workspaceWriteAuthorityIn(
     .where(eq(developmentWorkspace.id, workspaceID));
   if (!workspace) throw new CommandError("not-found", "Workspace not found");
   const writer = workspace.changeID ? await lockChangeWriterIn(sql, workspace.changeID) : null;
-  await workspaceAuthorityIn(sql, workspaceID, userID, true);
-  if (writer && (!writer.available || writer.state !== "human" || writer.userID !== userID))
+  const access = await workspaceAuthorityIn(sql, workspaceID, userID, true);
+  if (
+    writer &&
+    (!writer.available ||
+      writer.state !== "human" ||
+      (!access.collaborative && writer.userID !== userID))
+  )
     throw new CommandError(
       "conflict",
       "This Workspace is observation-only. Take over editing before changing files or running commands.",
     );
   if (writer && workspace.changeID)
     writerActivity.observe(workspace.changeID, userID, writer.epoch, "edit");
-  return { ...workspace, writerEpoch: writer?.epoch };
+  return { ...workspace, writerEpoch: writer?.epoch, accessVersion: access.accessVersion };
 }
 
 export async function runtimeWriteAuthorityIn(

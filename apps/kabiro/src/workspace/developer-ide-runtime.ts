@@ -20,6 +20,7 @@ type Workspace = {
   changeID: string | null;
   kind: string;
   available: boolean;
+  permission: "observe" | "collaborate";
 };
 
 export function createDeveloperIDERuntime(
@@ -62,8 +63,10 @@ export function createDeveloperIDERuntime(
       .leftJoin(ticket, eq(ticket.id, change.ticketId))
       .where(eq(developmentWorkspace.id, workspaceID));
     if (!row) throw new CommandError("not-found", "Workspace not found");
-    await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID));
-    return row;
+    const access = await database.client.begin((sql) =>
+      workspaceAuthorityIn(sql, workspaceID, userID),
+    );
+    return { ...row, permission: access.permission };
   }
   async function context(workspaceID: string, userID: string) {
     const source = await workspace(workspaceID, userID);
@@ -206,7 +209,7 @@ export function createDeveloperIDERuntime(
     if (!source.changeID)
       return json({
         state: "human",
-        canWrite: true,
+        canWrite: source.permission === "collaborate",
         yours: true,
         epoch: 1,
       });

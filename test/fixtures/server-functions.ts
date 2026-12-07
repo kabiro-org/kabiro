@@ -25,6 +25,7 @@ const serviceFunctions = {
   },
   learning: {
     getLearning: "get",
+    saveLearning: "set",
     decideLearning: "decide",
     rollbackLearning: "rollback",
     reviewLearningNow: "reviewNow",

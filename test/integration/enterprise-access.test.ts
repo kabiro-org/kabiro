@@ -353,7 +353,9 @@ test("personal App previews stay private until shared and current Project develo
     );
     expect(await previews(project, contributor)).toEqual([]);
     expect(await previews(project, collaborator)).toEqual([]);
-    const visible = await previews(project, owner);
+    await database.client`INSERT INTO kabiro.workspace_share(workspace_id,user_id,permission,granted_by) VALUES(${workspace},${collaborator},'observe',${owner})`;
+    await access.requireRuntime(collaborator, attempt, "app");
+    const visible = await previews(project, collaborator);
     expect(visible).toHaveLength(2);
     expect(visible[0]).toMatchObject({ attemptID: attempt, projectID: project, channel: "app" });
     expect(Object.keys(visible[0] ?? {}).sort()).toEqual([
