@@ -2,15 +2,12 @@ import {
   type Accessor,
   createContext,
   createEffect,
-  createMemo,
   createSignal,
   onCleanup,
   type ParentProps,
   untrack,
   useContext,
 } from "solid-js";
-import { zeroQueries } from "#zero-schema";
-import { useZeroConnection, useZeroQuery } from "#zero-solid";
 import { t } from "../i18n/client";
 import { invalidateSharedReads } from "../server-functions/shared-reads";
 import { createInvalidatedRead } from "./invalidated-read";
@@ -36,17 +33,116 @@ type ReadObserver = (
   read: (signal: AbortSignal) => Promise<void>,
   onError?: (cause: unknown) => void,
 ) => void;
+type InvalidationPayload = {
+  projectId: string;
+  scope: string;
+  resourceId: string;
+};
+type ObserverRegistration = {
+  matches(payload: InvalidationPayload): boolean;
+  invalidate(): void;
+  resync(): void;
+};
+
 const KabiroReads = createContext<{
   observe: ReadObserver;
   errors: Accessor<readonly string[]>;
   retry(): void;
 } | null>(null);
 
+function matchesSource(current: ReadSource, payload: InvalidationPayload): boolean {
+  if (!current) return false;
+  if (current === "inbox") return payload.scope === "inbox";
+  return (
+    current.scope === payload.scope &&
+    current.projectId === payload.projectId &&
+    current.resourceId === payload.resourceId
+  );
+}
+
 export function KabiroReadProvider(props: ParentProps) {
-  const connection = useZeroConnection();
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const retries = new Set<() => void>();
-  const wakeListeners = new Set<() => void>();
+  const observers = new Set<ObserverRegistration>();
+
+  const resyncAll = (reason?: unknown) => {
+    invalidateSharedReads(reason);
+    for (const observer of observers) observer.resync();
+  };
+
+  // Single shared lock-free SSE invalidation stream per browser tab.
+  createEffect(
+    () => true,
+    () => {
+      if (typeof window === "undefined" || typeof EventSource === "undefined") return;
+      let eventSource: EventSource | undefined;
+      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      let closed = false;
+      let everConnected = false;
+      let seq = 0;
+
+      const clearReconnect = () => {
+        if (reconnectTimer !== undefined) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = undefined;
+        }
+      };
+
+      const connect = () => {
+        if (closed) return;
+        clearReconnect();
+        const stream = new EventSource("/api/events/invalidation", { withCredentials: true });
+        eventSource = stream;
+
+        stream.addEventListener("ready", () => {
+          const reconnected = everConnected;
+          everConnected = true;
+          if (reconnected) resyncAll("sse:reconnect");
+        });
+
+        stream.addEventListener("resync", () => {
+          resyncAll("sse:resync");
+        });
+
+        stream.addEventListener("invalidate", (event) => {
+          if (!(event instanceof MessageEvent) || typeof event.data !== "string") return;
+          let payload: InvalidationPayload;
+          try {
+            payload = JSON.parse(event.data) as InvalidationPayload;
+          } catch {
+            // Ignore malformed SSE payloads rather than disrupting other observers.
+            return;
+          }
+          const token = `${payload.scope}:${payload.projectId}:${payload.resourceId}:${++seq}`;
+          let matched = false;
+          for (const observer of observers) {
+            if (!observer.matches(payload)) continue;
+            if (!matched) {
+              matched = true;
+              invalidateSharedReads(token);
+            }
+            observer.invalidate();
+          }
+        });
+
+        stream.onerror = () => {
+          if (closed || stream.readyState === EventSource.CONNECTING) return;
+          stream.close();
+          if (eventSource === stream) eventSource = undefined;
+          reconnectTimer = setTimeout(connect, 2_000);
+        };
+      };
+
+      connect();
+      return () => {
+        closed = true;
+        clearReconnect();
+        eventSource?.close();
+        eventSource = undefined;
+      };
+    },
+  );
+
   createEffect(
     () => true,
     () => {
@@ -58,8 +154,7 @@ export function KabiroReadProvider(props: ParentProps) {
         const now = Date.now();
         if (now - lastWakeAt < 500) return;
         lastWakeAt = now;
-        invalidateSharedReads(event);
-        for (const listener of wakeListeners) listener();
+        resyncAll(event);
       };
       window.addEventListener("focus", wake);
       document.addEventListener("visibilitychange", wake);
@@ -69,16 +164,8 @@ export function KabiroReadProvider(props: ParentProps) {
       };
     },
   );
+
   const observe: ReadObserver = (source, read, onError) => {
-    const versions = useZeroQuery(
-      () => {
-        const current = source();
-        return current
-          ? zeroQueries.readVersions.list(current === "inbox" ? { scope: "inbox" } : current)
-          : null;
-      },
-      { ttl: "5m" },
-    );
     const id = crypto.randomUUID();
     const clearError = (key: string) =>
       setErrors((previous) => {
@@ -87,14 +174,6 @@ export function KabiroReadProvider(props: ParentProps) {
         delete next[key];
         return next;
       });
-    createEffect(versions.error, (error) => {
-      setErrors((previous) => {
-        const next = { ...previous };
-        if (error) next[`${id}:query`] = error.message ?? t("settingsOps.syncUpdatesLoadError");
-        else delete next[`${id}:query`];
-        return next;
-      });
-    });
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let retryDelayMS = 1_500;
     const clearRetryTimer = () => {
@@ -105,7 +184,7 @@ export function KabiroReadProvider(props: ParentProps) {
     };
     const refresh = createInvalidatedRead({
       read: async (signal) => {
-        // The version/source memo owns invalidation. The read captures current
+        // The source/SSE observer owns invalidation. The read captures current
         // command scope once and must not subscribe to the values it publishes.
         await untrack(() => read(signal));
         clearRetryTimer();
@@ -132,61 +211,37 @@ export function KabiroReadProvider(props: ParentProps) {
     });
     const retry = () => {
       invalidateSharedReads();
-      versions.retry();
       void refresh.refresh();
     };
-    const onWake = () => {
-      void refresh.refresh();
+    const registration: ObserverRegistration = {
+      matches: (payload) => untrack(() => matchesSource(source(), payload)),
+      invalidate: () => {
+        void refresh.refresh();
+      },
+      resync: () => {
+        if (untrack(() => Boolean(source()))) void refresh.refresh();
+      },
     };
-    wakeListeners.add(onWake);
+    observers.add(registration);
     retries.add(retry);
     onCleanup(() => {
       clearRetryTimer();
       retries.delete(retry);
-      wakeListeners.delete(onWake);
+      observers.delete(registration);
       refresh.stop();
       setErrors((previous) => {
         const next = { ...previous };
-        delete next[`${id}:query`];
         delete next[`${id}:read`];
         return next;
       });
     });
     createEffect(
       () => JSON.stringify(source()),
-      () => {
+      (serialized) => {
         clearError(`${id}:read`);
+        if (serialized !== "null") void refresh.refresh();
       },
     );
-    const observation = createMemo(
-      () => ({
-        source: JSON.stringify(source()),
-        revisions: versions
-          .data()
-          ?.map((row) => `${row.audience}:${row.resourceId}:${row.revision}`)
-          .join("|"),
-        complete: versions.completeness(),
-        connected: connection.state()?.name === "connected",
-      }),
-      {
-        equals: (a, b) =>
-          a?.source === b?.source &&
-          a?.revisions === b?.revisions &&
-          a?.complete === b?.complete &&
-          a?.connected === b?.connected,
-      },
-    );
-    let observedRevisions: string | undefined;
-    createEffect(observation, (current) => {
-      if (current.source !== "null" && current.complete === "complete" && current.connected) {
-        // A changed version means an in-flight shared read may predate it. The first
-        // observation has no earlier answer to distrust, so it keeps sharing.
-        if (observedRevisions !== undefined && observedRevisions !== current.revisions)
-          invalidateSharedReads(`${current.source}|${current.revisions}`);
-        observedRevisions = current.revisions ?? "";
-        void refresh.refresh();
-      }
-    });
   };
   return KabiroReads({
     value: {

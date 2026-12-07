@@ -709,7 +709,6 @@ export const settingsOpsDe: MatchingTranslations<typeof settingsOpsEn> = {
   mirrorNoProjects: "Erstelle zuerst ein Projekt, bevor du einen Mirror konfigurierst.",
 
   // Zero sync & shared reads
-  syncUpdatesLoadError: "Gemeinsame Updates konnten nicht geladen werden",
   syncReadsUnavailable: "Gemeinsame Lesezugriffe sind nicht verfügbar",
   syncReconnecting: "Verbindung zu gemeinsamen Updates wird wiederhergestellt…",
   syncConnecting: "Verbindet mit gemeinsamen Updates…",

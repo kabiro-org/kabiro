@@ -21,7 +21,6 @@ import {
   workspaceQueries,
 } from "./offline-queries";
 import { projectMutators } from "./projects";
-import { readVersionQueries } from "./reads";
 import { type KabiroZeroContext, type KabiroZeroSchema, zql } from "./schema";
 import { integer, record, text, uuid, validator } from "./validation";
 
@@ -184,7 +183,6 @@ const projectIdValidator = validator<Json<{ projectId: string }>>((value) => {
 });
 
 export const zeroQueries = defineQueries({
-  readVersions: readVersionQueries,
   conversations: conversationQueries,
   requirements: requirementQueries,
   changes: changeQueries,

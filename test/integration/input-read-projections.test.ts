@@ -1,62 +1,86 @@
 import { expect, test } from "bun:test";
-import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
-import { zeroQueries, zeroSchema } from "#zero-schema";
+import {
+  createReadInvalidationHub,
+  type ReadInvalidationEvent,
+} from "../../apps/kabiro/src/zero/invalidation-hub";
 import { monitoringFixture } from "../fixtures/monitoring";
+
+async function waitForScope(
+  events: ReadInvalidationEvent[],
+  projectId: string,
+  scope: ReadInvalidationEvent["scope"],
+  timeoutMs = 3_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find((event) => event.projectId === projectId && event.scope === scope);
+    if (found) return found;
+    await Bun.sleep(20);
+  }
+  return undefined;
+}
 
 test("Input activity and shared source metadata invalidate independently without replicating private contents", async () => {
   const fixture = await monitoringFixture();
   const { database, projectId, source } = fixture;
-  const markers = () => database.client<{ scope: string; revision: string }[]>`
-    SELECT scope,revision FROM kabiro.read_version WHERE project_id=${projectId}
-      AND scope IN ('inputs','sources') ORDER BY scope`;
+  const hub = createReadInvalidationHub(database);
+  const events: ReadInvalidationEvent[] = [];
+  const outsiderEvents: ReadInvalidationEvent[] = [];
+  const rawPayloads: string[] = [];
+  const outsiderId = crypto.randomUUID();
+  const rawListener = database.coordination();
+  let rawMeta: { unlisten(): Promise<void> } | undefined;
   try {
-    const before = await markers();
+    await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${outsiderId},'Outsider',${`${outsiderId}@kabiro.test`})`;
+    rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
+      rawPayloads.push(payload);
+    });
+    const unsub = await hub.subscribe(fixture.userId, (event) => events.push(event));
+    const unsubOutsider = await hub.subscribe(outsiderId, (event) => outsiderEvents.push(event));
+
     const incident = await fixture.receive("owned-input-read");
-    const activity = await markers();
-    expect(activity.find((row) => row.scope === "inputs")?.revision).not.toBe(
-      before.find((row) => row.scope === "inputs")?.revision,
-    );
-    expect(activity.find((row) => row.scope === "sources")?.revision).toBe(
-      before.find((row) => row.scope === "sources")?.revision,
-    );
+    expect(await waitForScope(events, projectId, "inputs")).toBeDefined();
+    expect(events.some((event) => event.scope === "sources")).toBe(false);
+    events.length = 0;
+
+    // Lease-only incident update must not trigger invalidation.
     await database.client`UPDATE kabiro.monitoring_incident
       SET owner_token=${crypto.randomUUID()},owner_expires_at=now()+interval '1 minute' WHERE id=${incident}`;
-    expect(await markers()).toEqual(activity);
+    await Bun.sleep(100);
+    expect(events).toEqual([]);
+
+    // Shared MCP connection version update invalidates sources without invalidating inputs.
     await database.client`UPDATE kabiro.mcp_connection SET version=version+1 WHERE id=${source.id}`;
-    const configuration = await markers();
-    expect(configuration.find((row) => row.scope === "sources")?.revision).not.toBe(
-      activity.find((row) => row.scope === "sources")?.revision,
-    );
-    expect(configuration.find((row) => row.scope === "inputs")?.revision).toBe(
-      activity.find((row) => row.scope === "inputs")?.revision,
-    );
+    expect(await waitForScope(events, projectId, "sources")).toBeDefined();
+    expect(events.some((event) => event.scope === "inputs")).toBe(false);
+    events.length = 0;
+
+    // Personal MCP source never invalidates shared Project sources.
     await fixture.addSource("personal");
-    expect(await markers()).toEqual(configuration);
+    await Bun.sleep(100);
+    expect(events.filter((event) => event.scope === "sources")).toEqual([]);
+
+    // Rolled-back hook update never emits invalidation.
     await expect(
       database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.monitoring_hook SET name='Rolled back' WHERE id=${fixture.hookId}`;
         throw new Error("owned rollback");
       }),
     ).rejects.toThrow("owned rollback");
-    expect(await markers()).toEqual(configuration);
-    const zero = zeroDrizzle(zeroSchema, database.db);
-    for (const scope of ["inputs", "sources"] as const) {
-      expect(
-        await zero.run(
-          zeroQueries.readVersions.list.fn({
-            args: { projectId, scope, resourceId: projectId },
-            ctx: { userId: crypto.randomUUID() },
-          }),
-        ),
-      ).toEqual([]);
-    }
+    await Bun.sleep(100);
+    expect(events.filter((event) => event.scope === "inputs")).toEqual([]);
+
+    // Non-members never receive project invalidations.
+    expect(outsiderEvents).toEqual([]);
+
+    // Release attempt invalidates releases scope without leaking secrets.
     const release = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.project_release
       (id,project_id,command_id,version,commit_sha,notes,created_by)
       VALUES(${release},${projectId},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned release read',${fixture.userId})`;
-    const releaseMarker = () => database.client<{ revision: string }[]>`
-      SELECT revision FROM kabiro.read_version WHERE project_id=${projectId} AND scope='releases'`;
-    const previousRelease = await releaseMarker();
+    expect(await waitForScope(events, projectId, "releases")).toBeDefined();
+    events.length = 0;
+
     const attemptID = crypto.randomUUID(),
       attemptCommandID = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.operation
@@ -77,13 +101,24 @@ test("Input activity and shared source metadata invalidate independently without
           runtimeAttemptId: null,
           cleanedAt: null,
         })}::jsonb,${fixture.userId})`;
-    expect(await releaseMarker()).not.toEqual(previousRelease);
-    const replicated = await database.client`SELECT * FROM kabiro.read_version`;
-    expect(JSON.stringify(replicated)).not.toContain("Invoice exception");
-    expect(JSON.stringify(replicated)).not.toContain("src/invoice.ts");
-    expect(JSON.stringify(replicated)).not.toContain("secret");
-    expect(JSON.stringify(replicated)).not.toContain("owned-private-runner-token");
+    expect(await waitForScope(events, projectId, "releases")).toBeDefined();
+
+    const joined = rawPayloads.join("\n");
+    expect(joined).not.toContain("Invoice exception");
+    expect(joined).not.toContain("src/invoice.ts");
+    expect(joined).not.toContain("secret");
+    expect(joined).not.toContain("owned-private-runner-token");
+
+    unsub();
+    unsubOutsider();
   } finally {
+    await rawMeta?.unlisten().catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await rawListener.end({ timeout: 1 }).catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await hub.close();
     await fixture.dispose();
   }
 }, 60_000);
@@ -91,10 +126,12 @@ test("Input activity and shared source metadata invalidate independently without
 test("Project authority changes invalidate Inputs, sources and Releases without polling or private contents", async () => {
   const fixture = await monitoringFixture();
   const { database, projectId } = fixture;
+  const hub = createReadInvalidationHub(database);
   const userId = crypto.randomUUID();
-  const markers = () => database.client<{ scope: string; revision: string }[]>`
-    SELECT scope,revision FROM kabiro.read_version WHERE project_id=${projectId}
-      AND audience='shared' AND scope IN ('inputs','sources','releases') ORDER BY scope`;
+  const events: ReadInvalidationEvent[] = [];
+  const rawPayloads: string[] = [];
+  const rawListener = database.coordination();
+  let rawMeta: { unlisten(): Promise<void> } | undefined;
   try {
     await database.client`INSERT INTO auth."user"(id,name,email)
       VALUES(${userId},'Owned Project manager',${`${userId}@kabiro.test`})`;
@@ -102,16 +139,20 @@ test("Project authority changes invalidate Inputs, sources and Releases without 
       (project_id,user_id,role,manage_project,updated_by)
       VALUES(${projectId},${userId},'product-contributor',true,${fixture.userId})`;
     expect((await fixture.controller.view(projectId, userId)).canManage).toBe(true);
-    const before = await markers();
+
+    rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
+      rawPayloads.push(payload);
+    });
+    const unsub = await hub.subscribe(userId, (event) => events.push(event));
+
     await database.client`UPDATE kabiro.project_membership SET manage_project=false
       WHERE project_id=${projectId} AND user_id=${userId}`;
-    const after = await markers();
-    expect(after.map((row) => row.scope)).toEqual(["inputs", "releases", "sources"]);
-    for (const row of after)
-      expect(row.revision).not.toBe(
-        before.find((previous) => previous.scope === row.scope)?.revision,
-      );
+    for (const scope of ["inputs", "sources", "releases"] as const) {
+      expect(await waitForScope(events, projectId, scope)).toBeDefined();
+    }
     expect((await fixture.controller.view(projectId, userId)).canManage).toBe(false);
+    events.length = 0;
+
     await expect(
       database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.project_membership SET manage_project=true
@@ -119,22 +160,28 @@ test("Project authority changes invalidate Inputs, sources and Releases without 
         throw new Error("Owned permission rollback");
       }),
     ).rejects.toThrow("Owned permission rollback");
-    expect(await markers()).toEqual(after);
+    await Bun.sleep(100);
+    expect(events).toEqual([]);
+
     await database.client`UPDATE kabiro.project_membership SET role=role
       WHERE project_id=${projectId} AND user_id=${userId}`;
-    expect(await markers()).toEqual(after);
-    const zero = zeroDrizzle(zeroSchema, database.db);
-    const version = await zero.run(
-      zeroQueries.readVersions.list.fn({
-        args: { projectId, scope: "inputs", resourceId: projectId },
-        ctx: { userId },
-      }),
+    await Bun.sleep(100);
+    expect(events).toEqual([]);
+
+    // Scope notifications themselves remain shared and do not leak member identity.
+    const scopePayloads = rawPayloads.filter(
+      (line) => (JSON.parse(line) as { kind?: string }).kind !== "auth",
     );
-    expect(version.map((row) => row.revision)).toEqual(
-      after.filter((row) => row.scope === "inputs").map((row) => row.revision),
-    );
-    expect(JSON.stringify(await markers())).not.toContain(userId);
+    expect(scopePayloads.join("\n")).not.toContain(userId);
+    unsub();
   } finally {
+    await rawMeta?.unlisten().catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await rawListener.end({ timeout: 1 }).catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await hub.close();
     await fixture.dispose();
   }
 }, 60_000);

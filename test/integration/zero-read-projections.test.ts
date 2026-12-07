@@ -1,11 +1,30 @@
 import { expect, test } from "bun:test";
 import { zeroDrizzle } from "@rocicorp/zero/server/adapters/drizzle";
 import { zeroQueries, zeroSchema } from "#zero-schema";
+import {
+  createReadInvalidationHub,
+  type ReadInvalidationEvent,
+} from "../../apps/kabiro/src/zero/invalidation-hub";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 
-test("read markers are atomic, content-free, scoped to current membership and private audiences", async () => {
+async function waitForEvent(
+  events: ReadInvalidationEvent[],
+  predicate: (event: ReadInvalidationEvent) => boolean,
+  timeoutMs = 3_000,
+) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const found = events.find(predicate);
+    if (found) return found;
+    await Bun.sleep(20);
+  }
+  return undefined;
+}
+
+test("read invalidations are atomic, content-free, scoped to current membership and private audiences", async () => {
   const host = await kabiroProcess();
-  const database = host.connect(2);
+  const database = host.connect(4);
+  const hub = createReadInvalidationHub(database);
   const user = crypto.randomUUID(),
     colleague = crypto.randomUUID(),
     contributor = crypto.randomUUID();
@@ -14,6 +33,12 @@ test("read markers are atomic, content-free, scoped to current membership and pr
     ticket = crypto.randomUUID();
   const shared = crypto.randomUUID(),
     personal = crypto.randomUUID();
+  const userEvents: ReadInvalidationEvent[] = [];
+  const colleagueEvents: ReadInvalidationEvent[] = [];
+  const contributorEvents: ReadInvalidationEvent[] = [];
+  const rawPayloads: string[] = [];
+  const rawListener = database.coordination();
+  let rawMeta: { unlisten(): Promise<void> } | undefined;
   try {
     for (const id of [user, colleague, contributor])
       await database.client`INSERT INTO auth."user"(id,name,email) VALUES(${id},'Owned read proof',${`${id}@read.test`})`;
@@ -31,61 +56,94 @@ test("read markers are atomic, content-free, scoped to current membership and pr
       VALUES(${ticket},${project},'Read proof',${user})`;
     await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,created_by)
       VALUES(${shared},${project},${ticket},${user}),(${personal},${project},NULL,${user})`;
-    const marker = async () => {
-      const [row] = await database.client<
-        { revision: string }[]
-      >`SELECT revision FROM kabiro.read_version
-        WHERE project_id=${project} AND scope='ticket' AND resource_id=${ticket} AND audience='shared'`;
-      if (!row) throw new Error("The owned Ticket read version is missing");
-      return row.revision;
+
+    rawMeta = await rawListener.listen("kabiro_read_invalidation", (payload) => {
+      rawPayloads.push(payload);
+    });
+    const unsubUser = await hub.subscribe(user, (event) => userEvents.push(event));
+    const unsubColleague = await hub.subscribe(colleague, (event) => colleagueEvents.push(event));
+    const unsubContributor = await hub.subscribe(contributor, (event) =>
+      contributorEvents.push(event),
+    );
+    const clear = () => {
+      userEvents.length = 0;
+      colleagueEvents.length = 0;
+      contributorEvents.length = 0;
     };
-    const before = await marker();
+
+    // No-op updated_at must not emit an invalidation.
     await database.client`UPDATE kabiro.ticket SET updated_at=now() WHERE id=${ticket}`;
-    expect(await marker()).toBe(before);
+    await Bun.sleep(100);
+    expect(userEvents).toEqual([]);
+
+    // Rolled-back writes must never emit notifications.
     await expect(
       database.client.begin(async (sql) => {
         await sql`UPDATE kabiro.ticket SET title='Rolled back' WHERE id=${ticket}`;
         throw new Error("rollback");
       }),
     ).rejects.toThrow("rollback");
-    expect(await marker()).toBe(before);
+    await Bun.sleep(100);
+    expect(userEvents).toEqual([]);
+
+    // Committed ticket change notifies authorized project members.
     await database.client`UPDATE kabiro.ticket SET title='Committed' WHERE id=${ticket}`;
-    expect(await marker()).not.toBe(before);
-    await database.client`DELETE FROM kabiro.read_version WHERE scope='conversation'`;
-    for (const [conversation, payload, body] of [
-      [shared, { visibility: "developer" }, "Developer-only technical source"],
-      [personal, {}, "Private research prompt"],
-    ] as const)
-      await database.client`INSERT INTO kabiro.conversation_entry
-        (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
-        VALUES(${crypto.randomUUID()},${conversation},1,'user-message','user','plan',${body},${JSON.stringify(payload)}::jsonb,${user})`;
-    const zero = zeroDrizzle(zeroSchema, database.db);
-    const read = (userId: string, resourceId: string, systemManager = false, projectId = project) =>
-      zero.run(
-        zeroQueries.readVersions.list.fn({
-          args: { projectId, scope: "conversation", resourceId },
-          ctx: { userId, systemManager },
-        }),
-      );
-    expect((await read(user, ticket)).map((row) => row.audience)).toEqual(["developer"]);
-    expect(await read(contributor, ticket)).toEqual([]);
-    expect((await read(user, project)).map((row) => row.audience)).toEqual([user]);
-    expect(await read(colleague, project)).toEqual([]);
-    expect(await read(colleague, project, true)).toEqual([]);
-    expect(await read(user, ticket, false, foreign)).toEqual([]);
-    await database.client`DELETE FROM kabiro.read_version WHERE scope='inbox'`;
+    expect(
+      await waitForEvent(
+        userEvents,
+        (event) => event.scope === "ticket" && event.resourceId === ticket,
+      ),
+    ).toBeDefined();
+    clear();
+
+    // Developer-only conversation entry reaches developers, never product-contributors.
+    await database.client`INSERT INTO kabiro.conversation_entry
+      (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
+      VALUES(${crypto.randomUUID()},${shared},1,'user-message','user','plan','Developer-only technical source',
+        ${JSON.stringify({ visibility: "developer" })}::jsonb,${user})`;
+    expect(
+      await waitForEvent(
+        userEvents,
+        (event) => event.scope === "conversation" && event.resourceId === ticket,
+      ),
+    ).toBeDefined();
+    await Bun.sleep(100);
+    expect(
+      contributorEvents.filter(
+        (event) => event.scope === "conversation" && event.resourceId === ticket,
+      ),
+    ).toEqual([]);
+    clear();
+
+    // Personal conversation entry reaches only its creator, never colleagues.
+    await database.client`INSERT INTO kabiro.conversation_entry
+      (id,conversation_id,ordinal,kind,actor,mode,body,payload,created_by)
+      VALUES(${crypto.randomUUID()},${personal},1,'user-message','user','plan','Private research prompt',
+        '{}'::jsonb,${user})`;
+    expect(
+      await waitForEvent(
+        userEvents,
+        (event) => event.scope === "conversation" && event.resourceId === project,
+      ),
+    ).toBeDefined();
+    await Bun.sleep(100);
+    expect(
+      colleagueEvents.filter(
+        (event) => event.scope === "conversation" && event.resourceId === project,
+      ),
+    ).toEqual([]);
+    clear();
+
+    // Personal follow notifies only the follower's inbox.
     await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload)
       VALUES(${crypto.randomUUID()},'tickets.follow','ticket',${ticket},${`tickets.follow:${ticket}:${user}`},'following',
         ${JSON.stringify({ ticketId: ticket, userId: user, following: true })}::text::jsonb)`;
-    const personalInbox = (userId: string) =>
-      zero.run(
-        zeroQueries.readVersions.list.fn({
-          args: { scope: "inbox" },
-          ctx: { userId },
-        }),
-      );
-    expect((await personalInbox(user)).map((row) => row.audience)).toEqual([user]);
-    expect(await personalInbox(colleague)).toEqual([]);
+    expect(await waitForEvent(userEvents, (event) => event.scope === "inbox")).toBeDefined();
+    await Bun.sleep(100);
+    expect(colleagueEvents.filter((event) => event.scope === "inbox")).toEqual([]);
+    clear();
+
+    // Lease-only agent_turn update must not emit invalidations.
     const turn = crypto.randomUUID(),
       owner = crypto.randomUUID();
     await database.client`INSERT INTO kabiro.agent_turn
@@ -93,16 +151,37 @@ test("read markers are atomic, content-free, scoped to current membership and pr
       VALUES(${turn},${turn},${project},${ticket},${shared},${user},
         '{"kind":"project-message","text":"Private provider input stays out of sync"}'::jsonb,
         ${"a".repeat(64)},'{"mode":"plan"}'::jsonb,'running',${owner},now()+interval '1 minute')`;
-    const beforeLease = JSON.stringify(await read(user, ticket));
+    expect(await waitForEvent(userEvents, (event) => event.scope === "conversation")).toBeDefined();
+    clear();
     await database.client`UPDATE kabiro.agent_turn SET owner_expires_at=now()+interval '2 minutes',updated_at=now() WHERE id=${turn}`;
-    expect(JSON.stringify(await read(user, ticket))).toBe(beforeLease);
-    const retained = await database.client`SELECT * FROM kabiro.read_version`;
-    expect(JSON.stringify(retained)).not.toContain("Private research prompt");
-    expect(JSON.stringify(retained)).not.toContain("technical source");
+    await Bun.sleep(100);
+    expect(userEvents).toEqual([]);
+
+    // Notifications never leak prompt or source contents.
+    const joined = rawPayloads.join("\n");
+    expect(joined).not.toContain("Private research prompt");
+    expect(joined).not.toContain("technical source");
+    expect(joined).not.toContain("Private provider input");
+
+    // Removing project membership immediately stops further notifications.
     await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`;
-    expect(await read(user, ticket)).toEqual([]);
-    expect(await read(user, project)).toEqual([]);
+    await Bun.sleep(150);
+    clear();
+    await database.client`UPDATE kabiro.ticket SET title='After removal' WHERE id=${ticket}`;
+    await Bun.sleep(150);
+    expect(userEvents).toEqual([]);
+
+    unsubUser();
+    unsubColleague();
+    unsubContributor();
   } finally {
+    await rawMeta?.unlisten().catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await rawListener.end({ timeout: 1 }).catch(() => {
+      /* Ignore cleanup error during test teardown. */
+    });
+    await hub.close();
     await database.client.end();
     await host.dispose();
   }

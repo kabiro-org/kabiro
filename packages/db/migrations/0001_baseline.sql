@@ -1392,6 +1392,7 @@ BEGIN
 
   IF TG_TABLE_NAME = 'account_access' THEN
     person := (record->>'user_id')::uuid;
+    PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text);
     FOR project IN
       SELECT id FROM kabiro.project WHERE EXISTS(
         SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
@@ -1519,6 +1520,10 @@ BEGIN
       THEN RETURN NULL;
     END IF;
     project := CASE WHEN TG_OP='DELETE' THEN OLD.project_id ELSE NEW.project_id END;
+    PERFORM pg_notify(
+      'kabiro_read_invalidation',
+      json_build_object('kind','auth','userId',CASE WHEN TG_OP='DELETE' THEN OLD.user_id ELSE NEW.user_id END)::text
+    );
     -- Cached Settings capabilities must follow current Project authority even
     -- when the member remains authorized to read the same version rows.
     FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases','system','agents'] LOOP
@@ -1638,13 +1643,12 @@ CREATE FUNCTION kabiro.touch_read_version(project uuid, target_scope text, resou
     AS $_$
 BEGIN
   IF $1 IS NULL OR $3 IS NULL OR NOT EXISTS(SELECT 1 FROM kabiro.project WHERE id=$1) THEN RETURN; END IF;
-  -- Read projections lock last, after domain writes, and serialize all of a
-  -- Project's audiences in one order. They never enter an admission lock chain.
-  PERFORM pg_advisory_xact_lock(hashtextextended('read-version:'||$1::text,0));
-  INSERT INTO kabiro.read_version(project_id,audience,scope,resource_id)
-    VALUES ($1,$4,$2,$3)
-  ON CONFLICT (project_id,audience,scope,resource_id)
-    DO UPDATE SET revision=EXCLUDED.revision;
+  -- Lock-free transactional notification: Postgres buffers NOTIFY in memory,
+  -- deduplicates identical payloads per transaction, and delivers only on COMMIT.
+  PERFORM pg_notify(
+    'kabiro_read_invalidation',
+    json_build_object('projectId',$1,'scope',$2,'resourceId',$3,'audience',$4)::text
+  );
 END;
 $_$;
 
@@ -2684,17 +2688,6 @@ CREATE TABLE "kabiro"."project_release" (
 	CONSTRAINT "project_release_version_check" CHECK ("kabiro"."project_release"."version" ~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'::text)
 );
 
-CREATE TABLE "kabiro"."read_version" (
-	"project_id" uuid NOT NULL,
-	"audience" text NOT NULL,
-	"scope" text NOT NULL,
-	"resource_id" uuid NOT NULL,
-	"revision" uuid DEFAULT gen_random_uuid() NOT NULL,
-	CONSTRAINT "read_version_pkey" PRIMARY KEY("project_id","audience","scope","resource_id"),
-	CONSTRAINT "read_version_audience_check" CHECK (("kabiro"."read_version"."audience" = ANY (ARRAY['shared'::text, 'developer'::text])) OR ("kabiro"."read_version"."audience" ~ '^[0-9a-f-]{36}$'::text)),
-	CONSTRAINT "read_version_scope_check" CHECK ("kabiro"."read_version"."scope" = ANY (ARRAY['lifecycle'::text, 'ticket'::text, 'conversation'::text, 'review'::text, 'inbox'::text, 'knowledge'::text, 'inputs'::text, 'sources'::text, 'releases'::text, 'system'::text, 'agents'::text]))
-);
-
 CREATE TABLE "kabiro"."requirement_approval" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"ticket_id" uuid NOT NULL,
@@ -3426,7 +3419,6 @@ ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_upd
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE no action ON UPDATE no action;
-ALTER TABLE "kabiro"."read_version" ADD CONSTRAINT "read_version_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "kabiro"."requirement_approval" ADD CONSTRAINT "requirement_approval_approved_by_fkey" FOREIGN KEY ("approved_by") REFERENCES "auth"."user"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."requirement_approval" ADD CONSTRAINT "requirement_approval_monitoring_incident_id_fkey" FOREIGN KEY ("monitoring_incident_id") REFERENCES "kabiro"."monitoring_incident"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "kabiro"."requirement_approval" ADD CONSTRAINT "requirement_approval_monitoring_policy_id_fkey" FOREIGN KEY ("monitoring_policy_id") REFERENCES "kabiro"."monitoring_policy"("id") ON DELETE no action ON UPDATE no action;
@@ -3574,7 +3566,6 @@ CREATE INDEX "project_agent_run_agent_created_idx" ON "kabiro"."project_agent_ru
 CREATE INDEX "project_agent_run_project_source_created_idx" ON "kabiro"."project_agent_run" USING btree ("project_id","source","created_at");
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" USING btree ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" USING btree ("project_id") WHERE (("kabiro"."project_release"."state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text, 'uncertain'::text])) AND ("kabiro"."project_release"."ended_at" IS NULL));
-CREATE INDEX "read_version_scope" ON "kabiro"."read_version" USING btree ("scope","project_id");
 CREATE INDEX "requirement_research_idx" ON "kabiro"."requirement_revision" USING gin (research_vector(''::text, canonical_content) tsvector_ops);
 CREATE INDEX "review_feedback_delivery" ON "kabiro"."review_feedback" USING btree ("change_id") WHERE (("kabiro"."review_feedback"."kind" = 'thread'::text) AND ("kabiro"."review_feedback"."state" <> 'resolved'::text));
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" USING btree ("change_id","kind","state");
@@ -3875,7 +3866,7 @@ CREATE VIEW kabiro.current_promotion WITH (security_invoker='true') AS
   ORDER BY scope_id, (payload->>'ordinal')::integer DESC;
 
 -- Native 71-zero-publication.sql.
--- Run after all Drizzle tables. Only these eighteen relations belong to Zero replication.
+-- Run after all Drizzle tables. Only these seventeen relations belong to Zero replication.
 
 CREATE PUBLICATION kabiro_zero_publication WITH (publish = 'insert, update, delete, truncate');
 
@@ -3898,8 +3889,6 @@ ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.knowledge_page_o
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.project_membership;
-
-ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.read_version;
 
 ALTER PUBLICATION kabiro_zero_publication ADD TABLE ONLY kabiro.requirement_approval;
 
@@ -3926,5 +3915,5 @@ INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,p
 VALUES(gen_random_uuid(),'attachment.storage','installation','00000000-0000-0000-0000-000000000000','attachment.storage:singleton','ready','{}'::jsonb);
 
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'c2ae7bcc1a5db6a29fb2233c5b178504359ce34597eb7390e9e0a3027f0c6bf7');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'51cb7b7aa0f24d37eed30b3111c1617dc72d467e05123dfbf68da75e82f28e7e');
 COMMIT;

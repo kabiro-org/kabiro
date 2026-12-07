@@ -31,6 +31,7 @@ type ApiServices = Pick<
   deployOidcIssuer?: KabiroApplication["deployOidcIssuer"];
   voiceRoutes?: KabiroApplication["voiceRoutes"];
   projectAgentRoutes?: KabiroApplication["projectAgentRoutes"];
+  readInvalidationRoutes?: KabiroApplication["readInvalidationRoutes"];
 };
 
 type AuthenticatedSession = NonNullable<Awaited<ReturnType<ApiServices["requireSession"]>>>;
@@ -180,6 +181,7 @@ async function handleAuthenticatedApiRoute(
   await services.accessController.authorizeAPI(request, session.user.id);
 
   const routeHandlers = [
+    services.readInvalidationRoutes,
     services.forgeIdentityRoutes,
     services.reviewMediaRoutes,
     services.mcpOAuthCallback,

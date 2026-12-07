@@ -13,7 +13,6 @@ import {
   knowledgePageOutline,
   project,
   projectMembership,
-  readVersion,
   requirementApproval,
   requirementRevision,
   runtimeAttempt,
@@ -25,7 +24,7 @@ import {
 import { zeroQueries } from "./index";
 import { zeroSchema } from "./schema";
 
-test("Zero includes exactly the eighteen allowed tables with Drizzle column identities and keys", () => {
+test("Zero includes exactly the seventeen allowed tables with Drizzle column identities and keys", () => {
   const models = {
     project,
     projectMembership,
@@ -34,7 +33,6 @@ test("Zero includes exactly the eighteen allowed tables with Drizzle column iden
     ticketDependency,
     knowledgePage,
     knowledgePageOutline,
-    readVersion,
     ticketConversation,
     conversationEntry,
     requirementRevision,
@@ -69,13 +67,6 @@ test("shared Wiki, conversation, requirement and change projections exclude prov
   expect(zeroSchema.tables.knowledgePage.columns).toHaveProperty("currentBody");
   expect(zeroSchema.tables.knowledgePageOutline.columns).not.toHaveProperty("currentBody");
   expect(zeroSchema.tables.knowledgePageOutline.columns).not.toHaveProperty("citations");
-  expect(Object.keys(zeroSchema.tables.readVersion.columns).sort()).toEqual([
-    "audience",
-    "projectId",
-    "resourceId",
-    "revision",
-    "scope",
-  ]);
 
   expect(zeroSchema.tables.conversationEntry.columns).not.toHaveProperty("citations");
   expect(Object.keys(zeroSchema.tables.conversationEntry.columns).sort()).toEqual([

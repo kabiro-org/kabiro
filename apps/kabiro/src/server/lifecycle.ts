@@ -37,7 +37,11 @@ type LifecycleServices = Pick<
   Partial<
     Pick<
       KabiroApplication,
-      "workspaceSources" | "workspaceSSHGateway" | "developerEditors" | "deployTargetsController"
+      | "workspaceSources"
+      | "workspaceSSHGateway"
+      | "developerEditors"
+      | "deployTargetsController"
+      | "readInvalidationHub"
     >
   >;
 
@@ -234,6 +238,7 @@ export function startKabiroLifecycle(
       ]);
       await Promise.all([
         idleCompute.close(),
+        application.readInvalidationHub?.close(),
         application.accessRevocation.close(),
         application.workspaceSources?.close(),
         application.developerEditors?.close(),

@@ -17,7 +17,6 @@ import {
   type knowledgePageState,
   project,
   projectMembership,
-  readVersion,
   requirementApproval,
   requirementRevision,
   runtimeAttempt,
@@ -42,7 +41,6 @@ const tables = drizzleZeroConfig(
     ticketDependency,
     knowledgePage,
     knowledgePageOutline,
-    readVersion,
     ticketConversation,
     conversationEntry,
     requirementRevision,
@@ -138,13 +136,6 @@ const tables = drizzleZeroConfig(
         currentRevisionId: true,
         createdAt: number().from("created_at"),
         updatedAt: number().from("updated_at"),
-      },
-      readVersion: {
-        projectId: true,
-        audience: true,
-        scope: enumeration<(typeof readVersion.$inferSelect)["scope"]>(),
-        resourceId: true,
-        revision: string(),
       },
       ticketConversation: {
         id: true,
@@ -309,7 +300,6 @@ export const schema = {
     ticketDependency: { members },
     knowledgePage: { members },
     knowledgePageOutline: { members },
-    readVersion: { members },
     ticketConversation: {
       members,
       entries: [

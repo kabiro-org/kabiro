@@ -419,7 +419,6 @@ export function findZeroProjectionEnumDriftViolations(file: string, source: stri
     "runtimeAttemptState.enumValues",
     "isolatedRuntimeKind.enumValues",
     "verificationState.enumValues",
-    'readVersion.$inferSelect)["scope"]',
   ];
   for (const required of requiredDerivations) {
     if (!clean.includes(required)) {

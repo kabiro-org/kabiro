@@ -684,7 +684,6 @@ export const settingsOpsEn = {
   mirrorNoProjects: "Create a Project before configuring a mirror.",
 
   // Zero sync & shared reads
-  syncUpdatesLoadError: "Shared updates could not load",
   syncReadsUnavailable: "Shared reads are unavailable",
   syncReconnecting: "Reconnecting to shared updates…",
   syncConnecting: "Connecting to shared updates…",

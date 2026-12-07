@@ -30,6 +30,7 @@ BEGIN
 
   IF TG_TABLE_NAME = 'account_access' THEN
     person := (record->>'user_id')::uuid;
+    PERFORM pg_notify('kabiro_read_invalidation', json_build_object('kind','auth','userId',person)::text);
     FOR project IN
       SELECT id FROM kabiro.project WHERE EXISTS(
         SELECT 1 FROM kabiro.project_membership WHERE project_id=id AND user_id=person)
@@ -157,6 +158,10 @@ BEGIN
       THEN RETURN NULL;
     END IF;
     project := CASE WHEN TG_OP='DELETE' THEN OLD.project_id ELSE NEW.project_id END;
+    PERFORM pg_notify(
+      'kabiro_read_invalidation',
+      json_build_object('kind','auth','userId',CASE WHEN TG_OP='DELETE' THEN OLD.user_id ELSE NEW.user_id END)::text
+    );
     -- Cached Settings capabilities must follow current Project authority even
     -- when the member remains authorized to read the same version rows.
     FOREACH target_scope IN ARRAY ARRAY['inputs','sources','releases','system','agents'] LOOP
@@ -276,12 +281,11 @@ CREATE FUNCTION kabiro.touch_read_version(project uuid, target_scope text, resou
     AS $_$
 BEGIN
   IF $1 IS NULL OR $3 IS NULL OR NOT EXISTS(SELECT 1 FROM kabiro.project WHERE id=$1) THEN RETURN; END IF;
-  -- Read projections lock last, after domain writes, and serialize all of a
-  -- Project's audiences in one order. They never enter an admission lock chain.
-  PERFORM pg_advisory_xact_lock(hashtextextended('read-version:'||$1::text,0));
-  INSERT INTO kabiro.read_version(project_id,audience,scope,resource_id)
-    VALUES ($1,$4,$2,$3)
-  ON CONFLICT (project_id,audience,scope,resource_id)
-    DO UPDATE SET revision=EXCLUDED.revision;
+  -- Lock-free transactional notification: Postgres buffers NOTIFY in memory,
+  -- deduplicates identical payloads per transaction, and delivers only on COMMIT.
+  PERFORM pg_notify(
+    'kabiro_read_invalidation',
+    json_build_object('projectId',$1,'scope',$2,'resourceId',$3,'audience',$4)::text
+  );
 END;
 $_$;

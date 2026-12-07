@@ -692,7 +692,6 @@ test("fresh concurrent initialization and repeated startup preserve the native s
       "kabiro.knowledge_page_outline",
       "kabiro.project",
       "kabiro.project_membership",
-      "kabiro.read_version",
       "kabiro.requirement_approval",
       "kabiro.requirement_revision",
       "kabiro.runtime_attempt",

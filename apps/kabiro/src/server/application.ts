@@ -2,6 +2,7 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
 import { configuredSubstrateInstallation } from "../runtime/substrate-workspaces";
 import { usageCatalogue } from "../usage/rates";
+import { createReadInvalidationHub } from "../zero/invalidation-hub";
 import { readServerConfig } from "./config";
 import { createWiringHooks } from "./wiring-hooks";
 import { wirePlatform } from "./wiring-platform";
@@ -15,6 +16,7 @@ export async function createKabiroApplication() {
   if (!nativeSetup) throw new Error("Kabiro requires its Substrate installation configuration");
 
   const database = createDatabase();
+  const readInvalidationHub = createReadInvalidationHub(database);
   void usageCatalogue.refresh();
   const runtimeSecret = kabiroSigningSecret();
   const hooks = createWiringHooks();
@@ -92,6 +94,8 @@ export async function createKabiroApplication() {
     projectAgentController: product.projectAgentController,
     projectAgentRoutes: services.projectAgentRoutes,
     projectSetup: product.projectSetup,
+    readInvalidationHub,
+    readInvalidationRoutes: readInvalidationHub.handleRoute,
     setupReadiness: product.setupReadiness,
     relayModel: runtime.relayModel,
     releaseController: runtime.releaseController,
