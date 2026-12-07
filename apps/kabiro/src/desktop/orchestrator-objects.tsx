@@ -257,15 +257,6 @@ export function insertTicketIntoComposer(textarea: HTMLTextAreaElement, ticket: 
   textarea.setSelectionRange(cursor, cursor);
 }
 
-function prefillOrchestratorComposer(panel: HTMLElement | undefined, text: string): void {
-  const textarea = panel?.querySelector<HTMLTextAreaElement>("form.agent-composer textarea");
-  if (!textarea || textarea.disabled) return;
-  textarea.value = text;
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  textarea.focus({ preventScroll: true });
-  textarea.setSelectionRange(text.length, text.length);
-}
-
 function summarizeProjectPulse(
   tickets: readonly Ticket[],
   nextInboxItem?: InboxItem,
@@ -482,13 +473,14 @@ export function OrchestratorPulseWelcome(props: { model: AssistantPanelModel }) 
                   compact
                   onOpen={(ticketID) => props.model.selectTicket(ticketID)}
                   onAsk={(target) =>
-                    prefillOrchestratorComposer(
-                      props.model.agentPanelElement,
-                      t("desktop.aboutTicketPrefill", {
+                    props.model.requestComposer({
+                      text: t("desktop.aboutTicketPrefill", {
                         ref: ticketReference(target.id),
                         title: target.title,
                       }),
-                    )
+                      replace: true,
+                      focus: true,
+                    })
                   }
                 />
               )}
@@ -507,7 +499,11 @@ export function OrchestratorPulseWelcome(props: { model: AssistantPanelModel }) 
               type="button"
               class="chat-starter-chip min-h-[34px] pointer-coarse:min-h-11 py-0 px-3 border border-line-subtle rounded-pill text-ink bg-card shadow-control text-sm font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:text-river-deep hover:bg-accent hover:-translate-y-px hover:shadow-control-active motion-reduce:hover:transform-none"
               onClick={() =>
-                prefillOrchestratorComposer(props.model.agentPanelElement, starter.prompt)
+                props.model.requestComposer({
+                  text: starter.prompt,
+                  replace: true,
+                  focus: true,
+                })
               }
             >
               {starter.label}

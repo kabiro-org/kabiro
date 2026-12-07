@@ -4,7 +4,7 @@ import type { Change, Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import { ticketReference } from "../projects/ticket-content";
 import { Textarea } from "../ui/input";
-import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
+import { insertDictatedText, VoiceInputButton } from "../voice/client";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 
 export interface HomeBrainDumpProps {

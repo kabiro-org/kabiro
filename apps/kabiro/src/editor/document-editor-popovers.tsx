@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { For, onSettled, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { bindSurfaceLayer } from "../ui/popover";
-import { VoiceInputButton } from "../ui/voice-input";
+import { VoiceInputButton } from "../voice/client";
 import { DocumentLinkEditor } from "./document-link-editor";
 import type { DocumentFormat } from "./document-model";
 import { editorCommandHeight, editorPopoverPosition } from "./editor-popover-position";

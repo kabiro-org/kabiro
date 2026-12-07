@@ -10,7 +10,7 @@ import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/input";
-import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
+import { insertDictatedText, VoiceInputButton } from "../voice/client";
 import { AgentOrb } from "./agent-orb";
 import { formatDuration } from "./format";
 

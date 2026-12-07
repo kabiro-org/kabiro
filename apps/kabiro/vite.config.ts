@@ -2,8 +2,8 @@ import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/solid-start/plugin/vite";
 import { defineConfig } from "vite";
-import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy";
-import { kabiroBuildDirectory } from "./src/build-directory";
+import { kabiroDevelopmentProxy } from "../../scripts/kabiro/dev-proxy.js";
+import { kabiroBuildDirectory } from "./src/build-directory.js";
 
 export default defineConfig(() => ({
   root: import.meta.dirname,
@@ -20,30 +20,48 @@ export default defineConfig(() => ({
     target: "esnext",
     outDir: kabiroBuildDirectory(),
     emptyOutDir: true,
-    rolldownOptions: {
-      output: {
-        codeSplitting: {
-          groups: [
-            // Reader/highlighter and Tiptap share these packages. Assign them
-            // before the editor group recursively captures its dependencies.
-            { name: "document-shared", test: /node_modules\/(?:marked|devlop)\// },
-            {
-              name: "document-highlighting",
-              test: /node_modules\/(?:highlight\.js|lowlight|hast-util-[^/]+|property-information|comma-separated-tokens|space-separated-tokens)\//,
+  },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                // Reader/highlighter and Tiptap share these packages. Assign them
+                // before the editor group recursively captures its dependencies.
+                { name: "document-shared", test: /node_modules\/(?:marked|devlop)\// },
+                {
+                  name: "document-highlighting",
+                  test: /node_modules\/(?:highlight\.js|lowlight|hast-util-[^/]+|property-information|comma-separated-tokens|space-separated-tokens)\//,
+                },
+                {
+                  name: "document-engine",
+                  test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/,
+                },
+                { name: "zero-client", test: /node_modules\/@rocicorp\/zero\// },
+                {
+                  name: "framework-vendor",
+                  test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
+                },
+                { name: "ui-primitives", test: /node_modules\/@ui-sdk\// },
+                { name: "i18n-en", test: /apps\/kabiro\/src\/i18n\/locales\/en\// },
+                {
+                  name: "tickets-workspace",
+                  test: /apps\/kabiro\/src\/tickets\//,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "desktop-assistant",
+                  test: /apps\/kabiro\/src\/(?:desktop\/(?:assistant-|personal-coding-|orchestrator-|conversation-)|conversations\/)/,
+                  includeDependenciesRecursively: false,
+                },
+              ],
             },
-            { name: "document-engine", test: /node_modules\/(?:@tiptap\/|prosemirror-[^/]+\/)/ },
-            { name: "zero-client", test: /node_modules\/@rocicorp\/zero\// },
-            {
-              name: "framework-vendor",
-              test: /node_modules\/(?:@tanstack\/|solid-js|@solidjs\/|zod)\//,
-            },
-            { name: "ui-primitives", test: /node_modules\/@ui-sdk\// },
-          ],
+          },
         },
       },
     },
-  },
-  environments: {
     ssr: {
       build: {
         rolldownOptions: { output: { entryFileNames: "entry.js" } },

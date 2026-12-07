@@ -1,8 +1,9 @@
-import { createEffect, createMemo, createSignal } from "solid-js";
+import { createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation/conversation";
 import { resizeComposer } from "../assistant-interaction";
 import type { PersonalCodingSpace, PersonalCodingView } from "../workspace/contracts";
 import { observeKabiroRead } from "../zero/reads";
+import type { ComposerRequest } from "./kabiro-view-models";
 import { createPersonalCodingActions, type StudioQueuedPrompt } from "./personal-coding-actions";
 import { PersonalCodingComposer } from "./personal-coding-composer";
 import { PersonalCodingHeader } from "./personal-coding-header";
@@ -18,6 +19,8 @@ type PersonalCodingPanelProps = {
   onClearFocus?: (() => void) | undefined;
   queuedAutoPrompt?: StudioQueuedPrompt | undefined;
   onConsumeAutoPrompt?: (() => void) | undefined;
+  composerRequest?: ComposerRequest | undefined;
+  onConsumeComposerRequest?: ((nonce: number) => void) | undefined;
   onBackToOrchestrator?: (() => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   onClose?: (() => void) | undefined;
@@ -52,6 +55,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
   } | null>(null);
   const [actionBusy, setActionBusy] = createSignal(false);
 
+  const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let threadRef: HTMLDivElement | undefined;
   let textareaRef: HTMLTextAreaElement | undefined;
 
@@ -129,6 +133,26 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
     },
   );
   createEffect(
+    () => [props.composerRequest, textareaElement()] as const,
+    ([request, textarea]) => {
+      if (!request || !textarea) return;
+      const nextText = request.text;
+      if (nextText && (request.replace || !untrack(draft).trim())) {
+        setDraft(nextText);
+        queueMicrotask(() => {
+          resizeComposer(textarea);
+          if (request.replace) {
+            textarea.setSelectionRange(nextText.length, nextText.length);
+          }
+        });
+      }
+      if (request.focus && !textarea.disabled) {
+        textarea.focus({ preventScroll: true });
+      }
+      props.onConsumeComposerRequest?.(request.nonce);
+    },
+  );
+  createEffect(
     () => messages().length,
     () => {
       queueMicrotask(() => {
@@ -201,6 +225,7 @@ export function PersonalCodingPanel(props: PersonalCodingPanelProps) {
         shipping={shipping()}
         textareaRef={(el) => {
           textareaRef = el;
+          setTextareaElement(el);
         }}
         onDraftInput={setDraft}
         onSubmit={(e) => void submit(e)}

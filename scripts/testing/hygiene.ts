@@ -55,8 +55,8 @@ const backendPlaywrightIntegrationFiles = new Set([
 const allowedBrowserIntervalFiles = new Set([
   "apps/kabiro/src/access/fresh-authentication.tsx",
   "apps/kabiro/src/knowledge/workspace-generation.tsx",
-  "apps/kabiro/src/ui/voice-recorder.ts",
-  "apps/kabiro/src/ui/voice-stream-session.ts",
+  "apps/kabiro/src/voice/voice-recorder.ts",
+  "apps/kabiro/src/voice/voice-stream-session.ts",
   "apps/kabiro/src/wait-elapsed.ts",
 ]);
 

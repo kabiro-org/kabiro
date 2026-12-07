@@ -7,8 +7,9 @@ import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ChatSkillPicker } from "../skills/chat-picker";
 import { Textarea } from "../ui/input";
-import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
+import { insertDictatedText, VoiceInputButton } from "../voice/client";
 import {
+  applyComposerRequestToTextarea,
   COMPOSER_FORM_CLASS,
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
@@ -194,6 +195,7 @@ export function ConversationComposerForm(props: {
 }) {
   const drop = createComposerTicketDrop(() => props.model);
   const outbox = createConversationOutbox(() => props.model);
+  const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let chatTextarea: HTMLTextAreaElement | undefined;
 
   async function handleSubmit(event: SubmitEvent) {
@@ -218,6 +220,16 @@ export function ConversationComposerForm(props: {
 
   const inputDisabled = () =>
     props.model.assistantContextLoading() || !props.model.selectedProject();
+
+  createEffect(
+    () => [props.model.composerRequest(), textareaElement(), inputDisabled()] as const,
+    ([request, textarea, disabled]) => {
+      if (!request || !textarea) return;
+      if (props.model.assistantContextLoading()) return;
+      applyComposerRequestToTextarea(request, textarea, disabled);
+      props.model.consumeComposerRequest(request.nonce);
+    },
+  );
 
   return (
     <>
@@ -263,6 +275,7 @@ export function ConversationComposerForm(props: {
             onValueChange={() => resizeIfMounted(chatTextarea)}
             ref={(element) => {
               chatTextarea = element;
+              setTextareaElement(element);
               props.model.restoreMessageDraft(element, () =>
                 props.model.agentCommandScope("project-message"),
               );

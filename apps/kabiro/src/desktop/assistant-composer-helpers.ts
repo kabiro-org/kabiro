@@ -4,7 +4,11 @@ import { buildAgentHint } from "../agent-view-state";
 import { resizeComposer } from "../assistant-interaction";
 import { type TranslationKey, t } from "../i18n/client";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./dock-drag";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
+import type {
+  AssistantPanelModel,
+  ComposerRequest,
+  InterviewReplyTarget,
+} from "./kabiro-view-models";
 import { insertTicketIntoComposer } from "./orchestrator-objects";
 
 const OUTBOX_STORAGE_KEY = "kabiro:chat-outbox:v1";
@@ -135,6 +139,27 @@ export function createBrowserOnlineSignal() {
 
 export function resizeIfMounted(element: HTMLTextAreaElement | undefined): void {
   if (element) resizeComposer(element);
+}
+
+export function applyComposerRequestToTextarea(
+  request: ComposerRequest,
+  textarea: HTMLTextAreaElement,
+  disabled: boolean,
+): void {
+  if (
+    request.text &&
+    (request.replace || !textarea.value.trim()) &&
+    (!disabled || !request.replace)
+  ) {
+    textarea.value = request.text;
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    if (request.replace) {
+      textarea.setSelectionRange(request.text.length, request.text.length);
+    }
+  }
+  if (request.focus && !disabled) {
+    textarea.focus({ preventScroll: true });
+  }
 }
 
 export function handleComposerFormReset(event: Event & { currentTarget: HTMLFormElement }): void {

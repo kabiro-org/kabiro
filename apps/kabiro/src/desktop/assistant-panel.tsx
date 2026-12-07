@@ -76,18 +76,9 @@ export function AssistantPanel(props: {
     },
   );
 
-  function focusComposer() {
-    queueMicrotask(() => {
-      const textarea = model.agentPanelElement?.querySelector<HTMLTextAreaElement>(
-        'textarea[name="message"]:not(:disabled)',
-      );
-      textarea?.focus({ preventScroll: true });
-    });
-  }
-
   function handleRequestCustomReply(target: InterviewReplyTarget) {
     setReplyTarget(target);
-    focusComposer();
+    model.requestComposer({ focus: true });
   }
 
   createEffect(
@@ -105,9 +96,6 @@ export function AssistantPanel(props: {
           ? t("desktop.ticketThreadAria", { ref: threadTicketRef() ?? "" })
           : t("desktop.orchestratorChatAria")
       }
-      ref={(element) => {
-        model.agentPanelElement = element;
-      }}
     >
       {/* Zone 1: Ultra-Minimal Single-Line Header (hidden when PersonalCodingPanel renders its own matching 44px header) */}
       <Show when={!personalCodingWorkspaceID()}>
@@ -362,6 +350,8 @@ export function AssistantPanel(props: {
             onClearFocus={() => model.clearStudioFocus?.()}
             queuedAutoPrompt={model.studioQueuedPrompt?.()}
             onConsumeAutoPrompt={() => model.consumeStudioQueuedPrompt?.()}
+            composerRequest={model.composerRequest()}
+            onConsumeComposerRequest={model.consumeComposerRequest}
             onBackToOrchestrator={() => {
               setPreferOrchestrator(true);
               model.switchAssistantSpace("project");

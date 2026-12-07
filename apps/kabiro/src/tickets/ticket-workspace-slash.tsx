@@ -18,7 +18,7 @@ import {
 import { RichDocumentSurface } from "../editor/rich-document-surface";
 import { t } from "../i18n/client";
 import { Textarea } from "../ui/input";
-import { VoiceInputButton } from "../ui/voice-input";
+import { VoiceInputButton } from "../voice/client";
 import type {
   SelectionToolbar,
   SlashBlock,

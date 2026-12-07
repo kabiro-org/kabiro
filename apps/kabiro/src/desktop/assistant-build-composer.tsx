@@ -5,8 +5,9 @@ import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ChatSkillPicker } from "../skills/chat-picker";
 import { Textarea } from "../ui/input";
-import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
+import { insertDictatedText, VoiceInputButton } from "../voice/client";
 import {
+  applyComposerRequestToTextarea,
   buildSubmitAriaLabel,
   buildSubmitTitle,
   buildTextareaPlaceholder,
@@ -165,6 +166,7 @@ function prependActiveIDEFile(textarea: HTMLTextAreaElement | undefined, filePat
 
 export function BuildComposerSection(props: { model: AssistantPanelModel }) {
   const drop = createComposerTicketDrop(() => props.model);
+  const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
   let buildTextarea: HTMLTextAreaElement | undefined;
   const [dismissedFile, setDismissedFile] = createSignal<string | undefined>(undefined);
   const attachedIDEFile = createMemo(() => {
@@ -174,6 +176,17 @@ export function BuildComposerSection(props: { model: AssistantPanelModel }) {
   });
   const showingStop = () => props.model.agentNeedsResolution() || props.model.agentTurnBusy();
   const stopGuardActive = createStopGuard(showingStop);
+  const buildInputDisabled = () => props.model.pending() || props.model.assistantContextLoading();
+
+  createEffect(
+    () => [props.model.composerRequest(), textareaElement(), buildInputDisabled()] as const,
+    ([request, textarea, disabled]) => {
+      if (!request || !textarea) return;
+      if (props.model.assistantContextLoading()) return;
+      applyComposerRequestToTextarea(request, textarea, disabled);
+      props.model.consumeComposerRequest(request.nonce);
+    },
+  );
 
   function handleBuildSubmit(event: SubmitEvent) {
     if (!props.model.canPromptBuild()) {
@@ -226,6 +239,7 @@ export function BuildComposerSection(props: { model: AssistantPanelModel }) {
                 onValueChange={() => resizeIfMounted(buildTextarea)}
                 ref={(element) => {
                   buildTextarea = element;
+                  setTextareaElement(element);
                   props.model.restoreMessageDraft(element, () =>
                     props.model.agentCommandScope("change-prompt", props.model.threadChange()?.id),
                   );

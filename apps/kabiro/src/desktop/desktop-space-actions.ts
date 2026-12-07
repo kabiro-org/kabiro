@@ -26,6 +26,7 @@ type DesktopSpaceActionDependencies = {
   conversationSelection: ReturnType<typeof createConversationSelection>;
   conversationState: ReturnType<typeof createConversationState>;
   reads: ReturnType<typeof createDesktopReads>;
+  requestComposerFocus: () => void;
 };
 
 export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDependencies) {
@@ -68,12 +69,7 @@ export function createDesktopSpaceActions(dependencies: DesktopSpaceActionDepend
   };
 
   function focusChatComposer() {
-    queueMicrotask(() => {
-      const textarea = windowState.refs.agentPanelElement?.querySelector<HTMLTextAreaElement>(
-        'textarea[name="message"]:not(:disabled)',
-      );
-      textarea?.focus({ preventScroll: true });
-    });
+    dependencies.requestComposerFocus();
   }
 
   function clearSplitAndSwap() {

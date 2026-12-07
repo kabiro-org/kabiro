@@ -1,7 +1,7 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Textarea } from "../ui/input";
-import { VoiceInputButton } from "../ui/voice-input";
+import { VoiceInputButton } from "../voice/client";
 import {
   bindFloatingPopoverLifecycle,
   DocumentSelectionToolbar,

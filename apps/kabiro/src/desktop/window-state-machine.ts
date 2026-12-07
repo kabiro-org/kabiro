@@ -47,7 +47,6 @@ export interface DesktopDomRefs {
   workspaceElement: HTMLElement | undefined;
   desktopElement: HTMLElement | undefined;
   noticesElement: HTMLDivElement | undefined;
-  agentPanelElement: HTMLElement | undefined;
 }
 
 export function createDesktopDomRefs(): DesktopDomRefs {
@@ -55,7 +54,6 @@ export function createDesktopDomRefs(): DesktopDomRefs {
     workspaceElement: undefined,
     desktopElement: undefined,
     noticesElement: undefined,
-    agentPanelElement: undefined,
   };
 }
 
