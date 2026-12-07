@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { inClusterKubernetesBaseURL, runInClusterCapacityREST } from "./kubernetes-api";
+import { inClusterKubernetesBaseURL, runInClusterKubernetesREST } from "./kubernetes-api";
 
 test("inClusterKubernetesBaseURL formats IPv4 and IPv6 service hosts safely", () => {
   expect(
@@ -23,7 +23,7 @@ test("inClusterKubernetesBaseURL formats IPv4 and IPv6 service hosts safely", ()
   ).toBeNull();
 });
 
-test("runInClusterCapacityREST translates capacity kubectl reads and WorkerPool creates to REST", async () => {
+test("runInClusterKubernetesREST translates capacity kubectl reads and WorkerPool creates to REST", async () => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const fakeRequest = async (
     method: "GET" | "POST" | "PATCH" | "DELETE",
@@ -36,14 +36,14 @@ test("runInClusterCapacityREST translates capacity kubectl reads and WorkerPool 
   };
 
   expect(
-    await runInClusterCapacityREST(
+    await runInClusterKubernetesREST(
       ["get", "workerpools", "--all-namespaces", "-l", "a=1,b=2", "-o", "json"],
       undefined,
       fakeRequest,
     ),
   ).toEqual({ exitCode: 0, stdout: '{"items":[]}', stderr: "" });
   expect(
-    await runInClusterCapacityREST(
+    await runInClusterKubernetesREST(
       [
         "get",
         "pods",
@@ -57,14 +57,14 @@ test("runInClusterCapacityREST translates capacity kubectl reads and WorkerPool 
     ),
   ).toEqual({ exitCode: 0, stdout: '{"items":[]}', stderr: "" });
   expect(
-    await runInClusterCapacityREST(
+    await runInClusterKubernetesREST(
       ["get", "sandboxconfig", "nightly-1", "-o", "json"],
       undefined,
       fakeRequest,
     ),
   ).toEqual({ exitCode: 0, stdout: '{"items":[]}', stderr: "" });
   expect(
-    await runInClusterCapacityREST(
+    await runInClusterKubernetesREST(
       [
         "get",
         "workerpool",
@@ -80,7 +80,7 @@ test("runInClusterCapacityREST translates capacity kubectl reads and WorkerPool 
     ),
   ).toEqual({ exitCode: 0, stdout: "", stderr: "" });
   expect(
-    await runInClusterCapacityREST(
+    await runInClusterKubernetesREST(
       ["create", "-f", "-", "-o", "json"],
       JSON.stringify({
         apiVersion: "ate.dev/v1",
@@ -97,5 +97,62 @@ test("runInClusterCapacityREST translates capacity kubectl reads and WorkerPool 
     "GET /apis/ate.dev/v1/sandboxconfigs/nightly-1",
     "GET /apis/ate.dev/v1/namespaces/ate-system/workerpools/missing-pool",
     "POST /apis/ate.dev/v1/namespaces/ate-system/workerpools",
+  ]);
+});
+
+test("runInClusterKubernetesREST handles Developer IDE pod/namespace reads, creates, and raw deletes", async () => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const fakeRequest = async (
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    path: string,
+    body?: unknown,
+  ) => {
+    calls.push({ method, path, body });
+    if (path.endsWith("/missing-ns")) return { status: 404, body: '{"reason":"NotFound"}' };
+    return { status: 200, body: '{"metadata":{"uid":"u-1"}}' };
+  };
+
+  expect(
+    await runInClusterKubernetesREST(
+      ["get", "namespace", "missing-ns", "-o", "json"],
+      undefined,
+      fakeRequest,
+    ),
+  ).toEqual({ exitCode: 1, stdout: "", stderr: "NotFound" });
+  expect(
+    await runInClusterKubernetesREST(
+      ["get", "pod", "editor-1", "-n", "ns-1", "-o", "json"],
+      undefined,
+      fakeRequest,
+    ),
+  ).toEqual({ exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" });
+  expect(
+    await runInClusterKubernetesREST(
+      ["create", "-f", "-", "-o", "json"],
+      JSON.stringify({ kind: "Namespace", metadata: { name: "ns-1" } }),
+      fakeRequest,
+    ),
+  ).toEqual({ exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" });
+  expect(
+    await runInClusterKubernetesREST(
+      ["create", "-f", "-", "-o", "json"],
+      JSON.stringify({ kind: "Pod", metadata: { name: "editor-1", namespace: "ns-1" } }),
+      fakeRequest,
+    ),
+  ).toEqual({ exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" });
+  expect(
+    await runInClusterKubernetesREST(
+      ["delete", "--raw", "/api/v1/namespaces/ns-1/pods/editor-1", "-f", "-"],
+      '{"preconditions":{"uid":"u-1"}}',
+      fakeRequest,
+    ),
+  ).toEqual({ exitCode: 0, stdout: '{"metadata":{"uid":"u-1"}}', stderr: "" });
+
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    "GET /api/v1/namespaces/missing-ns",
+    "GET /api/v1/namespaces/ns-1/pods/editor-1",
+    "POST /api/v1/namespaces",
+    "POST /api/v1/namespaces/ns-1/pods",
+    "DELETE /api/v1/namespaces/ns-1/pods/editor-1",
   ]);
 });

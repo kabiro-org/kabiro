@@ -167,6 +167,12 @@ function resolveCapacityGetPath(parsed: ParsedCapacityGetArgs): string | null {
   if (resource === "nodes" && !name) {
     return `/api/v1/nodes${qs}`;
   }
+  if (resource === "namespace" && name) {
+    return `/api/v1/namespaces/${encodeURIComponent(name)}`;
+  }
+  if (resource === "pod" && name && namespace) {
+    return `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(name)}`;
+  }
   if (resource === "pods" && !name) {
     return namespace
       ? `/api/v1/namespaces/${encodeURIComponent(namespace)}/pods${qs}`
@@ -175,14 +181,17 @@ function resolveCapacityGetPath(parsed: ParsedCapacityGetArgs): string | null {
   return null;
 }
 
-function toCapacityCommandResult(res: KubernetesRESTResult) {
+function toKubectlCommandResult(res: KubernetesRESTResult, treat404AsNotFound = false) {
+  if (treat404AsNotFound && res.status === 404) {
+    return { exitCode: 1, stdout: "", stderr: "NotFound" };
+  }
   if (res.status < 200 || res.status >= 300) {
     return { exitCode: 1, stdout: "", stderr: res.body.slice(0, 1024) };
   }
   return { exitCode: 0, stdout: res.body, stderr: "" };
 }
 
-async function runCapacityGet(
+async function runKubernetesGet(
   args: readonly string[],
   requestImpl: typeof inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
@@ -193,10 +202,11 @@ async function runCapacityGet(
   if (res.status === 404 && parsed.ignoreNotFound) {
     return { exitCode: 0, stdout: "", stderr: "" };
   }
-  return toCapacityCommandResult(res);
+  const treat404AsNotFound = parsed.resource === "namespace" || parsed.resource === "pod";
+  return toKubectlCommandResult(res, treat404AsNotFound);
 }
 
-async function runCapacityCreate(
+async function runKubernetesCreate(
   input: string,
   requestImpl: typeof inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
@@ -205,28 +215,44 @@ async function runCapacityCreate(
     kind?: string;
     metadata?: { namespace?: string };
   };
+  let path: string | null = null;
   if (
-    parsed.apiVersion !== "ate.dev/v1" ||
-    parsed.kind !== "WorkerPool" ||
-    !parsed.metadata?.namespace
+    parsed.apiVersion === "ate.dev/v1" &&
+    parsed.kind === "WorkerPool" &&
+    parsed.metadata?.namespace
   ) {
-    return null;
+    path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/workerpools`;
+  } else if (parsed.kind === "Namespace") {
+    path = "/api/v1/namespaces";
+  } else if (parsed.kind === "Pod" && parsed.metadata?.namespace) {
+    path = `/api/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/pods`;
   }
-  const path = `/apis/ate.dev/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/workerpools`;
+  if (!path) return null;
   const res = await requestImpl("POST", path, input, { timeoutMS: 15_000 });
-  return toCapacityCommandResult(res);
+  return toKubectlCommandResult(res);
+}
+
+async function runKubernetesDelete(
+  args: readonly string[],
+  input: string | undefined,
+  requestImpl: typeof inClusterKubernetesRequest,
+): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
+  if (args[1] !== "--raw" || !args[2]) return null;
+  const res = await requestImpl("DELETE", args[2], input, { timeoutMS: 15_000 });
+  return toKubectlCommandResult(res, true);
 }
 
 /**
- * Translates the bounded set of `kubectl` capacity commands into direct
+ * Single shared translator for Kabiro's bounded `kubectl` commands into direct
  * in-cluster Kubernetes REST API calls, returning `{ exitCode, stdout, stderr }`.
  */
-export async function runInClusterCapacityREST(
+export async function runInClusterKubernetesREST(
   args: readonly string[],
   input?: string,
   requestImpl: typeof inClusterKubernetesRequest = inClusterKubernetesRequest,
 ): Promise<{ exitCode: number; stdout: string; stderr: string } | null> {
-  if (args[0] === "get") return runCapacityGet(args, requestImpl);
-  if (args[0] === "create" && input) return runCapacityCreate(input, requestImpl);
+  if (args[0] === "get") return runKubernetesGet(args, requestImpl);
+  if (args[0] === "create" && input) return runKubernetesCreate(input, requestImpl);
+  if (args[0] === "delete") return runKubernetesDelete(args, input, requestImpl);
   return null;
 }

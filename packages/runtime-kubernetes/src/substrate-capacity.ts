@@ -4,7 +4,7 @@ import { z } from "zod";
 import pins from "../../../deploy/substrate/pins.json";
 import { runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
-import { isInClusterKubernetes, runInClusterCapacityREST } from "./kubernetes-api";
+import { isInClusterKubernetes, runInClusterKubernetesREST } from "./kubernetes-api";
 import {
   type NativeArchitecture,
   nativeArchitecture,
@@ -192,7 +192,7 @@ export function nativeCapacityOriginalNode(
 
 export async function runNativeCapacityKubernetes(args: readonly string[], input?: string) {
   if (isInClusterKubernetes()) {
-    const rest = await runInClusterCapacityREST(args, input);
+    const rest = await runInClusterKubernetesREST(args, input);
     if (rest) return rest;
   }
   return runEnvironmentCommand(

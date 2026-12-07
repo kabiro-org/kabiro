@@ -7,7 +7,7 @@ import {
   type DeveloperIDEKubernetesClient,
 } from "./developer-ide-kubernetes";
 import { type DeveloperIDEResources, renderDeveloperIDEResources } from "./developer-ide-manifest";
-import { inClusterKubernetesRequest, isInClusterKubernetes } from "./kubernetes-api";
+import { isInClusterKubernetes, runInClusterKubernetesREST } from "./kubernetes-api";
 import { createOwnedServiceForwards, type OwnedServiceForward } from "./owned-service-forward";
 import { startServiceForward } from "./service-forward";
 
@@ -124,44 +124,14 @@ export function validateDeveloperIDEObservation(
   };
 }
 
-function readInClusterBody(res: { status: number; body: string }): string | null {
-  if (res.status === 404) return null;
-  if (res.status < 200 || res.status >= 300)
-    throw new Error("Developer IDE infrastructure command failed");
-  return res.body;
-}
-
-async function runInClusterCommand(
-  args: string[],
-  input?: unknown,
-): Promise<{ handled: true; body: string | null } | { handled: false }> {
-  if (args[0] === "get" && args[1] === "pod" && args[2] && args[3] === "-n" && args[4]) {
-    const res = await inClusterKubernetesRequest(
-      "GET",
-      `/api/v1/namespaces/${encodeURIComponent(args[4])}/pods/${encodeURIComponent(args[2])}`,
-    );
-    return { handled: true, body: readInClusterBody(res) };
-  }
-  if (args[0] === "delete" && args[1] === "--raw" && args[2]) {
-    const res = await inClusterKubernetesRequest("DELETE", args[2], input);
-    return { handled: true, body: readInClusterBody(res) };
-  }
-  return { handled: false };
-}
-
 async function command(args: string[], input?: unknown) {
-  if (isInClusterKubernetes()) {
-    const result = await runInClusterCommand(args, input);
-    if (result.handled) return result.body;
-  }
+  const serialized = input === undefined ? undefined : JSON.stringify(input);
   const {
     stdout: output,
     stderr: error,
     exitCode: status,
-  } = await runCommand(
-    kubernetesCommand(["--request-timeout=10s", ...args]),
-    input === undefined ? undefined : JSON.stringify(input),
-  );
+  } = (isInClusterKubernetes() ? await runInClusterKubernetesREST(args, serialized) : null) ??
+  (await runCommand(kubernetesCommand(["--request-timeout=10s", ...args]), serialized));
   if (status !== 0) {
     if (error.includes("NotFound") || error.includes("not found")) return null;
     throw new Error("Developer IDE infrastructure command failed");

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createForgeTransport } from "./forge-http";
 
 const account = z
   .object({
@@ -99,17 +100,14 @@ export function createForgejoAccess(options: {
   token: string;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 }) {
-  const base = new URL(options.apiURL.endsWith("/") ? options.apiURL : `${options.apiURL}/`);
+  const transport = createForgeTransport({
+    apiURL: options.apiURL,
+    token: options.token,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
   async function request(path: string, method = "GET", body?: unknown) {
-    const response = await (options.fetch ?? fetch)(new URL(path, base), {
+    const response = await transport.send(path, {
       method,
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-      headers: {
-        authorization: `Bearer ${options.token}`,
-        accept: "application/json",
-        ...(body ? { "content-type": "application/json" } : {}),
-      },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!response.ok && response.status !== 404) {

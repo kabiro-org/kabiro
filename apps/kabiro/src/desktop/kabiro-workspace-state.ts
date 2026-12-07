@@ -191,6 +191,20 @@ export function createKabiroWorkspaceControllers(
     signals,
   } = dependencies;
 
+  // Late-bound hook registry avoids temporal-dead-zone forward closures between
+  // workspaceActions and the downstream knowledge/reads/inbox/urlSync controllers.
+  const hooks: {
+    knowledge?: ReturnType<typeof createKnowledgeState>;
+    reads?: ReturnType<typeof createDesktopReads>;
+    inboxState?: ReturnType<typeof createKabiroInboxState>;
+    urlSync?: ReturnType<typeof createKabiroUrlSync>;
+  } = {};
+  const requireHook = <K extends keyof typeof hooks>(name: K): NonNullable<(typeof hooks)[K]> => {
+    const bound = hooks[name];
+    if (!bound) throw new Error(`Desktop controller hook "${name}" accessed before wiring`);
+    return bound;
+  };
+
   const workspaceActions = createKabiroWorkspaceActions({
     workspaces,
     workspaceTabs: workspaces.tabs,
@@ -218,17 +232,19 @@ export function createKabiroWorkspaceControllers(
     setDelivery: signals.setDelivery,
     setConversation: conversationState.replace,
     resetAgentView: agentState.resetAgentView,
-    resetKnowledge: () => knowledge.reset(),
+    resetKnowledge: () => requireHook("knowledge").reset(),
     epicProposals: signals.epicProposals,
     ticketList: board.ticketList,
     setSyncError: signals.setSyncError,
     bumpTicketReadGeneration: () => lifecycle.bumpTicketReadGeneration(),
-    clearInboxNavigation: (resetQueue) => inboxState.clearNavigation(resetQueue),
-    setInboxFeedbackID: (value) => inboxState.setInboxFeedbackID(value),
-    refreshTicketDetail: (ticketID) => reads.refreshTicketDetail(ticketID),
-    refreshConversation: (projectID, ticketID) => reads.refreshConversation(projectID, ticketID),
-    publishWorkspaceLocation: (tab) => urlSync.publishWorkspaceLocation(tab),
-    publishLocation: (destination, replace) => urlSync.publishLocation(destination, replace),
+    clearInboxNavigation: (resetQueue) => requireHook("inboxState").clearNavigation(resetQueue),
+    setInboxFeedbackID: (value) => requireHook("inboxState").setInboxFeedbackID(value),
+    refreshTicketDetail: (ticketID) => requireHook("reads").refreshTicketDetail(ticketID),
+    refreshConversation: (projectID, ticketID) =>
+      requireHook("reads").refreshConversation(projectID, ticketID),
+    publishWorkspaceLocation: (tab) => requireHook("urlSync").publishWorkspaceLocation(tab),
+    publishLocation: (destination, replace) =>
+      requireHook("urlSync").publishLocation(destination, replace),
   });
 
   const knowledge = createKnowledgeState({
@@ -239,6 +255,7 @@ export function createKabiroWorkspaceControllers(
     mutate,
     onError: signals.setError,
   });
+  hooks.knowledge = knowledge;
 
   const reads = createDesktopReads({
     selectedProjectID: signals.selectedProjectID,
@@ -285,6 +302,7 @@ export function createKabiroWorkspaceControllers(
     setError: signals.setError,
     publishConversation: conversationState.publish,
   });
+  hooks.reads = reads;
 
   const inboxState = createKabiroInboxState({
     selectedProjectID: signals.selectedProjectID,
@@ -301,6 +319,7 @@ export function createKabiroWorkspaceControllers(
     refreshConversation: reads.refreshConversation,
     refreshTicketDetail: reads.refreshTicketDetail,
   });
+  hooks.inboxState = inboxState;
 
   const urlSync = createKabiroUrlSync({
     userID,
@@ -336,6 +355,7 @@ export function createKabiroWorkspaceControllers(
     projectSetup,
     knowledge,
   });
+  hooks.urlSync = urlSync;
 
   return {
     workspaceActions,

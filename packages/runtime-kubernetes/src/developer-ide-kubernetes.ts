@@ -2,7 +2,7 @@ import { z } from "zod";
 import { runCommand } from "./command";
 import { kubernetesCommand } from "./config";
 import type { renderDeveloperIDEResources } from "./developer-ide-manifest";
-import { inClusterKubernetesRequest, isInClusterKubernetes } from "./kubernetes-api";
+import { isInClusterKubernetes, runInClusterKubernetesREST } from "./kubernetes-api";
 
 type Resources = readonly ReturnType<typeof renderDeveloperIDEResources>[number][];
 export interface DeveloperIDEKubernetesClient {
@@ -28,43 +28,9 @@ function readFailure(message: string) {
     : new Error(`Developer IDE observation failed: ${message}`);
 }
 
-function toKubectlResponse(res: { status: number; body: string }, treat404AsNotFound = false) {
-  if (treat404AsNotFound && res.status === 404)
-    return { exitCode: 1, stdout: "", stderr: "NotFound" };
-  if (res.status < 200 || res.status >= 300)
-    return { exitCode: 1, stdout: "", stderr: res.body.slice(0, 1024) };
-  return { exitCode: 0, stdout: res.body, stderr: "" };
-}
-
-function resolveInClusterCreatePath(input: string): string | null {
-  const parsed = JSON.parse(input) as { kind?: string; metadata?: { namespace?: string } };
-  if (parsed.kind === "Namespace") return "/api/v1/namespaces";
-  if (parsed.kind === "Pod" && parsed.metadata?.namespace) {
-    return `/api/v1/namespaces/${encodeURIComponent(parsed.metadata.namespace)}/pods`;
-  }
-  return null;
-}
-
-async function inClusterKubectl(args: string[], input?: string) {
-  if (args[0] === "get" && args[1] === "namespace" && args[2]) {
-    const res = await inClusterKubernetesRequest(
-      "GET",
-      `/api/v1/namespaces/${encodeURIComponent(args[2])}`,
-    );
-    return toKubectlResponse(res, true);
-  }
-  if (args[0] === "create" && input) {
-    const path = resolveInClusterCreatePath(input);
-    if (!path) return null;
-    const res = await inClusterKubernetesRequest("POST", path, input);
-    return toKubectlResponse(res);
-  }
-  return null;
-}
-
 async function kubectl(args: string[], input?: string) {
   if (isInClusterKubernetes()) {
-    const handled = await inClusterKubectl(args, input);
+    const handled = await runInClusterKubernetesREST(args, input);
     if (handled) return handled;
   }
   return runCommand(kubernetesCommand(["--request-timeout=10s", ...args]), input);
