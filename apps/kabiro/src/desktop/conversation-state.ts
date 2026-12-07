@@ -153,6 +153,37 @@ export function createConversationState(input: {
       ? value
       : undefined;
   };
+  function collectPersistedUserCommandIds(
+    entries: ConversationView["entries"],
+  ): ReadonlySet<string> {
+    const persisted = new Set<string>();
+    for (const entry of entries) {
+      const commandId = entry.payload["commandId"];
+      if (entry.kind === "user-message" && typeof commandId === "string") {
+        persisted.add(commandId);
+      }
+    }
+    return persisted;
+  }
+
+  function clearSettledTurnState(settledTurnId: string) {
+    for (const [scope, pending] of pendingAnswers) {
+      if (pending.turnId === settledTurnId) pendingAnswers.delete(scope);
+    }
+    setProgressByScope((previous) => {
+      let changed = false;
+      const next: Record<string, { turnId: string; progress: ProjectAgentProgress }> = {};
+      for (const [scope, item] of Object.entries(previous)) {
+        if (item.turnId === settledTurnId) changed = true;
+        else next[scope] = item;
+      }
+      return changed ? next : previous;
+    });
+    for (const [controller, streamTurnId] of streams) {
+      if (streamTurnId?.() === settledTurnId) controller.abort();
+    }
+  }
+
   function replace(value: ConversationView | undefined) {
     if (disposed) return;
     generation++;
@@ -162,32 +193,10 @@ export function createConversationState(input: {
     if (disposed) return;
     replace(value);
     if (value?.turn && !isActiveTurnState(value.turn.state)) {
-      const settledTurnId = value.turn.id;
-      for (const [scope, pending] of pendingAnswers) {
-        if (pending.turnId === settledTurnId) pendingAnswers.delete(scope);
-      }
-      setProgressByScope((previous) => {
-        let changed = false;
-        const next: Record<string, { turnId: string; progress: ProjectAgentProgress }> = {};
-        for (const [scope, item] of Object.entries(previous)) {
-          if (item.turnId === settledTurnId) changed = true;
-          else next[scope] = item;
-        }
-        return changed ? next : previous;
-      });
-      for (const [controller, streamTurnId] of streams) {
-        if (streamTurnId?.() === settledTurnId) controller.abort();
-      }
+      clearSettledTurnState(value.turn.id);
     }
     if (value?.entries.length) {
-      const persistedCommandIds = new Set<string>();
-      for (const entry of value.entries) {
-        const commandId = entry.payload["commandId"];
-        if (entry.kind === "user-message" && typeof commandId === "string") {
-          persistedCommandIds.add(commandId);
-        }
-      }
-      pruneProvisionalUsersByCommandIds(persistedCommandIds);
+      pruneProvisionalUsersByCommandIds(collectPersistedUserCommandIds(value.entries));
     }
     if (value && !input.selection.selected())
       input.selection.setSelections((previous) => ({

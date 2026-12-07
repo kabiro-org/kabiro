@@ -192,44 +192,52 @@ async function conversationSourcesIn(
   }));
 }
 
-export async function freezeAttachmentContextIn(
-  sql: DatabaseTransaction,
+function collectAttachmentSources(
   record: Pick<AgentTurnRecord, "id" | "command" | "authority">,
+  db: AttachmentDrizzle,
+): Promise<{ sources: ContextSource[]; currentText: string }> {
+  return (async () => {
+    const sources: ContextSource[] = [];
+    const { command, authority } = record;
+    const review = authority.mode === "build" ? authority.review : undefined;
+    if (review && "changeId" in command) {
+      sources.push(...(await reviewInheritedSourcesIn(db, command.changeId, review.commitSha)));
+    } else if ("changeId" in command) {
+      sources.push(
+        ...(await changeInheritedSourcesIn(db, command.changeId, record.id, command.contextId)),
+      );
+    }
+    const currentText =
+      "text" in command
+        ? command.text
+        : command.kind === "project-answer"
+          ? command.answer.customText
+          : "";
+    if (currentText) sources.push({ label: "Current human request", content: currentText });
+    if (command.ticketId && !review) {
+      const requirementID =
+        "requirementRevisionId" in authority ? authority.requirementRevisionId : null;
+      sources.push(
+        ...(await ticketSourcesIn(
+          db,
+          command.projectId,
+          command.ticketId,
+          command.contextId,
+          requirementID,
+        )),
+      );
+    } else if (!review && "conversationId" in command && command.conversationId) {
+      sources.push(...(await conversationSourcesIn(db, command.conversationId, command.contextId)));
+    }
+    return { sources, currentText };
+  })();
+}
+
+function selectSourcesWithAttachments(
+  sources: ContextSource[],
+  currentText: string,
+  currentIDs: string[],
 ) {
-  const db = drizzleTransaction(sql);
-  const sources: ContextSource[] = [];
-  const { command, authority } = record;
-  const review = authority.mode === "build" ? authority.review : undefined;
-  if (review && "changeId" in command) {
-    sources.push(...(await reviewInheritedSourcesIn(db, command.changeId, review.commitSha)));
-  } else if ("changeId" in command) {
-    sources.push(
-      ...(await changeInheritedSourcesIn(db, command.changeId, record.id, command.contextId)),
-    );
-  }
-  const currentText =
-    "text" in command
-      ? command.text
-      : command.kind === "project-answer"
-        ? command.answer.customText
-        : "";
-  if (currentText) sources.push({ label: "Current human request", content: currentText });
-  if (command.ticketId && !review) {
-    const requirementID =
-      "requirementRevisionId" in authority ? authority.requirementRevisionId : null;
-    sources.push(
-      ...(await ticketSourcesIn(
-        db,
-        command.projectId,
-        command.ticketId,
-        command.contextId,
-        requirementID,
-      )),
-    );
-  } else if (!review && "conversationId" in command && command.conversationId) {
-    sources.push(...(await conversationSourcesIn(db, command.conversationId, command.contextId)));
-  }
-  const currentIDs = attachmentIDs(currentText);
   const selected = new Map<string, { source: ContextSource; ids: string[] }>();
   for (const source of sources) {
     const key = JSON.stringify(source);
@@ -237,6 +245,18 @@ export async function freezeAttachmentContextIn(
     const ids = source.content === currentText ? currentIDs : attachmentIDs(source.content);
     if (ids.length) selected.set(key, { source, ids });
   }
+  return selected;
+}
+
+export async function freezeAttachmentContextIn(
+  sql: DatabaseTransaction,
+  record: Pick<AgentTurnRecord, "id" | "command" | "authority">,
+) {
+  const db = drizzleTransaction(sql);
+  const { command } = record;
+  const { sources, currentText } = await collectAttachmentSources(record, db);
+  const currentIDs = attachmentIDs(currentText);
+  const selected = selectSourcesWithAttachments(sources, currentText, currentIDs);
   const ids = [...new Set([...selected.values()].flatMap((source) => source.ids))];
   if (!ids.length) return;
   const files = [];

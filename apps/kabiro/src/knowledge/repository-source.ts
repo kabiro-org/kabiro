@@ -1,8 +1,8 @@
 import { and, desc, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { operation, project as projectTable } from "#db/schema";
-import type { createForgejoClient } from "#forge/forge";
 import type { WikiPageSnapshot } from "#domain/knowledge/generation";
+import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 import {
@@ -52,7 +52,9 @@ export function createKnowledgeRepository(
   database: KnowledgeDatabase,
   reader: RepositoryReader,
   forgeOrigin: ForgeOrigin,
+  providedAccess?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">,
 ) {
+  const access = providedAccess ?? createAccessController(database);
   const repositoryCache = createRepositoryKnowledgeCache();
 
   async function project(projectID: string) {
@@ -283,17 +285,17 @@ export function createKnowledgeRepository(
     verifyHead,
     sourceBundle,
     async codePaths(projectID: string, query: string, userID: string, commitSha?: string) {
-      await createAccessController(database).requireDevelopment(userID, projectID);
+      await access.requireDevelopment(userID, projectID);
       const current = await inventory(projectID, commitSha);
       const matches = findReadableCodePaths(current.files, query);
-      await createAccessController(database).requireDevelopment(userID, projectID);
+      await access.requireDevelopment(userID, projectID);
       return {
         commitSha: current.commitSha,
         ...matches,
       };
     },
     async code(projectID: string, value: unknown, userID: string) {
-      await createAccessController(database).requireDevelopment(userID, projectID);
+      await access.requireDevelopment(userID, projectID);
       const input = codeReadInput.parse(value);
       const current = await inventory(projectID, input.commitSha);
       const entry = current.files.find((file) => file.path === input.path);
@@ -306,7 +308,7 @@ export function createKnowledgeRepository(
         "Code blob does not match its readable inventory",
         { maxBytes: Math.max(250_000, entry.size), rejectNull: true },
       );
-      await createAccessController(database).requireDevelopment(userID, projectID);
+      await access.requireDevelopment(userID, projectID);
       return codeReadResult.parse({
         ...input,
         ...readCodePage(content, input),

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CommandError } from "../command-error";
+import { CommandError, plainErrorMessage } from "../command-error";
 import { json } from "../http";
 import type { createProjectAgentsController } from "./controller";
 
@@ -44,9 +44,11 @@ export function createProjectAgentRoutes(
           send({ type: "done", run: result.run });
         } catch (cause) {
           const message =
-            cause instanceof CommandError || cause instanceof z.ZodError || cause instanceof Error
-              ? cause.message
-              : "Streaming chat failed.";
+            cause instanceof CommandError
+              ? plainErrorMessage(cause.message, cause.reason)
+              : cause instanceof z.ZodError
+                ? "Invalid request. Check the entered values."
+                : "Streaming chat failed. Try again.";
           send({ type: "error", message });
         } finally {
           try {

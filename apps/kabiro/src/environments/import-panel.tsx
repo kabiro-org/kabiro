@@ -1,6 +1,7 @@
 import { Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Checkbox } from "../ui/checkbox";
+import { Textarea } from "../ui/input";
 import type { EnvImportState } from "./settings-state";
 
 type OpenImportState = Extract<EnvImportState, { kind: "open" }>;
@@ -37,20 +38,20 @@ export function EnvironmentImportPanel(props: {
           </div>
           <label class="control-field grid gap-2 text-xs min-w-0">
             {t("settingsCore.envImportPasteLabel")}
-            <textarea
+            <Textarea
               ref={(element) =>
                 queueMicrotask(() => {
                   if (element.isConnected) element.focus();
                 })
               }
               aria-label={t("settingsCore.envImportPasteAria")}
-              rows="5"
+              rows={5}
               class="environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]"
               data-masked={current().shown ? "false" : "true"}
               autocomplete="off"
               spellcheck={false}
               value={current().text}
-              onInput={(event) => props.onTextChange(event.currentTarget.value)}
+              onValueChange={props.onTextChange}
             />
           </label>
           <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">

@@ -6,7 +6,7 @@ import type {
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Input, Textarea } from "../ui/input";
 
 export function WorkflowRunPanel(props: {
   inputJson: string;
@@ -43,11 +43,11 @@ export function WorkflowRunPanel(props: {
         <span class="text-xs font-medium text-ink-soft">
           {t("desktop.agentsWorkflowRunInputLabel")}
         </span>
-        <textarea
+        <Textarea
           rows={4}
           class="w-full resize-y rounded-lg border border-line-subtle bg-card p-2.5 font-mono text-xs text-ink focus:border-line-accent focus:outline-none"
           value={props.inputJson}
-          onInput={(e) => props.onInputJsonChange(e.currentTarget.value)}
+          onValueChange={props.onInputJsonChange}
         />
       </label>
 

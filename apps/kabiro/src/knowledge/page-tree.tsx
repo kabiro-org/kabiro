@@ -66,6 +66,23 @@ const DROP_POSITION_CLASSES: Record<DropPosition, string> = {
     "drop-after after:pointer-events-none after:absolute after:right-0 after:bottom-0 after:left-[calc(var(--tree-depth,0)*var(--space-3))] after:h-0.5 after:bg-river-deep after:content-['']",
 };
 
+function computePageDropMove(
+  pageId: string,
+  page: KnowledgePageOutline,
+  pages: readonly KnowledgePageOutline[],
+  position: DropPosition,
+): PageMove {
+  const siblings = pageSiblings(pages, page.parentId ?? null);
+  const next = siblings[siblings.findIndex((sibling) => sibling.id === page.id) + 1];
+  const beforeId =
+    position === "before" ? page.id : position === "after" ? (next?.id ?? null) : null;
+  return {
+    pageId,
+    parentId: position === "inside" ? page.id : (page.parentId ?? null),
+    beforeId,
+  };
+}
+
 function pageDropPosition(y: number, top: number, height: number): DropPosition {
   const fraction = (y - top) / height;
   return fraction < 0.25 ? "before" : fraction > 0.75 ? "after" : "inside";
@@ -249,26 +266,14 @@ export function KnowledgeTree(props: {
                     reject(page.id, t("knowledge.wikiOnlyProjectPages"));
                     return;
                   }
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  const position = pageDropPosition(event.clientY, rect.top, rect.height);
-                  const siblings = pageSiblings(props.pages, page.parentId ?? null);
-                  const next =
-                    siblings[siblings.findIndex((sibling) => sibling.id === page.id) + 1];
                   if (pageId === page.id) {
                     setDropTarget("");
                     return;
                   }
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  const position = pageDropPosition(event.clientY, rect.top, rect.height);
                   if (position === "inside") setExpanded(new Set([...expanded(), page.id]));
-                  void move({
-                    pageId,
-                    parentId: position === "inside" ? page.id : (page.parentId ?? null),
-                    beforeId:
-                      position === "before"
-                        ? page.id
-                        : position === "after"
-                          ? (next?.id ?? null)
-                          : null,
-                  });
+                  void move(computePageDropMove(pageId, page, props.pages, position));
                 }}
               >
                 <Show

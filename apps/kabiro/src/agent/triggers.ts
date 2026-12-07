@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { auditEvent, change, operation, ticket } from "#db/schema";
-import { broadcastWorkerGateIn } from "../conversations/api";
+import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { Database } from "./controller-types";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
@@ -83,6 +83,40 @@ function formatFeedbackForWorker(input: {
   ].join("\n\n");
 }
 
+const FEEDBACK_FORGE_EVENTS = new Set([
+  "pull_request_review_rejected",
+  "pull_request_review_comment",
+  "pull_request_comment",
+  "issue_comment",
+]);
+
+function extractFeedbackBody(data: z.infer<typeof forgeEventSchema>): string {
+  return (data.review?.content ?? data.review?.body ?? data.comment?.body ?? "").trim();
+}
+
+function buildEventDedupeKey(
+  deliveryID: string,
+  event: string,
+  prNumber: number | undefined,
+  changeId: string,
+  data: z.infer<typeof forgeEventSchema>,
+): string {
+  const trimmed = deliveryID.trim();
+  if (trimmed) return trimmed;
+  const suffix = data.review?.id ?? data.comment?.id ?? data.action ?? "event";
+  return `${event}:${prNumber ?? changeId}:${suffix}`;
+}
+
+function isIgnoredForgeEvent(
+  event: string,
+  data: z.infer<typeof forgeEventSchema>,
+  forgeOwner: string,
+): boolean {
+  if (isBotOrSelf(data.sender, forgeOwner)) return true;
+  if (event === "issue_comment" && !data.issue?.pull_request) return true;
+  return data.action === "deleted";
+}
+
 export function createOrchestratorTriggerRouter(deps: {
   database: Database;
   forgeOwner: string;
@@ -92,6 +126,7 @@ export function createOrchestratorTriggerRouter(deps: {
     userID: string,
     commandID: string,
   ) => Promise<unknown>;
+  broadcastPhraser?: BroadcastPhraser;
 }) {
   async function findSubscribedChange(
     projectID: string,
@@ -148,6 +183,87 @@ export function createOrchestratorTriggerRouter(deps: {
     return undefined;
   }
 
+  async function broadcastGate(input: {
+    projectId: string;
+    ticketId: string;
+    gate: "delivered" | "ready-for-review";
+    gateKey: string;
+    summary: string;
+  }) {
+    await deps.database.client.begin(async (tx) => {
+      await broadcastWorkerGateIn(tx, input, deps.broadcastPhraser);
+    });
+    return { disposition: "broadcast" as const };
+  }
+
+  async function routeFeedbackEvent(params: {
+    projectID: string;
+    event: string;
+    prNumber: number | undefined;
+    author: string;
+    dedupeKey: string;
+    feedbackBody: string;
+    subscribed: NonNullable<Awaited<ReturnType<typeof findSubscribedChange>>>;
+  }): Promise<{ disposition: "routed" | "broadcast" }> {
+    const { projectID, event, prNumber, author, dedupeKey, feedbackBody, subscribed } = params;
+    const commandID = deterministicUUID(
+      `forge-pr-trigger:${projectID}:${subscribed.changeId}:${dedupeKey}`,
+    );
+    let routedDirectly = false;
+    if (subscribed.state === "active") {
+      try {
+        await deps.promptWorker(
+          subscribed.changeId,
+          formatFeedbackForWorker({
+            prNumber: prNumber ?? 0,
+            author,
+            event,
+            body: feedbackBody,
+          }),
+          subscribed.createdBy,
+          commandID,
+        );
+        routedDirectly = true;
+      } catch {
+        // Writer locked by human or turn conflict: fall through to Orchestrator gate.
+      }
+    }
+    await deps.database.client.begin(async (tx) => {
+      const { drizzleTransaction } = await import("#db/client");
+      await drizzleTransaction(tx)
+        .insert(auditEvent)
+        .values({
+          id: crypto.randomUUID(),
+          kind: "orchestrator.trigger",
+          scopeType: "change",
+          scopeId: subscribed.changeId,
+          actorId: subscribed.createdBy,
+          payload: {
+            source: "forgejo",
+            event,
+            prNumber: prNumber ?? null,
+            author,
+            disposition: routedDirectly ? "routed" : "broadcast",
+            commandId: commandID,
+          },
+        });
+      if (!routedDirectly) {
+        await broadcastWorkerGateIn(
+          tx,
+          {
+            projectId: projectID,
+            ticketId: subscribed.ticketId,
+            gate: "needs-reply",
+            gateKey: `forge-feedback:${subscribed.changeId}:${dedupeKey}`,
+            summary: `${author} commented on PR #${prNumber ?? ""}: ${feedbackBody.slice(0, 120)}`,
+          },
+          deps.broadcastPhraser,
+        );
+      }
+    });
+    return { disposition: routedDirectly ? "routed" : "broadcast" };
+  }
+
   return {
     async handleForgeEvent(input: {
       projectID: string;
@@ -160,10 +276,8 @@ export function createOrchestratorTriggerRouter(deps: {
       const data = parsed.data;
 
       // Fast Path Gate 1: drop bot/self loops and non-PR issue comments.
-      if (isBotOrSelf(data.sender, deps.forgeOwner)) return { disposition: "ignored" };
-      if (input.event === "issue_comment" && !data.issue?.pull_request)
+      if (isIgnoredForgeEvent(input.event, data, deps.forgeOwner))
         return { disposition: "ignored" };
-      if (data.action === "deleted") return { disposition: "ignored" };
 
       const prNumber = data.pull_request?.number ?? data.issue?.number;
       const headBranch = data.pull_request?.head?.ref;
@@ -173,9 +287,13 @@ export function createOrchestratorTriggerRouter(deps: {
       const subscribed = await findSubscribedChange(input.projectID, headBranch, prNumber);
       if (!subscribed) return { disposition: "ignored" };
 
-      const dedupeKey =
-        input.deliveryID.trim() ||
-        `${input.event}:${prNumber ?? subscribed.changeId}:${data.review?.id ?? data.comment?.id ?? data.action ?? "event"}`;
+      const dedupeKey = buildEventDedupeKey(
+        input.deliveryID,
+        input.event,
+        prNumber,
+        subscribed.changeId,
+        data,
+      );
 
       // PR merged -> delivered broadcast.
       if (
@@ -183,101 +301,39 @@ export function createOrchestratorTriggerRouter(deps: {
         data.action === "closed" &&
         data.pull_request?.merged === true
       ) {
-        await deps.database.client.begin(async (tx) => {
-          await broadcastWorkerGateIn(tx, {
-            projectId: input.projectID,
-            ticketId: subscribed.ticketId,
-            gate: "delivered",
-            gateKey: `forge-merged:${subscribed.changeId}:${prNumber ?? dedupeKey}`,
-            summary: `PR #${prNumber ?? ""} merged by ${author}.`.trim(),
-          });
+        return broadcastGate({
+          projectId: input.projectID,
+          ticketId: subscribed.ticketId,
+          gate: "delivered",
+          gateKey: `forge-merged:${subscribed.changeId}:${prNumber ?? dedupeKey}`,
+          summary: `PR #${prNumber ?? ""} merged by ${author}.`.trim(),
         });
-        return { disposition: "broadcast" };
       }
 
       // PR approved -> ready-for-review broadcast.
       if (input.event === "pull_request_review_approved") {
-        await deps.database.client.begin(async (tx) => {
-          await broadcastWorkerGateIn(tx, {
-            projectId: input.projectID,
-            ticketId: subscribed.ticketId,
-            gate: "ready-for-review",
-            gateKey: `forge-approved:${subscribed.changeId}:${dedupeKey}`,
-            summary: `PR #${prNumber ?? ""} approved by ${author} — ready to deliver.`.trim(),
-          });
+        return broadcastGate({
+          projectId: input.projectID,
+          ticketId: subscribed.ticketId,
+          gate: "ready-for-review",
+          gateKey: `forge-approved:${subscribed.changeId}:${dedupeKey}`,
+          summary: `PR #${prNumber ?? ""} approved by ${author} — ready to deliver.`.trim(),
         });
-        return { disposition: "broadcast" };
       }
 
       // Review changes requested / review comment / PR comment -> Fast Path direct delivery to Worker.
-      if (
-        input.event === "pull_request_review_rejected" ||
-        input.event === "pull_request_review_comment" ||
-        input.event === "pull_request_comment" ||
-        input.event === "issue_comment"
-      ) {
-        const feedbackBody = (
-          data.review?.content ??
-          data.review?.body ??
-          data.comment?.body ??
-          ""
-        ).trim();
+      if (FEEDBACK_FORGE_EVENTS.has(input.event)) {
+        const feedbackBody = extractFeedbackBody(data);
         if (!feedbackBody) return { disposition: "ignored" };
-
-        const commandID = deterministicUUID(
-          `forge-pr-trigger:${input.projectID}:${subscribed.changeId}:${dedupeKey}`,
-        );
-
-        let routedDirectly = false;
-        if (subscribed.state === "active") {
-          try {
-            await deps.promptWorker(
-              subscribed.changeId,
-              formatFeedbackForWorker({
-                prNumber: prNumber ?? 0,
-                author,
-                event: input.event,
-                body: feedbackBody,
-              }),
-              subscribed.createdBy,
-              commandID,
-            );
-            routedDirectly = true;
-          } catch {
-            // Writer locked by human or turn conflict: fall through to Orchestrator gate.
-          }
-        }
-
-        await deps.database.client.begin(async (tx) => {
-          const { drizzleTransaction } = await import("#db/client");
-          await drizzleTransaction(tx)
-            .insert(auditEvent)
-            .values({
-              id: crypto.randomUUID(),
-              kind: "orchestrator.trigger",
-              scopeType: "change",
-              scopeId: subscribed.changeId,
-              actorId: subscribed.createdBy,
-              payload: {
-                source: "forgejo",
-                event: input.event,
-                prNumber: prNumber ?? null,
-                author,
-                disposition: routedDirectly ? "routed" : "broadcast",
-                commandId: commandID,
-              },
-            });
-          if (!routedDirectly) {
-            await broadcastWorkerGateIn(tx, {
-              projectId: input.projectID,
-              ticketId: subscribed.ticketId,
-              gate: "needs-reply",
-              gateKey: `forge-feedback:${subscribed.changeId}:${dedupeKey}`,
-              summary: `${author} commented on PR #${prNumber ?? ""}: ${feedbackBody.slice(0, 120)}`,
-            });
-          }
+        return routeFeedbackEvent({
+          projectID: input.projectID,
+          event: input.event,
+          prNumber,
+          author,
+          dedupeKey,
+          feedbackBody,
+          subscribed,
         });
-        return { disposition: routedDirectly ? "routed" : "broadcast" };
       }
 
       return { disposition: "ignored" };

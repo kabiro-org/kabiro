@@ -40,6 +40,200 @@ function compactNoticeMessage(
   return undefined;
 }
 
+function primaryStageTabLabel(mode: ReturnType<typeof resolveReviewStagePresentation>): string {
+  if (mode === "live-vnc") return t("workspace.reviewStageLiveQa");
+  if (mode === "terminal") return t("workspace.reviewStageTerminalReplay");
+  return t("workspace.reviewStageRecording");
+}
+
+function ReviewStageToolbar(props: {
+  stageMode: "recording" | "preview";
+  primaryTabLabel: string;
+  showStageTabs: boolean;
+  isFullscreen: boolean;
+  onSwitchStage(): void;
+  onToggleFullscreen(): void;
+}) {
+  return (
+    <div
+      class="review-stage-bar flex items-center justify-between gap-2 min-h-[2rem]"
+      role="toolbar"
+      aria-label={t("workspace.reviewStageModeAria")}
+    >
+      <div class="inline-flex items-center gap-2 min-w-0 text-xs font-medium text-ink-muted">
+        <span class="truncate">
+          {props.stageMode === "preview"
+            ? t("workspace.feedbackLivePreview")
+            : props.primaryTabLabel}
+        </span>
+      </div>
+      <div class="review-stage-bar-end flex items-center gap-1.5 flex-none">
+        <Show when={props.showStageTabs}>
+          <button
+            type="button"
+            class="review-stage-switch-action inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
+            onClick={props.onSwitchStage}
+          >
+            <Icon name={props.stageMode === "preview" ? "play" : "preview"} />
+            <span>
+              {props.stageMode === "preview"
+                ? props.primaryTabLabel
+                : t("workspace.feedbackLivePreview")}
+            </span>
+          </button>
+        </Show>
+        <button
+          type="button"
+          class="review-stage-fullscreen-btn inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
+          aria-label={
+            props.isFullscreen
+              ? t("workspace.reviewStageExitFullscreenAria")
+              : t("workspace.reviewStageFullscreenAria")
+          }
+          title={
+            props.isFullscreen
+              ? t("workspace.reviewStageExitFullscreenTitle")
+              : t("workspace.reviewStageFullscreen")
+          }
+          onClick={props.onToggleFullscreen}
+        >
+          <Icon name={props.isFullscreen ? "close" : "fullscreen"} />
+          <span>
+            {props.isFullscreen
+              ? t("workspace.reviewStageExit")
+              : t("workspace.reviewStageFullscreen")}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ReviewStageContent(props: {
+  mode: ReturnType<typeof resolveReviewStagePresentation>;
+  view: VisualReview;
+  changeID: string;
+  viewKey: string;
+  stageMode: "recording" | "preview";
+  active?: boolean | undefined;
+  readOnly: boolean;
+  isFullscreen: boolean;
+  activeRunningScenario: string | undefined;
+  state: ReviewPanelBodyState;
+  floatingPinnedComposerOpen: boolean;
+  mediaURL(id: string): string;
+  surfaceRect(): DOMRect | undefined;
+  stageRect(): DOMRect | undefined;
+  composer(): JSX.Element;
+  setComposerPhase(updater: (prev: machine.ComposerPhase) => machine.ComposerPhase): void;
+  onSelectedScenario(id: string): void;
+  onFocusFeedback(item: ReviewFeedback): void;
+  onError(message: string): void;
+  onStageReady(handle: RecordingStageHandle): void;
+  onRequestStageFullscreen(): void;
+}) {
+  return (
+    <Switch>
+      <Match when={props.mode === "live-vnc" && props.view.recording?.liveVncSessionId}>
+        {(sessionID) => (
+          <div class="flex flex-col gap-2 min-w-0">
+            <VncStage
+              url={liveQaVncURL(props.changeID, sessionID())}
+              mode="qa-live"
+              active={props.active && props.stageMode === "recording"}
+              fullscreen={props.isFullscreen}
+              activeScenarioTitle={props.activeRunningScenario}
+              onError={props.onError}
+            />
+            <RecordingScenarioSummary
+              view={props.view}
+              selectedScenario={props.state.selectedScenario}
+              onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
+            />
+          </div>
+        )}
+      </Match>
+      <Match when={props.mode === "terminal"}>
+        <TerminalReplayStage
+          view={props.view}
+          mediaURL={props.mediaURL}
+          active={props.active && props.stageMode === "recording"}
+          readOnly={props.readOnly}
+          locked={machine.isCommandLocked(props.state.commandState)}
+          selectedScenario={props.state.selectedScenario}
+          showComposer={props.floatingPinnedComposerOpen}
+          composer={props.composer()}
+          onSelectedScenario={props.onSelectedScenario}
+          onPinMoment={(capture) =>
+            props.setComposerPhase((prev) => machine.openComposerWithCapture(prev, capture))
+          }
+          onFocusFeedback={props.onFocusFeedback}
+          onError={props.onError}
+          onStageReady={props.onStageReady}
+          onRequestStageFullscreen={props.onRequestStageFullscreen}
+        />
+      </Match>
+      <Match when={props.mode === "live-progress"}>
+        <div class="review-live-progress flex flex-col gap-2.5 p-3.5 rounded-md border border-line-subtle bg-card shadow-card">
+          <div class="flex items-center gap-2 text-xs font-medium text-ink">
+            <span
+              class="inline-block size-2 rounded-pill bg-river-deep animate-pulse flex-none"
+              aria-hidden="true"
+            />
+            <span>
+              {props.activeRunningScenario
+                ? t("workspace.recordingLiveScenarioRunning", {
+                    title: props.activeRunningScenario,
+                  })
+                : t("workspace.recordingEmptyCapturing")}
+            </span>
+          </div>
+          <RecordingScenarioSummary
+            view={props.view}
+            selectedScenario={props.state.selectedScenario}
+            onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
+          />
+        </div>
+      </Match>
+      <Match when={props.mode === "video"}>
+        <RecordingStage
+          view={props.view}
+          viewKey={props.viewKey}
+          mediaURL={props.mediaURL}
+          active={props.active && props.stageMode === "recording"}
+          readOnly={props.readOnly}
+          locked={machine.isCommandLocked(props.state.commandState)}
+          hasDraftBody={Boolean(props.state.draft.body.trim())}
+          markingVideo={props.state.composerPhase.kind === "marking"}
+          selectedScenario={props.state.selectedScenario}
+          showRecordingComposer={props.floatingPinnedComposerOpen}
+          composer={props.composer()}
+          onCancelMarking={() => props.setComposerPhase(machine.cancelVideoMarking)}
+          onSelectedScenario={props.onSelectedScenario}
+          onOpenComposer={() => props.setComposerPhase(machine.openComposerKeepingPosition)}
+          onCapturedFrame={(captured: PanelReviewCapture) =>
+            props.setComposerPhase((prev) => machine.startVideoMarking(prev, captured))
+          }
+          onSelectFramePoint={(x, y, rect) =>
+            props.setComposerPhase((prev) =>
+              machine.selectVideoFramePoint(
+                prev,
+                x,
+                y,
+                calculateComposerPosition(props.stageRect() ?? props.surfaceRect(), rect, x, y),
+              ),
+            )
+          }
+          onFocusFeedback={props.onFocusFeedback}
+          onError={props.onError}
+          onStageReady={props.onStageReady}
+          onRequestStageFullscreen={props.onRequestStageFullscreen}
+        />
+      </Match>
+    </Switch>
+  );
+}
+
 export function ReviewPanelBody(props: {
   changeID: string;
   state: ReviewPanelBodyState;
@@ -179,11 +373,7 @@ export function ReviewPanelBody(props: {
           props.state.composerPhase.kind !== "marking";
         const activeRunningScenario = () =>
           currentView().scenarios.find((item) => item.status === null)?.title;
-        const primaryTabLabel = () => {
-          if (mode() === "live-vnc") return t("workspace.reviewStageLiveQa");
-          if (mode() === "terminal") return t("workspace.reviewStageTerminalReplay");
-          return t("workspace.reviewStageRecording");
-        };
+        const primaryTabLabel = () => primaryStageTabLabel(mode());
 
         return (
           <div
@@ -223,179 +413,48 @@ export function ReviewPanelBody(props: {
                   data-stage-mode={stageMode()}
                   data-stage-presentation={mode()}
                 >
-                  <div
-                    class="review-stage-bar flex items-center justify-between gap-2 min-h-[2rem]"
-                    role="toolbar"
-                    aria-label={t("workspace.reviewStageModeAria")}
-                  >
-                    <div class="inline-flex items-center gap-2 min-w-0 text-xs font-medium text-ink-muted">
-                      <span class="truncate">
-                        {stageMode() === "preview"
-                          ? t("workspace.feedbackLivePreview")
-                          : primaryTabLabel()}
-                      </span>
-                    </div>
-                    <div class="review-stage-bar-end flex items-center gap-1.5 flex-none">
-                      <Show when={showStageTabs()}>
-                        <button
-                          type="button"
-                          class="review-stage-switch-action inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
-                          onClick={() => {
-                            setUserChoseStageTab(true);
-                            if (stageMode() === "preview") {
-                              setStageMode("recording");
-                            } else if (props.livePreview) {
-                              setStageMode("preview");
-                            } else {
-                              props.onOpenPreview?.();
-                            }
-                          }}
-                        >
-                          <Icon name={stageMode() === "preview" ? "play" : "preview"} />
-                          <span>
-                            {stageMode() === "preview"
-                              ? primaryTabLabel()
-                              : t("workspace.feedbackLivePreview")}
-                          </span>
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class="review-stage-fullscreen-btn inline-flex items-center gap-1.5 min-h-[1.75rem] px-2.5 py-0 border border-line-subtle rounded-sm bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer hover:text-ink hover:border-line-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&>svg]:size-[0.85rem] [&>svg]:fill-none [&>svg]:stroke-current [&>svg]:[stroke-width:1.6] [&>svg]:[stroke-linecap:round] [&>svg]:[stroke-linejoin:round]"
-                        aria-label={
-                          isFullscreen()
-                            ? t("workspace.reviewStageExitFullscreenAria")
-                            : t("workspace.reviewStageFullscreenAria")
-                        }
-                        title={
-                          isFullscreen()
-                            ? t("workspace.reviewStageExitFullscreenTitle")
-                            : t("workspace.reviewStageFullscreen")
-                        }
-                        onClick={() => void toggleStageFullscreen()}
-                      >
-                        <Icon name={isFullscreen() ? "close" : "fullscreen"} />
-                        <span>
-                          {isFullscreen()
-                            ? t("workspace.reviewStageExit")
-                            : t("workspace.reviewStageFullscreen")}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
+                  <ReviewStageToolbar
+                    stageMode={stageMode()}
+                    primaryTabLabel={primaryTabLabel()}
+                    showStageTabs={showStageTabs()}
+                    isFullscreen={isFullscreen()}
+                    onSwitchStage={() => {
+                      setUserChoseStageTab(true);
+                      if (stageMode() === "preview") {
+                        setStageMode("recording");
+                      } else if (props.livePreview) {
+                        setStageMode("preview");
+                      } else {
+                        props.onOpenPreview?.();
+                      }
+                    }}
+                    onToggleFullscreen={() => void toggleStageFullscreen()}
+                  />
 
                   <div hidden={stageMode() === "preview" && Boolean(props.livePreview)}>
-                    <Switch>
-                      <Match
-                        when={mode() === "live-vnc" && currentView().recording?.liveVncSessionId}
-                      >
-                        {(sessionID) => (
-                          <div class="flex flex-col gap-2 min-w-0">
-                            <VncStage
-                              url={liveQaVncURL(props.changeID, sessionID())}
-                              mode="qa-live"
-                              active={props.active && stageMode() === "recording"}
-                              fullscreen={isFullscreen()}
-                              activeScenarioTitle={activeRunningScenario()}
-                              onError={props.onError}
-                            />
-                            <RecordingScenarioSummary
-                              view={currentView()}
-                              selectedScenario={props.state.selectedScenario}
-                              onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
-                            />
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={mode() === "terminal"}>
-                        <TerminalReplayStage
-                          view={currentView()}
-                          mediaURL={props.mediaURL}
-                          active={props.active && stageMode() === "recording"}
-                          readOnly={props.readOnly}
-                          locked={machine.isCommandLocked(props.state.commandState)}
-                          selectedScenario={props.state.selectedScenario}
-                          showComposer={floatingPinnedComposerOpen()}
-                          composer={props.composer()}
-                          onSelectedScenario={props.onSelectedScenario}
-                          onPinMoment={(capture) =>
-                            props.setComposerPhase((prev) =>
-                              machine.openComposerWithCapture(prev, capture),
-                            )
-                          }
-                          onFocusFeedback={props.onFocusFeedback}
-                          onError={props.onError}
-                          onStageReady={props.onStageReady}
-                          onRequestStageFullscreen={() => void toggleStageFullscreen()}
-                        />
-                      </Match>
-                      <Match when={mode() === "live-progress"}>
-                        <div class="review-live-progress flex flex-col gap-2.5 p-3.5 rounded-md border border-line-subtle bg-card shadow-card">
-                          <div class="flex items-center gap-2 text-xs font-medium text-ink">
-                            <span
-                              class="inline-block size-2 rounded-pill bg-river-deep animate-pulse flex-none"
-                              aria-hidden="true"
-                            />
-                            <span>
-                              {activeRunningScenario()
-                                ? t("workspace.recordingLiveScenarioRunning", {
-                                    title: activeRunningScenario() ?? "",
-                                  })
-                                : t("workspace.recordingEmptyCapturing")}
-                            </span>
-                          </div>
-                          <RecordingScenarioSummary
-                            view={currentView()}
-                            selectedScenario={props.state.selectedScenario}
-                            onSelectScenario={(scenario) => props.onSelectedScenario(scenario.id)}
-                          />
-                        </div>
-                      </Match>
-                      <Match when={mode() === "video"}>
-                        <RecordingStage
-                          view={currentView()}
-                          viewKey={props.viewKey}
-                          mediaURL={props.mediaURL}
-                          active={props.active && stageMode() === "recording"}
-                          readOnly={props.readOnly}
-                          locked={machine.isCommandLocked(props.state.commandState)}
-                          hasDraftBody={Boolean(props.state.draft.body.trim())}
-                          markingVideo={props.state.composerPhase.kind === "marking"}
-                          selectedScenario={props.state.selectedScenario}
-                          showRecordingComposer={floatingPinnedComposerOpen()}
-                          composer={props.composer()}
-                          onCancelMarking={() => props.setComposerPhase(machine.cancelVideoMarking)}
-                          onSelectedScenario={props.onSelectedScenario}
-                          onOpenComposer={() =>
-                            props.setComposerPhase(machine.openComposerKeepingPosition)
-                          }
-                          onCapturedFrame={(captured: PanelReviewCapture) =>
-                            props.setComposerPhase((prev) =>
-                              machine.startVideoMarking(prev, captured),
-                            )
-                          }
-                          onSelectFramePoint={(x, y, rect) =>
-                            props.setComposerPhase((prev) =>
-                              machine.selectVideoFramePoint(
-                                prev,
-                                x,
-                                y,
-                                calculateComposerPosition(
-                                  stageShell?.getBoundingClientRect() ?? props.surfaceRect(),
-                                  rect,
-                                  x,
-                                  y,
-                                ),
-                              ),
-                            )
-                          }
-                          onFocusFeedback={props.onFocusFeedback}
-                          onError={props.onError}
-                          onStageReady={props.onStageReady}
-                          onRequestStageFullscreen={() => void toggleStageFullscreen()}
-                        />
-                      </Match>
-                    </Switch>
+                    <ReviewStageContent
+                      mode={mode()}
+                      view={currentView()}
+                      changeID={props.changeID}
+                      viewKey={props.viewKey}
+                      stageMode={stageMode()}
+                      active={props.active}
+                      readOnly={props.readOnly}
+                      isFullscreen={isFullscreen()}
+                      activeRunningScenario={activeRunningScenario()}
+                      state={props.state}
+                      floatingPinnedComposerOpen={floatingPinnedComposerOpen()}
+                      mediaURL={props.mediaURL}
+                      surfaceRect={props.surfaceRect}
+                      stageRect={() => stageShell?.getBoundingClientRect()}
+                      composer={props.composer}
+                      setComposerPhase={props.setComposerPhase}
+                      onSelectedScenario={props.onSelectedScenario}
+                      onFocusFeedback={props.onFocusFeedback}
+                      onError={props.onError}
+                      onStageReady={props.onStageReady}
+                      onRequestStageFullscreen={() => void toggleStageFullscreen()}
+                    />
                   </div>
                   <Show when={props.livePreview}>
                     {(renderPreview) => (

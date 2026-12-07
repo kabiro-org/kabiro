@@ -3,6 +3,7 @@ import type { StudioFocus } from "#domain/conversation/conversation";
 import { composerKeyDown, resizeComposer } from "../assistant-interaction";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Textarea } from "../ui/input";
 import type { PersonalCodingDirtyFile, PersonalCodingSpace } from "../workspace/contracts";
 import { spaceLabelFor } from "./personal-coding-header";
 import { StudioFocusChip } from "./studio-focus-chip";
@@ -138,6 +139,7 @@ export function PersonalCodingComposer(props: {
   onOpenFileDiff: (path: string) => void;
   onShipToReview: () => void;
 }) {
+  let composerElement: HTMLTextAreaElement | undefined;
   const statusLine = () => {
     if (!props.isAvailable) return t("desktop.workspaceWaking");
     if (props.branch) return `${props.mode === "plan" ? "Plan" : "Build"} · ${props.branch}`;
@@ -183,8 +185,11 @@ export function PersonalCodingComposer(props: {
             </div>
           )}
         </Show>
-        <textarea
-          ref={props.textareaRef}
+        <Textarea
+          ref={(el) => {
+            composerElement = el;
+            props.textareaRef(el);
+          }}
           name="message"
           rows={1}
           class="w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-1 text-sm text-ink placeholder:text-ink-faint focus:outline-none max-h-40"
@@ -194,9 +199,9 @@ export function PersonalCodingComposer(props: {
               : `Edit ${spaceLabelFor(props.space).toLowerCase()} live…`
           }
           value={props.draft}
-          onInput={(e) => {
-            props.onDraftInput(e.currentTarget.value);
-            resizeComposer(e.currentTarget);
+          onValueChange={(value) => {
+            props.onDraftInput(value);
+            if (composerElement) resizeComposer(composerElement);
           }}
           onKeyDown={(e) => composerKeyDown(e)}
         />

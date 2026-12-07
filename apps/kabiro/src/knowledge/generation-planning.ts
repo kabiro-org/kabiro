@@ -237,6 +237,137 @@ export type AskFn = <T extends z.ZodType>(
   options?: AskOptions,
 ) => Promise<z.output<T>>;
 
+type AskGenerateFn = (
+  correction?: string,
+  retry?: { tokens?: number; tools?: boolean },
+) => Promise<{ object: unknown }>;
+
+function logAskRefusal<T extends z.ZodType>(
+  id: string,
+  schema: T,
+  stage: string,
+  failure: StructuredFailure,
+  cause?: unknown,
+) {
+  const raw = cause === undefined ? undefined : rejectedWikiStructuredResult(cause);
+  const found = raw === undefined ? undefined : schema.safeParse(raw);
+  // Paths and codes only, from validating the rejected value again; never its text.
+  if (found && !found.success && !failure.issues.length)
+    failure.issues = found.error.issues
+      .slice(0, 6)
+      .map((issue) => `${issue.path.join(".") || "result"}:${issue.code}`);
+  console.error(`[kabiro] Wiki ${id} ${stage} refused: ${describeStructuredFailure(failure)}`);
+}
+
+function isRetryableAskError(cause: unknown): boolean {
+  return (
+    isStructuredOutputFailure(cause) ||
+    cause instanceof WikiTopicPlanError ||
+    cause instanceof WikiSourceEvidenceError
+  );
+}
+
+async function runAskRepair<T extends z.ZodType>(params: {
+  id: string;
+  schema: T;
+  cause: unknown;
+  baseTokens: number;
+  activeSignal: AbortSignal;
+  generate: AskGenerateFn;
+  validate?: ((value: z.output<T>) => void | Promise<void>) | undefined;
+}): Promise<z.output<T>> {
+  const { id, schema, cause, baseTokens, activeSignal, generate, validate } = params;
+  const refusal = isStructuredOutputFailure(cause) ? structuredFailure(cause) : undefined;
+  // A cut-off or empty answer ran out of output budget: allow more and ask for less.
+  const outOfBudget = refusal?.kind === "truncated" || refusal?.kind === "empty";
+  const bounds = structuredCorrectionBounds(id);
+  const shorter = outOfBudget
+    ? " Your previous answer ended before it was complete. Return a shorter result: fewer, tighter sentences, no repeated points, and finish the JSON."
+    : "";
+  const retryTokens = outOfBudget ? Math.min(baseTokens * 2, outputTokens.maximum) : baseTokens;
+  const firstRepair = await attemptStructuredRepair({
+    id,
+    schema,
+    correction: `Your result did not pass this task's local validation. ${bounds} ${cause instanceof Error ? cause.message : "Respect every declared array/string bound."} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
+    retry: { tokens: retryTokens },
+    generate,
+    validate,
+  });
+  if (firstRepair.ok) return firstRepair.value;
+
+  // One last attempt with a minimal instruction, no tools and the larger budget.
+  activeSignal.throwIfAborted();
+  const lastTokens =
+    firstRepair.failure.kind === "truncated" || firstRepair.failure.kind === "empty" || outOfBudget
+      ? Math.min(baseTokens * 2, outputTokens.maximum)
+      : baseTokens;
+  return attemptFinalStructuredRepair({
+    id,
+    schema,
+    tokens: lastTokens,
+    generate,
+    validate,
+  });
+}
+
+async function attemptStructuredRepair<T extends z.ZodType>(params: {
+  id: string;
+  schema: T;
+  correction: string;
+  retry: { tokens?: number; tools?: boolean };
+  generate: AskGenerateFn;
+  validate?: ((value: z.output<T>) => void | Promise<void>) | undefined;
+}): Promise<{ ok: true; value: z.output<T> } | { ok: false; failure: StructuredFailure }> {
+  const { id, schema, correction, retry, generate, validate } = params;
+  try {
+    const repaired = (await generate(correction, retry)).object;
+    const checked = schema.safeParse(repaired);
+    if (checked.success) {
+      await validate?.(checked.data);
+      return { ok: true, value: checked.data };
+    }
+    // Paths and codes only: never the model's prose.
+    const failure = structuredFailure(checked.error);
+    logAskRefusal(id, schema, "repair", failure);
+    return { ok: false, failure };
+  } catch (failure) {
+    if (!isStructuredOutputFailure(failure)) throw failure;
+    const repairFailure = structuredFailure(failure);
+    logAskRefusal(id, schema, "repair", repairFailure, failure);
+    return { ok: false, failure: repairFailure };
+  }
+}
+
+async function attemptFinalStructuredRepair<T extends z.ZodType>(params: {
+  id: string;
+  schema: T;
+  tokens: number;
+  generate: AskGenerateFn;
+  validate?: ((value: z.output<T>) => void | Promise<void>) | undefined;
+}): Promise<z.output<T>> {
+  const { id, schema, tokens, generate, validate } = params;
+  try {
+    const last = (
+      await generate(
+        "Return only the JSON for this schema. No tools, no commentary, no code fence. Keep every string within its bound and keep pages short.",
+        { tokens, tools: false },
+      )
+    ).object;
+    const checked = schema.safeParse(last);
+    if (!checked.success) {
+      logAskRefusal(id, schema, "final attempt", structuredFailure(checked.error));
+      throw new WikiStructuredResultError();
+    }
+    await validate?.(checked.data);
+    return checked.data;
+  } catch (failure) {
+    if (failure instanceof WikiStructuredResultError) throw failure;
+    if (!isStructuredOutputFailure(failure)) throw failure;
+    logAskRefusal(id, schema, "final attempt", structuredFailure(failure), failure);
+    throw new WikiStructuredResultError();
+  }
+}
+
 export function createAsk(context: AskContext): AskFn {
   const { input, connection, providerOptions, activeSignal, rateLimit, metrics } = context;
   const providerRequests = input.providerRequests;
@@ -270,10 +401,7 @@ export function createAsk(context: AskContext): AskFn {
     const mastra = getKabiroMastraRuntime().createHost({ agents: { wiki: agent } });
     let rejectedResult: unknown;
     const baseTokens = id === "writer" ? outputTokens.writer : outputTokens.default;
-    const generate = async (
-      correction?: string,
-      retry: { tokens?: number; tools?: boolean } = {},
-    ) => {
+    const generate: AskGenerateFn = async (correction, retry = {}) => {
       const usage = createMastraUsage(
         input.usageSink?.(crypto.randomUUID()),
         connection.provider ?? "openai",
@@ -317,91 +445,30 @@ export function createAsk(context: AskContext): AskFn {
         await usage.finish(failed);
       }
     };
-    const logRefusal = (stage: string, failure: StructuredFailure, cause?: unknown) => {
-      const raw = cause === undefined ? undefined : rejectedWikiStructuredResult(cause);
-      const found = raw === undefined ? undefined : schema.safeParse(raw);
-      // Paths and codes only, from validating the rejected value again; never its text.
-      if (found && !found.success && !failure.issues.length)
-        failure.issues = found.error.issues
-          .slice(0, 6)
-          .map((issue) => `${issue.path.join(".") || "result"}:${issue.code}`);
-      console.error(`[kabiro] Wiki ${id} ${stage} refused: ${describeStructuredFailure(failure)}`);
-    };
     try {
       try {
         rejectedResult = (await generate()).object;
       } catch (cause) {
-        if (isStructuredOutputFailure(cause)) logRefusal("result", structuredFailure(cause), cause);
+        if (isStructuredOutputFailure(cause))
+          logAskRefusal(id, schema, "result", structuredFailure(cause), cause);
         throw cause;
       }
       const result = schema.parse(rejectedResult);
       await validate?.(result);
       return result;
     } catch (cause) {
-      if (
-        !isStructuredOutputFailure(cause) &&
-        !(cause instanceof WikiTopicPlanError) &&
-        !(cause instanceof WikiSourceEvidenceError)
-      )
-        throw cause;
+      if (!isRetryableAskError(cause)) throw cause;
       activeSignal.throwIfAborted();
       rejectedResult ??= rejectedWikiStructuredResult(cause);
-      const refusal = isStructuredOutputFailure(cause) ? structuredFailure(cause) : undefined;
-      // A cut-off or empty answer ran out of output budget: allow more and ask for less.
-      const outOfBudget = refusal?.kind === "truncated" || refusal?.kind === "empty";
-      const bounds = structuredCorrectionBounds(id);
-      const shorter = outOfBudget
-        ? " Your previous answer ended before it was complete. Return a shorter result: fewer, tighter sentences, no repeated points, and finish the JSON."
-        : "";
-      const retryTokens = outOfBudget ? Math.min(baseTokens * 2, outputTokens.maximum) : baseTokens;
-      let repaired: unknown;
-      let repairFailure: StructuredFailure | undefined;
-      try {
-        repaired = (
-          await generate(
-            `Your result did not pass this task's local validation. ${bounds} ${cause instanceof Error ? cause.message : "Respect every declared array/string bound."} Correct the rejectedResult using the original input and inspected source. For unread citations, use readSource to inspect those files before verifying their claims, or remove unsupported claims. Do not invent content or omit useful facts merely to satisfy the format.${shorter}`,
-            { tokens: retryTokens },
-          )
-        ).object;
-        const checked = schema.safeParse(repaired);
-        if (checked.success) {
-          await validate?.(checked.data);
-          return checked.data;
-        }
-        // Paths and codes only: never the model's prose.
-        repairFailure = structuredFailure(checked.error);
-        logRefusal("repair", repairFailure);
-      } catch (failure) {
-        if (!isStructuredOutputFailure(failure)) throw failure;
-        repairFailure = structuredFailure(failure);
-        logRefusal("repair", repairFailure, failure);
-      }
-      // One last attempt with a minimal instruction, no tools and the larger budget.
-      activeSignal.throwIfAborted();
-      const lastTokens =
-        repairFailure.kind === "truncated" || repairFailure.kind === "empty" || outOfBudget
-          ? Math.min(baseTokens * 2, outputTokens.maximum)
-          : baseTokens;
-      try {
-        const last = (
-          await generate(
-            "Return only the JSON for this schema. No tools, no commentary, no code fence. Keep every string within its bound and keep pages short.",
-            { tokens: lastTokens, tools: false },
-          )
-        ).object;
-        const checked = schema.safeParse(last);
-        if (!checked.success) {
-          logRefusal("final attempt", structuredFailure(checked.error));
-          throw new WikiStructuredResultError();
-        }
-        await validate?.(checked.data);
-        return checked.data;
-      } catch (failure) {
-        if (failure instanceof WikiStructuredResultError) throw failure;
-        if (!isStructuredOutputFailure(failure)) throw failure;
-        logRefusal("final attempt", structuredFailure(failure), failure);
-        throw new WikiStructuredResultError();
-      }
+      return runAskRepair({
+        id,
+        schema,
+        cause,
+        baseTokens,
+        activeSignal,
+        generate,
+        validate,
+      });
     } finally {
       run.end();
     }

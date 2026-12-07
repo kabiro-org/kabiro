@@ -3,6 +3,7 @@ import { attachmentText, readAttachmentContent } from "../attachments/composer";
 import { TextareaAttachments } from "../attachments/ui";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Textarea } from "../ui/input";
 
 export function ReviewComposer(props: {
   attachmentScopeKey: string;
@@ -95,10 +96,11 @@ export function ReviewComposer(props: {
           scopeKey={props.attachmentScopeKey}
           privacy="feedback"
           content={props.body}
+          onContentChange={props.onBody}
         >
           <label class="review-composer-field block w-full m-0">
             <span class="sr-only">{t("workspace.reviewComposerCommentLabel")}</span>
-            <textarea
+            <Textarea
               ref={input}
               class="block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none"
               rows={1}
@@ -106,8 +108,8 @@ export function ReviewComposer(props: {
               value={attachmentText(props.body)}
               maxlength={2000}
               disabled={props.busy || props.locked}
-              onInput={(event) => {
-                props.onBody(readAttachmentContent(event.currentTarget));
+              onValueChange={() => {
+                if (input) props.onBody(readAttachmentContent(input));
                 autoResize();
               }}
               placeholder={

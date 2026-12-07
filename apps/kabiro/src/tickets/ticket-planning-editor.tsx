@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import type { TechnicalDesignContent } from "#domain/requirement/technical-design";
 import { type TranslationKey, t } from "../i18n/client";
+import { Input, Textarea } from "../ui/input";
 import {
   appendEmptyDiagram,
   removeDiagramAt,
@@ -47,13 +48,11 @@ export function TechnicalDesignEditorForm(props: {
             {(field) => (
               <label class="grid gap-1.5 text-sm font-medium text-ink">
                 {t(field.labelKey)}
-                <textarea
+                <Textarea
                   class="min-h-0 resize-y font-normal leading-[var(--leading-body)]"
                   rows={6}
                   value={props.draft[field.key]}
-                  onInput={(event) =>
-                    props.onChange({ ...props.draft, [field.key]: event.currentTarget.value })
-                  }
+                  onValueChange={(value) => props.onChange({ ...props.draft, [field.key]: value })}
                 />
               </label>
             )}
@@ -64,14 +63,14 @@ export function TechnicalDesignEditorForm(props: {
             {(field) => (
               <label class="grid gap-1.5 text-sm font-medium text-ink">
                 {t("tickets.designOnePerLine", { label: t(field.labelKey) })}
-                <textarea
+                <Textarea
                   class="min-h-0 resize-y font-normal leading-[var(--leading-body)]"
                   rows={3}
                   value={props.draft[field.key].join("\n")}
-                  onInput={(event) =>
+                  onValueChange={(value) =>
                     props.onChange({
                       ...props.draft,
-                      [field.key]: event.currentTarget.value.split("\n"),
+                      [field.key]: value.split("\n"),
                     })
                   }
                 />
@@ -87,14 +86,12 @@ export function TechnicalDesignEditorForm(props: {
                   {t("tickets.designValidationForCriterion", {
                     criterion: props.draft.validation[index]?.criterion,
                   })}
-                  <textarea
+                  <Textarea
                     class="min-h-0 resize-y font-normal leading-[var(--leading-body)]"
                     rows={2}
-                    value={props.draft.validation[index]?.check}
-                    onInput={(event) =>
-                      props.onChange(
-                        updateValidationCheck(props.draft, index, event.currentTarget.value),
-                      )
+                    value={props.draft.validation[index]?.check ?? ""}
+                    onValueChange={(value) =>
+                      props.onChange(updateValidationCheck(props.draft, index, value))
                     }
                   />
                 </label>
@@ -107,42 +104,34 @@ export function TechnicalDesignEditorForm(props: {
             <div class="ticket-design-card ticket-diagram-editor grid gap-3 border-t border-line-subtle pt-3 first:border-t-0 first:pt-0">
               <label class="grid gap-1.5 text-sm font-medium text-ink">
                 {t("tickets.designDiagramTitleLabel", { number: index + 1 })}
-                <input
+                <Input
                   class="font-normal"
-                  value={props.draft.diagrams[index]?.title}
-                  onInput={(event) =>
-                    props.onChange(
-                      updateDiagramAt(props.draft, index, { title: event.currentTarget.value }),
-                    )
+                  value={props.draft.diagrams[index]?.title ?? ""}
+                  onValueChange={(title) =>
+                    props.onChange(updateDiagramAt(props.draft, index, { title }))
                   }
                 />
               </label>
               <label class="grid gap-1.5 text-sm font-medium text-ink">
                 {t("tickets.designDiagramExplanation")}
-                <textarea
+                <Textarea
                   class="min-h-0 resize-y font-normal leading-[var(--leading-body)]"
                   rows={2}
-                  value={props.draft.diagrams[index]?.description}
-                  onInput={(event) =>
-                    props.onChange(
-                      updateDiagramAt(props.draft, index, {
-                        description: event.currentTarget.value,
-                      }),
-                    )
+                  value={props.draft.diagrams[index]?.description ?? ""}
+                  onValueChange={(description) =>
+                    props.onChange(updateDiagramAt(props.draft, index, { description }))
                   }
                 />
               </label>
               <label class="grid gap-1.5 text-sm font-medium text-ink">
                 {t("tickets.designPlantUmlSource")}
-                <textarea
+                <Textarea
                   class="ticket-plantuml-editor min-h-0 resize-y font-mono text-xs font-normal leading-[var(--leading-body)]"
                   rows={8}
                   spellcheck={false}
-                  value={props.draft.diagrams[index]?.source}
-                  onInput={(event) =>
-                    props.onChange(
-                      updateDiagramAt(props.draft, index, { source: event.currentTarget.value }),
-                    )
+                  value={props.draft.diagrams[index]?.source ?? ""}
+                  onValueChange={(source) =>
+                    props.onChange(updateDiagramAt(props.draft, index, { source }))
                   }
                 />
               </label>

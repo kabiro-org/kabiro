@@ -1,5 +1,10 @@
 import { and, eq, sql as expression, inArray, isNull, ne } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
 import { accountAccess, administrator, operation, projectMembership } from "#db/schema";
 import { type DeveloperIDEState, developerIDEIdentity } from "#domain/workspace/developer-ide";
 import {
@@ -132,130 +137,109 @@ export function createDeveloperIDEController(
     if (!updated.length)
       throw new CommandError("conflict", "Editor lifecycle changed during preparation");
   }
-  async function reconcile(userID: string) {
-    // Kubernetes preparation can wait while authorization and Stop need the
-    // application pool. Keep its session lock on a short-lived dedicated connection.
-    const sql = database.coordination();
-    const key = `developer-ide:${userID}`;
+  async function ensureAuthorizedForReconcile(userID: string, current: IDERow, sql: IDEQuery) {
     try {
-      await sql`SELECT pg_advisory_lock(hashtext(${key}))`;
-      let current = await row(userID, sql);
-      if (!current || current.state === "stopped" || current.state === "failed") return false;
-      try {
-        await database.client.begin((transaction) => developerAuthority(transaction, userID));
-      } catch (cause) {
-        if (!(cause instanceof CommandError)) throw cause;
-        await drizzleTransaction(sql)
-          .update(operation)
-          .set({
-            state: "stop-intended",
-            payload: expression`${operation.payload} || jsonb_build_object(
-              'stopIntendedAt',COALESCE(${operation.payload}->>'stopIntendedAt',now()::text)
-            )`,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(operation.kind, DEVELOPER_IDE_KIND),
-              eq(operation.scopeType, "user"),
-              eq(operation.scopeId, userID),
-              ne(operation.state, "stopped"),
-            ),
-          );
-        current = await row(userID, sql);
-        if (!current) return false;
-      }
-      const input = resources(current);
-      if (current.state === "stop-intended") {
-        await client.stop(input);
-        await drizzleTransaction(sql)
-          .update(operation)
-          .set({
-            state: "stopped",
-            error: null,
-            completedAt: expression`now()`,
-            payload: expression`${operation.payload} || jsonb_build_object(
-              'failure',NULL,
-              'stoppedAt',now()::text
-            )`,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(operation.kind, DEVELOPER_IDE_KIND),
-              eq(operation.scopeType, "user"),
-              eq(operation.scopeId, userID),
-              expression`(${operation.payload}->>'serviceEpoch')::bigint=${current.epoch}::bigint`,
-              eq(operation.state, "stop-intended"),
-            ),
-          );
-        return false;
-      }
-      const observed = await (input.podUID ? client.observe(input) : client.prepare(input)).catch(
-        async (cause: unknown) => {
-          if (cause instanceof DeveloperIDEIntentConflict) throw cause;
-          const recovered = await client.observe(input);
-          if (!recovered && !input.podUID)
-            throw new Error("Editor create outcome remains unconfirmed");
-          return recovered;
-        },
-      );
-      if (!observed) {
-        // A confirmed missing Pod is not permission to create another Pod
-        // under its immutable recorded identity.
-        const missingFailure =
-          "The recorded editor service is no longer available. Restart the editor to prepare a new service.";
-        await drizzleTransaction(sql)
-          .update(operation)
-          .set({
-            state: "failed",
-            error: missingFailure,
-            payload: expression`${operation.payload} || jsonb_build_object('failure',${missingFailure}::text)`,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(operation.kind, DEVELOPER_IDE_KIND),
-              eq(operation.scopeType, "user"),
-              eq(operation.scopeId, userID),
-              expression`(${operation.payload}->>'serviceEpoch')::bigint=${current.epoch}::bigint`,
-              inArray(operation.state, ["create-intended", "preparing", "ready"]),
-            ),
-          );
-        return false;
-      }
-      await record(current, observed, sql);
-      return !observed.ready && !observed.failed;
+      await database.client.begin((transaction) => developerAuthority(transaction, userID));
+      return current;
     } catch (cause) {
-      if (cause instanceof DeveloperIDEIntentConflict) {
-        const conflictFailure =
-          "Editor resources conflict with this recorded intent. Existing resources were not changed. Restart the editor to prepare a separate service.";
-        await drizzleTransaction(sql)
-          .update(operation)
-          .set({
-            state: expression`CASE WHEN ${operation.state}='stop-intended' THEN ${operation.state} ELSE 'failed' END`,
-            error: conflictFailure,
-            payload: expression`${operation.payload} || jsonb_build_object('failure',${conflictFailure}::text)`,
-            updatedAt: expression`now()`,
-          })
-          .where(
-            and(
-              eq(operation.kind, DEVELOPER_IDE_KIND),
-              eq(operation.scopeType, "user"),
-              eq(operation.scopeId, userID),
-              inArray(operation.state, ["create-intended", "preparing", "ready", "stop-intended"]),
-            ),
-          );
-        return false;
-      }
-      const unavailableFailure =
-        "Editor resources are unavailable. Kabiro is checking the recorded intent.";
+      if (!(cause instanceof CommandError)) throw cause;
       await drizzleTransaction(sql)
         .update(operation)
         .set({
-          state: expression`CASE WHEN ${operation.state}='ready' THEN 'preparing' ELSE ${operation.state} END`,
-          error: unavailableFailure,
-          payload: expression`${operation.payload} || jsonb_build_object('failure',${unavailableFailure}::text)`,
+          state: "stop-intended",
+          payload: expression`${operation.payload} || jsonb_build_object(
+            'stopIntendedAt',COALESCE(${operation.payload}->>'stopIntendedAt',now()::text)
+          )`,
+          updatedAt: expression`now()`,
+        })
+        .where(
+          and(
+            eq(operation.kind, DEVELOPER_IDE_KIND),
+            eq(operation.scopeType, "user"),
+            eq(operation.scopeId, userID),
+            ne(operation.state, "stopped"),
+          ),
+        );
+      return row(userID, sql);
+    }
+  }
+
+  async function completeStopIntended(
+    userID: string,
+    current: IDERow,
+    input: DeveloperIDEResources,
+    sql: IDEQuery,
+  ) {
+    await client.stop(input);
+    await drizzleTransaction(sql)
+      .update(operation)
+      .set({
+        state: "stopped",
+        error: null,
+        completedAt: expression`now()`,
+        payload: expression`${operation.payload} || jsonb_build_object(
+          'failure',NULL,
+          'stoppedAt',now()::text
+        )`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(operation.kind, DEVELOPER_IDE_KIND),
+          eq(operation.scopeType, "user"),
+          eq(operation.scopeId, userID),
+          expression`(${operation.payload}->>'serviceEpoch')::bigint=${current.epoch}::bigint`,
+          eq(operation.state, "stop-intended"),
+        ),
+      );
+  }
+
+  async function observeOrPrepareIDE(input: DeveloperIDEResources) {
+    return (input.podUID ? client.observe(input) : client.prepare(input)).catch(
+      async (cause: unknown) => {
+        if (cause instanceof DeveloperIDEIntentConflict) throw cause;
+        const recovered = await client.observe(input);
+        if (!recovered && !input.podUID)
+          throw new Error("Editor create outcome remains unconfirmed");
+        return recovered;
+      },
+    );
+  }
+
+  async function recordMissingPodFailure(userID: string, current: IDERow, sql: IDEQuery) {
+    // A confirmed missing Pod is not permission to create another Pod
+    // under its immutable recorded identity.
+    const missingFailure =
+      "The recorded editor service is no longer available. Restart the editor to prepare a new service.";
+    await drizzleTransaction(sql)
+      .update(operation)
+      .set({
+        state: "failed",
+        error: missingFailure,
+        payload: expression`${operation.payload} || jsonb_build_object('failure',${missingFailure}::text)`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(operation.kind, DEVELOPER_IDE_KIND),
+          eq(operation.scopeType, "user"),
+          eq(operation.scopeId, userID),
+          expression`(${operation.payload}->>'serviceEpoch')::bigint=${current.epoch}::bigint`,
+          inArray(operation.state, ["create-intended", "preparing", "ready"]),
+        ),
+      );
+  }
+
+  async function recordReconcileFailure(userID: string, cause: unknown, sql: IDEQuery) {
+    if (cause instanceof DeveloperIDEIntentConflict) {
+      const conflictFailure =
+        "Editor resources conflict with this recorded intent. Existing resources were not changed. Restart the editor to prepare a separate service.";
+      await drizzleTransaction(sql)
+        .update(operation)
+        .set({
+          state: expression`CASE WHEN ${operation.state}='stop-intended' THEN ${operation.state} ELSE 'failed' END`,
+          error: conflictFailure,
+          payload: expression`${operation.payload} || jsonb_build_object('failure',${conflictFailure}::text)`,
           updatedAt: expression`now()`,
         })
         .where(
@@ -266,15 +250,116 @@ export function createDeveloperIDEController(
             inArray(operation.state, ["create-intended", "preparing", "ready", "stop-intended"]),
           ),
         );
-      return "unavailable";
-    } finally {
+      return false as const;
+    }
+    const unavailableFailure =
+      "Editor resources are unavailable. Kabiro is checking the recorded intent.";
+    await drizzleTransaction(sql)
+      .update(operation)
+      .set({
+        state: expression`CASE WHEN ${operation.state}='ready' THEN 'preparing' ELSE ${operation.state} END`,
+        error: unavailableFailure,
+        payload: expression`${operation.payload} || jsonb_build_object('failure',${unavailableFailure}::text)`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(operation.kind, DEVELOPER_IDE_KIND),
+          eq(operation.scopeType, "user"),
+          eq(operation.scopeId, userID),
+          inArray(operation.state, ["create-intended", "preparing", "ready", "stop-intended"]),
+        ),
+      );
+    return "unavailable" as const;
+  }
+
+  async function reconcile(userID: string) {
+    // Kubernetes preparation can wait while authorization and Stop need the
+    // application pool. Keep its session lock on a pooled coordination connection.
+    return withAdvisoryLock(database, `developer-ide:${userID}`, async (sql) => {
       try {
-        await sql`SELECT pg_advisory_unlock(hashtext(${key}))`;
-      } finally {
-        await sql.end({ timeout: 1 });
+        const initial = await row(userID, sql);
+        if (!initial || initial.state === "stopped" || initial.state === "failed") return false;
+        const current = await ensureAuthorizedForReconcile(userID, initial, sql);
+        if (!current) return false;
+        const input = resources(current);
+        if (current.state === "stop-intended") {
+          await completeStopIntended(userID, current, input, sql);
+          return false;
+        }
+        const observed = await observeOrPrepareIDE(input);
+        if (!observed) {
+          await recordMissingPodFailure(userID, current, sql);
+          return false;
+        }
+        await record(current, observed, sql);
+        return !observed.ready && !observed.failed;
+      } catch (cause) {
+        return recordReconcileFailure(userID, cause, sql);
       }
+    });
+  }
+
+  async function runReconcileAttempt(userID: string, worker: { wakeup: boolean }) {
+    try {
+      const retry = await reconcile(userID);
+      if (!retry && !worker.wakeup) return { done: true as const };
+      const current = await row(userID);
+      if (!current || !["create-intended", "preparing", "stop-intended"].includes(current.state))
+        return { done: true as const };
+      return { done: false as const, retry, currentState: current.state };
+    } catch {
+      // Acquiring/releasing the observer connection or reading its result
+      // can fail outside reconcile's own catch. Observe the same intent
+      // again instead of orphaning a healthy editor until a human Retry.
+      return { done: false as const, retry: "unavailable" as const, currentState: undefined };
     }
   }
+
+  async function recordScheduleTimeoutFailure(userID: string) {
+    const timeoutFailure =
+      "Editor resources could not be confirmed. Retry the connection to observe the retained editor.";
+    await database.db
+      .update(operation)
+      .set({
+        state: "failed",
+        error: timeoutFailure,
+        payload: expression`${operation.payload} || jsonb_build_object('failure',${timeoutFailure}::text)`,
+        updatedAt: expression`now()`,
+      })
+      .where(
+        and(
+          eq(operation.kind, DEVELOPER_IDE_KIND),
+          eq(operation.scopeType, "user"),
+          eq(operation.scopeId, userID),
+          inArray(operation.state, ["create-intended", "preparing"]),
+        ),
+      );
+  }
+
+  async function runReconcileLoop(userID: string, worker: { wakeup: boolean }) {
+    let deadline = now() + 150_000;
+    const readyDeadline = now() + 900_000;
+    let attempts = 0;
+    do {
+      worker.wakeup = false;
+      const stepResult = await runReconcileAttempt(userID, worker);
+      if (stepResult.done) return;
+      // A confirmed Pending Pod is still the same valid start, not an
+      // unavailable observation or permission to require a human restart,
+      // but remains bounded by a total readiness deadline.
+      if (stepResult.retry === true) deadline = Math.min(readyDeadline, now() + 150_000);
+      if (worker.wakeup) {
+        attempts = 0;
+        continue;
+      }
+      attempts++;
+      const step = stepResult.currentState === "stop-intended" ? 1_500 : 500;
+      await Bun.sleep(Math.min(5_000, step * attempts));
+    } while (!closed && now() < deadline);
+    if (!closed) await recordScheduleTimeoutFailure(userID);
+  }
+
   function schedule(userID: string) {
     if (closed) return;
     const running = pending.get(userID);
@@ -284,67 +369,12 @@ export function createDeveloperIDEController(
     }
     const worker = { wakeup: false };
     pending.set(userID, worker);
-    void (async () => {
-      try {
-        let deadline = now() + 150_000;
-        const readyDeadline = now() + 900_000;
-        let attempts = 0;
-        do {
-          worker.wakeup = false;
-          let retry: boolean | "unavailable" = "unavailable";
-          let currentState: DeveloperIDEState | undefined;
-          try {
-            retry = await reconcile(userID);
-            if (!retry && !worker.wakeup) return;
-            const current = await row(userID);
-            currentState = current?.state;
-            if (
-              !current ||
-              !["create-intended", "preparing", "stop-intended"].includes(current.state)
-            )
-              return;
-          } catch {
-            // Acquiring/releasing the observer connection or reading its result
-            // can fail outside reconcile's own catch. Observe the same intent
-            // again instead of orphaning a healthy editor until a human Retry.
-          }
-          // A confirmed Pending Pod is still the same valid start, not an
-          // unavailable observation or permission to require a human restart,
-          // but remains bounded by a total readiness deadline.
-          if (retry === true) deadline = Math.min(readyDeadline, now() + 150_000);
-          if (worker.wakeup) {
-            attempts = 0;
-            continue;
-          }
-          attempts++;
-          const step = currentState === "stop-intended" ? 1_500 : 500;
-          await Bun.sleep(Math.min(5_000, step * attempts));
-        } while (!closed && now() < deadline);
-        if (!closed) {
-          const timeoutFailure =
-            "Editor resources could not be confirmed. Retry the connection to observe the retained editor.";
-          await database.db
-            .update(operation)
-            .set({
-              state: "failed",
-              error: timeoutFailure,
-              payload: expression`${operation.payload} || jsonb_build_object('failure',${timeoutFailure}::text)`,
-              updatedAt: expression`now()`,
-            })
-            .where(
-              and(
-                eq(operation.kind, DEVELOPER_IDE_KIND),
-                eq(operation.scopeType, "user"),
-                eq(operation.scopeId, userID),
-                inArray(operation.state, ["create-intended", "preparing"]),
-              ),
-            );
-        }
-      } finally {
+    void runReconcileLoop(userID, worker)
+      .finally(() => {
         pending.delete(userID);
         if (worker.wakeup) schedule(userID);
-      }
-    })().catch(reportFailure("Developer IDE reconciliation failed"));
+      })
+      .catch(reportFailure("Developer IDE reconciliation failed"));
   }
   return {
     async ensure(projectID: string, userID: string) {

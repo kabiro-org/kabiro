@@ -7,6 +7,7 @@ import {
   planningReasoningInput,
 } from "#domain/conversation/model-settings";
 import { t } from "../i18n/client";
+import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import {
   availableModelsForRole,
@@ -291,14 +292,14 @@ export function ModelRoleSettingsCard(props: {
             >
               {t("settingsCore.modelsCustomModelLabel")}
             </label>
-            <input
+            <Input
               id={`${props.role}-custom-model`}
               class="w-full"
               value={draft().model}
               disabled={props.disabled}
               required
               placeholder={t("settingsCore.modelsCustomModelPlaceholder")}
-              onInput={(event) => updateDraft({ model: event.currentTarget.value })}
+              onValueChange={(model) => updateDraft({ model })}
             />
           </div>
         </Show>

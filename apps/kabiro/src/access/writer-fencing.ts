@@ -175,6 +175,106 @@ export async function fenceAgentForTakeover(
     );
 }
 
+async function prepareRetainedSourceIfNeeded(
+  context: WriterContext,
+  turns: AgentTurnStore,
+  changeID: string,
+  turnID: string,
+  ownerToken: string,
+  writer: { epoch: string; fenceAttemptID: string },
+) {
+  const retained = await context.database.client.begin(async (sql) => {
+    if (!(await turns.validateExecutionIn(sql, turnID, ownerToken))) return null;
+    const candidate = await retainedSourcePreparationIn(sql, writer.fenceAttemptID);
+    return candidate?.changeID === changeID &&
+      candidate.turnID === turnID &&
+      candidate.ownerToken === ownerToken &&
+      candidate.epoch === writer.epoch
+      ? candidate
+      : null;
+  });
+  if (!retained) return;
+  if (!context.runtime.startPersisted || !context.fenceSource)
+    throw new CommandError("unavailable", "Retained Source preparation is not configured");
+  // Cold Parent restore/authorization needs the same Change/Turn and
+  // Source locks. Release the validation transaction before Resume
+  // and transport readiness; neither step grants branch writing.
+  if (retained.state !== "ready") await context.runtime.startPersisted(changeID, retained.userID);
+  await context.fenceSource(changeID, writer.epoch, false, {
+    mode: "retained-preparation",
+    turnID,
+    ownerToken,
+    attemptID: writer.fenceAttemptID,
+  });
+}
+
+async function prepareAgentSourceIn(
+  context: WriterContext,
+  turns: AgentTurnStore,
+  changeID: string,
+  turnID: string,
+  ownerToken: string | undefined,
+  expectedEpoch: string,
+  sql: DatabaseTransaction,
+) {
+  const current = await lockChangeWriterIn(sql, changeID);
+  if (
+    current.state !== "agent-preparing" ||
+    current.epoch !== expectedEpoch ||
+    current.turnID !== turnID
+  )
+    throw new CommandError("conflict", "Agent writer changed before fencing");
+  await context.fenceSource?.(
+    changeID,
+    current.epoch,
+    false,
+    ownerToken && !current.fenceRequired
+      ? { mode: "initial-bootstrap", sql, turnID, ownerToken }
+      : undefined,
+  );
+  await context.protect(changeID, []);
+  if (
+    ownerToken &&
+    !current.fenceRequired &&
+    !(await turns.validateExecutionIn(sql, turnID, ownerToken))
+  )
+    throw new CommandError("conflict", "Build authority changed during Source preparation");
+}
+
+async function grantAgentWriterIn(
+  context: WriterContext,
+  turns: AgentTurnStore,
+  changeID: string,
+  turnID: string,
+  ownerToken: string | undefined,
+  writer: { epoch: string; fenceRequired: boolean },
+  sql: DatabaseTransaction,
+) {
+  const current = await lockChangeWriterIn(sql, changeID);
+  if (
+    current.state !== "agent-preparing" ||
+    current.epoch !== writer.epoch ||
+    current.turnID !== turnID ||
+    !current.available
+  )
+    throw new CommandError("conflict", "Agent writing authority changed during preparation");
+  if (
+    ownerToken &&
+    !writer.fenceRequired &&
+    !(await turns.validateExecutionIn(sql, turnID, ownerToken))
+  )
+    throw new CommandError("conflict", "Build authority changed before writer grant");
+  await context.protect(changeID, [context.agentUsername]);
+  await drizzleTransaction(sql)
+    .update(changeWriter)
+    .set({
+      state: "agent",
+      fenceRequired: false,
+      updatedAt: query`now()`,
+    })
+    .where(eq(changeWriter.changeId, changeID));
+}
+
 export async function prepareAgentWriter(
   context: WriterContext,
   turns: AgentTurnStore,
@@ -188,60 +288,15 @@ export async function prepareAgentWriter(
     if (writer.turnID !== turnID || !["agent-preparing", "agent"].includes(writer.state))
       throw new CommandError("conflict", "Agent writing authority changed before execution");
     if (writer.state === "agent") return true;
-    if (ownerToken && !writer.fenceRequired && writer.fenceAttemptID) {
-      const attemptID = writer.fenceAttemptID;
-      const retained = await database.client.begin(async (sql) => {
-        if (!(await turns.validateExecutionIn(sql, turnID, ownerToken))) return null;
-        const candidate = await retainedSourcePreparationIn(sql, attemptID);
-        return candidate?.changeID === changeID &&
-          candidate.turnID === turnID &&
-          candidate.ownerToken === ownerToken &&
-          candidate.epoch === writer.epoch
-          ? candidate
-          : null;
+    if (ownerToken && !writer.fenceRequired && writer.fenceAttemptID)
+      await prepareRetainedSourceIfNeeded(context, turns, changeID, turnID, ownerToken, {
+        epoch: writer.epoch,
+        fenceAttemptID: writer.fenceAttemptID,
       });
-      if (retained) {
-        if (!context.runtime.startPersisted || !context.fenceSource)
-          throw new CommandError("unavailable", "Retained Source preparation is not configured");
-        // Cold Parent restore/authorization needs the same Change/Turn and
-        // Source locks. Release the validation transaction before Resume
-        // and transport readiness; neither step grants branch writing.
-        if (retained.state !== "ready")
-          await context.runtime.startPersisted(changeID, retained.userID);
-        await context.fenceSource(changeID, writer.epoch, false, {
-          mode: "retained-preparation",
-          turnID,
-          ownerToken,
-          attemptID: writer.fenceAttemptID,
-        });
-      }
-    }
     // An old interactive shell can retain child jobs, Docker execs and services.
     // Confirm full compute teardown rather than pretending shell-PID kill fences it.
-    const prepare = async (sql: DatabaseTransaction) => {
-      const current = await lockChangeWriterIn(sql, changeID);
-      if (
-        current.state !== "agent-preparing" ||
-        current.epoch !== writer.epoch ||
-        current.turnID !== turnID
-      )
-        throw new CommandError("conflict", "Agent writer changed before fencing");
-      await context.fenceSource?.(
-        changeID,
-        current.epoch,
-        false,
-        ownerToken && !current.fenceRequired
-          ? { mode: "initial-bootstrap", sql, turnID, ownerToken }
-          : undefined,
-      );
-      await context.protect(changeID, []);
-      if (
-        ownerToken &&
-        !current.fenceRequired &&
-        !(await turns.validateExecutionIn(sql, turnID, ownerToken))
-      )
-        throw new CommandError("conflict", "Build authority changed during Source preparation");
-    };
+    const prepare = (sql: DatabaseTransaction) =>
+      prepareAgentSourceIn(context, turns, changeID, turnID, ownerToken, writer.epoch, sql);
     if (ownerToken && !writer.fenceRequired) {
       // Take the operation lock before Turn/Change validation, then share
       // its SQL with Source. A nested Change lock would deadlock startup.
@@ -255,31 +310,9 @@ export async function prepareAgentWriter(
       }))
     )
       return false;
-    await database.client.begin(async (sql) => {
-      const current = await lockChangeWriterIn(sql, changeID);
-      if (
-        current.state !== "agent-preparing" ||
-        current.epoch !== writer.epoch ||
-        current.turnID !== turnID ||
-        !current.available
-      )
-        throw new CommandError("conflict", "Agent writing authority changed during preparation");
-      if (
-        ownerToken &&
-        !writer.fenceRequired &&
-        !(await turns.validateExecutionIn(sql, turnID, ownerToken))
-      )
-        throw new CommandError("conflict", "Build authority changed before writer grant");
-      await context.protect(changeID, [context.agentUsername]);
-      await drizzleTransaction(sql)
-        .update(changeWriter)
-        .set({
-          state: "agent",
-          fenceRequired: false,
-          updatedAt: query`now()`,
-        })
-        .where(eq(changeWriter.changeId, changeID));
-    });
+    await database.client.begin((sql) =>
+      grantAgentWriterIn(context, turns, changeID, turnID, ownerToken, writer, sql),
+    );
     return true;
   });
 }

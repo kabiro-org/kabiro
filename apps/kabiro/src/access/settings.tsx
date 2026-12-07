@@ -1,8 +1,6 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { Checkbox } from "../ui/checkbox";
-import { ChoiceSelect } from "../ui/select";
 import {
   createAccount,
   endAccountSessions,
@@ -14,6 +12,9 @@ import {
   setAccountAccess,
 } from "../server-functions/access";
 import { type ServerValue, serverCall } from "../server-functions/result";
+import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { ChoiceSelect } from "../ui/select";
 import { AccountActions } from "./account-actions";
 import { memberInput } from "./commands";
 import { FreshAuthentication } from "./fresh-authentication";
@@ -44,10 +45,7 @@ export function AccessSettings(props: {
   }>();
   let disposed = false;
   let loadVersion = 0;
-  const currentScope = () => ({
-    projectID: props.project?.id,
-    systemManager: props.systemManager,
-  });
+  const currentScope = () => ({ projectID: props.project?.id, systemManager: props.systemManager });
   async function load({ projectID, systemManager } = currentScope()) {
     const version = ++loadVersion;
     const [memberResult, userResult, policy] = await Promise.all([
@@ -227,7 +225,7 @@ export function AccessSettings(props: {
                 <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
                   <label class="control-field">
                     {t("settingsCore.accessNameLabel")}
-                    <input
+                    <Input
                       name="name"
                       required
                       maxlength={200}
@@ -237,7 +235,7 @@ export function AccessSettings(props: {
                   </label>
                   <label class="control-field">
                     {t("settingsCore.accessEmailLabel")}
-                    <input
+                    <Input
                       name="email"
                       type="email"
                       required
@@ -249,7 +247,7 @@ export function AccessSettings(props: {
                 </div>
                 <label class="control-field">
                   {t("settingsCore.accessInitialPasswordLabel")}
-                  <input
+                  <Input
                     name="password"
                     type="password"
                     required
@@ -403,7 +401,7 @@ export function AccessSettings(props: {
                   <div class="grid grid-cols-[minmax(0,1.2fr)_minmax(10rem,0.8fr)] gap-3 max-[640px]:grid-cols-1">
                     <label class="control-field">
                       {t("settingsCore.accessMemberEmailLabel")}
-                      <input
+                      <Input
                         name="email"
                         type="email"
                         required

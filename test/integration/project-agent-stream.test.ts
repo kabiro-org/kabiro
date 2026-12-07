@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   observeConversationStream,
   streamConversation,
-} from "../../apps/kabiro/src/conversation-stream";
+} from "../../apps/kabiro/src/conversations/client";
 import { serverCall } from "../../apps/kabiro/src/server-functions/result";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";

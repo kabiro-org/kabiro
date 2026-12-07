@@ -7,15 +7,42 @@ import { reportFailure } from "../failure-log";
 import { createUsageJournal } from "../usage/api";
 import type { ProjectAgentDatabase } from "./turn-types";
 
-export function createTurnRecovery(deps: {
+type TurnRecoveryDeps = {
   database: ProjectAgentDatabase;
   turns: ReturnType<typeof createAgentTurnStore>;
   lifetime: AbortController;
   isClosed: () => boolean;
   track: (work: Promise<void>) => Promise<void>;
   dispatch: (record: AgentTurnRecord) => Promise<void>;
-}) {
-  const { database, turns, lifetime, isClosed, track, dispatch } = deps;
+};
+
+async function pollRecoverableTurnOnce(
+  deps: Pick<TurnRecoveryDeps, "database" | "turns" | "dispatch">,
+  id: string,
+): Promise<{ done: boolean; delayMs: number }> {
+  const { database, turns, dispatch } = deps;
+  const record = await turns.get(id);
+  if (!record || record.authority.mode === "build" || "changeId" in record.command) {
+    return { done: true, delayMs: 0 };
+  }
+  if (record.state === "pending") {
+    // Dispatch is tracked independently. Awaiting a provider here would
+    // stop this very watcher from observing its lost lease.
+    void dispatch(record).catch(reportFailure("Project agent dispatch"));
+  } else if (record.state === "dispatching" || record.state === "running") {
+    if (await turns.quarantineExpiredProject(id)) {
+      await createUsageJournal(database).abandon(`turn:${id}`);
+      return { done: true, delayMs: 0 };
+    }
+  } else {
+    return { done: true, delayMs: 0 };
+  }
+  const expiry = record.ownerExpiresAt ? new Date(record.ownerExpiresAt).getTime() : Date.now();
+  return { done: false, delayMs: Math.max(25, Math.min(30_000, expiry - Date.now() + 25)) };
+}
+
+export function createTurnRecovery(deps: TurnRecoveryDeps) {
+  const { database, lifetime, isClosed, track } = deps;
   const recovering = new Set<string>();
 
   async function recoverTurn(id: string) {
@@ -27,24 +54,9 @@ export function createTurnRecovery(deps: {
       // SQL remains authoritative if clocks drift or another owner renews the lease.
       while (!isClosed()) {
         try {
-          const record = await turns.get(id);
-          if (!record || record.authority.mode === "build" || "changeId" in record.command) return;
-          if (record.state === "pending") {
-            // Dispatch is tracked independently. Awaiting a provider here would
-            // stop this very watcher from observing its lost lease.
-            void dispatch(record).catch(reportFailure("Project agent dispatch"));
-          } else if (record.state === "dispatching" || record.state === "running") {
-            if (await turns.quarantineExpiredProject(id)) {
-              await createUsageJournal(database).abandon(`turn:${id}`);
-              return;
-            }
-          } else return;
-          const expiry = record.ownerExpiresAt
-            ? new Date(record.ownerExpiresAt).getTime()
-            : Date.now();
-          await wait(Math.max(25, Math.min(30_000, expiry - Date.now() + 25)), undefined, {
-            signal: lifetime.signal,
-          });
+          const step = await pollRecoverableTurnOnce(deps, id);
+          if (step.done) return;
+          await wait(step.delayMs, undefined, { signal: lifetime.signal });
         } catch {
           // A failed observation is not a terminal result. Keep observing the
           // same identity at the existing lease cadence, never replay dispatch.

@@ -4,6 +4,7 @@ import { plainErrorMessage } from "../command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { getContractPrices, saveContractPrices } from "../server-functions/usage";
+import { Input } from "../ui/input";
 
 type ContractPriceRows = Extract<
   Awaited<ReturnType<typeof getContractPrices>>,
@@ -27,6 +28,44 @@ const buckets: ReadonlyArray<{
   { key: "cacheWrite", labelKey: "settingsCore.usageBucketCacheWrite" },
 ];
 
+type PriceSaveCommand = {
+  commandID: string;
+  version: number;
+  provider: string;
+  model: string;
+  tiers: Tier[] | null;
+};
+
+function buildPriceSaveCommand(
+  identity: { provider: string; model: string },
+  version: number,
+  currentTiers: Tier[],
+  restore: boolean,
+): PriceSaveCommand {
+  if (!restore) {
+    usageRate.parse({
+      ...identity,
+      source: "contract",
+      fetchedAt: new Date().toISOString(),
+      tiers: currentTiers,
+    });
+  }
+  return {
+    commandID: crypto.randomUUID(),
+    version,
+    ...identity,
+    tiers: restore ? null : currentTiers.map((tier) => ({ ...tier })),
+  };
+}
+
+function isClientRejection(cause: unknown): boolean {
+  const status =
+    typeof cause === "object" && cause !== null && "status" in cause
+      ? Number((cause as { status?: unknown }).status)
+      : 0;
+  return status >= 400 && status < 500;
+}
+
 export function ContractPrices() {
   const [rates, setRates] = createSignal<ContractPriceRows>([]);
   const [provider, setProvider] = createSignal("openai"),
@@ -36,9 +75,7 @@ export function ContractPrices() {
     [error, setError] = createSignal(""),
     [notice, setNotice] = createSignal("");
   let disposed = false;
-  let retry:
-    | { commandID: string; version: number; provider: string; model: string; tiers: Tier[] | null }
-    | undefined;
+  let retry: PriceSaveCommand | undefined;
   onSettled(() => {
     void serverCall(getContractPrices({ data: [] }))
       .then((value) => {
@@ -69,21 +106,7 @@ export function ContractPrices() {
     if (busy() || !model().trim()) return;
     const identity = { provider: provider().trim(), model: model().trim() };
     try {
-      if (!retry) {
-        if (!restore)
-          usageRate.parse({
-            ...identity,
-            source: "contract",
-            fetchedAt: new Date().toISOString(),
-            tiers: tiers(),
-          });
-        retry = {
-          commandID: crypto.randomUUID(),
-          version: current()?.version ?? 0,
-          ...identity,
-          tiers: restore ? null : tiers().map((tier) => ({ ...tier })),
-        };
-      }
+      retry ??= buildPriceSaveCommand(identity, current()?.version ?? 0, tiers(), restore);
       setBusy(true);
       setError("");
       await serverCall(saveContractPrices({ data: [retry] }));
@@ -94,11 +117,7 @@ export function ContractPrices() {
       setNotice(t("settingsCore.usagePricesSaved"));
     } catch (cause) {
       if (!disposed) {
-        const status =
-          typeof cause === "object" && cause !== null && "status" in cause
-            ? Number((cause as { status?: unknown }).status)
-            : 0;
-        if (status >= 400 && status < 500) retry = undefined;
+        if (isClientRejection(cause)) retry = undefined;
         setError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
@@ -145,17 +164,11 @@ export function ContractPrices() {
           <div class="usage-fields grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 mt-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
             <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
               {t("settingsCore.modelsProviderLabel")}
-              <input
-                value={provider()}
-                onInput={(event) => choose(event.currentTarget.value, model())}
-              />
+              <Input value={provider()} onValueChange={(next) => choose(next, model())} />
             </label>
             <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
               {t("settingsCore.modelsModelLabel")}
-              <input
-                value={model()}
-                onInput={(event) => choose(provider(), event.currentTarget.value)}
-              />
+              <Input value={model()} onValueChange={(next) => choose(provider(), next)} />
             </label>
           </div>
           <For each={tiers()}>
@@ -165,18 +178,16 @@ export function ContractPrices() {
                   {index() === 0
                     ? t("settingsCore.usageBaseContext")
                     : t("settingsCore.usageAboveContextTokens")}
-                  <input
+                  <Input
                     type="number"
                     min="0"
                     step="1"
-                    value={tier.above}
+                    value={String(tier.above)}
                     disabled={index() === 0}
-                    onInput={(event) =>
+                    onValueChange={(next) =>
                       setTiers((previous) =>
                         previous.map((value, i) =>
-                          i === index()
-                            ? { ...value, above: Number(event.currentTarget.value) }
-                            : value,
+                          i === index() ? { ...value, above: Number(next) } : value,
                         ),
                       )
                     }
@@ -186,14 +197,13 @@ export function ContractPrices() {
                   {(bucket) => (
                     <label class="grid gap-2 text-sm min-w-0 [overflow-wrap:anywhere]">
                       {t(bucket.labelKey)}
-                      <input
+                      <Input
                         type="number"
                         min="0"
                         step="any"
                         placeholder={t("settingsCore.usageRateUnknownPlaceholder")}
-                        value={tier[bucket.key] ?? ""}
-                        onInput={(event) => {
-                          const value = event.currentTarget.value;
+                        value={tier[bucket.key] == null ? "" : String(tier[bucket.key])}
+                        onValueChange={(value) => {
                           setTiers((previous) =>
                             previous.map((tier, i) =>
                               i === index()

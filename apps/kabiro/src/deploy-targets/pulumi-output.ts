@@ -287,6 +287,14 @@ export function parsePulumiExecutionOutput(input: {
   return { plan, liveUrls };
 }
 
+/**
+ * Escapes a string as a single POSIX shell argument using single quotes,
+ * preventing variable expansion, command substitution, and word splitting.
+ */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 export function buildRunnerShellScript(input: {
   mode: "plan" | "apply";
   commitSha: string;
@@ -304,23 +312,23 @@ export function buildRunnerShellScript(input: {
   const configLines: string[] = [
     ...(input.stackConfigEntries ?? []).map(
       (entry) =>
-        `pulumi config set ${JSON.stringify(entry.key)} "$${entry.envVar}" --non-interactive >/dev/null`,
+        `pulumi config set ${shellQuote(entry.key)} "$${entry.envVar}" --non-interactive >/dev/null`,
     ),
     ...(input.secretConfigEntries ?? []).map(
       (entry) =>
-        `printf '%s' "$${entry.envVar}" | pulumi config set --secret ${JSON.stringify(entry.key)} --non-interactive >/dev/null`,
+        `printf '%s' "$${entry.envVar}" | pulumi config set --secret ${shellQuote(entry.key)} --non-interactive >/dev/null`,
     ),
   ];
 
   return [
     "set -euo pipefail",
-    'WORKDIR="/tmp/kabiro-repo"',
+    `WORKDIR="\${KABIRO_PULUMI_WORKDIR:-/tmp/kabiro-repo}"`,
     'rm -rf "$WORKDIR" && mkdir -p "$WORKDIR"',
     'git init -q "$WORKDIR"',
     'git -C "$WORKDIR" remote add origin "$KABIRO_REPO_CLONE_URL"',
-    `git -C "$WORKDIR" fetch --depth 1 -q origin ${JSON.stringify(input.commitSha)}`,
+    `git -C "$WORKDIR" fetch --depth 1 -q origin ${shellQuote(input.commitSha)}`,
     'git -C "$WORKDIR" checkout -q --detach FETCH_HEAD',
-    `cd "$WORKDIR"/${JSON.stringify(input.workingDir)}`,
+    `cd "$WORKDIR"/${shellQuote(input.workingDir)}`,
     'if [ -f "package.json" ]; then',
     "  if command -v bun >/dev/null 2>&1; then bun install --no-progress >/dev/null; else npm ci --no-audit --no-fund >/dev/null 2>&1 || npm install --no-audit --no-fund >/dev/null; fi",
     "fi",
@@ -328,7 +336,7 @@ export function buildRunnerShellScript(input: {
       "$" +
       '{PULUMI_BACKEND_URL#file://}" ;; esac',
     'pulumi login "$PULUMI_BACKEND_URL" >/dev/null',
-    `pulumi stack select ${JSON.stringify(input.stackName)} --create --non-interactive >/dev/null`,
+    `pulumi stack select ${shellQuote(input.stackName)} --create --non-interactive >/dev/null`,
     ...configLines,
     ...(input.mode === "plan"
       ? [

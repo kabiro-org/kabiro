@@ -160,6 +160,208 @@ export function createWorkspaceSourceController(
     await database.client.begin((sql) => authority(workspaceID, userID, sql));
     return result;
   }
+  async function wakePausedSourceIfNeeded(input: {
+    workspaceID: string;
+    userID: string;
+    mutation: boolean;
+    wakeCompute: boolean;
+    controller: AbortController;
+  }): Promise<string | undefined> {
+    const { workspaceID, userID, mutation, wakeCompute, controller } = input;
+    controller.signal.throwIfAborted();
+    const before = await database.client.begin(async (sql) => {
+      if (mutation) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+      else await authority(workspaceID, userID, sql);
+      return nativeRow(workspaceID, sql);
+    });
+    if (before?.runtimeState === "pausing" || (mutation && before?.runtimeState === "resuming"))
+      throw new CommandError(
+        "unavailable",
+        "Compute is changing state. Keep your editor buffer and retry after it settles.",
+      );
+    let resumedAttemptID: string | undefined;
+    if (
+      (before?.runtimeState === "paused" || before?.runtimeState === "resuming") &&
+      (mutation || before.sourceOwner === "actor")
+    ) {
+      if (!wakeCompute)
+        throw new CommandError(
+          "unavailable",
+          "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained.",
+        );
+      if (!before.attemptID || !options?.wakeForAccess)
+        throw new CommandError(
+          "unavailable",
+          "Resume this Workspace to access its current files. Your editor buffer is retained.",
+        );
+      // The same native Actor retains Source. Hold neither Source nor
+      // membership/writer locks while its authenticated wake connects.
+      controller.signal.throwIfAborted();
+      if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+      pendingWakes.add(controller);
+      try {
+        await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
+      } finally {
+        pendingWakes.delete(controller);
+      }
+      resumedAttemptID = before.attemptID;
+    }
+    // Retired independent Source keeps its existing editing policy;
+    // saving never replaces explicit Stop or starts a new Attempt.
+    controller.signal.throwIfAborted();
+    if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+    return resumedAttemptID;
+  }
+
+  async function acquireSourceForwardLock(sql: DatabaseTransaction, workspaceID: string) {
+    const [policy] = await sql<{ timeout: string }[]>`
+      SELECT current_setting('lock_timeout') AS timeout`;
+    await sql`SELECT set_config('lock_timeout','2000ms',true)`;
+    try {
+      await sql`SELECT pg_advisory_xact_lock(hashtext(${`source:${workspaceID}`}))`;
+    } catch (cause) {
+      if ((cause as { code?: string }).code !== "55P03") throw cause;
+      throw new CommandError(
+        "unavailable",
+        "Native Source owner is busy. Keep your editor buffer and retry; compute was not started.",
+      );
+    }
+    await sql`SELECT set_config('lock_timeout',${policy?.timeout ?? "0"},true)`;
+  }
+
+  async function assertNoDirtySharedDocument(
+    sql: DatabaseTransaction,
+    workspaceID: string,
+    operation: string,
+    content: Uint8Array | undefined,
+    sharedSave: boolean,
+  ) {
+    if (sharedSave || !["write", "rename", "delete"].includes(operation) || !content) return;
+    const input = JSON.parse(new TextDecoder().decode(content)) as {
+      path?: string;
+      destination?: string;
+    };
+    if (typeof input.path !== "string") return;
+    const paths = [
+      input.path,
+      ...(typeof input.destination === "string" ? [input.destination] : []),
+    ];
+    const [dirty] = await drizzleTransaction(sql)
+      .select({ path: workspaceSharedDocument.path })
+      .from(workspaceSharedDocument)
+      .where(
+        and(
+          eq(workspaceSharedDocument.workspaceId, workspaceID),
+          ne(workspaceSharedDocument.syncState, "clean"),
+          or(
+            ...paths.map((path) =>
+              or(
+                eq(workspaceSharedDocument.path, path),
+                expression`starts_with(${workspaceSharedDocument.path},${path}||'/')`,
+              ),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    if (dirty)
+      throw new CommandError(
+        "conflict",
+        "Shared unsaved edits are retained for this path. Save or resolve the shared document instead of overwriting it.",
+      );
+  }
+
+  async function admitSourceMutation(input: {
+    sql: DatabaseTransaction;
+    workspaceID: string;
+    userID: string;
+    current: NonNullable<Awaited<ReturnType<typeof nativeRow>>>;
+    resumedAttemptID: string | undefined;
+    admittedRequest: Request;
+    controller: AbortController;
+  }) {
+    const { sql, workspaceID, userID, current, resumedAttemptID, admittedRequest, controller } =
+      input;
+    const writer = await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+    if (
+      current.runtimeState === "paused" ||
+      current.runtimeState === "pausing" ||
+      current.runtimeState === "resuming"
+    )
+      throw new CommandError(
+        "unavailable",
+        "Compute is not resumed. Keep your editor buffer and retry after it settles.",
+      );
+    if (
+      resumedAttemptID &&
+      (current.attemptID !== resumedAttemptID ||
+        !current.readable ||
+        !hub.sourceConnected(resumedAttemptID) ||
+        current.sourceOwner !== "actor")
+    )
+      throw new CommandError(
+        "conflict",
+        "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
+      );
+    if (
+      current.sourceOwner !== "service" &&
+      (!current.readable || !current.attemptID || !hub.sourceConnected(current.attemptID))
+    )
+      throw new CommandError(
+        "unavailable",
+        "Current files are still connecting. Your editor buffer and writing authority are retained.",
+      );
+    admittedRequest.headers.set(
+      "X-Kabiro-Writer-Epoch",
+      writer.writerEpoch ?? current.sourceEpoch ?? "1",
+    );
+    controller.signal.throwIfAborted();
+    if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+  }
+
+  function createSourceEventStreamResponse(
+    status: number,
+    sourceBody: ReadableStream<Uint8Array>,
+    controller: AbortController,
+    request: Request,
+    onAbort: () => void,
+  ) {
+    const reader = sourceBody.getReader();
+    function finish() {
+      streams.delete(controller);
+      request.signal.removeEventListener("abort", onAbort);
+    }
+    const body = new ReadableStream<Uint8Array>({
+      async pull(target) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            target.close();
+            finish();
+            return;
+          }
+          target.enqueue(chunk.value);
+        } catch {
+          target.close();
+          finish();
+        }
+      },
+      async cancel() {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        finish();
+      },
+    });
+    return new Response(body, {
+      status,
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
   return {
     nativeRestore: (request: Request, attemptID: string) =>
       sources.restoreEndpoint(request, attemptID),
@@ -308,103 +510,20 @@ export function createWorkspaceSourceController(
           signal: controller.signal,
         });
         const mutation = ["write", "mkdir", "rename", "delete"].includes(operation);
-        let resumedAttemptID: string | undefined;
-        if (operation !== "events") {
-          controller.signal.throwIfAborted();
-          const before = await database.client.begin(async (sql) => {
-            if (mutation) await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-            else await authority(workspaceID, userID, sql);
-            return nativeRow(workspaceID, sql);
-          });
-          if (
-            before?.runtimeState === "pausing" ||
-            (mutation && before?.runtimeState === "resuming")
-          )
-            throw new CommandError(
-              "unavailable",
-              "Compute is changing state. Keep your editor buffer and retry after it settles.",
-            );
-          if (
-            (before?.runtimeState === "paused" || before?.runtimeState === "resuming") &&
-            (mutation || before.sourceOwner === "actor")
-          ) {
-            if (!wakeCompute)
-              throw new CommandError(
-                "unavailable",
-                "Workspace compute is paused. Resume compute to synchronize shared editing. Your buffer is retained.",
-              );
-            if (!before.attemptID || !options?.wakeForAccess)
-              throw new CommandError(
-                "unavailable",
-                "Resume this Workspace to access its current files. Your editor buffer is retained.",
-              );
-            // The same native Actor retains Source. Hold neither Source nor
-            // membership/writer locks while its authenticated wake connects.
-            controller.signal.throwIfAborted();
-            if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
-            pendingWakes.add(controller);
-            try {
-              await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
-            } finally {
-              pendingWakes.delete(controller);
-            }
-            resumedAttemptID = before.attemptID;
-          }
-          // Retired independent Source keeps its existing editing policy;
-          // saving never replaces explicit Stop or starts a new Attempt.
-          controller.signal.throwIfAborted();
-          if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
-        }
+        const resumedAttemptID =
+          operation === "events"
+            ? undefined
+            : await wakePausedSourceIfNeeded({
+                workspaceID,
+                userID,
+                mutation,
+                wakeCompute,
+                controller,
+              });
         const result = await database.client.begin(async (sql) => {
-          const [policy] = await sql<{ timeout: string }[]>`
-            SELECT current_setting('lock_timeout') AS timeout`;
-          await sql`SELECT set_config('lock_timeout','2000ms',true)`;
-          try {
-            await sql`SELECT pg_advisory_xact_lock(hashtext(${`source:${workspaceID}`}))`;
-          } catch (cause) {
-            if ((cause as { code?: string }).code !== "55P03") throw cause;
-            throw new CommandError(
-              "unavailable",
-              "Native Source owner is busy. Keep your editor buffer and retry; compute was not started.",
-            );
-          }
-          await sql`SELECT set_config('lock_timeout',${policy?.timeout ?? "0"},true)`;
+          await acquireSourceForwardLock(sql, workspaceID);
           const workspace = await authority(workspaceID, userID, sql);
-          if (!sharedSave && ["write", "rename", "delete"].includes(operation) && content) {
-            const input = JSON.parse(new TextDecoder().decode(content)) as {
-              path?: string;
-              destination?: string;
-            };
-            if (typeof input.path === "string") {
-              const paths = [
-                input.path,
-                ...(typeof input.destination === "string" ? [input.destination] : []),
-              ];
-              const [dirty] = await drizzleTransaction(sql)
-                .select({ path: workspaceSharedDocument.path })
-                .from(workspaceSharedDocument)
-                .where(
-                  and(
-                    eq(workspaceSharedDocument.workspaceId, workspaceID),
-                    ne(workspaceSharedDocument.syncState, "clean"),
-                    or(
-                      ...paths.map((path) =>
-                        or(
-                          eq(workspaceSharedDocument.path, path),
-                          expression`starts_with(${workspaceSharedDocument.path},${path}||'/')`,
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-                .limit(1);
-              if (dirty)
-                throw new CommandError(
-                  "conflict",
-                  "Shared unsaved edits are retained for this path. Save or resolve the shared document instead of overwriting it.",
-                );
-            }
-          }
+          await assertNoDirtySharedDocument(sql, workspaceID, operation, content, sharedSave);
           const current = await nativeRow(workspaceID, sql);
           if (!current || (!current.attemptID && current.sourceOwner !== "service"))
             throw new CommandError(
@@ -422,81 +541,28 @@ export function createWorkspaceSourceController(
               "Actor Source is not ready; compute was not started",
             );
           if (mutation) {
-            const writer = await workspaceWriteAuthorityIn(sql, workspaceID, userID);
-            if (
-              current.runtimeState === "paused" ||
-              current.runtimeState === "pausing" ||
-              current.runtimeState === "resuming"
-            )
-              throw new CommandError(
-                "unavailable",
-                "Compute is not resumed. Keep your editor buffer and retry after it settles.",
-              );
-            if (
-              resumedAttemptID &&
-              (current.attemptID !== resumedAttemptID ||
-                !current.readable ||
-                !hub.sourceConnected(resumedAttemptID) ||
-                current.sourceOwner !== "actor")
-            )
-              throw new CommandError(
-                "conflict",
-                "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
-              );
-            if (
-              current.sourceOwner !== "service" &&
-              (!current.readable || !current.attemptID || !hub.sourceConnected(current.attemptID))
-            )
-              throw new CommandError(
-                "unavailable",
-                "Current files are still connecting. Your editor buffer and writing authority are retained.",
-              );
-            admittedRequest.headers.set(
-              "X-Kabiro-Writer-Epoch",
-              writer.writerEpoch ?? current.sourceEpoch ?? "1",
-            );
-            controller.signal.throwIfAborted();
-            if (closed) throw new CommandError("unavailable", "Kabiro Source is stopping");
+            await admitSourceMutation({
+              sql,
+              workspaceID,
+              userID,
+              current,
+              resumedAttemptID,
+              admittedRequest,
+              controller,
+            });
           }
           streams.set(controller, { userID, workspaceID, projectID: workspace.projectID });
           return sources.forward(workspaceID, current.attemptID, operation, admittedRequest, sql);
         });
         if (operation !== "events" || !result.ok || !result.body) return result;
-        const reader = result.body.getReader();
         retained = true;
-        function finish() {
-          streams.delete(controller);
-          request.signal.removeEventListener("abort", onAbort);
-        }
-        const body = new ReadableStream<Uint8Array>({
-          async pull(target) {
-            try {
-              const chunk = await reader.read();
-              if (chunk.done) {
-                target.close();
-                finish();
-                return;
-              }
-              target.enqueue(chunk.value);
-            } catch {
-              target.close();
-              finish();
-            }
-          },
-          async cancel() {
-            controller.abort();
-            await reader.cancel().catch(() => {});
-            finish();
-          },
-        });
-        return new Response(body, {
-          status: result.status,
-          headers: {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-          },
-        });
+        return createSourceEventStreamResponse(
+          result.status,
+          result.body,
+          controller,
+          request,
+          onAbort,
+        );
       } finally {
         if (!retained) {
           streams.delete(controller);

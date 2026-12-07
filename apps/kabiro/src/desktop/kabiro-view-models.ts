@@ -50,6 +50,20 @@ export interface InterviewReplyTarget {
   readonly label: string;
 }
 
+interface StudioViewModelDependencies {
+  assistantSpace?: Accessor<NonTicketConversationSpace>;
+  setAssistantSpace?: Setter<NonTicketConversationSpace>;
+  activeStudioFocus?: Accessor<StudioFocus | undefined>;
+  setActiveStudioFocus?: Setter<StudioFocus | undefined>;
+  studioWorkspaceID?: Accessor<string | undefined>;
+  studioQueuedPrompt?: Accessor<
+    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
+  >;
+  setStudioQueuedPrompt?: Setter<
+    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
+  >;
+}
+
 export interface KabiroViewModelsDependencies {
   bootstrap: KabiroDesktopProps;
   userProfile?: Accessor<UserProfileSnapshot>;
@@ -85,17 +99,7 @@ export interface KabiroViewModelsDependencies {
   selectedProjectID: SourceAccessor<string | undefined>;
   selectedTicketID: SourceAccessor<string | undefined>;
   assistantTicketID: () => string | undefined;
-  assistantSpace?: Accessor<NonTicketConversationSpace>;
-  setAssistantSpace?: Setter<NonTicketConversationSpace>;
-  activeStudioFocus?: Accessor<StudioFocus | undefined>;
-  setActiveStudioFocus?: Setter<StudioFocus | undefined>;
-  studioWorkspaceID?: Accessor<string | undefined>;
-  studioQueuedPrompt?: Accessor<
-    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
-  >;
-  setStudioQueuedPrompt?: Setter<
-    { text: string; mode: "build" | "plan"; focus?: StudioFocus | undefined } | undefined
-  >;
+  studio?: StudioViewModelDependencies;
   setChatThreadTicketID: Setter<string | undefined>;
   assistantContextLoading: () => boolean;
   assistantPending: () => boolean;
@@ -255,6 +259,40 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       }));
   });
 
+  function resolveBesideCompanion(): SplitPaneSlot {
+    const currentSpace = windowState.desktopSpace();
+    if (currentSpace === "chat" || windowState.secondaryPane() === "chat") return "chat";
+    if (currentSpace === "my-ide" || windowState.secondaryPane() === "ide") return "ide";
+    if (currentSpace === "live-app" || windowState.secondaryPane() === "preview") return "preview";
+    return "board";
+  }
+
+  function openDocumentSpace(
+    space: "agents" | "system",
+    beside: boolean,
+    companion: SplitPaneSlot | null | undefined,
+    openTab: () => void,
+  ) {
+    if (beside && companion !== undefined) {
+      openTab();
+      windowState.setRuntimeSplit("none");
+      windowState.setTicketChatOpen(false);
+      windowState.setSecondaryPane(companion === "document" ? null : companion);
+      return;
+    }
+    if (beside && windowState.desktopSpace() !== space) {
+      const nextCompanion = resolveBesideCompanion();
+      openTab();
+      windowState.setSecondaryPane(nextCompanion);
+      return;
+    }
+    windowState.setSecondaryPane(null);
+    windowState.setRuntimeSplit("none");
+    windowState.setPanesSwapped(false);
+    windowState.setTicketChatOpen(false);
+    openTab();
+  }
+
   const [agentsInitialTarget, setAgentsInitialTarget] = createSignal<
     { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
   >(undefined);
@@ -267,36 +305,13 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
     if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
-    const openTab = () =>
+    openDocumentSpace("agents", beside, companion, () =>
       workspaceActions.openWorkspaceTab({
         id: `agents:${projectID}`,
         view: "agents",
         label: t("desktop.agents"),
-      });
-    if (beside && companion !== undefined) {
-      openTab();
-      windowState.setRuntimeSplit("none");
-      windowState.setTicketChatOpen(false);
-      windowState.setSecondaryPane(companion === "document" ? null : companion);
-      return;
-    }
-    if (beside && windowState.desktopSpace() !== "agents") {
-      const currentSpace = windowState.desktopSpace();
-      const keepChat = currentSpace === "chat" || windowState.secondaryPane() === "chat";
-      const keepIDE = currentSpace === "my-ide" || windowState.secondaryPane() === "ide";
-      const keepPreview = currentSpace === "live-app" || windowState.secondaryPane() === "preview";
-      openTab();
-      if (keepChat) windowState.setSecondaryPane("chat");
-      else if (keepIDE) windowState.setSecondaryPane("ide");
-      else if (keepPreview) windowState.setSecondaryPane("preview");
-      else windowState.setSecondaryPane("board");
-      return;
-    }
-    windowState.setSecondaryPane(null);
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
-    windowState.setTicketChatOpen(false);
-    openTab();
+      }),
+    );
   }
 
   const [systemInitialTab, setSystemInitialTab] = createSignal<
@@ -311,36 +326,13 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
     if (initialTab) setSystemInitialTab(initialTab);
-    const openTab = () =>
+    openDocumentSpace("system", beside, companion, () =>
       workspaceActions.openWorkspaceTab({
         id: `system:${projectID}`,
         view: "system",
         label: t("desktop.system"),
-      });
-    if (beside && companion !== undefined) {
-      openTab();
-      windowState.setRuntimeSplit("none");
-      windowState.setTicketChatOpen(false);
-      windowState.setSecondaryPane(companion === "document" ? null : companion);
-      return;
-    }
-    if (beside && windowState.desktopSpace() !== "system") {
-      const currentSpace = windowState.desktopSpace();
-      const keepChat = currentSpace === "chat" || windowState.secondaryPane() === "chat";
-      const keepIDE = currentSpace === "my-ide" || windowState.secondaryPane() === "ide";
-      const keepPreview = currentSpace === "live-app" || windowState.secondaryPane() === "preview";
-      openTab();
-      if (keepChat) windowState.setSecondaryPane("chat");
-      else if (keepIDE) windowState.setSecondaryPane("ide");
-      else if (keepPreview) windowState.setSecondaryPane("preview");
-      else windowState.setSecondaryPane("board");
-      return;
-    }
-    windowState.setSecondaryPane(null);
-    windowState.setRuntimeSplit("none");
-    windowState.setPanesSwapped(false);
-    windowState.setTicketChatOpen(false);
-    openTab();
+      }),
+    );
   }
 
   async function openWikiSpace(beside = false, companion?: SplitPaneSlot | null) {
@@ -352,15 +344,9 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       return;
     }
     if (beside && windowState.desktopSpace() !== "wiki") {
-      const currentSpace = windowState.desktopSpace();
-      const keepChat = currentSpace === "chat" || windowState.secondaryPane() === "chat";
-      const keepIDE = currentSpace === "my-ide" || windowState.secondaryPane() === "ide";
-      const keepPreview = currentSpace === "live-app" || windowState.secondaryPane() === "preview";
+      const nextCompanion = resolveBesideCompanion();
       await knowledge.open();
-      if (keepChat) windowState.setSecondaryPane("chat");
-      else if (keepIDE) windowState.setSecondaryPane("ide");
-      else if (keepPreview) windowState.setSecondaryPane("preview");
-      else windowState.setSecondaryPane("board");
+      windowState.setSecondaryPane(nextCompanion);
       return;
     }
     windowState.setSecondaryPane(null);
@@ -412,8 +398,8 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     const projectID = dependencies.selectedProjectID();
     if (!projectID) return;
     dependencies.setChatThreadTicketID(undefined);
-    dependencies.setAssistantSpace?.(input.focus.studio === "agents" ? "agents" : "system");
-    dependencies.setActiveStudioFocus?.(input.focus);
+    dependencies.studio?.setAssistantSpace?.(input.focus.studio === "agents" ? "agents" : "system");
+    dependencies.studio?.setActiveStudioFocus?.(input.focus);
     await openOrchestrator(true);
     await new Promise<void>((resolve) => onSettled(resolve));
 
@@ -436,7 +422,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     // When Developer is in System/Agents Studio, dispatch directly to Personal OpenCode (queues seamlessly if still pre-warming)!
     if (dependencies.canDevelopProject()) {
       if (input.autoSend && input.message?.trim()) {
-        dependencies.setStudioQueuedPrompt?.({
+        dependencies.studio?.setStudioQueuedPrompt?.({
           text: input.message.trim(),
           mode: input.mode ?? "build",
           focus: input.focus,
@@ -454,7 +440,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
         undefined,
         input.focus,
       );
-      dependencies.setActiveStudioFocus?.(undefined);
+      dependencies.studio?.setActiveStudioFocus?.(undefined);
       return;
     }
     prefillComposer();
@@ -525,7 +511,7 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
       planAgentInTicketThread(input),
     openStudioOrchestrator,
     setActiveStudioFocus: (focus: StudioFocus | undefined) =>
-      dependencies.setActiveStudioFocus?.(focus),
+      dependencies.studio?.setActiveStudioFocus?.(focus),
     openWikiSpace: (beside = false, companion?: SplitPaneSlot | null) =>
       openWikiSpace(beside, companion),
     openIDESpace: (beside = false, companion?: SplitPaneSlot | null) =>
@@ -739,19 +725,19 @@ export function createKabiroViewModels(dependencies: KabiroViewModelsDependencie
     sendConversationMessage: conversationCommands.sendConversationMessage,
     sendProjectMessage: (text: string, studioFocus?: StudioFocus) =>
       conversationCommands.sendProjectMessage(text, undefined, undefined, studioFocus),
-    assistantSpace: () => dependencies.assistantSpace?.() ?? "project",
+    assistantSpace: () => dependencies.studio?.assistantSpace?.() ?? "project",
     switchAssistantSpace: (nextSpace: NonTicketConversationSpace) => {
       dependencies.setChatThreadTicketID(undefined);
-      dependencies.setAssistantSpace?.(nextSpace);
-      if (nextSpace === "project") dependencies.setActiveStudioFocus?.(undefined);
+      dependencies.studio?.setAssistantSpace?.(nextSpace);
+      if (nextSpace === "project") dependencies.studio?.setActiveStudioFocus?.(undefined);
       const projectID = dependencies.selectedProjectID();
       if (projectID) void reads.refreshConversation(projectID, undefined).catch(() => undefined);
     },
-    activeStudioFocus: () => dependencies.activeStudioFocus?.(),
-    clearStudioFocus: () => dependencies.setActiveStudioFocus?.(undefined),
-    studioWorkspaceID: () => dependencies.studioWorkspaceID?.(),
-    studioQueuedPrompt: () => dependencies.studioQueuedPrompt?.(),
-    consumeStudioQueuedPrompt: () => dependencies.setStudioQueuedPrompt?.(undefined),
+    activeStudioFocus: () => dependencies.studio?.activeStudioFocus?.(),
+    clearStudioFocus: () => dependencies.studio?.setActiveStudioFocus?.(undefined),
+    studioWorkspaceID: () => dependencies.studio?.studioWorkspaceID?.(),
+    studioQueuedPrompt: () => dependencies.studio?.studioQueuedPrompt?.(),
+    consumeStudioQueuedPrompt: () => dependencies.studio?.setStudioQueuedPrompt?.(undefined),
     openBoard: workspaceActions.openBoard,
     conversationPlaceholder: presentation.conversationPlaceholder,
   };

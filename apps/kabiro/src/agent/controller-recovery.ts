@@ -48,6 +48,23 @@ export function createStopReconciler(deps: StopReconcilerDeps): ReconcileStop {
   const stopping = new Set<string>();
   const readyStops = new Set<string>();
 
+  async function confirmStopWithRetries(
+    changeID: string,
+    target: NonNullable<Awaited<ReturnType<typeof readAgentRow>>> & { stopID: string },
+  ) {
+    for (let observation = 0; observation < 5 && !activity.isClosed(); observation += 1) {
+      const session = observation === 0 ? target : await readAgentRow(database, changeID);
+      if (!session?.stopPending || session.stopID !== target.stopID) return true;
+      try {
+        if (await stop.confirm(changeID, target.stopID)) return true;
+      } catch {
+        /* Keep admission blocked until persisted Stop is confirmed. */
+      }
+      if (observation < 4 && !activity.isClosed()) await Bun.sleep(1_000);
+    }
+    return false;
+  }
+
   async function reconcileStop(changeID: string, runtimeReady = false, expectedStopID?: string) {
     if (activity.isClosed()) return;
     const target = await readAgentRow(database, changeID);
@@ -58,35 +75,26 @@ export function createStopReconciler(deps: StopReconcilerDeps): ReconcileStop {
       (expectedStopID && target.stopID !== expectedStopID)
     )
       return;
-    if (stopping.has(target.stopID)) {
+    const stopID = target.stopID;
+    if (stopping.has(stopID)) {
       // Readiness can arrive while the final old observation still sees a
       // disconnected runtime. Coalesce one follow-up instead of losing it.
-      if (runtimeReady) readyStops.add(target.stopID);
+      if (runtimeReady) readyStops.add(stopID);
       return;
     }
-    stopping.add(target.stopID);
+    stopping.add(stopID);
     try {
-      for (let observation = 0; observation < 5 && !activity.isClosed(); observation += 1) {
-        const session = observation === 0 ? target : await readAgentRow(database, changeID);
-        if (!session?.stopPending || session.stopID !== target.stopID) return;
-        try {
-          if (await stop.confirm(changeID, target.stopID)) return;
-        } catch {
-          /* Keep admission blocked until persisted Stop is confirmed. */
-        }
-        if (observation < 4 && !activity.isClosed()) await Bun.sleep(1_000);
-      }
-      if (!activity.isClosed())
+      const confirmed = await confirmStopWithRetries(changeID, { ...target, stopID });
+      if (!confirmed && !activity.isClosed())
         await stop.recordUnconfirmed(changeID, {
-          stopID: target.stopID,
+          stopID,
           attemptID: target.runtimeAttemptID,
           sessionID: target.sessionID,
         });
     } finally {
-      stopping.delete(target.stopID);
-      const becameReady = readyStops.delete(target.stopID);
-      if (becameReady && !activity.isClosed())
-        activity.run(reconcileStop(changeID, false, target.stopID));
+      stopping.delete(stopID);
+      const becameReady = readyStops.delete(stopID);
+      if (becameReady && !activity.isClosed()) activity.run(reconcileStop(changeID, false, stopID));
     }
   }
 

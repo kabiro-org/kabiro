@@ -8,10 +8,15 @@ import type {
 } from "#domain/conversation/conversation";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
 import { createAccessController } from "../access/api";
-import type { AgentTurnRecord } from "../agent/turn-record";
 import { createAgentTurnStore, createUsageObservations } from "../agent/api";
+import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
-import { type ConversationRow, findConversation, readConversation } from "../conversations/api";
+import {
+  type BroadcastPhraser,
+  type ConversationRow,
+  findConversation,
+  readConversation,
+} from "../conversations/api";
 import type { createMCPConnections } from "../mcp/api";
 import {
   createModelConnections,
@@ -43,8 +48,9 @@ export async function searchProjectKnowledge(
   projectID: string,
   query: string,
   userID: string,
+  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
-  return searchResearch(database, projectID, userID, query, "knowledge");
+  return searchResearch(database, projectID, userID, query, "knowledge", access);
 }
 
 export async function searchProjectTickets(
@@ -52,8 +58,9 @@ export async function searchProjectTickets(
   projectID: string,
   query: string,
   userID: string,
+  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">,
 ) {
-  return searchResearch(database, projectID, userID, query, "ticket");
+  return searchResearch(database, projectID, userID, query, "ticket", access);
 }
 
 export function createProjectAgentController(
@@ -65,23 +72,28 @@ export function createProjectAgentController(
     access?: ReturnType<typeof createAccessController>;
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
+    modelAllowedOrigins?: readonly string[];
     coordinator?: WorkerCoordinator;
+    broadcastPhraser?: BroadcastPhraser;
   },
 ) {
   const coordinator = deps?.coordinator;
   const access = deps?.access ?? createAccessController(database);
   const turns = createAgentTurnStore(database);
   const modelSettings = deps?.modelSettings ?? createModelSettingsController(database);
+  const modelAllowedOrigins = deps?.modelAllowedOrigins
+    ? [...deps.modelAllowedOrigins]
+    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? []);
   const modelConnections =
     deps?.modelConnections ??
     createModelConnections(
       database,
       createOpenBaoModelSecrets(),
       kabiroSigningSecret(),
-      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean) ?? [],
+      modelAllowedOrigins,
     );
   const skills = createSkillController(database);
   const usage = createUsageObservations();
@@ -158,6 +170,7 @@ export function createProjectAgentController(
     ...(knowledge ? { knowledge } : {}),
     ...(mcp ? { mcp } : {}),
     ...(coordinator ? { coordinator } : {}),
+    ...(deps?.broadcastPhraser ? { broadcastPhraser: deps.broadcastPhraser } : {}),
   };
 
   const viewDeps = {
@@ -189,6 +202,90 @@ export function createProjectAgentController(
     entry.done = work;
     activeTurns.set(record.id, entry);
     return work;
+  }
+
+  async function resolveMessageSourceCommit(params: {
+    projectID: string;
+    ticketID: string | undefined;
+    userID: string;
+    commandID: string;
+    intent: PlanningIntent | undefined;
+    contextID: string | undefined;
+  }): Promise<string | undefined> {
+    const { projectID, ticketID, userID, commandID, intent, contextID } = params;
+    if (intent === "full-planning" || intent === "technical-planning") {
+      await access.requireDevelopment(userID, projectID);
+      const previous = await turns.getByCommand(commandID);
+      if (previous?.command.kind === "project-message" && previous.command.sourceCommit) {
+        return previous.command.sourceCommit;
+      }
+      if (!knowledge)
+        throw new CommandError("unavailable", "Project code research is unavailable.");
+      return (await knowledge.codePaths(projectID, "", userID)).commitSha;
+    }
+    if (
+      intent !== undefined ||
+      !ticketID ||
+      contextID ||
+      !knowledge ||
+      !(await access.canDevelop(userID, projectID))
+    ) {
+      return undefined;
+    }
+    const previous = await turns.getByCommand(commandID);
+    if (previous?.command.kind === "project-message") return previous.command.sourceCommit;
+    if (await hasCurrentTechnicalDesign(database, ticketID)) {
+      return (await knowledge.codePaths(projectID, "", userID)).commitSha;
+    }
+    return undefined;
+  }
+
+  async function observeActiveTurn(params: {
+    active: { done: Promise<void>; isDeveloperRestricted: () => boolean };
+    turnID: string;
+    projectID: string;
+    userID: string;
+    observer: ProjectResponseObserver;
+    signal: AbortSignal;
+  }): Promise<boolean> {
+    const { active, turnID, projectID, userID, observer, signal } = params;
+    const authorizeObserver = async () => {
+      await access.requireProject(userID, projectID);
+      if (active.isDeveloperRestricted()) await access.requireDevelopment(userID, projectID);
+    };
+    await authorizeObserver();
+    const settledReason = Symbol("turn-settled");
+    const observeAbort = new AbortController();
+    const relaySignal = () => observeAbort.abort(signal.reason);
+    if (signal.aborted) observeAbort.abort(signal.reason);
+    else signal.addEventListener("abort", relaySignal, { once: true });
+    const stopOnSettle = () => observeAbort.abort(settledReason);
+    void active.done.then(stopOnSettle, stopOnSettle);
+    const currentProgress = progress.get(turnID);
+    if (currentProgress) observer.progress?.(turnID, currentProgress);
+    let unsubscribeProgress: (() => Promise<void>) | undefined;
+    try {
+      const streamRuntime = await getStreamRuntime();
+      unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
+        if (!observeAbort.signal.aborted) observer.progress?.(turnID, value);
+      });
+      await streamRuntime.observeAnswerText(turnID, {
+        signal: observeAbort.signal,
+        authorize: authorizeObserver,
+        onText: (text) => observer.answerText(turnID, text),
+      });
+    } catch (cause) {
+      const settled = observeAbort.signal.aborted && observeAbort.signal.reason === settledReason;
+      if (!settled) {
+        if (signal.aborted) return false;
+        throw cause;
+      }
+    } finally {
+      await unsubscribeProgress?.();
+      signal.removeEventListener("abort", relaySignal);
+    }
+    await waitForTurn(active.done, signal);
+    return !signal.aborted;
   }
 
   return {
@@ -285,31 +382,14 @@ export function createProjectAgentController(
       space?: NonTicketConversationSpace,
       studioFocus?: StudioFocus,
     ) {
-      let sourceCommit: string | undefined;
-      if (intent === "full-planning" || intent === "technical-planning") {
-        await access.requireDevelopment(userID, projectID);
-        const previous = await turns.getByCommand(commandID);
-        sourceCommit =
-          previous?.command.kind === "project-message" ? previous.command.sourceCommit : undefined;
-        if (!sourceCommit) {
-          if (!knowledge)
-            throw new CommandError("unavailable", "Project code research is unavailable.");
-          sourceCommit = (await knowledge.codePaths(projectID, "", userID)).commitSha;
-        }
-      } else if (
-        intent === undefined &&
-        ticketID &&
-        !contextID &&
-        knowledge &&
-        (await access.canDevelop(userID, projectID))
-      ) {
-        const previous = await turns.getByCommand(commandID);
-        if (previous?.command.kind === "project-message") {
-          sourceCommit = previous.command.sourceCommit;
-        } else if (await hasCurrentTechnicalDesign(database, ticketID)) {
-          sourceCommit = (await knowledge.codePaths(projectID, "", userID)).commitSha;
-        }
-      }
+      const sourceCommit = await resolveMessageSourceCommit({
+        projectID,
+        ticketID,
+        userID,
+        commandID,
+        intent,
+        contextID,
+      });
       const { turn } = await admitProjectTurn(admissionDeps, {
         kind: "project-message",
         commandId: commandID,
@@ -390,45 +470,15 @@ export function createProjectAgentController(
 
       const active = activeTurns.get(turnID);
       if (active) {
-        const authorizeObserver = async () => {
-          await access.requireProject(userID, projectID);
-          if (active.isDeveloperRestricted()) await access.requireDevelopment(userID, projectID);
-        };
-        await authorizeObserver();
-        const settledReason = Symbol("turn-settled");
-        const observeAbort = new AbortController();
-        const relaySignal = () => observeAbort.abort(signal.reason);
-        if (signal.aborted) observeAbort.abort(signal.reason);
-        else signal.addEventListener("abort", relaySignal, { once: true });
-        const stopOnSettle = () => observeAbort.abort(settledReason);
-        void active.done.then(stopOnSettle, stopOnSettle);
-        const currentProgress = progress.get(turnID);
-        if (currentProgress) observer.progress?.(turnID, currentProgress);
-        let unsubscribeProgress: (() => Promise<void>) | undefined;
-        try {
-          const streamRuntime = await getStreamRuntime();
-          unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
-            if (!observeAbort.signal.aborted) observer.progress?.(turnID, value);
-          });
-          await streamRuntime.observeAnswerText(turnID, {
-            signal: observeAbort.signal,
-            authorize: authorizeObserver,
-            onText: (text) => observer.answerText(turnID, text),
-          });
-        } catch (cause) {
-          if (observeAbort.signal.aborted && observeAbort.signal.reason === settledReason) {
-            // Turn settled before or without completing a resumable answer stream.
-          } else if (signal.aborted) {
-            return null;
-          } else {
-            throw cause;
-          }
-        } finally {
-          await unsubscribeProgress?.();
-          signal.removeEventListener("abort", relaySignal);
-        }
-        await waitForTurn(active.done, signal);
-        if (signal.aborted) return null;
+        const completed = await observeActiveTurn({
+          active,
+          turnID,
+          projectID,
+          userID,
+          observer,
+          signal,
+        });
+        if (!completed) return null;
       }
       await access.requireProject(userID, projectID);
       return view(await readConversation(database, root.id, resolvedContextID), userID);

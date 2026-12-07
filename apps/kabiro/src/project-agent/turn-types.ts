@@ -1,9 +1,9 @@
+import type { createDatabase } from "#db/client";
 import type { AgentTurnCommand } from "#domain/conversation/agent-turn";
 import type { ProjectAgentProgress } from "#domain/conversation/turn-observation";
-import type { createDatabase } from "#db/client";
 import type { createAccessController } from "../access/api";
 import type { createAgentTurnStore, createUsageObservations } from "../agent/api";
-import type { ConversationEntry } from "../conversations/api";
+import type { BroadcastPhraser, ConversationEntry } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
@@ -61,6 +61,7 @@ export type ProjectTurnExecutionDeps = {
   knowledge?: ProjectKnowledgeTools;
   mcp?: ReturnType<typeof createMCPConnections>;
   coordinator?: WorkerCoordinator;
+  broadcastPhraser?: BroadcastPhraser;
 };
 
 export function filterVisibleEntries(history: ConversationEntry[], developer: boolean) {

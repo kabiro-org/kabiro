@@ -65,6 +65,43 @@ export function modelEnvironment() {
   };
 }
 
+function validateProjectModelRules(input: ProjectModelSettings, system: ModelSettingsView) {
+  for (const role of modelRoles) {
+    const rule = input[role];
+    const parent = system.rules[role];
+    const defaultId = role === "planning" ? system.planningModelId : system.buildModelId;
+    if (rule.models?.some((id) => !parent.models.includes(id) || !system.models.includes(id)))
+      throw new CommandError("conflict", "Project rules cannot widen the approved System models");
+    if (
+      !parent.allowOverride &&
+      (rule.allowOverride === true || (rule.modelId !== null && rule.modelId !== defaultId))
+    )
+      throw new CommandError("conflict", "Project rules cannot unlock a System restriction");
+    const chosenId = rule.modelId ?? defaultId;
+    if (!(rule.models ?? parent.models).includes(chosenId) || !system.models.includes(chosenId))
+      throw new CommandError("conflict", "The Project default must be an approved permitted model");
+  }
+}
+
+function validateSystemModelDefaults(
+  input: z.input<typeof modelDefaultsInput>,
+  current: ModelSettingsView,
+) {
+  const models = current.models;
+  if (!models.includes(input.planningModelId) || !models.includes(input.buildModelId))
+    throw new CommandError("conflict", "Choose a model from the approved catalogue");
+  const rules = modelRulesInput.parse(input.rules ?? current.rules);
+  for (const role of modelRoles) {
+    const id = role === "planning" ? input.planningModelId : input.buildModelId;
+    if (
+      rules[role].models.some((item) => !models.includes(item)) ||
+      !rules[role].models.includes(id)
+    )
+      throw new CommandError("conflict", "System defaults must use approved permitted models");
+  }
+  return rules;
+}
+
 export function createModelSettingsController(
   database: ReturnType<typeof createDatabase>,
   environment = modelEnvironment(),
@@ -280,29 +317,7 @@ export function createModelSettingsController(
         await projectAuthorityIn(sql, userID, projectID, true);
         const db = drizzleTransaction(sql);
         const system = await get(sql);
-        for (const role of modelRoles) {
-          const rule = input[role];
-          const parent = system.rules[role];
-          const defaultId = role === "planning" ? system.planningModelId : system.buildModelId;
-          if (rule.models?.some((id) => !parent.models.includes(id) || !system.models.includes(id)))
-            throw new CommandError(
-              "conflict",
-              "Project rules cannot widen the approved System models",
-            );
-          if (
-            !parent.allowOverride &&
-            (rule.allowOverride === true || (rule.modelId !== null && rule.modelId !== defaultId))
-          )
-            throw new CommandError("conflict", "Project rules cannot unlock a System restriction");
-          if (
-            !(rule.models ?? parent.models).includes(rule.modelId ?? defaultId) ||
-            !system.models.includes(rule.modelId ?? defaultId)
-          )
-            throw new CommandError(
-              "conflict",
-              "The Project default must be an approved permitted model",
-            );
-        }
+        validateProjectModelRules(input, system);
         const [changed] =
           input.version === 0
             ? await db
@@ -404,21 +419,7 @@ export function createModelSettingsController(
           .for("share");
         if (!manager) throw new CommandError("forbidden", "System Manager access required");
         const current = await get(sql);
-        const models = current.models;
-        if (!models.includes(input.planningModelId) || !models.includes(input.buildModelId))
-          throw new CommandError("conflict", "Choose a model from the approved catalogue");
-        const rules = modelRulesInput.parse(input.rules ?? current.rules);
-        for (const role of modelRoles) {
-          const id = role === "planning" ? input.planningModelId : input.buildModelId;
-          if (
-            rules[role].models.some((id) => !models.includes(id)) ||
-            !rules[role].models.includes(id)
-          )
-            throw new CommandError(
-              "conflict",
-              "System defaults must use approved permitted models",
-            );
-        }
+        const rules = validateSystemModelDefaults(input, current);
         const [changed] =
           input.version === 0
             ? await db

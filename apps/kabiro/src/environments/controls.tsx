@@ -3,6 +3,7 @@ import { createSignal, Show } from "solid-js";
 import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Input } from "../ui/input";
 import { Menu, MenuContent, MenuItem } from "../ui/menu";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsAuthorityBadge, SettingsScopeTabs } from "../ui/settings-controls";
@@ -132,15 +133,13 @@ export function EnvironmentFilterToolbar(props: {
     >
       <label class="environment-search relative flex items-center gap-2 text-xs min-w-0 [&>svg]:absolute [&>svg]:left-3 [&>svg]:pointer-events-none [&>svg]:text-ink-muted">
         <Icon name="search" />
-        <input
+        <Input
           type="search"
           class="h-auto pl-10 max-[600px]:min-h-11"
           aria-label={t("settingsCore.envSearchAria")}
           placeholder={t("settingsCore.envSearchPlaceholder")}
           value={props.filters.search}
-          onInput={(event) =>
-            props.onFiltersChange((f) => ({ ...f, search: event.currentTarget.value }))
-          }
+          onValueChange={(search) => props.onFiltersChange((f) => ({ ...f, search }))}
         />
       </label>
       <button

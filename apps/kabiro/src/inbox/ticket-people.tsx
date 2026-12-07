@@ -8,6 +8,7 @@ import {
   setTicketResponsibility,
 } from "../server-functions/inbox";
 import { serverCall } from "../server-functions/result";
+import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { observeKabiroRead } from "../zero/reads";
 import type { TicketAttention } from "./contracts";
@@ -80,13 +81,13 @@ function TicketPeople(props: {
           </div>
           <div class="ticket-picker-search flex items-center gap-2 rounded-xs border border-line-subtle bg-input px-2.5 py-1 [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted">
             <Icon name="search" />
-            <input
+            <Input
               type="search"
               class="min-h-0 w-full min-w-0 border-0 bg-transparent px-0 py-1 text-sm shadow-none outline-none pointer-coarse:min-h-11 pointer-coarse:text-lg"
               aria-label={t("knowledge.inboxSearchMembers")}
               placeholder={t("knowledge.inboxTypeName")}
               value={query()}
-              onInput={(event) => setQuery(event.currentTarget.value)}
+              onValueChange={setQuery}
             />
           </div>
           <div class="ticket-picker-options grid max-h-60 gap-0.5 overflow-auto py-1">

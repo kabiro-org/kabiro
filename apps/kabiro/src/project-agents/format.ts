@@ -119,100 +119,94 @@ function normalizeEvalCase(raw: {
   return { name, prompt, expected };
 }
 
-/**
- * Parses a batch of agent eval test cases from either a JSON array
- * (`[{ name, prompt, expected }]`) or CSV text (`name,prompt,expected` with optional header
- * and RFC-4180 quoted fields).
- */
-export function parseEvalImportText(raw: string): EvalImportParseResult {
-  const text = raw.replace(/^\uFEFF/, "").trim();
-  if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
+function extractJsonEvalList(parsed: unknown): unknown[] | null {
+  if (Array.isArray(parsed)) return parsed;
+  if (!parsed || typeof parsed !== "object") return null;
+  if ("cases" in parsed && Array.isArray(parsed.cases)) return parsed.cases;
+  if ("evals" in parsed && Array.isArray(parsed.evals)) return parsed.evals;
+  return null;
+}
 
-  if (text.startsWith("[") || text.startsWith("{")) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      return { ok: false, error: "Invalid JSON: check brackets and quotes." };
-    }
-    const list = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === "object" && "cases" in parsed && Array.isArray(parsed.cases)
-        ? parsed.cases
-        : parsed && typeof parsed === "object" && "evals" in parsed && Array.isArray(parsed.evals)
-          ? parsed.evals
-          : null;
-    if (!list) {
-      return {
-        ok: false,
-        error: "Expected a JSON array of { name, prompt, expected } objects.",
-      };
-    }
-    if (list.length === 0) return { ok: false, error: "No test cases found." };
-    if (list.length > MAX_IMPORT_EVAL_CASES) {
-      return {
-        ok: false,
-        error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
-      };
-    }
-
-    const cases: ParsedEvalCase[] = [];
-    for (let i = 0; i < list.length; i += 1) {
-      const entry = list[i];
-      const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
-      const rawName = record?.["name"];
-      const rawPrompt = record?.["prompt"];
-      const rawExpected = record?.["expected"];
-      if (
-        typeof rawName !== "string" ||
-        typeof rawPrompt !== "string" ||
-        typeof rawExpected !== "string"
-      ) {
-        return {
-          ok: false,
-          error: `Row ${i + 1} must include name, prompt, and expected.`,
-        };
-      }
-      const normalized = normalizeEvalCase({
-        name: rawName,
-        prompt: rawPrompt,
-        expected: rawExpected,
-      });
-      if (!normalized) {
-        return {
-          ok: false,
-          error: `Row ${i + 1} must include non-empty name, prompt, and expected.`,
-        };
-      }
-      cases.push(normalized);
-    }
-    return { ok: true, cases };
+function parseEvalImportJson(text: string): EvalImportParseResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "Invalid JSON: check brackets and quotes." };
+  }
+  const list = extractJsonEvalList(parsed);
+  if (!list) {
+    return {
+      ok: false,
+      error: "Expected a JSON array of { name, prompt, expected } objects.",
+    };
+  }
+  if (list.length === 0) return { ok: false, error: "No test cases found." };
+  if (list.length > MAX_IMPORT_EVAL_CASES) {
+    return {
+      ok: false,
+      error: `Import supports up to ${MAX_IMPORT_EVAL_CASES} test cases at once.`,
+    };
   }
 
+  const cases: ParsedEvalCase[] = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const entry = list[i];
+    const record = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : null;
+    const rawName = record?.["name"];
+    const rawPrompt = record?.["prompt"];
+    const rawExpected = record?.["expected"];
+    if (
+      typeof rawName !== "string" ||
+      typeof rawPrompt !== "string" ||
+      typeof rawExpected !== "string"
+    ) {
+      return {
+        ok: false,
+        error: `Row ${i + 1} must include name, prompt, and expected.`,
+      };
+    }
+    const normalized = normalizeEvalCase({
+      name: rawName,
+      prompt: rawPrompt,
+      expected: rawExpected,
+    });
+    if (!normalized) {
+      return {
+        ok: false,
+        error: `Row ${i + 1} must include non-empty name, prompt, and expected.`,
+      };
+    }
+    cases.push(normalized);
+  }
+  return { ok: true, cases };
+}
+
+function detectCsvColumns(firstRow: readonly string[]) {
+  const normalized = firstRow.map((cell) => cell.trim().toLowerCase());
+  const headerName = normalized.findIndex((c) => c === "name" || c === "title" || c === "test");
+  const headerPrompt = normalized.findIndex(
+    (c) => c === "prompt" || c === "input" || c === "message",
+  );
+  const headerExpected = normalized.findIndex(
+    (c) => c === "expected" || c === "expectation" || c === "criteria",
+  );
+  if (headerName !== -1 && headerPrompt !== -1 && headerExpected !== -1) {
+    return {
+      nameIdx: headerName,
+      promptIdx: headerPrompt,
+      expectedIdx: headerExpected,
+      startRow: 1,
+    };
+  }
+  return { nameIdx: 0, promptIdx: 1, expectedIdx: 2, startRow: 0 };
+}
+
+function parseEvalImportCsv(text: string): EvalImportParseResult {
   const rows = parseCsvRows(text);
   if (rows.length === 0) return { ok: false, error: "No test cases found." };
 
-  let nameIdx = 0;
-  let promptIdx = 1;
-  let expectedIdx = 2;
-  let startRow = 0;
-
-  const firstRow = rows[0]?.map((cell) => cell.trim().toLowerCase()) ?? [];
-  const headerName = firstRow.findIndex((c) => c === "name" || c === "title" || c === "test");
-  const headerPrompt = firstRow.findIndex(
-    (c) => c === "prompt" || c === "input" || c === "message",
-  );
-  const headerExpected = firstRow.findIndex(
-    (c) => c === "expected" || c === "expectation" || c === "criteria",
-  );
-
-  if (headerName !== -1 && headerPrompt !== -1 && headerExpected !== -1) {
-    nameIdx = headerName;
-    promptIdx = headerPrompt;
-    expectedIdx = headerExpected;
-    startRow = 1;
-  }
-
+  const { nameIdx, promptIdx, expectedIdx, startRow } = detectCsvColumns(rows[0] ?? []);
   const dataRows = rows.slice(startRow);
   if (dataRows.length === 0) return { ok: false, error: "No test cases found after header row." };
   if (dataRows.length > MAX_IMPORT_EVAL_CASES) {
@@ -240,4 +234,16 @@ export function parseEvalImportText(raw: string): EvalImportParseResult {
   }
 
   return { ok: true, cases };
+}
+
+/**
+ * Parses a batch of agent eval test cases from either a JSON array
+ * (`[{ name, prompt, expected }]`) or CSV text (`name,prompt,expected` with optional header
+ * and RFC-4180 quoted fields).
+ */
+export function parseEvalImportText(raw: string): EvalImportParseResult {
+  const text = raw.replace(/^\uFEFF/, "").trim();
+  if (!text) return { ok: false, error: "Paste JSON or CSV rows to import." };
+  if (text.startsWith("[") || text.startsWith("{")) return parseEvalImportJson(text);
+  return parseEvalImportCsv(text);
 }

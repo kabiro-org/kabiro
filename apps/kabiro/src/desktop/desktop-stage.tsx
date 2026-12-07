@@ -28,16 +28,29 @@ import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 import { WindowHeader } from "./window-header";
 
 const SettingsWorkspace = lazy(async () => ({
-  default: (await import("../settings-workspace")).SettingsWorkspace,
+  default: (await import("./settings-workspace")).SettingsWorkspace,
 }));
+
+const SPLIT_HYSTERESIS_PX = 32;
+const DRAG_LEAVE_GRACE_MS = 90;
+
+function isDockDrag(event: DragEvent): boolean {
+  const types = event.dataTransfer?.types;
+  return Boolean(types && Array.from(types).some((type) => type.toLowerCase() === DOCK_DRAG_MIME));
+}
+
+function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "left" | "right" {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const mid = rect.left + rect.width / 2;
+  if (current === "left") return event.clientX > mid + SPLIT_HYSTERESIS_PX ? "right" : "left";
+  if (current === "right") return event.clientX < mid - SPLIT_HYSTERESIS_PX ? "left" : "right";
+  return event.clientX < mid ? "left" : "right";
+}
 
 export function DesktopStage(props: { models: KabiroViewModels }) {
   const doc = untrack(() => props.models.documentWindowModel);
   const assistant = untrack(() => props.models.assistantPanelModel);
   const headerMenu = createContextMenu();
-
-  const SPLIT_HYSTERESIS_PX = 32;
-  const DRAG_LEAVE_GRACE_MS = 90;
 
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
@@ -125,6 +138,33 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
   const hasTicketIDE = () => Boolean(doc.selectedChange() && doc.canDevelopProject());
   const projectName = () => doc.selectedProject()?.name ?? t("desktop.project");
 
+  function expandChatPane() {
+    if (space() === "ticket") {
+      doc.closeTicketArtifact();
+    } else if (space() === "chat") {
+      doc.setSecondaryPane(null);
+      doc.setRuntimeSplit("none");
+    } else {
+      doc.openOrchestrator(false, { full: true });
+    }
+  }
+
+  function expandRuntimePane(slot: "ide" | "preview") {
+    const isCurrent = slot === "ide" ? space() === "my-ide" : space() === "live-app";
+    if (isCurrent) {
+      doc.setSecondaryPane(null);
+      doc.setRuntimeSplit("none");
+      return;
+    }
+    if (slot === "ide") {
+      if (space() === "ticket" && hasTicketIDE()) void doc.openTicketIDE(false);
+      else doc.openIDESpace(false);
+      return;
+    }
+    if (space() === "ticket" && hasTicketPreview()) void doc.openTicketPreview(false);
+    else doc.openPreviewSpace(false);
+  }
+
   function expandPane(slot: SplitPaneSlot) {
     doc.setPanesSwapped(false);
     if (slot === "board") {
@@ -132,36 +172,11 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
       return;
     }
     if (slot === "chat") {
-      if (space() === "ticket") {
-        doc.closeTicketArtifact();
-      } else if (space() === "chat") {
-        doc.setSecondaryPane(null);
-        doc.setRuntimeSplit("none");
-      } else {
-        doc.openOrchestrator(false, { full: true });
-      }
+      expandChatPane();
       return;
     }
-    if (slot === "ide") {
-      if (space() === "my-ide") {
-        doc.setSecondaryPane(null);
-        doc.setRuntimeSplit("none");
-      } else if (space() === "ticket" && hasTicketIDE()) {
-        void doc.openTicketIDE(false);
-      } else {
-        doc.openIDESpace(false);
-      }
-      return;
-    }
-    if (slot === "preview") {
-      if (space() === "live-app") {
-        doc.setSecondaryPane(null);
-        doc.setRuntimeSplit("none");
-      } else if (space() === "ticket" && hasTicketPreview()) {
-        void doc.openTicketPreview(false);
-      } else {
-        doc.openPreviewSpace(false);
-      }
+    if (slot === "ide" || slot === "preview") {
+      expandRuntimePane(slot);
       return;
     }
     doc.setSecondaryPane(null);
@@ -172,40 +187,42 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
     }
   }
 
+  function closeChatPane() {
+    doc.setSecondaryPane(null);
+    doc.setTicketChatOpen(false);
+    if (space() === "chat") {
+      doc.openBoard();
+    } else if (space() === "ticket" && doc.ticketArtifactMode() === "none") {
+      doc.setTicketArtifactMode("document");
+    }
+  }
+
   function closePane(slot: SplitPaneSlot) {
     if (slot === "chat") {
-      doc.setSecondaryPane(null);
-      doc.setTicketChatOpen(false);
-      if (space() === "chat") {
-        doc.openBoard();
-      } else if (space() === "ticket" && doc.ticketArtifactMode() === "none") {
-        doc.setTicketArtifactMode("document");
-      }
+      closeChatPane();
       return;
     }
     const current = layout();
     const activeTab = slot === "document" ? doc.activeWorkspaceTab() : undefined;
-    const shouldCloseTab =
-      Boolean(activeTab) && activeTab?.view !== "ide" && activeTab?.view !== "preview";
+    const closableTab =
+      activeTab && activeTab.view !== "ide" && activeTab.view !== "preview" ? activeTab : undefined;
     if (!current.split) {
-      if (shouldCloseTab && activeTab) doc.closeWorkspaceTab(activeTab.id);
+      if (closableTab) doc.closeWorkspaceTab(closableTab.id);
       else doc.openBoard();
       return;
     }
-    const remaining: SplitPaneSlot | null =
+    const remaining =
       current.primary === slot
         ? current.secondary
         : current.secondary === slot
           ? current.primary
           : null;
-    if (shouldCloseTab && activeTab) {
-      doc.closeWorkspaceTab(activeTab.id);
-    }
+    if (closableTab) doc.closeWorkspaceTab(closableTab.id);
     if (remaining) {
       expandPane(remaining);
       return;
     }
-    if (!shouldCloseTab) doc.openBoard();
+    if (!closableTab) doc.openBoard();
   }
 
   function openHeaderContextMenu(event: MouseEvent, slot: SplitPaneSlot) {
@@ -237,25 +254,6 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
       onSelect: () => closePane(slot),
     });
     headerMenu.open(event, t("desktop.windowActionsAria"), items);
-  }
-
-  function isDockDrag(event: DragEvent): boolean {
-    const types = event.dataTransfer?.types;
-    return Boolean(
-      types && Array.from(types).some((type) => type.toLowerCase() === DOCK_DRAG_MIME),
-    );
-  }
-
-  function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "left" | "right" {
-    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    const mid = rect.left + rect.width / 2;
-    if (current === "left") {
-      return event.clientX > mid + SPLIT_HYSTERESIS_PX ? "right" : "left";
-    }
-    if (current === "right") {
-      return event.clientX < mid - SPLIT_HYSTERESIS_PX ? "left" : "right";
-    }
-    return event.clientX < mid ? "left" : "right";
   }
 
   function handleDragEnter(event: DragEvent) {
@@ -320,6 +318,70 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
     return true;
   }
 
+  async function dropIntoSplit(
+    before: ReturnType<typeof layout>,
+    slot: SplitPaneSlot,
+    side: "left" | "right",
+    alreadyVisible: boolean,
+    open: (companion: SplitPaneSlot | null) => void | Promise<void>,
+  ) {
+    if (alreadyVisible && positionExistingPane(slot, side)) return;
+    const plan = planSplitDrop(before, slot, side);
+    await open(plan.companion);
+    applyDesiredLeft(plan.desiredLeft);
+  }
+
+  async function applyDockDropPayload(
+    payload: NonNullable<ReturnType<typeof readDockDragPayload>>,
+    before: ReturnType<typeof layout>,
+    side: "left" | "right",
+  ) {
+    switch (payload.kind) {
+      case "pane":
+        positionExistingPane(payload.slot, side);
+        return;
+      case "orchestrator":
+        await dropIntoSplit(before, "chat", side, true, (companion) =>
+          doc.openOrchestrator(true, { companion }),
+        );
+        return;
+      case "ide":
+        await dropIntoSplit(before, "ide", side, true, (companion) =>
+          doc.openIDESpace(true, companion),
+        );
+        return;
+      case "preview":
+        await dropIntoSplit(before, "preview", side, true, (companion) =>
+          doc.openPreviewSpace(true, companion),
+        );
+        return;
+      case "agents":
+        await dropIntoSplit(before, "document", side, space() === "agents", (companion) =>
+          doc.openAgentsSpace(true, companion),
+        );
+        return;
+      case "system":
+        await dropIntoSplit(before, "document", side, space() === "system", (companion) =>
+          doc.openSystemSpace(true, companion),
+        );
+        return;
+      case "wiki":
+        await dropIntoSplit(before, "document", side, space() === "wiki", (companion) =>
+          doc.openWikiSpace(true, companion),
+        );
+        return;
+      case "ticket":
+        await dropIntoSplit(
+          before,
+          "document",
+          side,
+          space() === "ticket" && doc.activeWorkspaceTab()?.ticketID === payload.ticketID,
+          (companion) => doc.openTicketBeside(payload.ticketID, companion),
+        );
+        return;
+    }
+  }
+
   async function handleDrop(event: DragEvent) {
     if (!isDockDrag(event) && !dockDragActive()) {
       resetDrag();
@@ -331,66 +393,7 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
     resetDrag();
     const payload = readDockDragPayload(event);
     if (!payload) return;
-
-    if (payload.kind === "pane") {
-      positionExistingPane(payload.slot, side);
-      return;
-    }
-
-    if (payload.kind === "orchestrator") {
-      if (positionExistingPane("chat", side)) return;
-      const plan = planSplitDrop(before, "chat", side);
-      await doc.openOrchestrator(true, { companion: plan.companion });
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "ide") {
-      if (positionExistingPane("ide", side)) return;
-      const plan = planSplitDrop(before, "ide", side);
-      await doc.openIDESpace(true, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "preview") {
-      if (positionExistingPane("preview", side)) return;
-      const plan = planSplitDrop(before, "preview", side);
-      await doc.openPreviewSpace(true, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "agents") {
-      if (space() === "agents" && positionExistingPane("document", side)) return;
-      const plan = planSplitDrop(before, "document", side);
-      doc.openAgentsSpace(true, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "system") {
-      if (space() === "system" && positionExistingPane("document", side)) return;
-      const plan = planSplitDrop(before, "document", side);
-      doc.openSystemSpace(true, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "wiki") {
-      if (space() === "wiki" && positionExistingPane("document", side)) return;
-      const plan = planSplitDrop(before, "document", side);
-      await doc.openWikiSpace(true, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-      return;
-    }
-    if (payload.kind === "ticket") {
-      if (
-        space() === "ticket" &&
-        doc.activeWorkspaceTab()?.ticketID === payload.ticketID &&
-        positionExistingPane("document", side)
-      ) {
-        return;
-      }
-      const plan = planSplitDrop(before, "document", side);
-      doc.openTicketBeside(payload.ticketID, plan.companion);
-      applyDesiredLeft(plan.desiredLeft);
-    }
+    await applyDockDropPayload(payload, before, side);
   }
 
   const documentTitle = () => {
@@ -514,7 +517,9 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
               onContextMenu={(event) => openHeaderContextMenu(event, "board")}
             />
           </Show>
-          <ProjectBoard model={props.models.projectBoardModel} visible={paneVisible("board")} />
+          <PaneBoundary>
+            <ProjectBoard model={props.models.projectBoardModel} visible={paneVisible("board")} />
+          </PaneBoundary>
         </div>
 
         {/* Document / Ticket / Wiki / Settings / Trash Pane */}
@@ -624,23 +629,25 @@ export function DesktopStage(props: { models: KabiroViewModels }) {
           inert={!paneVisible("chat")}
         >
           <Show when={paneVisible("chat") || space() === "chat" || space() === "ticket"}>
-            <AssistantPanel
-              model={assistant}
-              split={layout().split && !doc.narrowViewport()}
-              onToggleExpand={() => {
-                if (layout().split) {
-                  expandPane("chat");
-                } else if (space() === "ticket") {
-                  doc.setTicketArtifactMode("document");
-                  doc.setTicketChatOpen(true);
-                  doc.setSecondaryPane("chat");
-                } else {
-                  doc.openOrchestrator(true);
-                }
-              }}
-              onCloseWindow={() => closePane("chat")}
-              onHeaderContextMenu={(event) => openHeaderContextMenu(event, "chat")}
-            />
+            <PaneBoundary>
+              <AssistantPanel
+                model={assistant}
+                split={layout().split && !doc.narrowViewport()}
+                onToggleExpand={() => {
+                  if (layout().split) {
+                    expandPane("chat");
+                  } else if (space() === "ticket") {
+                    doc.setTicketArtifactMode("document");
+                    doc.setTicketChatOpen(true);
+                    doc.setSecondaryPane("chat");
+                  } else {
+                    doc.openOrchestrator(true);
+                  }
+                }}
+                onCloseWindow={() => closePane("chat")}
+                onHeaderContextMenu={(event) => openHeaderContextMenu(event, "chat")}
+              />
+            </PaneBoundary>
           </Show>
         </section>
       </TiledDesktopSplit>

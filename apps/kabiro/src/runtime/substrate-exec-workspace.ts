@@ -1,5 +1,5 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull, isNull, or } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { change, operation, runtimeAttempt, substrateProvision, substrateSource } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import { nativeSnapshot, SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
@@ -30,6 +30,211 @@ import { substrateWorkspaceGrantIn, substrateWorkspaceRevisionIn } from "./subst
 import { nativeInputStopIn } from "./substrate-input-stop";
 import { substrateResourceReservation } from "./substrate-resources";
 
+type ExecSQL = SubstrateExecContext["database"]["client"];
+type ExecTx = DatabaseTransaction;
+
+async function assertWorkspaceSuccessorEligible(ctx: SubstrateExecContext, sql: ExecSQL) {
+  const [prior] = await drizzleTransaction(sql)
+    .select({
+      id: runtimeAttempt.id,
+      generation: runtimeAttempt.generation,
+      state: runtimeAttempt.state,
+      actorUID: runtimeAttempt.actorUid,
+      sourceProtocol: expression<
+        string | null
+      >`${runtimeAttempt.bindingIntent}->>'sourceRestoreProtocol'`,
+      deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
+    })
+    .from(runtimeAttempt)
+    .where(
+      or(
+        ctx.workspaceID ? eq(runtimeAttempt.workspaceId, ctx.workspaceID) : undefined,
+        eq(runtimeAttempt.id, ctx.attemptID),
+      ),
+    )
+    .orderBy(desc(runtimeAttempt.generation))
+    .limit(1);
+  if (!prior) {
+    if (ctx.workspaceID && ctx.config.generation !== 1)
+      throw new Error("Native Workspace begins with generation one");
+    return;
+  }
+  const [retained] =
+    ctx.workspaceID && ctx.sources && prior.actorUID
+      ? await drizzleTransaction(sql)
+          .select({ workspaceID: substrateSource.workspaceId })
+          .from(substrateSource)
+          .innerJoin(
+            substrateProvision,
+            and(
+              eq(substrateProvision.ownerId, substrateSource.workspaceId),
+              eq(substrateProvision.kind, "workspace"),
+              eq(substrateProvision.generation, ctx.config.generation),
+            ),
+          )
+          .where(
+            and(
+              eq(substrateSource.workspaceId, ctx.workspaceID),
+              eq(substrateSource.owner, "service"),
+              eq(substrateSource.writable, true),
+              or(
+                and(
+                  eq(substrateSource.actorUid, prior.actorUID),
+                  isNotNull(substrateSource.checkpoint),
+                ),
+                expression`${prior.sourceProtocol === "2"} AND ${substrateSource.serviceBase} IS NOT NULL`,
+              ),
+            ),
+          )
+      : [];
+  if (
+    !retained ||
+    prior.id === ctx.attemptID ||
+    prior.generation + 1 !== ctx.config.generation ||
+    prior.state !== "stopped" ||
+    !prior.deleted
+  )
+    throw new Error("Native Workspace successor requires confirmed cleanup and independent Source");
+}
+
+async function createWorkspaceAttemptIntentIn(
+  ctx: SubstrateExecContext,
+  tx: ExecTx,
+  userID: string,
+) {
+  if (!ctx.workspaceID) throw new Error("Native Workspace identity is missing");
+  const db = drizzleTransaction(tx);
+  const grant = await substrateWorkspaceGrantIn(ctx.database, tx, ctx.workspaceID, userID, true);
+  const revision = await substrateWorkspaceRevisionIn(tx, ctx.workspaceID);
+  const [provision] = await db
+    .select({ revision: expression<string>`${substrateProvision.intent}->>'revision'` })
+    .from(substrateProvision)
+    .where(
+      and(
+        eq(substrateProvision.ownerId, ctx.workspaceID),
+        eq(substrateProvision.kind, "workspace"),
+        eq(substrateProvision.generation, ctx.config.generation),
+      ),
+    );
+  if (provision && provision.revision !== revision)
+    throw new CommandError(
+      "conflict",
+      "Workspace execution revision differs from its native provisioning intent",
+    );
+  await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
+  await db.insert(runtimeAttempt).values({
+    id: ctx.attemptID,
+    projectId: grant.projectID,
+    workspaceId: ctx.workspaceID,
+    changeId: grant.changeID,
+    generation: ctx.config.generation,
+    revision,
+    state: "create-intended",
+    parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
+    createIntendedAt: expression`now()`,
+    createdBy: userID,
+    atespace: ctx.atespace,
+    actorName: ctx.actorName,
+    bindingIntent: ctx.retainedIntent,
+  });
+}
+
+async function recordEnvironmentIntentIn(ctx: SubstrateExecContext, tx: ExecTx) {
+  if (!ctx.config.environment) return;
+  const environment =
+    "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
+  if (
+    ctx.isolated?.isolatedKind === "publication" &&
+    (environment !== "development" ||
+      ctx.config.environment.version !== 0 ||
+      ctx.config.environment.secretKey !== null)
+  )
+    throw new Error("Publication cannot inherit Project environments");
+  await drizzleTransaction(tx)
+    .insert(operation)
+    .values({
+      id: crypto.randomUUID(),
+      kind: "runtime.environment_intent",
+      scopeType: "runtime_attempt",
+      scopeId: ctx.attemptID,
+      idempotencyKey: `runtime.environment_intent:${ctx.attemptID}`,
+      state: "recorded",
+      payload: {
+        environment,
+        version: ctx.config.environment.version,
+        secretKey: ctx.config.environment.secretKey,
+      },
+    });
+}
+
+async function persistInitialStartIntentIn(
+  ctx: SubstrateExecContext,
+  sql: ExecSQL,
+  userID: string,
+  changeID: string | null,
+) {
+  await assertWorkspaceSuccessorEligible(ctx, sql);
+  await sql.begin(async (tx) => {
+    const db = drizzleTransaction(tx);
+    if (ctx.verificationID) {
+      await createVerificationStartIntentIn(ctx, tx, ctx.verificationID, userID);
+    } else if (ctx.isolated) {
+      await createIsolatedStartIntentIn(ctx, tx, ctx.isolated, userID);
+    } else {
+      await createWorkspaceAttemptIntentIn(ctx, tx, userID);
+    }
+    await recordEnvironmentIntentIn(ctx, tx);
+    if (ctx.config.declaredApps)
+      await db
+        .update(runtimeAttempt)
+        .set({ declaredApps: ctx.config.declaredApps })
+        .where(eq(runtimeAttempt.id, ctx.attemptID));
+    if (changeID)
+      await db
+        .update(change)
+        .set({
+          runtimeAttemptId: ctx.attemptID,
+          state: "starting",
+          failure: null,
+          version: expression`${change.version}+1`,
+        })
+        .where(eq(change.id, changeID));
+  });
+}
+
+async function createNativeActorOnce(ctx: SubstrateExecContext, sql: ExecSQL, userID: string) {
+  await currentGrant(ctx, sql, userID, true);
+  if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
+  await drizzleTransaction(sql)
+    .update(runtimeAttempt)
+    .set({ createAttemptedAt: expression`now()` })
+    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.createAttemptedAt)));
+  const saved = await binding(ctx, sql);
+  // Persisted above before dispatch. Errors remain unknown, not a second Create.
+  let created: unknown;
+  try {
+    created = await ctx.call("CreateActor", {
+      actor: {
+        metadata: ctx.ref,
+        actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
+        workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
+      },
+    });
+  } catch (error) {
+    if (
+      error instanceof SubstrateRPCError &&
+      ["AlreadyExists", "InvalidArgument"].includes(error.code)
+    )
+      await drizzleTransaction(sql)
+        .update(runtimeAttempt)
+        .set({ createRejected: true })
+        .where(eq(runtimeAttempt.id, ctx.attemptID));
+    throw error;
+  }
+  await remember(ctx, sql, saved, created);
+  return binding(ctx, sql);
+}
+
 export function startExecution(ctx: SubstrateExecContext, userID: string) {
   return locked(ctx, async (sql) => {
     const workspace = await currentGrant(ctx, sql, userID);
@@ -47,191 +252,14 @@ export function startExecution(ctx: SubstrateExecContext, userID: string) {
       .from(runtimeAttempt)
       .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNotNull(runtimeAttempt.atespace)));
     if (!existing) {
-      const [prior] = await drizzleTransaction(sql)
-        .select({
-          id: runtimeAttempt.id,
-          generation: runtimeAttempt.generation,
-          state: runtimeAttempt.state,
-          actorUID: runtimeAttempt.actorUid,
-          sourceProtocol: expression<
-            string | null
-          >`${runtimeAttempt.bindingIntent}->>'sourceRestoreProtocol'`,
-          deleted: expression<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
-        })
-        .from(runtimeAttempt)
-        .where(
-          or(
-            ctx.workspaceID ? eq(runtimeAttempt.workspaceId, ctx.workspaceID) : undefined,
-            eq(runtimeAttempt.id, ctx.attemptID),
-          ),
-        )
-        .orderBy(desc(runtimeAttempt.generation))
-        .limit(1);
-      if (prior) {
-        const [retained] =
-          ctx.workspaceID && ctx.sources && prior.actorUID
-            ? await drizzleTransaction(sql)
-                .select({ workspaceID: substrateSource.workspaceId })
-                .from(substrateSource)
-                .innerJoin(
-                  substrateProvision,
-                  and(
-                    eq(substrateProvision.ownerId, substrateSource.workspaceId),
-                    eq(substrateProvision.kind, "workspace"),
-                    eq(substrateProvision.generation, ctx.config.generation),
-                  ),
-                )
-                .where(
-                  and(
-                    eq(substrateSource.workspaceId, ctx.workspaceID),
-                    eq(substrateSource.owner, "service"),
-                    eq(substrateSource.writable, true),
-                    or(
-                      and(
-                        eq(substrateSource.actorUid, prior.actorUID),
-                        isNotNull(substrateSource.checkpoint),
-                      ),
-                      expression`${prior.sourceProtocol === "2"} AND ${substrateSource.serviceBase} IS NOT NULL`,
-                    ),
-                  ),
-                )
-            : [];
-        if (
-          !retained ||
-          prior.id === ctx.attemptID ||
-          prior.generation + 1 !== ctx.config.generation ||
-          prior.state !== "stopped" ||
-          !prior.deleted
-        )
-          throw new Error(
-            "Native Workspace successor requires confirmed cleanup and independent Source",
-          );
-      } else if (ctx.workspaceID && ctx.config.generation !== 1)
-        throw new Error("Native Workspace begins with generation one");
-      await sql.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        if (ctx.verificationID) {
-          await createVerificationStartIntentIn(ctx, tx, ctx.verificationID, userID);
-        } else if (ctx.isolated) {
-          await createIsolatedStartIntentIn(ctx, tx, ctx.isolated, userID);
-        } else {
-          if (!ctx.workspaceID) throw new Error("Native Workspace identity is missing");
-          const grant = await substrateWorkspaceGrantIn(
-            ctx.database,
-            tx,
-            ctx.workspaceID,
-            userID,
-            true,
-          );
-          const revision = await substrateWorkspaceRevisionIn(tx, ctx.workspaceID);
-          const [provision] = await db
-            .select({ revision: expression<string>`${substrateProvision.intent}->>'revision'` })
-            .from(substrateProvision)
-            .where(
-              and(
-                eq(substrateProvision.ownerId, ctx.workspaceID),
-                eq(substrateProvision.kind, "workspace"),
-                eq(substrateProvision.generation, ctx.config.generation),
-              ),
-            );
-          if (provision && provision.revision !== revision)
-            throw new CommandError(
-              "conflict",
-              "Workspace execution revision differs from its native provisioning intent",
-            );
-          await admitComputeIn(tx, ctx.config.projectID, substrateResourceReservation(ctx.config));
-          await db.insert(runtimeAttempt).values({
-            id: ctx.attemptID,
-            projectId: grant.projectID,
-            workspaceId: ctx.workspaceID,
-            changeId: grant.changeID,
-            generation: ctx.config.generation,
-            revision,
-            state: "create-intended",
-            parentConnectorTokenHash: hashConnectorToken(ctx.tokens.parent),
-            createIntendedAt: expression`now()`,
-            createdBy: userID,
-            atespace: ctx.atespace,
-            actorName: ctx.actorName,
-            bindingIntent: ctx.retainedIntent,
-          });
-        }
-        if (ctx.config.environment) {
-          const environment =
-            "isolatedID" in ctx.config ? ctx.config.environment.environment : "development";
-          if (
-            ctx.isolated?.isolatedKind === "publication" &&
-            (environment !== "development" ||
-              ctx.config.environment.version !== 0 ||
-              ctx.config.environment.secretKey !== null)
-          )
-            throw new Error("Publication cannot inherit Project environments");
-          await db.insert(operation).values({
-            id: crypto.randomUUID(),
-            kind: "runtime.environment_intent",
-            scopeType: "runtime_attempt",
-            scopeId: ctx.attemptID,
-            idempotencyKey: `runtime.environment_intent:${ctx.attemptID}`,
-            state: "recorded",
-            payload: {
-              environment,
-              version: ctx.config.environment.version,
-              secretKey: ctx.config.environment.secretKey,
-            },
-          });
-        }
-        if (ctx.config.declaredApps)
-          await db
-            .update(runtimeAttempt)
-            .set({ declaredApps: ctx.config.declaredApps })
-            .where(eq(runtimeAttempt.id, ctx.attemptID));
-        if (workspace.changeID)
-          await db
-            .update(change)
-            .set({
-              runtimeAttemptId: ctx.attemptID,
-              state: "starting",
-              failure: null,
-              version: expression`${change.version}+1`,
-            })
-            .where(eq(change.id, workspace.changeID));
-      });
+      await persistInitialStartIntentIn(ctx, sql, userID, workspace.changeID);
     }
     let saved = await binding(ctx, sql);
     if (saved.stopping || saved.deleting || saved.deleted)
       throw new Error("Native name is retired; it cannot be recreated");
     await profile(ctx);
     if (!saved.attemptedAt) {
-      await currentGrant(ctx, sql, userID, true);
-      if (await getActor(ctx)) throw new Error("Foreign or already-existing Actor was not adopted");
-      await drizzleTransaction(sql)
-        .update(runtimeAttempt)
-        .set({ createAttemptedAt: expression`now()` })
-        .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.createAttemptedAt)));
-      saved = await binding(ctx, sql);
-      // Persisted above before dispatch. Errors remain unknown, not a second Create.
-      let created: unknown;
-      try {
-        created = await ctx.call("CreateActor", {
-          actor: {
-            metadata: ctx.ref,
-            actorTemplate: { atespace: ctx.atespace, name: ctx.templateName },
-            workerSelector: { matchLabels: ctx.retainedIntent.actorSelector },
-          },
-        });
-      } catch (error) {
-        if (
-          error instanceof SubstrateRPCError &&
-          ["AlreadyExists", "InvalidArgument"].includes(error.code)
-        )
-          await drizzleTransaction(sql)
-            .update(runtimeAttempt)
-            .set({ createRejected: true })
-            .where(eq(runtimeAttempt.id, ctx.attemptID));
-        throw error;
-      }
-      await remember(ctx, sql, saved, created);
-      saved = await binding(ctx, sql);
+      saved = await createNativeActorOnce(ctx, sql, userID);
     }
     let actor = await observe(ctx, sql, saved);
     await requireSettledBootstrap(ctx, sql, saved, actor.status.lastAssignedGeneration);

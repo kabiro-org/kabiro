@@ -59,10 +59,11 @@ export function createSetupInspection(input: {
   }): Promise<ResolvedModelConnection>;
   ready(projectID: string, userID: string): Promise<void>;
   generate?: typeof inspectConfiguration;
+  access?: ReturnType<typeof createAccessController>;
 }) {
   const sql = input.database.client;
   const db = input.database.db;
-  const access = createAccessController(input.database);
+  const access = input.access ?? createAccessController(input.database);
   const executions = new Map<string, Promise<void>>();
   const aborts = new Map<string, AbortController>();
 

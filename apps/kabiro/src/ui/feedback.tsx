@@ -116,6 +116,7 @@ export function CopyButton(props: {
           <span
             class="copy-feedback-label"
             data-reserve={props.label ?? t("common.copy")}
+            data-reserve-error={t("common.copyFailed")}
             aria-hidden="true"
           >
             <span>{localizedCopyFeedbackLabel(clipboard.state(), props.label)}</span>
@@ -165,13 +166,12 @@ export function PaneBoundary(props: {
                 ? t("common.appUpdatedReload")
                 : (props.errorLabel ?? plainErrorFor(cause))}
             </p>
-            <button
-              type="button"
+            <Button
               class="quiet-button"
               onClick={() => (staleChunk ? window.location.reload() : reset())}
             >
               {staleChunk ? t("common.reloadPage") : t("common.retry")}
-            </button>
+            </Button>
           </div>
         );
       }}

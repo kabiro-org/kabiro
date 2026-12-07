@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createPublicKey, createVerify } from "node:crypto";
 import type { DeployTargetView } from "#domain/project/deploy-targets";
 import { createKabiroDeployOidcIssuer } from "./oidc";
+import { buildLocalRunnerProcessEnv } from "./pulumi-local";
+import { buildRunnerShellScript, shellQuote } from "./pulumi-output";
 import {
   buildRunnerEnvironment,
   createPulumiDeployRunner,
@@ -419,12 +421,13 @@ describe("Pulumi deploy runner", () => {
       value: "/home/pulumi/.pulumi",
     });
     const script = pod.spec.containers[0]?.command[2] ?? "";
+    expect(script).toContain(`WORKDIR="\${KABIRO_PULUMI_WORKDIR:-/tmp/kabiro-repo}"`);
     expect(script).toContain("pulumi preview --refresh --json");
     expect(script).not.toContain("pulumi refresh --yes");
     expect(script).toContain("file://*) mkdir -p");
-    expect(script).toContain('pulumi config set "region" "$KABIRO_STACK_CFG_0"');
+    expect(script).toContain("pulumi config set 'region' \"$KABIRO_STACK_CFG_0\"");
     expect(script).toContain(
-      'printf \'%s\' "$KABIRO_TARGET_SECRET_DATABASE_URL" | pulumi config set --secret "database_url"',
+      "printf '%s' \"$KABIRO_TARGET_SECRET_DATABASE_URL\" | pulumi config set --secret 'database_url'",
     );
 
     // Simulate async start -> poll (Running) -> poll (Succeeded + Namespace DELETE)
@@ -676,5 +679,61 @@ describe("Pulumi deploy runner", () => {
     expect(wifJson.service_account_impersonation_url).toContain(
       encodeURIComponent("deployer@shop.iam.gserviceaccount.com"),
     );
+  });
+
+  test.each([
+    { raw: "infra", expected: "'infra'" },
+    { raw: "it's-quoted", expected: "'it'\\''s-quoted'" },
+    { raw: "$(id)`whoami`$HOME", expected: "'$(id)`whoami`$HOME'" },
+    { raw: 'a"b\\c;d|e&f', expected: "'a\"b\\c;d|e&f'" },
+  ])("shellQuote and buildRunnerShellScript safely POSIX-quote $raw", ({ raw, expected }) => {
+    expect(shellQuote(raw)).toBe(expected);
+    const script = buildRunnerShellScript({
+      mode: "plan",
+      commitSha: raw,
+      workingDir: raw,
+      stackName: raw,
+      stackConfigEntries: [{ key: raw, envVar: "KABIRO_STACK_CFG_0" }],
+      secretConfigEntries: [{ key: raw, envVar: "KABIRO_TARGET_SECRET_0" }],
+    });
+    expect(script).toContain(`WORKDIR="\${KABIRO_PULUMI_WORKDIR:-/tmp/kabiro-repo}"`);
+    expect(script).toContain(`git -C "$WORKDIR" fetch --depth 1 -q origin ${expected}`);
+    expect(script).toContain(`cd "$WORKDIR"/${expected}`);
+    expect(script).toContain(`pulumi stack select ${expected} --create --non-interactive`);
+    expect(script).toContain(`pulumi config set ${expected} "$KABIRO_STACK_CFG_0"`);
+    expect(script).toContain(`pulumi config set --secret ${expected} --non-interactive`);
+  });
+
+  test.each([
+    "DATABASE_URL",
+    "KABIRO_AUTH_SECRET",
+    "KABIRO_ADMIN_PASSWORD",
+    "KABIRO_FORGEJO_TOKEN",
+    "KABIRO_FORGEJO_ADMIN_TOKEN",
+    "KABIRO_MODEL_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+  ])("buildLocalRunnerProcessEnv strips control-plane secret %s from child env", (secretKey) => {
+    const childEnv = buildLocalRunnerProcessEnv(
+      {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/runner",
+        TMPDIR: "/tmp/custom",
+        HTTPS_PROXY: "http://proxy.internal:8080",
+        [secretKey]: "super-secret-control-plane-value",
+      },
+      { PULUMI_BACKEND_URL: "file:///tmp/state" },
+      {
+        repositoryCloneUrl: "http://forge/repo.git",
+        workdir: "/tmp/kabiro-pulumi-123/repo",
+      },
+    );
+    expect(childEnv[secretKey]).toBeUndefined();
+    expect(childEnv["PATH"]).toBe("/usr/bin:/bin");
+    expect(childEnv["HOME"]).toBe("/home/runner");
+    expect(childEnv["TMPDIR"]).toBe("/tmp/custom");
+    expect(childEnv["HTTPS_PROXY"]).toBe("http://proxy.internal:8080");
+    expect(childEnv["PULUMI_BACKEND_URL"]).toBe("file:///tmp/state");
+    expect(childEnv["KABIRO_REPO_CLONE_URL"]).toBe("http://forge/repo.git");
+    expect(childEnv["KABIRO_PULUMI_WORKDIR"]).toBe("/tmp/kabiro-pulumi-123/repo");
   });
 });

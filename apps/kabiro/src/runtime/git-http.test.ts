@@ -268,4 +268,52 @@ describe("Project revision resolution", () => {
     );
     expect(await resolveRepositoryRevision(`file://${repository}`, "main")).not.toBe(first);
   });
+
+  test("injected forgeConfig resolves and proxies without reading KABIRO_FORGEJO_* env vars", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        return path.includes("/branches/")
+          ? Response.json({ name: "main", commit: { id: "b".repeat(40) } })
+          : new Response("injected-config-git");
+      },
+    });
+    const keys = [
+      "KABIRO_FORGEJO_API_URL",
+      "KABIRO_FORGEJO_PUBLIC_URL",
+      "KABIRO_FORGEJO_OWNER",
+      "KABIRO_FORGEJO_TOKEN",
+    ] as const;
+    const previous = keys.map((key) => process.env[key]);
+    for (const key of keys) delete process.env[key];
+    try {
+      const forgeConfig = {
+        apiURL: `${server.url}api/v1/`,
+        publicURL: "https://git.injected.invalid",
+        owner: "owned",
+        token: "injected-token",
+      };
+      const url = "https://git.injected.invalid/owned/source.git";
+      expect(await resolveRepositoryRevision(url, "main", forgeConfig)).toBe("b".repeat(40));
+      expect(
+        await prepareRuntimeRepository("injected-attempt", url, "b".repeat(40), forgeConfig),
+      ).toBe(url);
+      const response = await serveRuntimeRepository(
+        new Request("https://kabiro.test/source/info/refs?service=git-upload-pack"),
+        url,
+        "/source",
+        { forgeConfig },
+      );
+      expect(await response.text()).toBe("injected-config-git");
+    } finally {
+      for (const [index, key] of keys.entries()) {
+        const value = previous[index];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await server.stop(true);
+    }
+  });
 });

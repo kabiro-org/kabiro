@@ -103,6 +103,306 @@ export async function reviewChangeIn(
   return current;
 }
 
+type ReviewDrizzle = ReturnType<typeof drizzleTransaction>;
+type FeedbackCreatePayload = z.output<typeof feedbackCreateInput>;
+type FeedbackAnnotation = NonNullable<FeedbackCreatePayload["annotation"]>;
+type FeedbackToolCall = z.output<typeof feedbackToolCallInput>;
+type FeedbackUpdatePayload = z.output<typeof feedbackUpdateInput>;
+
+async function loadFeedbackForTool(db: ReviewDrizzle, selectedID: string, changeID: string) {
+  const messageEvent = alias(auditEvent, "message");
+  const [feedback] = await db
+    .select({
+      kind: reviewFeedback.kind,
+      version: reviewFeedback.version,
+      state: reviewFeedback.state,
+      mediaID: reviewFeedback.mediaId,
+      context: query<unknown>`jsonb_build_object('id',${reviewFeedback.id},
+      'commit',${reviewFeedback.commitSha},'annotation',${reviewFeedback.annotation},
+      'messages',(${db
+        .select({
+          messages: query`jsonb_agg(${messageEvent.payload}->>'body'
+        ORDER BY ${messageEvent.createdAt},${messageEvent.id})`,
+        })
+        .from(messageEvent)
+        .where(
+          and(
+            eq(messageEvent.kind, FEEDBACK_MESSAGE_KIND),
+            eq(messageEvent.scopeType, "review_feedback"),
+            eq(messageEvent.scopeId, query<string>`${reviewFeedback.id}::text`),
+          ),
+        )}))`,
+    })
+    .from(reviewFeedback)
+    .where(and(eq(reviewFeedback.id, selectedID), eq(reviewFeedback.changeId, changeID)));
+  return feedback;
+}
+
+async function handleFeedbackReadResult(
+  feedback: { context: unknown; mediaID: string | null },
+  mediaBytes?: (id: string) => Promise<Uint8Array>,
+): Promise<BuildBrowserResult> {
+  const text = JSON.stringify(feedback.context);
+  if (Buffer.byteLength(text) > 32_768)
+    throw new CommandError(
+      "conflict",
+      "This discussion exceeds the context read limit. Ask the human to summarize it in a new Thread.",
+    );
+  const result: BuildBrowserResult = { content: [{ type: "text", text }] };
+  if (feedback.mediaID && mediaBytes) {
+    try {
+      result.content.push({
+        type: "image",
+        mimeType: "image/jpeg",
+        data: Buffer.from(await mediaBytes(feedback.mediaID)).toString("base64"),
+      });
+    } catch {
+      result.content.push({
+        type: "text",
+        text: "Saved feedback image is unavailable. The complete discussion and saved source context are included; inspect the current App before claiming a fix.",
+      });
+    }
+  }
+  return result;
+}
+
+async function executeFeedbackToolInTx(
+  sql: DatabaseTransaction,
+  turnID: string,
+  call: FeedbackToolCall,
+  mediaBytes?: (id: string) => Promise<Uint8Array>,
+): Promise<BuildBrowserResult> {
+  const db = drizzleTransaction(sql);
+  const [bundle] = await db
+    .select({
+      changeID: query<string>`${auditEvent.payload}->>'changeId'`,
+      userID: auditEvent.actorId,
+      selection: query<
+        { id: string; version: number }[]
+      >`${auditEvent.payload}->'input'->'feedback'`,
+    })
+    .from(auditEvent)
+    .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnID}`));
+  if (!bundle) throw new CommandError("forbidden", "This turn has no human revision batch");
+  await reviewChangeIn(sql, bundle.changeID, bundle.userID, true);
+  if (call.name === "feedback_list") {
+    return { content: [{ type: "text", text: JSON.stringify(bundle.selection) }] };
+  }
+  const selected = bundle.selection.find((item) => item.id === call.arguments.feedbackId);
+  if (!selected) throw new CommandError("forbidden", "Thread is not in this revision batch");
+  const feedback = await loadFeedbackForTool(db, selected.id, bundle.changeID);
+  if (!feedback) throw new CommandError("not-found", "Feedback not found");
+  const alreadyImplemented =
+    feedback.state === "implemented" && feedback.version === selected.version + 1;
+  if (feedback.version !== selected.version && !alreadyImplemented)
+    throw new CommandError("conflict", "Thread changed. Ask the human to request a new revision.");
+  if (call.name !== "feedback_implemented") {
+    return handleFeedbackReadResult(feedback, mediaBytes);
+  }
+  if (feedback.kind !== "thread" || feedback.state === "resolved")
+    throw new CommandError("conflict", "Thread changed or is resolved. Ask the human to recheck.");
+  if (!alreadyImplemented) {
+    await db
+      .update(reviewFeedback)
+      .set({ state: "implemented", version: query`${reviewFeedback.version}+1` })
+      .where(eq(reviewFeedback.id, selected.id));
+  }
+  return {
+    content: [
+      {
+        type: "text",
+        text: "Implemented, awaiting human recheck. The Thread still blocks Delivery.",
+      },
+    ],
+  };
+}
+
+async function resolveTerminalAnnotation(
+  db: ReviewDrizzle,
+  changeID: string,
+  annotation: Extract<FeedbackAnnotation, { source: "terminal" }>,
+): Promise<{ commitSHA: string; annotation: FeedbackAnnotation }> {
+  const [terminalRecording] = await db
+    .select({
+      commitSHA: reviewMedia.commitSha,
+      durationMs: reviewMedia.durationMs,
+    })
+    .from(reviewMedia)
+    .where(
+      and(
+        eq(reviewMedia.id, annotation.recordingId),
+        eq(reviewMedia.changeId, changeID),
+        eq(reviewMedia.kind, "recording"),
+        inArray(reviewMedia.state, ["complete", "deleted"]),
+      ),
+    );
+  if (!terminalRecording)
+    throw new CommandError(
+      "conflict",
+      "Terminal annotation needs its original recorded terminal replay",
+    );
+  if (
+    terminalRecording.durationMs !== null &&
+    annotation.timestampMs > terminalRecording.durationMs + 100
+  )
+    throw new CommandError("conflict", "Terminal timestamp exceeds the original replay");
+  return { commitSHA: terminalRecording.commitSHA, annotation };
+}
+
+type StillMediaRecord = {
+  commitSHA: string;
+  attemptID: string | null;
+  context: Record<string, unknown> | null;
+};
+
+async function loadStillMediaForAnnotation(
+  db: ReviewDrizzle,
+  changeID: string,
+  userID: string,
+  mediaID: string | undefined,
+): Promise<StillMediaRecord | undefined> {
+  if (!mediaID) return undefined;
+  const [media] = await db
+    .select({
+      commitSHA: reviewMedia.commitSha,
+      attemptID: reviewMedia.runtimeAttemptId,
+      context: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
+    })
+    .from(reviewMedia)
+    .where(
+      and(
+        eq(reviewMedia.id, mediaID),
+        eq(reviewMedia.changeId, changeID),
+        eq(reviewMedia.kind, "still"),
+        eq(reviewMedia.state, "complete"),
+        eq(reviewMedia.createdBy, userID),
+      ),
+    );
+  if (!media) throw new CommandError("conflict", "Annotation needs its saved original frame");
+  return media;
+}
+
+function resolveRecordingAnnotation(
+  media: StillMediaRecord | undefined,
+  annotation: Extract<FeedbackAnnotation, { source: "recording" }>,
+): FeedbackAnnotation {
+  if (media?.context?.["source"] !== "recording")
+    throw new CommandError("conflict", "Video annotations need their original recording frame");
+  if (media.context["timestampMs"] !== annotation.timestampMs)
+    throw new CommandError("conflict", "Annotation changed its original frame timestamp");
+  return {
+    ...annotation,
+    recordingId: z.uuid().parse(media.context["recordingId"]),
+    ...(typeof media.context["page"] === "string" ? { page: media.context["page"] } : {}),
+  };
+}
+
+async function resolvePreviewAnnotation(
+  db: ReviewDrizzle,
+  changeID: string,
+  media: StillMediaRecord | undefined,
+  annotation: Extract<FeedbackAnnotation, { source: "preview" }>,
+): Promise<{ commitSHA: string; annotation: FeedbackAnnotation }> {
+  const attemptID = annotation.attemptId ?? media?.attemptID;
+  if (!attemptID || (media && media.attemptID !== attemptID))
+    throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
+  const [attempt] = await db
+    .select({ commitSHA: runtimeAttempt.revision })
+    .from(runtimeAttempt)
+    .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.changeId, changeID)));
+  if (!attempt?.commitSHA)
+    throw new CommandError("conflict", "Preview does not belong to this Ticket Change");
+  const representation = !media
+    ? "unavailable"
+    : media.context?.["representation"] === "dom-reconstruction"
+      ? "dom-reconstruction"
+      : "original";
+  return {
+    commitSHA: attempt.commitSHA,
+    annotation: {
+      ...annotation,
+      attemptId: attemptID,
+      representation,
+    },
+  };
+}
+
+async function resolveFeedbackAnnotation(params: {
+  db: ReviewDrizzle;
+  changeID: string;
+  userID: string;
+  defaultCommitSHA: string;
+  annotation: FeedbackAnnotation | undefined;
+}): Promise<{ commitSHA: string; annotation: FeedbackAnnotation | undefined }> {
+  const { db, changeID, userID, defaultCommitSHA, annotation } = params;
+  if (!annotation) return { commitSHA: defaultCommitSHA, annotation: undefined };
+  if (annotation.source === "terminal") {
+    return resolveTerminalAnnotation(db, changeID, annotation);
+  }
+  const media = await loadStillMediaForAnnotation(db, changeID, userID, annotation.mediaId);
+  if (media?.context?.["source"] && media.context["source"] !== annotation.source)
+    throw new CommandError("conflict", "Annotation changed its original frame source");
+  if (annotation.source === "recording") {
+    return {
+      commitSHA: media ? media.commitSHA : defaultCommitSHA,
+      annotation: resolveRecordingAnnotation(media, annotation),
+    };
+  }
+  return resolvePreviewAnnotation(db, changeID, media, annotation);
+}
+
+async function updateFeedbackInTx(params: {
+  sql: DatabaseTransaction;
+  changeID: string;
+  userID: string;
+  input: FeedbackUpdatePayload;
+}) {
+  const { sql, changeID, userID, input } = params;
+  const change = await reviewChangeIn(sql, changeID, userID, true);
+  const db = drizzleTransaction(sql);
+  const [feedback] = await db
+    .select({
+      kind: reviewFeedback.kind,
+      version: reviewFeedback.version,
+      authorID: reviewFeedback.authorId,
+    })
+    .from(reviewFeedback)
+    .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)))
+    .for("update");
+  if (!feedback) throw new CommandError("not-found", "Feedback not found");
+  if (feedback.version !== input.expectedVersion)
+    throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
+  if (input.action !== "reply") {
+    if (feedback.authorID !== userID)
+      await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
+    await db
+      .update(reviewFeedback)
+      .set({
+        state: input.action === "resolve" ? "resolved" : "open",
+        resolvedBy: input.action === "resolve" ? userID : null,
+        version: query`${reviewFeedback.version}+1`,
+      })
+      .where(eq(reviewFeedback.id, input.feedbackId));
+    return { feedbackId: input.feedbackId };
+  }
+  if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
+  await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
+  await db.insert(auditEvent).values({
+    id: crypto.randomUUID(),
+    kind: FEEDBACK_MESSAGE_KIND,
+    scopeType: "review_feedback",
+    scopeId: input.feedbackId,
+    dedupeKey: null,
+    actorId: userID,
+    payload: { feedbackId: input.feedbackId, authorId: userID, body: input.body },
+  });
+  await db
+    .update(reviewFeedback)
+    .set({ version: query`${reviewFeedback.version}+1` })
+    .where(eq(reviewFeedback.id, input.feedbackId));
+  return { feedbackId: input.feedbackId };
+}
+
 export function createVisualReviewController(
   database: Database,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
@@ -174,106 +474,7 @@ export function createVisualReviewController(
       const call = feedbackToolCallInput.parse(raw);
       let result: BuildBrowserResult | undefined;
       const allowed = await turns.validateExecution(turnID, ownerToken, async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [bundle] = await db
-          .select({
-            changeID: query<string>`${auditEvent.payload}->>'changeId'`,
-            userID: auditEvent.actorId,
-            selection: query<
-              { id: string; version: number }[]
-            >`${auditEvent.payload}->'input'->'feedback'`,
-          })
-          .from(auditEvent)
-          .where(eq(auditEvent.dedupeKey, `review.feedback_turn:${turnID}`));
-        if (!bundle) throw new CommandError("forbidden", "This turn has no human revision batch");
-        await reviewChangeIn(sql, bundle.changeID, bundle.userID, true);
-        if (call.name === "feedback_list") {
-          result = { content: [{ type: "text", text: JSON.stringify(bundle.selection) }] };
-          return;
-        }
-        const selected = bundle.selection.find((item) => item.id === call.arguments.feedbackId);
-        if (!selected) throw new CommandError("forbidden", "Thread is not in this revision batch");
-        const messageEvent = alias(auditEvent, "message");
-        const [feedback] = await db
-          .select({
-            kind: reviewFeedback.kind,
-            version: reviewFeedback.version,
-            state: reviewFeedback.state,
-            mediaID: reviewFeedback.mediaId,
-            context: query<unknown>`jsonb_build_object('id',${reviewFeedback.id},
-            'commit',${reviewFeedback.commitSha},'annotation',${reviewFeedback.annotation},
-            'messages',(${db
-              .select({
-                messages: query`jsonb_agg(${messageEvent.payload}->>'body'
-              ORDER BY ${messageEvent.createdAt},${messageEvent.id})`,
-              })
-              .from(messageEvent)
-              .where(
-                and(
-                  eq(messageEvent.kind, FEEDBACK_MESSAGE_KIND),
-                  eq(messageEvent.scopeType, "review_feedback"),
-                  eq(messageEvent.scopeId, query<string>`${reviewFeedback.id}::text`),
-                ),
-              )}))`,
-          })
-          .from(reviewFeedback)
-          .where(
-            and(eq(reviewFeedback.id, selected.id), eq(reviewFeedback.changeId, bundle.changeID)),
-          );
-        if (!feedback) throw new CommandError("not-found", "Feedback not found");
-        const alreadyImplemented =
-          feedback.state === "implemented" && feedback.version === selected.version + 1;
-        if (feedback.version !== selected.version && !alreadyImplemented)
-          throw new CommandError(
-            "conflict",
-            "Thread changed. Ask the human to request a new revision.",
-          );
-        if (call.name === "feedback_implemented") {
-          if (
-            feedback.kind !== "thread" ||
-            feedback.state === "resolved" ||
-            (!alreadyImplemented && feedback.version !== selected.version)
-          )
-            throw new CommandError(
-              "conflict",
-              "Thread changed or is resolved. Ask the human to recheck.",
-            );
-          if (!alreadyImplemented)
-            await db
-              .update(reviewFeedback)
-              .set({ state: "implemented", version: query`${reviewFeedback.version}+1` })
-              .where(eq(reviewFeedback.id, selected.id));
-          result = {
-            content: [
-              {
-                type: "text",
-                text: "Implemented, awaiting human recheck. The Thread still blocks Delivery.",
-              },
-            ],
-          };
-        } else {
-          const text = JSON.stringify(feedback.context);
-          if (Buffer.byteLength(text) > 32_768)
-            throw new CommandError(
-              "conflict",
-              "This discussion exceeds the context read limit. Ask the human to summarize it in a new Thread.",
-            );
-          result = { content: [{ type: "text", text }] };
-          if (feedback.mediaID && mediaBytes) {
-            try {
-              result.content.push({
-                type: "image",
-                mimeType: "image/jpeg",
-                data: Buffer.from(await mediaBytes(feedback.mediaID)).toString("base64"),
-              });
-            } catch {
-              result.content.push({
-                type: "text",
-                text: "Saved feedback image is unavailable. The complete discussion and saved source context are included; inspect the current App before claiming a fix.",
-              });
-            }
-          }
-        }
+        result = await executeFeedbackToolInTx(sql, turnID, call, mediaBytes);
       });
       if (!allowed || !result)
         throw new CommandError("conflict", "Correction turn no longer owns this feedback");
@@ -441,104 +642,13 @@ export function createVisualReviewController(
         const change = await reviewChangeIn(sql, changeID, userID, true);
         await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
         const db = drizzleTransaction(sql);
-        let commitSHA = change.commitSHA;
-        let annotation = input.annotation;
-        if (input.annotation) {
-          if (input.annotation.source === "terminal") {
-            const [terminalRecording] = await db
-              .select({
-                commitSHA: reviewMedia.commitSha,
-                durationMs: reviewMedia.durationMs,
-              })
-              .from(reviewMedia)
-              .where(
-                and(
-                  eq(reviewMedia.id, input.annotation.recordingId),
-                  eq(reviewMedia.changeId, changeID),
-                  eq(reviewMedia.kind, "recording"),
-                  inArray(reviewMedia.state, ["complete", "deleted"]),
-                ),
-              );
-            if (!terminalRecording)
-              throw new CommandError(
-                "conflict",
-                "Terminal annotation needs its original recorded terminal replay",
-              );
-            if (
-              terminalRecording.durationMs !== null &&
-              input.annotation.timestampMs > terminalRecording.durationMs + 100
-            )
-              throw new CommandError("conflict", "Terminal timestamp exceeds the original replay");
-            commitSHA = terminalRecording.commitSHA;
-            annotation = input.annotation;
-          } else {
-            const mediaID = input.annotation.mediaId;
-            const [media] = mediaID
-              ? await db
-                  .select({
-                    commitSHA: reviewMedia.commitSha,
-                    attemptID: reviewMedia.runtimeAttemptId,
-                    context: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
-                  })
-                  .from(reviewMedia)
-                  .where(
-                    and(
-                      eq(reviewMedia.id, mediaID),
-                      eq(reviewMedia.changeId, changeID),
-                      eq(reviewMedia.kind, "still"),
-                      eq(reviewMedia.state, "complete"),
-                      eq(reviewMedia.createdBy, userID),
-                    ),
-                  )
-              : [];
-            if (mediaID && !media)
-              throw new CommandError("conflict", "Annotation needs its saved original frame");
-            if (media) commitSHA = media.commitSHA;
-            if (media?.context?.["source"] && media.context["source"] !== input.annotation.source)
-              throw new CommandError("conflict", "Annotation changed its original frame source");
-            if (input.annotation.source === "recording") {
-              if (media?.context?.["source"] !== "recording")
-                throw new CommandError(
-                  "conflict",
-                  "Video annotations need their original recording frame",
-                );
-              if (media.context["timestampMs"] !== input.annotation.timestampMs)
-                throw new CommandError(
-                  "conflict",
-                  "Annotation changed its original frame timestamp",
-                );
-              annotation = {
-                ...input.annotation,
-                recordingId: z.uuid().parse(media.context["recordingId"]),
-                ...(typeof media.context["page"] === "string"
-                  ? { page: media.context["page"] }
-                  : {}),
-              };
-            } else {
-              const attemptID = input.annotation.attemptId ?? media?.attemptID;
-              if (!attemptID || (media && media.attemptID !== attemptID))
-                throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
-              const [attempt] = await db
-                .select({ commitSHA: runtimeAttempt.revision })
-                .from(runtimeAttempt)
-                .where(
-                  and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.changeId, changeID)),
-                );
-              if (!attempt?.commitSHA)
-                throw new CommandError("conflict", "Preview does not belong to this Ticket Change");
-              commitSHA = attempt.commitSHA;
-              annotation = {
-                ...input.annotation,
-                attemptId: attemptID,
-                representation: media
-                  ? media.context?.["representation"] === "dom-reconstruction"
-                    ? "dom-reconstruction"
-                    : "original"
-                  : "unavailable",
-              };
-            }
-          }
-        }
+        const { commitSHA, annotation } = await resolveFeedbackAnnotation({
+          db,
+          changeID,
+          userID,
+          defaultCommitSHA: change.commitSHA,
+          annotation: input.annotation,
+        });
         const id = crypto.randomUUID();
         const annotationMediaId =
           input.annotation && input.annotation.source !== "terminal"
@@ -567,56 +677,9 @@ export function createVisualReviewController(
     },
     async update(changeID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
-      return command(changeID, userID, input, async (sql) => {
-        const change = await reviewChangeIn(sql, changeID, userID, true);
-        const db = drizzleTransaction(sql);
-        const [feedback] = await db
-          .select({
-            kind: reviewFeedback.kind,
-            version: reviewFeedback.version,
-            authorID: reviewFeedback.authorId,
-          })
-          .from(reviewFeedback)
-          .where(
-            and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)),
-          )
-          .for("update");
-        if (!feedback) throw new CommandError("not-found", "Feedback not found");
-        if (feedback.version !== input.expectedVersion)
-          throw new CommandError(
-            "conflict",
-            "Feedback changed. Reload before replying or resolving.",
-          );
-        if (input.action !== "reply") {
-          if (feedback.authorID !== userID)
-            await projectDevelopmentAuthorityIn(sql, userID, change.projectID);
-          await db
-            .update(reviewFeedback)
-            .set({
-              state: input.action === "resolve" ? "resolved" : "open",
-              resolvedBy: input.action === "resolve" ? userID : null,
-              version: query`${reviewFeedback.version}+1`,
-            })
-            .where(eq(reviewFeedback.id, input.feedbackId));
-        } else {
-          if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
-          await assertMessageAttachmentsIn(sql, change.projectID, userID, input.body);
-          await db.insert(auditEvent).values({
-            id: crypto.randomUUID(),
-            kind: FEEDBACK_MESSAGE_KIND,
-            scopeType: "review_feedback",
-            scopeId: input.feedbackId,
-            dedupeKey: null,
-            actorId: userID,
-            payload: { feedbackId: input.feedbackId, authorId: userID, body: input.body },
-          });
-          await db
-            .update(reviewFeedback)
-            .set({ version: query`${reviewFeedback.version}+1` })
-            .where(eq(reviewFeedback.id, input.feedbackId));
-        }
-        return { feedbackId: input.feedbackId };
-      });
+      return command(changeID, userID, input, (sql) =>
+        updateFeedbackInTx({ sql, changeID, userID, input }),
+      );
     },
     async dispatch(
       changeID: string,

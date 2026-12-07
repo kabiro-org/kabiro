@@ -104,6 +104,64 @@ export async function codingBudgetIn(sql: SQL, projectID: string | null, continu
     reason: results.find((value) => !value.allowed)?.reason ?? null,
   };
 }
+type PolicyCommandInput = typeof executionPolicyCommand._output;
+type TransactionDB = ReturnType<typeof drizzleTransaction>;
+
+async function findPolicyCommandReplayIn(
+  db: TransactionDB,
+  dedupeKey: string,
+  actorID: string,
+  scope: string,
+  input: PolicyCommandInput,
+): Promise<{ found: true; result: unknown } | { found: false }> {
+  const [old] = await db
+    .select({
+      actorId: auditEvent.actorId,
+      input: query`${auditEvent.payload}->'input'`,
+      result: query`${auditEvent.payload}->'result'`,
+      scope: auditEvent.scopeId,
+    })
+    .from(auditEvent)
+    .where(eq(auditEvent.dedupeKey, dedupeKey));
+  if (!old) return { found: false };
+  if (
+    old.actorId !== actorID ||
+    old.scope !== scope ||
+    fingerprint(old.input) !== fingerprint(input)
+  )
+    throw new CommandError("conflict", "Policy command changed input");
+  return { found: true, result: old.result };
+}
+
+async function resolveUpdatedPolicyTimezoneIn(
+  db: TransactionDB,
+  projectID: string | null,
+  current: Awaited<ReturnType<typeof policyIn>>,
+  input: PolicyCommandInput,
+): Promise<string | null> {
+  if (current.version !== input.version)
+    throw new CommandError("conflict", "Usage settings changed; reload before saving");
+  if (
+    projectID &&
+    (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
+  )
+    throw new CommandError("forbidden", "Project settings may only tighten Kabiro restrictions");
+  const timezone = projectID ? null : (input.timezone ?? current.timezone);
+  if (!projectID && timezone !== current.timezone) {
+    const existing = await db
+      .select({ id: usageOperation.id })
+      .from(usageOperation)
+      .where(eq(usageOperation.purpose, "coding"))
+      .limit(1);
+    if (existing.length)
+      throw new CommandError(
+        "conflict",
+        "The installation timezone is fixed once Coding usage exists",
+      );
+  }
+  return timezone;
+}
+
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
   async function authorize(
     sql: DatabaseTransaction,
@@ -186,48 +244,10 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         const db = drizzleTransaction(sql);
         const scope = projectID ?? "kabiro";
         const dedupeKey = `usage.policy_command:${input.commandID}`;
-        const [old] = await db
-          .select({
-            actorId: auditEvent.actorId,
-            input: query`${auditEvent.payload}->'input'`,
-            result: query`${auditEvent.payload}->'result'`,
-            scope: auditEvent.scopeId,
-          })
-          .from(auditEvent)
-          .where(eq(auditEvent.dedupeKey, dedupeKey));
-        if (old) {
-          if (
-            old.actorId !== actorID ||
-            old.scope !== scope ||
-            fingerprint(old.input) !== fingerprint(input)
-          )
-            throw new CommandError("conflict", "Policy command changed input");
-          return old.result;
-        }
+        const replay = await findPolicyCommandReplayIn(db, dedupeKey, actorID, scope, input);
+        if (replay.found) return replay.result;
         const current = await policyIn(sql, projectID);
-        if (current.version !== input.version)
-          throw new CommandError("conflict", "Usage settings changed; reload before saving");
-        if (
-          projectID &&
-          (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
-        )
-          throw new CommandError(
-            "forbidden",
-            "Project settings may only tighten Kabiro restrictions",
-          );
-        const timezone = projectID ? null : (input.timezone ?? current.timezone);
-        if (!projectID && timezone !== current.timezone) {
-          const existing = await db
-            .select({ id: usageOperation.id })
-            .from(usageOperation)
-            .where(eq(usageOperation.purpose, "coding"))
-            .limit(1);
-          if (existing.length)
-            throw new CommandError(
-              "conflict",
-              "The installation timezone is fixed once Coding usage exists",
-            );
-        }
+        const timezone = await resolveUpdatedPolicyTimezoneIn(db, projectID, current, input);
         await db
           .insert(policyTable)
           .values({

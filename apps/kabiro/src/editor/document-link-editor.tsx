@@ -1,6 +1,7 @@
 import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Input } from "../ui/input";
 
 export function DocumentLinkEditor(props: {
   inputLabel: string;
@@ -50,7 +51,7 @@ export function DocumentLinkEditor(props: {
         </button>
       </div>
       <div class="document-link-fields flex min-w-0 items-center gap-2">
-        <input
+        <Input
           id={id}
           ref={input}
           class="min-w-0 flex-1"
@@ -63,8 +64,8 @@ export function DocumentLinkEditor(props: {
           spellcheck={false}
           inputmode="url"
           value={address()}
-          onInput={(event) => {
-            setAddress(event.currentTarget.value);
+          onValueChange={(next) => {
+            setAddress(next);
             setError(false);
           }}
         />

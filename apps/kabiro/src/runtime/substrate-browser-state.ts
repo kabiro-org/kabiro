@@ -161,16 +161,41 @@ function requireStartableSession(sessionState: string) {
     throw new Error("Closing Browser cannot start native execution");
 }
 
-export function planBrowserUpdate(
+function planIdentityPatch(
+  template: BrowserTemplateState,
+  actor: BrowserActorState,
+  patch: { templateUid: string; templateVersion: string } | { actorUid: string },
+): BrowserUpdateMutation {
+  if ("templateUid" in patch) {
+    if (
+      !/^[1-9][0-9]*$/.test(patch.templateVersion) ||
+      template.phase === "pending" ||
+      template.phase === "rejected"
+    )
+      throw new Error("Native Browser template identity requires unrejected attempt");
+    if (template.phase === "confirmed") {
+      if (template.uid === patch.templateUid && template.version === patch.templateVersion)
+        return { kind: "noop" };
+      throw new Error(IMMUTABLE_BROWSER_ERROR);
+    }
+    return { kind: "template-identity", uid: patch.templateUid, version: patch.templateVersion };
+  }
+  if (template.phase !== "confirmed" || actor.phase === "pending" || actor.phase === "rejected")
+    throw new Error("Native Browser Actor identity requires unrejected attempt");
+  if (actor.phase === "confirmed") {
+    if (actor.uid === patch.actorUid) return { kind: "noop" };
+    throw new Error(IMMUTABLE_BROWSER_ERROR);
+  }
+  return { kind: "actor-identity", uid: patch.actorUid };
+}
+
+function planAttemptTimestampPatch(
   sessionState: string,
   payload: Record<string, unknown>,
-  result: Record<string, unknown>,
+  template: BrowserTemplateState,
+  actor: BrowserActorState,
   patch: BrowserUpdatePatch,
-): BrowserUpdateMutation {
-  if (sessionState === "closed") throw new Error(IMMUTABLE_BROWSER_ERROR);
-  const template = classifyTemplateState(payload);
-  const actor = classifyActorState(payload, result);
-
+): BrowserUpdateMutation | null {
   if ("templateAttemptedAt" in patch) {
     requireStartableSession(sessionState);
     if (template.phase !== "pending") throw new Error(IMMUTABLE_BROWSER_ERROR);
@@ -201,26 +226,49 @@ export function planBrowserUpdate(
       throw new Error("Native Browser Resume confirmation requires attempt");
     return { kind: "timestamp", field: "resumeConfirmedAt" };
   }
-  if ("templateUid" in patch) {
-    if (!/^[1-9][0-9]*$/.test(patch.templateVersion))
-      throw new Error("Native Browser template identity requires unrejected attempt");
-    if (template.phase === "pending" || template.phase === "rejected")
-      throw new Error("Native Browser template identity requires unrejected attempt");
-    if (template.phase === "confirmed") {
-      if (template.uid === patch.templateUid && template.version === patch.templateVersion)
-        return { kind: "noop" };
-      throw new Error(IMMUTABLE_BROWSER_ERROR);
-    }
-    return { kind: "template-identity", uid: patch.templateUid, version: patch.templateVersion };
-  }
-  if ("actorUid" in patch) {
-    if (template.phase !== "confirmed" || actor.phase === "pending" || actor.phase === "rejected")
-      throw new Error("Native Browser Actor identity requires unrejected attempt");
-    if (actor.phase === "confirmed") {
-      if (actor.uid === patch.actorUid) return { kind: "noop" };
-      throw new Error(IMMUTABLE_BROWSER_ERROR);
-    }
-    return { kind: "actor-identity", uid: patch.actorUid };
+  return null;
+}
+
+function planDeletionPatch(
+  sessionState: string,
+  payload: Record<string, unknown>,
+  template: BrowserTemplateState,
+  actor: BrowserActorState,
+  patch: BrowserUpdatePatch,
+): BrowserUpdateMutation {
+  if (sessionState !== "closing")
+    throw new Error("Native Browser deletion requires saved cleanup intent");
+  const actorKind = "actorDeletedAt" in patch;
+  const field = actorKind ? "actorDeletedAt" : "templateDeletedAt";
+  const otherField = actorKind ? "templateDeletedAt" : "actorDeletedAt";
+  const resource = actorKind ? actor : template;
+  if (payload[field] != null) throw new Error(IMMUTABLE_BROWSER_ERROR);
+  if (resource.phase === "attempted")
+    throw new Error("Native Browser deletion requires confirmed identity");
+  return { kind: "timestamp", field, close: payload[otherField] != null };
+}
+
+export function planBrowserUpdate(
+  sessionState: string,
+  payload: Record<string, unknown>,
+  result: Record<string, unknown>,
+  patch: BrowserUpdatePatch,
+): BrowserUpdateMutation {
+  if (sessionState === "closed") throw new Error(IMMUTABLE_BROWSER_ERROR);
+  const template = classifyTemplateState(payload);
+  const actor = classifyActorState(payload, result);
+
+  const timestampMutation = planAttemptTimestampPatch(
+    sessionState,
+    payload,
+    template,
+    actor,
+    patch,
+  );
+  if (timestampMutation) return timestampMutation;
+
+  if ("templateUid" in patch || "actorUid" in patch) {
+    return planIdentityPatch(template, actor, patch);
   }
   if ("templateRejected" in patch) {
     if (template.phase === "pending" || template.phase === "confirmed")
@@ -232,14 +280,5 @@ export function planBrowserUpdate(
       throw new Error("Native Browser Actor rejection requires unconfirmed attempt");
     return { kind: "reject", field: "actorRejected" };
   }
-  if (sessionState !== "closing")
-    throw new Error("Native Browser deletion requires saved cleanup intent");
-  const actorKind = "actorDeletedAt" in patch;
-  const field = actorKind ? "actorDeletedAt" : "templateDeletedAt";
-  const otherField = actorKind ? "templateDeletedAt" : "actorDeletedAt";
-  const resource = actorKind ? actor : template;
-  if (payload[field] != null) throw new Error(IMMUTABLE_BROWSER_ERROR);
-  if (resource.phase === "attempted")
-    throw new Error("Native Browser deletion requires confirmed identity");
-  return { kind: "timestamp", field, close: payload[otherField] != null };
+  return planDeletionPatch(sessionState, payload, template, actor, patch);
 }

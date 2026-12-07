@@ -131,6 +131,124 @@ function isKabiroBootstrapMessage(message: { text: string; metadata?: Record<str
   );
 }
 
+function projectUserMessage(
+  message: ProjectMessage,
+  admittedInputs?: ReadonlyMap<string, string | null>,
+): AgentProjectedMessage[] {
+  if (typeof message.text !== "string") return [];
+  const admittedText = admittedInputs?.get(message.id);
+  if (admittedText === null) return [];
+  if (
+    admittedText === undefined &&
+    isKabiroBootstrapMessage({
+      text: message.text,
+      ...(message.metadata ? { metadata: message.metadata } : {}),
+    })
+  ) {
+    return [];
+  }
+  return [
+    {
+      id: message.id,
+      role: "user",
+      text: bounded(admittedText ?? message.text, 8_000),
+      at: message.time.created,
+    },
+  ];
+}
+
+function projectAssistantToolPart(
+  messageID: string,
+  content: ProjectMessageContent,
+  ordinal: number,
+  checkoutDirectory?: string,
+): AgentProjectedMessage[] {
+  if (!content.name || !content.state || !content.time) return [];
+  const status = activityStatus(content.state.status);
+  if (!status) return [];
+  const browserPrefix = "kabiro_browser_browser_";
+  const browserAction = content.name.startsWith(browserPrefix)
+    ? content.name.slice(browserPrefix.length)
+    : undefined;
+  const input = status === "streaming" ? null : content.state.input;
+  const detail = toolDetail(content.state, browserAction ? "browser" : "tool");
+  const summary = toolSummary(browserAction ?? content.name, input);
+  const navigation =
+    status === "completed"
+      ? activityNavigation(content.name, input, content.state.metadata, checkoutDirectory)
+      : undefined;
+  return [
+    {
+      id: `${messageID}:tool:${content.id ?? ordinal}`,
+      role: "tool",
+      text: bounded(summary, 500),
+      at: content.time.created,
+      activity: {
+        name: browserAction ? "browser" : content.name,
+        status,
+        ...(detail ? { detail: detail.text } : {}),
+        ...(summary.length > 500 || detail?.truncated ? { truncated: true } : {}),
+        ...(navigation ? { navigation } : {}),
+      },
+    },
+  ];
+}
+
+function projectAssistantMessage(
+  message: ProjectMessage,
+  checkoutDirectory?: string,
+): AgentProjectedMessage[] {
+  let textOrdinal = 0;
+  let toolOrdinal = 0;
+  return (message.content ?? []).flatMap<AgentProjectedMessage>((content) => {
+    if (content.type === "text") {
+      const ordinal = textOrdinal++;
+      if (!content.text?.trim()) return [];
+      const text = content.text;
+      return [
+        {
+          id: `${message.id}:text:${ordinal}`,
+          role: "assistant",
+          text: bounded(text, 8_000),
+          at: message.time.created,
+          ...(text.length > 8_000 ? { truncated: true } : {}),
+        },
+      ];
+    }
+    if (content.type === "tool") {
+      return projectAssistantToolPart(message.id, content, toolOrdinal++, checkoutDirectory);
+    }
+    return [];
+  });
+}
+
+function projectShellMessage(message: ProjectMessage): AgentProjectedMessage[] {
+  if (!message.command) return [];
+  const status: ActivityStatus =
+    message.status === "running"
+      ? "running"
+      : message.status === "exited" && message.exit === 0
+        ? "completed"
+        : "error";
+  const detail = message.output?.output?.trim();
+  return [
+    {
+      id: message.id,
+      role: "tool",
+      text: bounded(message.command, 500),
+      at: message.time.created,
+      activity: {
+        name: "shell",
+        status,
+        ...(detail ? { detail: bounded(detail, 4_000) } : {}),
+        ...(message.command.length > 500 || (detail?.length ?? 0) > 4_000
+          ? { truncated: true }
+          : {}),
+      },
+    },
+  ];
+}
+
 export function projectMessages(
   messages: unknown,
   admittedInputs?: ReadonlyMap<string, string | null>,
@@ -143,105 +261,9 @@ export function projectMessages(
     .slice(0, 100)
     .reverse()
     .flatMap<AgentProjectedMessage>((message) => {
-      if (message.type === "user") {
-        if (typeof message.text !== "string") return [];
-        const admittedText = admittedInputs?.get(message.id);
-        if (admittedText === null) return [];
-        if (
-          admittedText === undefined &&
-          isKabiroBootstrapMessage({
-            text: message.text,
-            ...(message.metadata ? { metadata: message.metadata } : {}),
-          })
-        ) {
-          return [];
-        }
-        return [
-          {
-            id: message.id,
-            role: "user",
-            text: bounded(admittedText ?? message.text, 8_000),
-            at: message.time.created,
-          },
-        ];
-      }
-      if (message.type === "assistant") {
-        let textOrdinal = 0;
-        let toolOrdinal = 0;
-        return (message.content ?? []).flatMap<AgentProjectedMessage>((content) => {
-          const ordinal =
-            content.type === "text" ? textOrdinal++ : content.type === "tool" ? toolOrdinal++ : 0;
-          if (content.type === "text" && content.text?.trim()) {
-            const text = content.text;
-            return [
-              {
-                id: `${message.id}:text:${ordinal}`,
-                role: "assistant",
-                text: bounded(text, 8_000),
-                at: message.time.created,
-                ...(text.length > 8_000 ? { truncated: true } : {}),
-              },
-            ];
-          }
-          if (content.type === "tool" && content.name && content.state && content.time) {
-            const status = activityStatus(content.state.status);
-            if (!status) return [];
-            const browserPrefix = "kabiro_browser_browser_";
-            const browserAction = content.name.startsWith(browserPrefix)
-              ? content.name.slice(browserPrefix.length)
-              : undefined;
-            const input = status === "streaming" ? null : content.state.input;
-            const detail = toolDetail(content.state, browserAction ? "browser" : "tool");
-            const summary = toolSummary(browserAction ?? content.name, input);
-            const navigation =
-              status === "completed"
-                ? activityNavigation(content.name, input, content.state.metadata, checkoutDirectory)
-                : undefined;
-            return [
-              {
-                id: `${message.id}:tool:${content.id ?? ordinal}`,
-                role: "tool",
-                text: bounded(summary, 500),
-                at: content.time.created,
-                activity: {
-                  name: browserAction ? "browser" : content.name,
-                  status,
-                  ...(detail ? { detail: detail.text } : {}),
-                  ...(summary.length > 500 || detail?.truncated ? { truncated: true } : {}),
-                  ...(navigation ? { navigation } : {}),
-                },
-              },
-            ];
-          }
-          return [];
-        });
-      }
-      if (message.type === "shell") {
-        if (!message.command) return [];
-        const status: ActivityStatus =
-          message.status === "running"
-            ? "running"
-            : message.status === "exited" && message.exit === 0
-              ? "completed"
-              : "error";
-        const detail = message.output?.output?.trim();
-        return [
-          {
-            id: message.id,
-            role: "tool",
-            text: bounded(message.command, 500),
-            at: message.time.created,
-            activity: {
-              name: "shell",
-              status,
-              ...(detail ? { detail: bounded(detail, 4_000) } : {}),
-              ...(message.command.length > 500 || (detail?.length ?? 0) > 4_000
-                ? { truncated: true }
-                : {}),
-            },
-          },
-        ];
-      }
+      if (message.type === "user") return projectUserMessage(message, admittedInputs);
+      if (message.type === "assistant") return projectAssistantMessage(message, checkoutDirectory);
+      if (message.type === "shell") return projectShellMessage(message);
       return [];
     });
 }

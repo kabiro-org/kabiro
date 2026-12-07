@@ -1,3 +1,4 @@
+import { withTryAdvisoryLock } from "#db/client";
 import { CommandError } from "../command-error";
 import type { RuntimeHub } from "../runtime/api";
 import { createPrivateObjects, type PrivateObjects } from "../storage/objects";
@@ -95,14 +96,7 @@ export function createSubstrateSources(
     async available(workspaceID: string) {
       // Source remains readable while native compute is starting. Process
       // materialization never occupies the application connection pool.
-      const sql = database.coordination();
-      let held = false;
-      try {
-        const [lock] = await sql<
-          { acquired: boolean }[]
-        >`SELECT pg_try_advisory_lock(hashtext(${`source:${workspaceID}`})) AS acquired`;
-        if (!lock?.acquired) return false;
-        held = true;
+      const locked = await withTryAdvisoryLock(database, `source:${workspaceID}`, async (sql) => {
         const row = await lease(workspaceID, sql);
         if (row) {
           const state = classifySourceLease(row);
@@ -112,13 +106,8 @@ export function createSubstrateSources(
           }
         }
         return false;
-      } finally {
-        try {
-          if (held) await sql`SELECT pg_advisory_unlock(hashtext(${`source:${workspaceID}`}))`;
-        } finally {
-          await sql.end({ timeout: 1 });
-        }
-      }
+      });
+      return locked.acquired ? locked.value : false;
     },
     async attach(workspaceID: string, actorUID: string, sql: SourceSQL) {
       return withSourceLock(database, workspaceID, sql, async (sql) => {

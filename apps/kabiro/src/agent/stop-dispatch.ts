@@ -62,6 +62,46 @@ export async function readPendingStopCandidate(
   return rows[0];
 }
 
+async function dispatchAndInterruptLiveStop(
+  database: Database,
+  client: ReturnType<typeof createOpenCodeClient>,
+  changeID: string,
+  current: StopCandidate & { stopID: string; sessionID: string },
+): Promise<{ confirmed: boolean; absent: boolean }> {
+  // Commit the CAS before HTTP. It elects one dispatcher without holding
+  // a pool connection. Unknown external outcomes are never replayed.
+  const dispatched = await database.db
+    .update(changeAgentSession)
+    .set({
+      stopDispatched: true,
+      updatedAt: query`now()`,
+    })
+    .where(
+      pendingStopSessionPredicate(changeID, {
+        dispatched: false,
+        stopID: current.stopID,
+        attemptID: current.attemptID,
+        sessionID: current.sessionID,
+        matchSessionID: true,
+      }),
+    )
+    .returning({ id: changeAgentSession.changeId });
+  if (!dispatched[0]) return { confirmed: false, absent: false };
+  const interruption = await interruptOpenCodeSession(client, current.sessionID);
+  if (interruption === "unconfirmed") return { confirmed: false, absent: false };
+  const absent = interruption === "absent";
+  if (!absent && current.promptID && current.intentAttemptID) {
+    if (!(await cancelQueuedOpenCodeInput(client, current.sessionID, current.promptID)))
+      return { confirmed: false, absent: false };
+  }
+  if (
+    !absent &&
+    !(await confirmSettledOpenCodeInput(client, current.sessionID, current.promptID ?? ""))
+  )
+    return { confirmed: false, absent: false };
+  return { confirmed: true, absent };
+}
+
 export async function dispatchLiveStop(
   database: Database,
   hub: RuntimeHub,
@@ -98,37 +138,13 @@ export async function dispatchLiveStop(
         (await confirmSettledOpenCodeInput(client, current.sessionID, current.promptID)));
     if (!confirmed) return false;
   } else {
-    // Commit the CAS before HTTP. It elects one dispatcher without holding
-    // a pool connection. Unknown external outcomes are never replayed.
-    const dispatched = await database.db
-      .update(changeAgentSession)
-      .set({
-        stopDispatched: true,
-        updatedAt: query`now()`,
-      })
-      .where(
-        pendingStopSessionPredicate(changeID, {
-          dispatched: false,
-          stopID: current.stopID,
-          attemptID: current.attemptID,
-          sessionID: current.sessionID,
-          matchSessionID: true,
-        }),
-      )
-      .returning({ id: changeAgentSession.changeId });
-    if (!dispatched[0]) return false;
-    const interruption = await interruptOpenCodeSession(client, current.sessionID);
-    if (interruption === "unconfirmed") return false;
-    absent = interruption === "absent";
-    if (interruption !== "absent" && current.promptID && current.intentAttemptID) {
-      if (!(await cancelQueuedOpenCodeInput(client, current.sessionID, current.promptID)))
-        return false;
-    }
-    if (
-      !absent &&
-      !(await confirmSettledOpenCodeInput(client, current.sessionID, current.promptID ?? ""))
-    )
-      return false;
+    const result = await dispatchAndInterruptLiveStop(database, client, changeID, {
+      ...current,
+      stopID: current.stopID,
+      sessionID: current.sessionID,
+    });
+    if (!result.confirmed) return false;
+    absent = result.absent;
   }
   if (current.turnID && current.turnState === "stopped") {
     if (!absent) await usage.drain(current.turnID, client, current.sessionID);

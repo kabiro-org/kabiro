@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, onCleanup, Show, untrack } from "solid
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from "../ui/dialog";
+import { Input } from "../ui/input";
 import type { KnowledgeSearchResult } from "./contracts";
 
 export function WikiSearch(props: {
@@ -97,7 +98,7 @@ export function WikiSearch(props: {
           }}
         >
           <Icon name="search" />
-          <input
+          <Input
             type="search"
             class="h-8 min-w-0 flex-1 rounded-sm border-0 bg-transparent px-3 py-0 text-sm text-ink shadow-none"
             aria-label={t("knowledge.wikiSearch")}
@@ -105,8 +106,7 @@ export function WikiSearch(props: {
               props.canDevelop ? t("knowledge.wikiSearchAndCodeDocs") : t("knowledge.wikiSearch")
             }
             value={text()}
-            onInput={(event) => {
-              const query = event.currentTarget.value;
+            onValueChange={(query) => {
               setText(query);
               clearTimeout(timer);
               if (!query.trim()) dispatchSearch(query);

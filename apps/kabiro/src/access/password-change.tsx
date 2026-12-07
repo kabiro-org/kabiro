@@ -8,6 +8,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { changeOwnPassword } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";
+import { Input } from "../ui/input";
 
 export function PasswordChange(props: { fresh: boolean }) {
   const [open, setOpen] = createSignal(false);
@@ -100,7 +101,7 @@ export function PasswordChange(props: { fresh: boolean }) {
             </p>
             <label class="control-field">
               {t("settingsCore.passwordCurrentLabel")}
-              <input
+              <Input
                 name="currentPassword"
                 type="password"
                 autocomplete="current-password"
@@ -112,7 +113,7 @@ export function PasswordChange(props: { fresh: boolean }) {
             <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
               <label class="control-field">
                 {t("settingsCore.passwordNewLabel")}
-                <input
+                <Input
                   name="newPassword"
                   type="password"
                   autocomplete="new-password"
@@ -124,7 +125,7 @@ export function PasswordChange(props: { fresh: boolean }) {
               </label>
               <label class="control-field">
                 {t("settingsCore.passwordConfirmLabel")}
-                <input
+                <Input
                   name="confirmPassword"
                   type="password"
                   autocomplete="new-password"

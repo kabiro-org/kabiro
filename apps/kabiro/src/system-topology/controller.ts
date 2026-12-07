@@ -77,6 +77,99 @@ export function createSystemTopologyController(dependencies: {
     return access;
   }
 
+  async function loadOptionalMcpConnections(userID: string, projectID: string) {
+    const mcps: Array<{ id: string; name: string; description: string; connected: boolean }> = [];
+    if (!mcpConnections) return mcps;
+    try {
+      const view = await mcpConnections.library.view(userID, projectID);
+      for (const entry of view.entries) {
+        if (!entry.connection) continue;
+        const rev = entry.revisions[0];
+        mcps.push({
+          id: entry.id,
+          name: rev?.content.name ?? entry.id,
+          description: rev?.content.description ?? "",
+          connected: entry.connection.state === "ready",
+        });
+      }
+    } catch {
+      /* Ignore optional MCP read errors so System Studio stays resilient. */
+    }
+    return mcps;
+  }
+
+  async function scanProjectRepository(repositoryUrl: string | undefined): Promise<CachedRepoScan> {
+    const repoName = repositoryUrl ? repositoryNameFromURL(repositoryUrl) : null;
+    if (!forge || !forgeOwner || !repoName) return { repoPaths: [], repoFiles: [] };
+    try {
+      const repository = { owner: forgeOwner, name: repoName };
+      const defaultBranch = await forge.getDefaultBranch(repository);
+      const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
+      const cached = getCachedRepoScan(cacheKey);
+      if (cached) return { repoPaths: [...cached.repoPaths], repoFiles: [...cached.repoFiles] };
+      const entries = await forge.listFiles(repository, defaultBranch.headSha);
+      const scannedPaths = entries.map((e) => e.path);
+      const candidates = entries
+        .filter(
+          (entry) =>
+            (isMastraCandidatePath(entry.path) ||
+              isPulumiInfraPath(entry.path) ||
+              entry.path === ".kabiro/actor-template.json") &&
+            entry.size <= 128_000,
+        )
+        .slice(0, 75);
+      const loaded = await Promise.all(
+        candidates.map(async (entry) => ({
+          path: entry.path,
+          content:
+            (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
+        })),
+      );
+      const scannedFiles = loaded.filter((f) => f.content.length > 0);
+      setCachedRepoScan(cacheKey, { repoPaths: scannedPaths, repoFiles: scannedFiles });
+      return { repoPaths: [...scannedPaths], repoFiles: [...scannedFiles] };
+    } catch {
+      /* Repository may still be initializing; never block the System view. */
+      return { repoPaths: [], repoFiles: [] };
+    }
+  }
+
+  async function mergePersonalWorkspaceOverlay(
+    access: { develop: boolean },
+    userID: string,
+    projectID: string,
+    scan: CachedRepoScan,
+  ): Promise<{
+    repoPaths: string[];
+    repoFiles: Array<{ path: string; content: string }>;
+    workspaceOverlayPaths: string[];
+  }> {
+    let { repoPaths, repoFiles } = scan;
+    const workspaceOverlayPaths: string[] = [];
+    if (!access.develop || !runtimeHub) return { repoPaths, repoFiles, workspaceOverlayPaths };
+    const overlay = await readPersonalWorkspaceOverlay(
+      database,
+      runtimeHub,
+      userID,
+      projectID,
+      (path) =>
+        isPulumiInfraPath(path) ||
+        isMastraCandidatePath(path) ||
+        path === ".kabiro/actor-template.json",
+    );
+    if (!overlay) return { repoPaths, repoFiles, workspaceOverlayPaths };
+    const pathSet = new Set(repoPaths);
+    for (const p of overlay.dirtyPaths) pathSet.add(p);
+    repoPaths = [...pathSet];
+    const fileByPath = new Map(repoFiles.map((f) => [f.path, f.content]));
+    for (const f of overlay.files) {
+      fileByPath.set(f.path, f.content);
+      workspaceOverlayPaths.push(f.path);
+    }
+    repoFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
+    return { repoPaths, repoFiles, workspaceOverlayPaths };
+  }
+
   return {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
       const access = await requireSystemAuthority(userID, projectID);
@@ -176,95 +269,14 @@ export function createSystemTopologyController(dependencies: {
             .limit(1),
         ]);
 
-      // Optional MCP view
-      const mcps: Array<{ id: string; name: string; description: string; connected: boolean }> = [];
-      if (mcpConnections) {
-        try {
-          const view = await mcpConnections.library.view(userID, projectID);
-          for (const entry of view.entries) {
-            if (!entry.connection) continue;
-            const rev = entry.revisions[0];
-            mcps.push({
-              id: entry.id,
-              name: rev?.content.name ?? entry.id,
-              description: rev?.content.description ?? "",
-              connected: entry.connection.state === "ready",
-            });
-          }
-        } catch {
-          /* Ignore optional MCP read errors so System Studio stays resilient. */
-        }
-      }
-
-      // Optional Forgejo repo scan (cached by repository + headSha)
-      let repoPaths: string[] = [];
-      let repoFiles: Array<{ path: string; content: string }> = [];
-      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-      if (forge && forgeOwner && repoName) {
-        try {
-          const repository = { owner: forgeOwner, name: repoName };
-          const defaultBranch = await forge.getDefaultBranch(repository);
-          const cacheKey = `${forgeOwner}/${repoName}@${defaultBranch.headSha}`;
-          const cached = getCachedRepoScan(cacheKey);
-          if (cached) {
-            repoPaths = [...cached.repoPaths];
-            repoFiles = [...cached.repoFiles];
-          } else {
-            const entries = await forge.listFiles(repository, defaultBranch.headSha);
-            const scannedPaths = entries.map((e) => e.path);
-            const candidates = entries
-              .filter(
-                (entry) =>
-                  (isMastraCandidatePath(entry.path) ||
-                    isPulumiInfraPath(entry.path) ||
-                    entry.path === ".kabiro/actor-template.json") &&
-                  entry.size <= 128_000,
-              )
-              .slice(0, 75);
-            const loaded = await Promise.all(
-              candidates.map(async (entry) => ({
-                path: entry.path,
-                content:
-                  (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ??
-                  "",
-              })),
-            );
-            const scannedFiles = loaded.filter((f) => f.content.length > 0);
-            setCachedRepoScan(cacheKey, { repoPaths: scannedPaths, repoFiles: scannedFiles });
-            repoPaths = [...scannedPaths];
-            repoFiles = [...scannedFiles];
-          }
-        } catch {
-          /* Repository may still be initializing; never block the System view. */
-        }
-      }
-
-      // Live Personal Workspace overlay (for Developers with an already-awake workspace; never wakes compute!)
-      const workspaceOverlayPaths: string[] = [];
-      if (access.develop && runtimeHub) {
-        const overlay = await readPersonalWorkspaceOverlay(
-          database,
-          runtimeHub,
-          userID,
-          projectID,
-          (path) =>
-            isPulumiInfraPath(path) ||
-            isMastraCandidatePath(path) ||
-            path === ".kabiro/actor-template.json",
-        );
-        if (overlay) {
-          const pathSet = new Set(repoPaths);
-          for (const p of overlay.dirtyPaths) pathSet.add(p);
-          repoPaths = [...pathSet];
-
-          const fileByPath = new Map(repoFiles.map((f) => [f.path, f.content]));
-          for (const f of overlay.files) {
-            fileByPath.set(f.path, f.content);
-            workspaceOverlayPaths.push(f.path);
-          }
-          repoFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));
-        }
-      }
+      const mcps = await loadOptionalMcpConnections(userID, projectID);
+      const scan = await scanProjectRepository(proj?.repositoryUrl);
+      const { repoPaths, repoFiles, workspaceOverlayPaths } = await mergePersonalWorkspaceOverlay(
+        access,
+        userID,
+        projectID,
+        scan,
+      );
 
       const releaseSummaries: SystemTopologyReleaseSummary[] = releases
         .filter((r) => Boolean(r.publishedAt))

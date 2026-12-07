@@ -13,12 +13,50 @@ import {
   type DeployRunnerResult,
 } from "./pulumi-types";
 
+const LOCAL_RUNNER_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "LANG",
+  "LC_ALL",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+] as const;
+
+export function buildLocalRunnerProcessEnv(
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  builtEnv: Readonly<Record<string, string>>,
+  overrides: {
+    repositoryCloneUrl: string;
+    workdir: string;
+  },
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of LOCAL_RUNNER_ENV_ALLOWLIST) {
+    const value = hostEnv[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return {
+    ...env,
+    ...builtEnv,
+    KABIRO_REPO_CLONE_URL: overrides.repositoryCloneUrl,
+    KABIRO_PULUMI_WORKDIR: overrides.workdir,
+  };
+}
+
 export async function executeLocalPulumiCli(
   request: DeployRunnerRequest,
   options: { runtimeSecret: string; timeoutMs?: number },
 ): Promise<DeployRunnerResult> {
   const scratchDir = await mkdtemp(join(tmpdir(), "kabiro-pulumi-"));
   const secretsDir = join(scratchDir, "secrets");
+  const repoWorkdir = join(scratchDir, "repo");
   const stateBackend = resolvePulumiStateBackend({
     projectId: request.projectId,
     target: request.target,
@@ -50,11 +88,10 @@ export async function executeLocalPulumiCli(
 
     const proc = Bun.spawn(["/bin/sh", "-c", script], {
       cwd: scratchDir,
-      env: {
-        ...process.env,
-        ...built.env,
-        KABIRO_REPO_CLONE_URL: request.repositoryCloneUrl,
-      },
+      env: buildLocalRunnerProcessEnv(process.env, built.env, {
+        repositoryCloneUrl: request.repositoryCloneUrl,
+        workdir: repoWorkdir,
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });

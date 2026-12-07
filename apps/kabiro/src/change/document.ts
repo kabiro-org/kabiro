@@ -30,6 +30,303 @@ const proposedDocument = z.object({
   }),
 });
 
+type TransactionDB = ReturnType<typeof drizzleTransaction>;
+
+async function findFollowUpReplayIn(
+  db: TransactionDB,
+  ticketID: string,
+  userID: string,
+  input: TicketFollowUpInput,
+): Promise<{ ticketId: string } | null> {
+  const [existing] = await db
+    .select({
+      sourceID: query<string>`(${auditEvent.payload}->>'sourceTicketId')::uuid`,
+      documentID: query<string | null>`(${auditEvent.payload}->>'sourceDocumentId')::uuid`,
+      revisionID: query<string>`(${auditEvent.payload}->>'sourceRevisionId')::uuid`,
+      userID: ticketTable.createdBy,
+    })
+    .from(auditEvent)
+    .innerJoin(ticketTable, query`${ticketTable.id}::text = ${auditEvent.scopeId}`)
+    .where(
+      and(
+        eq(auditEvent.kind, "tickets.follow_up"),
+        eq(auditEvent.scopeType, "ticket"),
+        eq(auditEvent.scopeId, input.commandId),
+        eq(auditEvent.dedupeKey, `tickets.follow_up:${input.commandId}`),
+      ),
+    );
+  if (!existing) return null;
+  if (
+    existing.sourceID !== ticketID ||
+    existing.documentID !== input.expectedDocumentId ||
+    existing.revisionID !== input.requirementRevisionId ||
+    existing.userID !== userID
+  )
+    throw new CommandError("conflict", "This follow-up command belongs to different work");
+  return { ticketId: input.commandId };
+}
+
+async function resolveFollowUpSourceIn(
+  db: TransactionDB,
+  ticketID: string,
+  input: TicketFollowUpInput,
+) {
+  const [delivered] = await db
+    .select({ id: change.id })
+    .from(change)
+    .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
+    .where(
+      and(
+        eq(change.ticketId, ticketID),
+        eq(change.state, "delivered"),
+        eq(requirementApproval.requirementRevisionId, input.requirementRevisionId),
+      ),
+    );
+  if (!delivered) throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
+  const [document] = await db
+    .select({
+      id: ticketDocumentRevision.id,
+      canonical: ticketDocumentRevision.canonicalContent,
+    })
+    .from(ticketDocumentRevision)
+    .where(eq(ticketDocumentRevision.ticketId, ticketID))
+    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .limit(1);
+  if ((document?.id ?? null) !== input.expectedDocumentId)
+    throw new CommandError(
+      "conflict",
+      "The document changed. Review it before creating follow-up work.",
+    );
+  const [revision] = await db
+    .select({ canonical: requirementRevision.canonicalContent })
+    .from(requirementRevision)
+    .where(
+      and(
+        eq(requirementRevision.id, input.requirementRevisionId),
+        eq(requirementRevision.ticketId, ticketID),
+      ),
+    );
+  const canonical = document?.canonical ?? revision?.canonical;
+  if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
+  return { documentId: document?.id ?? null, canonical };
+}
+
+async function findDocumentReplayIn(
+  db: TransactionDB,
+  ticketID: string,
+  userID: string,
+  input: TicketDocumentInput,
+  inputDigest: string,
+) {
+  const [replay] = await db
+    .select({
+      id: ticketDocumentRevision.id,
+      inputDigest: ticketDocumentRevision.inputDigest,
+      ticketID: ticketDocumentRevision.ticketId,
+      userID: ticketDocumentRevision.createdBy,
+      requirementRevisionId: ticketDocumentRevision.requirementRevisionId,
+    })
+    .from(ticketDocumentRevision)
+    .where(eq(ticketDocumentRevision.id, input.commandId));
+  if (!replay) return null;
+  if (
+    replay.inputDigest !== inputDigest ||
+    replay.ticketID !== ticketID ||
+    replay.userID !== userID
+  )
+    throw new CommandError("conflict", "This save command belongs to another document");
+  return {
+    id: replay.id,
+    ticketVersion: input.expectedVersion + 1,
+    requirementRevisionId: replay.requirementRevisionId ?? input.requirementRevisionId,
+  };
+}
+
+async function loadAndFenceDocumentStateIn(
+  db: TransactionDB,
+  ticketID: string,
+  ticket: { version: number; state: string },
+  input: TicketDocumentInput,
+) {
+  const approvals = await db
+    .select({ revisionID: requirementApproval.requirementRevisionId })
+    .from(requirementApproval)
+    .where(eq(requirementApproval.ticketId, ticketID));
+  const [latest] = await db
+    .select({
+      id: requirementRevision.id,
+      ordinal: requirementRevision.ordinal,
+      canonical: requirementRevision.canonicalContent,
+    })
+    .from(requirementRevision)
+    .where(eq(requirementRevision.ticketId, ticketID))
+    .orderBy(desc(requirementRevision.ordinal))
+    .limit(1);
+  if ((approvals[0]?.revisionID ?? latest?.id ?? null) !== input.requirementRevisionId)
+    throw new CommandError(
+      "conflict",
+      "The implementation scope changed. Reload the Ticket before saving.",
+    );
+  const [current] = await db
+    .select({ id: ticketDocumentRevision.id, ordinal: ticketDocumentRevision.ordinal })
+    .from(ticketDocumentRevision)
+    .where(eq(ticketDocumentRevision.ticketId, ticketID))
+    .orderBy(desc(ticketDocumentRevision.ordinal))
+    .limit(1);
+  if (
+    ticket.version !== input.expectedVersion ||
+    (current?.id ?? null) !== input.expectedDocumentId
+  )
+    throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
+  if (ticket.state === "cancelled")
+    throw new CommandError("conflict", "Restore the Ticket before editing");
+  return { approvals, latest, current };
+}
+
+async function verifyProposalEntryIn(
+  sql: DatabaseTransaction,
+  db: TransactionDB,
+  params: {
+    proposalEntryId: string;
+    ticketID: string;
+    projectID: string;
+    userID: string;
+    ticketVersion: number;
+    currentDocumentId: string | null;
+    latestRevisionId: string | null;
+    hasApprovals: boolean;
+    completeSuccess: boolean;
+    hasContinuePlanning: boolean;
+  },
+): Promise<{ fullPlanningSource?: string; planningContextID?: string }> {
+  if (params.hasApprovals)
+    throw new CommandError("conflict", "These requirements already have implementation scope");
+  const newer = alias(conversationEntry, "newer");
+  const [entry] = await db
+    .select({ payload: conversationEntry.payload })
+    .from(conversationEntry)
+    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
+    .where(
+      and(
+        eq(conversationEntry.id, params.proposalEntryId),
+        eq(ticketConversation.ticketId, params.ticketID),
+        eq(conversationEntry.kind, "requirement"),
+        eq(conversationEntry.actor, "project-agent"),
+        notExists(
+          db
+            .select({ id: newer.id })
+            .from(newer)
+            .where(
+              and(
+                eq(newer.conversationId, conversationEntry.conversationId),
+                eq(newer.kind, "requirement"),
+                gt(newer.ordinal, conversationEntry.ordinal),
+              ),
+            ),
+        ),
+      ),
+    );
+  const payload = entry?.payload;
+  if (payload?.["visibility"] === "developer") {
+    const { projectDevelopmentAuthorityIn } = await import("../access/authority");
+    await projectDevelopmentAuthorityIn(sql, params.userID, params.projectID);
+  }
+  let fullPlanningSource: string | undefined;
+  let planningContextID: string | undefined;
+  if (payload?.["fullPlanning"] === true) {
+    fullPlanningSource = z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .parse(payload["sourceCommit"]);
+    planningContextID = z.uuid().optional().parse(payload["contextId"]);
+    if (!params.completeSuccess || !params.hasContinuePlanning)
+      throw new CommandError(
+        "conflict",
+        "Complete the product specification before continuing Technical Planning.",
+      );
+  }
+  const proposal = proposedDocument.safeParse(payload);
+  const matchesBase =
+    proposal.success &&
+    proposal.data.base.id === params.ticketID &&
+    proposal.data.base.version === params.ticketVersion &&
+    proposal.data.base.documentId === params.currentDocumentId &&
+    proposal.data.base.revisionId === params.latestRevisionId;
+  if (!matchesBase)
+    throw new CommandError(
+      "conflict",
+      "The Ticket changed. Elaborate the proposal against your current text.",
+    );
+  // Human confirmation accepts the visible, possibly edited proposal. The
+  // admitted base above still fences concurrent edits and superseded proposals.
+  return {
+    ...(fullPlanningSource ? { fullPlanningSource } : {}),
+    ...(planningContextID ? { planningContextID } : {}),
+  };
+}
+
+async function persistSavedDocumentIn(
+  db: TransactionDB,
+  params: {
+    ticketID: string;
+    userID: string;
+    input: TicketDocumentInput;
+    canonical: string;
+    inputDigest: string;
+    completeSuccess: boolean;
+    ordinal: number;
+    revisionID: string | null;
+    requirement?: { id: string; ordinal: number };
+  },
+) {
+  await appendTicketAuthoringIn(db, {
+    ticketId: params.ticketID,
+    createdBy: params.userID,
+    title: params.input.title,
+    description: params.input.description,
+    canonicalContent: params.canonical,
+    ...(params.requirement ? { requirement: params.requirement } : {}),
+    document: {
+      id: params.input.commandId,
+      ordinal: params.ordinal,
+      requirementRevisionId: params.revisionID,
+      inputDigest: params.inputDigest,
+      authorKind: params.input.proposalEntryId ? "ai" : "human",
+      ...(params.input.proposalEntryId ? { proposalEntryId: params.input.proposalEntryId } : {}),
+    },
+  });
+  await db
+    .update(ticketTable)
+    .set({
+      title: params.input.title,
+      description: params.input.description,
+      state: params.completeSuccess
+        ? query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])}
+            THEN 'ready'::kabiro.ticket_state ELSE ${ticketTable.state} END`
+        : ticketTable.state,
+      version: query`${ticketTable.version} + 1`,
+      updatedAt: query`now()`,
+    })
+    .where(eq(ticketTable.id, params.ticketID));
+}
+
+function nextRevisionForSave(
+  input: TicketDocumentInput,
+  hasApprovals: boolean,
+  completeSuccess: boolean,
+  latest: { ordinal: number; canonical: string } | undefined,
+  canonical: string,
+) {
+  let revisionID = input.requirementRevisionId;
+  let requirement: { id: string; ordinal: number } | undefined;
+  if (!hasApprovals && completeSuccess && latest?.canonical !== canonical) {
+    revisionID = input.commandId;
+    requirement = { id: revisionID, ordinal: (latest?.ordinal ?? 0) + 1 };
+  }
+  if (!hasApprovals && !completeSuccess) revisionID = null;
+  return { revisionID, requirement };
+}
+
 export function createTicketDocumentController(
   database: ReturnType<typeof createDatabase>,
   continuePlanning?: (
@@ -60,73 +357,11 @@ export function createTicketDocumentController(
           .for("update");
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(sql, userID, ticket.projectID);
-        const [existing] = await db
-          .select({
-            sourceID: query<string>`(${auditEvent.payload}->>'sourceTicketId')::uuid`,
-            documentID: query<string | null>`(${auditEvent.payload}->>'sourceDocumentId')::uuid`,
-            revisionID: query<string>`(${auditEvent.payload}->>'sourceRevisionId')::uuid`,
-            userID: ticketTable.createdBy,
-          })
-          .from(auditEvent)
-          .innerJoin(ticketTable, query`${ticketTable.id}::text = ${auditEvent.scopeId}`)
-          .where(
-            and(
-              eq(auditEvent.kind, "tickets.follow_up"),
-              eq(auditEvent.scopeType, "ticket"),
-              eq(auditEvent.scopeId, input.commandId),
-              eq(auditEvent.dedupeKey, `tickets.follow_up:${input.commandId}`),
-            ),
-          );
-        if (existing) {
-          if (
-            existing.sourceID !== ticketID ||
-            existing.documentID !== input.expectedDocumentId ||
-            existing.revisionID !== input.requirementRevisionId ||
-            existing.userID !== userID
-          )
-            throw new CommandError("conflict", "This follow-up command belongs to different work");
-          return { ticketId: input.commandId };
-        }
+        const replay = await findFollowUpReplayIn(db, ticketID, userID, input);
+        if (replay) return replay;
         if (input.commandId === ticketID)
           throw new CommandError("conflict", "This follow-up command belongs to different work");
-        const [delivered] = await db
-          .select({ id: change.id })
-          .from(change)
-          .innerJoin(requirementApproval, eq(requirementApproval.id, change.requirementApprovalId))
-          .where(
-            and(
-              eq(change.ticketId, ticketID),
-              eq(change.state, "delivered"),
-              eq(requirementApproval.requirementRevisionId, input.requirementRevisionId),
-            ),
-          );
-        if (!delivered)
-          throw new CommandError("conflict", "Follow-up work requires a delivered Ticket");
-        const [document] = await db
-          .select({
-            id: ticketDocumentRevision.id,
-            canonical: ticketDocumentRevision.canonicalContent,
-          })
-          .from(ticketDocumentRevision)
-          .where(eq(ticketDocumentRevision.ticketId, ticketID))
-          .orderBy(desc(ticketDocumentRevision.ordinal))
-          .limit(1);
-        if ((document?.id ?? null) !== input.expectedDocumentId)
-          throw new CommandError(
-            "conflict",
-            "The document changed. Review it before creating follow-up work.",
-          );
-        const [revision] = await db
-          .select({ canonical: requirementRevision.canonicalContent })
-          .from(requirementRevision)
-          .where(
-            and(
-              eq(requirementRevision.id, input.requirementRevisionId),
-              eq(requirementRevision.ticketId, ticketID),
-            ),
-          );
-        const canonical = document?.canonical ?? revision?.canonical;
-        if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
+        const source = await resolveFollowUpSourceIn(db, ticketID, input);
         await insertInitialTicketIn(db, {
           id: input.commandId,
           projectId: ticket.projectID,
@@ -136,7 +371,7 @@ export function createTicketDocumentController(
           state: "ready",
           createdBy: userID,
           authoring: {
-            requirement: { id: crypto.randomUUID(), canonicalContent: canonical },
+            requirement: { id: crypto.randomUUID(), canonicalContent: source.canonical },
           },
         });
         await db.insert(auditEvent).values({
@@ -149,7 +384,7 @@ export function createTicketDocumentController(
           payload: {
             ticketId: input.commandId,
             sourceTicketId: ticketID,
-            sourceDocumentId: document?.id ?? null,
+            sourceDocumentId: source.documentId,
             sourceRevisionId: input.requirementRevisionId,
           },
         });
@@ -166,7 +401,7 @@ export function createTicketDocumentController(
         await sql`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${input.commandId}`}))`;
         await sql`SELECT pg_advisory_xact_lock(hashtext(${`ticket:${ticketID}`}))`;
         const db = drizzleTransaction(sql);
-        const tickets = await db
+        const [ticket] = await db
           .select({
             projectID: ticketTable.projectId,
             version: ticketTable.version,
@@ -181,181 +416,62 @@ export function createTicketDocumentController(
             ),
           )
           .for("update");
-        const ticket = tickets[0];
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(sql, userID, ticket.projectID);
-        const replay = await db
-          .select({
-            id: ticketDocumentRevision.id,
-            inputDigest: ticketDocumentRevision.inputDigest,
-            ticketID: ticketDocumentRevision.ticketId,
-            userID: ticketDocumentRevision.createdBy,
-            requirementRevisionId: ticketDocumentRevision.requirementRevisionId,
-          })
-          .from(ticketDocumentRevision)
-          .where(eq(ticketDocumentRevision.id, input.commandId));
-        if (replay[0]) {
-          if (
-            replay[0].inputDigest !== inputDigest ||
-            replay[0].ticketID !== ticketID ||
-            replay[0].userID !== userID
-          )
-            throw new CommandError("conflict", "This save command belongs to another document");
-          return {
-            id: replay[0].id,
-            ticketVersion: input.expectedVersion + 1,
-            requirementRevisionId: replay[0].requirementRevisionId ?? input.requirementRevisionId,
-          };
-        }
-        const approvals = await db
-          .select({ revisionID: requirementApproval.requirementRevisionId })
-          .from(requirementApproval)
-          .where(eq(requirementApproval.ticketId, ticketID));
-        const [latest] = await db
-          .select({
-            id: requirementRevision.id,
-            ordinal: requirementRevision.ordinal,
-            canonical: requirementRevision.canonicalContent,
-          })
-          .from(requirementRevision)
-          .where(eq(requirementRevision.ticketId, ticketID))
-          .orderBy(desc(requirementRevision.ordinal))
-          .limit(1);
-        if ((approvals[0]?.revisionID ?? latest?.id ?? null) !== input.requirementRevisionId)
-          throw new CommandError(
-            "conflict",
-            "The implementation scope changed. Reload the Ticket before saving.",
-          );
-        const current = await db
-          .select({ id: ticketDocumentRevision.id, ordinal: ticketDocumentRevision.ordinal })
-          .from(ticketDocumentRevision)
-          .where(eq(ticketDocumentRevision.ticketId, ticketID))
-          .orderBy(desc(ticketDocumentRevision.ordinal))
-          .limit(1);
-        if (
-          ticket.version !== input.expectedVersion ||
-          (current[0]?.id ?? null) !== input.expectedDocumentId
-        )
-          throw new CommandError(
-            "conflict",
-            "The document changed elsewhere. Your draft is retained.",
-          );
-        if (ticket.state === "cancelled")
-          throw new CommandError("conflict", "Restore the Ticket before editing");
-        let fullPlanningSource: string | undefined;
-        let planningContextID: string | undefined;
-        if (input.proposalEntryId) {
-          if (approvals.length)
-            throw new CommandError(
-              "conflict",
-              "These requirements already have implementation scope",
-            );
-          const newer = alias(conversationEntry, "newer");
-          const [entry] = await db
-            .select({ payload: conversationEntry.payload })
-            .from(conversationEntry)
-            .innerJoin(
-              ticketConversation,
-              eq(ticketConversation.id, conversationEntry.conversationId),
-            )
-            .where(
-              and(
-                eq(conversationEntry.id, input.proposalEntryId),
-                eq(ticketConversation.ticketId, ticketID),
-                eq(conversationEntry.kind, "requirement"),
-                eq(conversationEntry.actor, "project-agent"),
-                notExists(
-                  db
-                    .select({ id: newer.id })
-                    .from(newer)
-                    .where(
-                      and(
-                        eq(newer.conversationId, conversationEntry.conversationId),
-                        eq(newer.kind, "requirement"),
-                        gt(newer.ordinal, conversationEntry.ordinal),
-                      ),
-                    ),
-                ),
-              ),
-            );
-          const payload = entry?.payload;
-          if (payload?.["visibility"] === "developer") {
-            const { projectDevelopmentAuthorityIn } = await import("../access/authority");
-            await projectDevelopmentAuthorityIn(sql, userID, ticket.projectID);
-          }
-          if (payload?.["fullPlanning"] === true) {
-            fullPlanningSource = z
-              .string()
-              .regex(/^[a-f0-9]{40}$/)
-              .parse(payload["sourceCommit"]);
-            planningContextID = z.uuid().optional().parse(payload["contextId"]);
-            if (!complete.success || !continuePlanning)
-              throw new CommandError(
-                "conflict",
-                "Complete the product specification before continuing Technical Planning.",
-              );
-          }
-          const proposal = proposedDocument.safeParse(payload);
-          if (
-            !proposal.success ||
-            proposal.data.base.id !== ticketID ||
-            proposal.data.base.version !== ticket.version ||
-            proposal.data.base.documentId !== (current[0]?.id ?? null) ||
-            proposal.data.base.revisionId !== (latest?.id ?? null)
-          )
-            throw new CommandError(
-              "conflict",
-              "The Ticket changed. Elaborate the proposal against your current text.",
-            );
-          // Human confirmation accepts the visible, possibly edited proposal. The
-          // admitted base above still fences concurrent edits and superseded proposals.
-        }
-        let revisionID = input.requirementRevisionId;
-        let requirement: { id: string; ordinal: number } | undefined;
-        if (!approvals.length && complete.success && latest?.canonical !== canonical) {
-          revisionID = input.commandId;
-          requirement = { id: revisionID, ordinal: (latest?.ordinal ?? 0) + 1 };
-        }
-        if (!approvals.length && !complete.success) revisionID = null;
-        const ordinal = Math.max(current[0]?.ordinal ?? 0, latest?.ordinal ?? 0) + 1;
-        await appendTicketAuthoringIn(db, {
-          ticketId: ticketID,
-          createdBy: userID,
-          title: input.title,
-          description: input.description,
-          canonicalContent: canonical,
+        const replay = await findDocumentReplayIn(db, ticketID, userID, input, inputDigest);
+        if (replay) return replay;
+        const { approvals, latest, current } = await loadAndFenceDocumentStateIn(
+          db,
+          ticketID,
+          ticket,
+          input,
+        );
+        const planning = input.proposalEntryId
+          ? await verifyProposalEntryIn(sql, db, {
+              proposalEntryId: input.proposalEntryId,
+              ticketID,
+              projectID: ticket.projectID,
+              userID,
+              ticketVersion: ticket.version,
+              currentDocumentId: current?.id ?? null,
+              latestRevisionId: latest?.id ?? null,
+              hasApprovals: approvals.length > 0,
+              completeSuccess: complete.success,
+              hasContinuePlanning: Boolean(continuePlanning),
+            })
+          : {};
+        const { revisionID, requirement } = nextRevisionForSave(
+          input,
+          approvals.length > 0,
+          complete.success,
+          latest,
+          canonical,
+        );
+        const ordinal = Math.max(current?.ordinal ?? 0, latest?.ordinal ?? 0) + 1;
+        await persistSavedDocumentIn(db, {
+          ticketID,
+          userID,
+          input,
+          canonical,
+          inputDigest,
+          completeSuccess: complete.success,
+          ordinal,
+          revisionID,
           ...(requirement ? { requirement } : {}),
-          document: {
-            id: input.commandId,
-            ordinal,
-            requirementRevisionId: revisionID,
-            inputDigest,
-            authorKind: input.proposalEntryId ? "ai" : "human",
-            ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
-          },
         });
-        await db
-          .update(ticketTable)
-          .set({
-            title: input.title,
-            description: input.description,
-            state: complete.success
-              ? query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog"])}
-                  THEN 'ready'::kabiro.ticket_state ELSE ${ticketTable.state} END`
-              : ticketTable.state,
-            version: query`${ticketTable.version} + 1`,
-            updatedAt: query`now()`,
-          })
-          .where(eq(ticketTable.id, ticketID));
-        if (fullPlanningSource && revisionID)
+        if (planning.fullPlanningSource && revisionID) {
+          const contextPatch = planning.planningContextID
+            ? { contextID: planning.planningContextID }
+            : {};
           await continuePlanning?.(sql, {
             commandID: input.commandId,
             projectID: ticket.projectID,
             ticketID,
             userID,
-            sourceCommit: fullPlanningSource,
-            ...(planningContextID ? { contextID: planningContextID } : {}),
+            sourceCommit: planning.fullPlanningSource,
+            ...contextPatch,
           });
+        }
         return {
           id: input.commandId,
           ticketVersion: ticket.version + 1,

@@ -19,6 +19,37 @@ import { createWorkspaceComputeAccess } from "./compute-access";
 import { CHUNK_BYTES, FILE_OP_KIND, nativeFileSchema } from "./container-file-transfer-state";
 import { createContainerFileTransfers } from "./container-file-transfers";
 
+function validateContainerTextPage(
+  result: z.infer<typeof nativeFileSchema>,
+  parsed: { path: string; offset: number; limit: number; version?: string | undefined },
+  content: Buffer,
+) {
+  const validWindow =
+    result.path === parsed.path &&
+    Boolean(result.version) &&
+    result.offset === parsed.offset &&
+    content.length <= parsed.limit &&
+    result.nextOffset === parsed.offset + content.length &&
+    result.nextOffset <= result.bytes &&
+    result.complete === (result.nextOffset === result.bytes) &&
+    (result.complete || content.length > 0);
+  if (!validWindow)
+    throw new CommandError("unavailable", "Container text page has an invalid byte window");
+  if (parsed.version && result.version !== parsed.version)
+    throw new CommandError("conflict", "File changed between pages");
+}
+
+function mapContainerReadError(cause: unknown): never {
+  if (
+    cause instanceof UTF8TextPageError ||
+    (cause instanceof Error && cause.message.startsWith("UTF-8 text page "))
+  )
+    throw new CommandError("invalid", cause.message);
+  if (cause instanceof Error && cause.message === "container file version changed")
+    throw new CommandError("conflict", "File changed between pages");
+  throw cause;
+}
+
 export function createWorkspaceContainerFiles(
   database: ReturnType<typeof createDatabase>,
   hub: RuntimeHub,
@@ -106,9 +137,9 @@ export function createWorkspaceContainerFiles(
       input: {
         workspaceID: string;
         path: string;
-        offset?: number;
-        limit?: number;
-        version?: string;
+        offset?: number | undefined;
+        limit?: number | undefined;
+        version?: string | undefined;
       },
     ) =>
       track(async () => {
@@ -132,19 +163,7 @@ export function createWorkspaceContainerFiles(
             await call(userID, parsed.workspaceID, attemptID, "file-read", parsed, false),
           );
           const content = Buffer.from(result.content, "base64");
-          if (
-            result.path !== parsed.path ||
-            !result.version ||
-            result.offset !== parsed.offset ||
-            content.length > parsed.limit ||
-            result.nextOffset !== parsed.offset + content.length ||
-            result.nextOffset > result.bytes ||
-            result.complete !== (result.nextOffset === result.bytes) ||
-            (!result.complete && !content.length)
-          )
-            throw new CommandError("unavailable", "Container text page has an invalid byte window");
-          if (parsed.version && result.version !== parsed.version)
-            throw new CommandError("conflict", "File changed between pages");
+          validateContainerTextPage(result, parsed, content);
           return {
             path: result.path,
             bytes: result.bytes,
@@ -153,14 +172,7 @@ export function createWorkspaceContainerFiles(
             nextOffset: result.complete ? null : result.nextOffset,
           };
         } catch (cause) {
-          if (
-            cause instanceof UTF8TextPageError ||
-            (cause instanceof Error && cause.message.startsWith("UTF-8 text page "))
-          )
-            throw new CommandError("invalid", cause.message);
-          if (cause instanceof Error && cause.message === "container file version changed")
-            throw new CommandError("conflict", "File changed between pages");
-          throw cause;
+          mapContainerReadError(cause);
         }
       }),
     list: (

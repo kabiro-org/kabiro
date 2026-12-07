@@ -6,7 +6,7 @@ import {
 } from "#domain/conversation/model-connection";
 import { personalModelInput, projectModelInput } from "#domain/conversation/model-inheritance";
 import { modelDefaultsInput } from "#domain/conversation/model-settings";
-import { kabiroRead, kabiroWrite } from "./context";
+import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getModelSettings = createServerFn({ method: "POST" })
@@ -64,7 +64,7 @@ export const getModelConnection = createServerFn({ method: "POST" })
 export const saveModelConnection = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof modelConnectionWrite>]) => args)
   .handler(async ({ data: [input] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.models.saveConnection(context.actorID, modelConnectionWrite.parse(input)),
     ),
   );

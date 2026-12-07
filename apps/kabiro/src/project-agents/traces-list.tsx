@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ProjectAgentRunView, ProjectAgentView } from "#domain/project/agents";
-import { MARKDOWN_BODY_CLASS } from "../conversation-components";
+import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
 import { formatTime, t } from "../i18n/client";
 import { Icon } from "../icon";

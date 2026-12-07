@@ -32,6 +32,44 @@ function nextMonitoringScreen(
   return { kind: "list" };
 }
 
+function callMonitoringOperation(operation: MonitoringOperation) {
+  if (operation.action === "save")
+    return serverCall(saveProjectInput({ data: [operation.projectId, operation.input] }));
+  if (operation.action === "disable")
+    return serverCall(
+      disableProjectInput({ data: [operation.projectId, operation.id, operation.input] }),
+    );
+  return serverCall(
+    rotateProjectInput({ data: [operation.projectId, operation.id, operation.input] }),
+  );
+}
+
+async function runOperationWithBackoff(
+  operation: MonitoringOperation,
+  isCurrentProject: () => boolean,
+): Promise<
+  | { status: "abandoned" }
+  | { status: "ok"; url?: string | null | undefined }
+  | { status: "failed"; cause: unknown }
+> {
+  const backoff = [500, 1_500, 3_000];
+  let lastCause: unknown;
+  for (let attempt = 0; attempt <= backoff.length; attempt++) {
+    if (!isCurrentProject()) return { status: "abandoned" };
+    try {
+      const value = await callMonitoringOperation(operation);
+      return isCurrentProject() ? { status: "ok", url: value.url } : { status: "abandoned" };
+    } catch (cause) {
+      lastCause = cause;
+      const isRetryable = !(cause instanceof APIRequestError && cause.status < 500);
+      const delay = backoff[attempt];
+      if (!isRetryable || delay === undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  return { status: "failed", cause: lastCause };
+}
+
 export function createMonitoringSettingsState(props: {
   active: boolean;
   project: { id: string; name: string } | undefined;
@@ -235,59 +273,39 @@ export function createMonitoringSettingsState(props: {
   async function execute(operation: MonitoringOperation) {
     if (running() || operation.projectId !== props.project?.id) return;
     setCommand({ kind: "running", operation });
-    const backoff = [500, 1_500, 3_000];
-    let lastCause: unknown;
-    for (let attempt = 0; attempt <= backoff.length; attempt++) {
-      if (operation.projectId !== props.project?.id) {
-        setCommand({ kind: "idle" });
-        return;
-      }
-      try {
-        const value = await serverCall(
-          operation.action === "save"
-            ? saveProjectInput({ data: [operation.projectId, operation.input] })
-            : operation.action === "disable"
-              ? disableProjectInput({ data: [operation.projectId, operation.id, operation.input] })
-              : rotateProjectInput({ data: [operation.projectId, operation.id, operation.input] }),
-        );
-        if (operation.projectId !== props.project?.id) {
-          setCommand({ kind: "idle" });
-          return;
-        }
-        setScreen(
-          value.url
-            ? {
-                kind: "secret",
-                projectId: operation.projectId,
-                url: value.url,
-                rotated: operation.action === "rotate",
-                revealed: false,
-              }
-            : { kind: "list" },
-        );
-        await load();
-        setCommand(
-          operation.projectId === props.project?.id
-            ? { kind: "idle", notice: operation.notice }
-            : { kind: "idle" },
-        );
-        if (value.url)
-          requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
-        return;
-      } catch (cause) {
-        lastCause = cause;
-        const retryable = !(cause instanceof APIRequestError && cause.status < 500);
-        const delay = backoff[attempt];
-        if (retryable && delay !== undefined) {
-          await new Promise((resolve) => setTimeout(resolve, delay));
-          continue;
-        }
-        break;
-      }
+    const outcome = await runOperationWithBackoff(
+      operation,
+      () => operation.projectId === props.project?.id,
+    );
+    if (outcome.status === "abandoned") {
+      setCommand({ kind: "idle" });
+      return;
+    }
+    if (outcome.status === "ok") {
+      setScreen(
+        outcome.url
+          ? {
+              kind: "secret",
+              projectId: operation.projectId,
+              url: outcome.url,
+              rotated: operation.action === "rotate",
+              revealed: false,
+            }
+          : { kind: "list" },
+      );
+      await load();
+      setCommand(
+        operation.projectId === props.project?.id
+          ? { kind: "idle", notice: operation.notice }
+          : { kind: "idle" },
+      );
+      if (outcome.url)
+        requestAnimationFrame(() => refs.setupHeading?.focus({ preventScroll: true }));
+      return;
     }
     const message =
-      lastCause instanceof Error
-        ? plainErrorMessage(lastCause.message)
+      outcome.cause instanceof Error
+        ? plainErrorMessage(outcome.cause.message)
         : "The Input command could not be confirmed.";
     if (operation.projectId === props.project?.id) {
       await load();

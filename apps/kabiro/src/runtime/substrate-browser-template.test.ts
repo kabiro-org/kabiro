@@ -98,6 +98,9 @@ test("desktop VNC handler enforces read-only QA mode and schedules preview idle 
       findLiveSessionForAttempt(attemptId) {
         return attemptId === "attempt-1" ? "session-preview" : undefined;
       },
+      sessionBelongsToChange(sessionId, changeId) {
+        return sessionId === "session-qa" && changeId === "change-1";
+      },
     },
     {
       idleTimeoutMs: 25,
@@ -127,6 +130,10 @@ test("desktop VNC handler enforces read-only QA mode and schedules preview idle 
     } as unknown as ServerWebSocket<DesktopVncSocketData>;
     return { socket, received, closed };
   };
+
+  expect(handler.hasLiveSessionForChange("session-qa", "change-1")).toBe(true);
+  expect(handler.hasLiveSessionForChange("session-qa", "change-other")).toBe(false);
+  expect(handler.hasLiveSessionForChange("session-unknown", "change-1")).toBe(false);
 
   // QA live mode forces readOnly: true even if caller passed readOnly: false
   const qa = makeSocket({
@@ -170,6 +177,7 @@ test("desktop VNC handler enforces read-only QA mode and schedules preview idle 
         return { send() {}, close() {} };
       },
       findLiveSessionForAttempt: () => undefined,
+      sessionBelongsToChange: () => false,
     },
     {
       idleTimeoutMs: 20,

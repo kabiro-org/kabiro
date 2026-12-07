@@ -1,10 +1,11 @@
 import { createSignal, For, Show } from "solid-js";
 import { type EpicProposal, epicProposalInput } from "#domain/conversation/epic-proposal";
+import { epicProposalProblem } from "../conversations/client";
 import { MarkdownEditor } from "../editor/markdown-editor";
 import { t } from "../i18n/client";
-import { epicProposalProblem } from "../proposal-problems";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { Textarea } from "../ui/input";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 
 export function EpicProposalWorkspace(props: {
@@ -61,16 +62,16 @@ export function EpicProposalWorkspace(props: {
       <div class="ticket-document relative mx-auto block w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4">
         <h2 class="sr-only">{t("tickets.epicProposalHeading")}</h2>
         <header class="ticket-status-row workspace-heading min-h-[var(--control-height)] [&>.ticket-document-notice]:mt-2">
-          <textarea
+          <Textarea
             class="ticket-draft-title workspace-heading-title m-0 block min-h-[var(--control-height)] w-auto resize-none overflow-hidden rounded-xs border-0 bg-transparent px-0 py-1 font-sans text-xl font-medium leading-[var(--leading-label)] text-ink [field-sizing:content] [overflow-wrap:anywhere] max-[520px]:basis-full"
             rows={1}
             aria-label={t("tickets.epicTitleLabel")}
             placeholder={t("tickets.epicTitleLabel")}
             value={proposal().epic.title}
-            onInput={(event) =>
+            onValueChange={(title) =>
               update({
                 ...proposal(),
-                epic: { ...proposal().epic, title: event.currentTarget.value },
+                epic: { ...proposal().epic, title },
               })
             }
           />
@@ -114,14 +115,14 @@ export function EpicProposalWorkspace(props: {
                     <small>{t("tickets.epicProposalExistingTicket")}</small>
                   </Show>
                 </header>
-                <textarea
+                <Textarea
                   class="ticket-inline-title -mx-1 block min-h-8 min-w-0 px-1 py-0.5 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]"
                   rows={1}
                   aria-label={t("tickets.epicProposalMemberTitleAria", { number: index() + 1 })}
                   placeholder={t("tickets.ticketTitleLabel")}
                   readonly={Boolean(item().existingTicketId)}
                   value={item().title}
-                  onInput={(event) => member(item().key, { title: event.currentTarget.value })}
+                  onValueChange={(title) => member(item().key, { title })}
                 />
                 <Show
                   when={!item().existingTicketId}
@@ -154,7 +155,7 @@ export function EpicProposalWorkspace(props: {
                         <span class="requirement-marker py-1 text-center text-xs leading-[calc(var(--text-md)*var(--leading-body))] text-ink-muted">
                           ·
                         </span>
-                        <textarea
+                        <Textarea
                           class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                           rows={1}
                           aria-label={t("tickets.epicProposalMemberCriterionAria", {
@@ -163,13 +164,12 @@ export function EpicProposalWorkspace(props: {
                           })}
                           placeholder={t("tickets.epicProposalCriterionPlaceholder")}
                           value={item().requirement.acceptanceCriteria[criterionIndex] ?? ""}
-                          onInput={(event) =>
+                          onValueChange={(nextValue) =>
                             member(item().key, {
                               requirement: {
                                 ...item().requirement,
                                 acceptanceCriteria: item().requirement.acceptanceCriteria.map(
-                                  (value, i) =>
-                                    i === criterionIndex ? event.currentTarget.value : value,
+                                  (value, i) => (i === criterionIndex ? nextValue : value),
                                 ),
                               },
                             })
@@ -193,7 +193,7 @@ export function EpicProposalWorkspace(props: {
                         >
                           ·
                         </span>
-                        <textarea
+                        <Textarea
                           class="specification-rich-text -mx-1.5 min-h-6 px-1.5 py-1 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0 [&>:last-child]:mb-0"
                           rows={1}
                           aria-label={t("tickets.epicProposalMemberNonGoalAria", {
@@ -202,12 +202,12 @@ export function EpicProposalWorkspace(props: {
                           })}
                           placeholder={t("tickets.epicProposalNonGoalPlaceholder")}
                           value={item().requirement.nonGoals[nonGoalIndex] ?? ""}
-                          onInput={(event) =>
+                          onValueChange={(nextValue) =>
                             member(item().key, {
                               requirement: {
                                 ...item().requirement,
                                 nonGoals: item().requirement.nonGoals.map((value, i) =>
-                                  i === nonGoalIndex ? event.currentTarget.value : value,
+                                  i === nonGoalIndex ? nextValue : value,
                                 ),
                               },
                             })

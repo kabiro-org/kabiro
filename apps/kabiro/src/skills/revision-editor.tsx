@@ -8,8 +8,37 @@ import { t, tRich } from "../i18n/client";
 import { serverCall } from "../server-functions/result";
 import { saveSkill } from "../server-functions/skills";
 import { Checkbox } from "../ui/checkbox";
+import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsDialog } from "../ui/settings-dialog";
+
+async function readSkillAttachmentFile(
+  file: File,
+): Promise<{ path: string; body: string; encoding: "utf8" | "base64" }> {
+  if (file.size > 700000) throw new Error(t("settingsOps.skillsErrAttachmentSize"));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let body: string;
+  let encoding: "utf8" | "base64" = "utf8";
+  try {
+    body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    body = btoa(binary);
+    encoding = "base64";
+  }
+  return { path: `assets/${file.name.replace(/[^A-Za-z0-9_.-]/g, "-")}`, body, encoding };
+}
+
+function defaultSkillKey(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 64) || "custom-skill"
+  );
+}
 
 export function SkillRevisionEditor(props: {
   content: SkillContent;
@@ -76,22 +105,10 @@ export function SkillRevisionEditor(props: {
     try {
       const files: NonNullable<SkillContent["files"]> = [];
       for (const file of list) {
-        if (file.size > 700000) throw new Error(t("settingsOps.skillsErrAttachmentSize"));
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let body: string;
-        let encoding: "utf8" | "base64" = "utf8";
-        try {
-          body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          let binary = "";
-          for (const byte of bytes) binary += String.fromCharCode(byte);
-          body = btoa(binary);
-          encoding = "base64";
-        }
-        const path = `assets/${file.name.replace(/[^A-Za-z0-9_.-]/g, "-")}`;
-        if (files.some((value) => value.path === path))
+        const encoded = await readSkillAttachmentFile(file);
+        if (files.some((value) => value.path === encoded.path))
           throw new Error(t("settingsOps.skillsErrAttachmentDuplicate", { name: file.name }));
-        files.push({ path, body, encoding });
+        files.push(encoded);
       }
       // Commit the batch against the latest owned draft, not the pre-read file list.
       const existing = currentDraft.files ?? [];
@@ -114,35 +131,32 @@ export function SkillRevisionEditor(props: {
       setAttaching(attachmentReads > 0);
     }
   }
+  function preparePendingSubmission() {
+    if (pending) return pending;
+    const content = skillContentInput.safeParse({
+      ...currentDraft,
+      key: props.entry ? currentDraft.key : defaultSkillKey(currentDraft.name),
+    });
+    if (!content.success) {
+      setError(content.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
+      return undefined;
+    }
+    pending = {
+      libraryId: initial.libraryId,
+      revisionId: crypto.randomUUID(),
+      expectedRevision,
+      scope: currentScope,
+      ...(props.projectId ? { projectId: props.projectId } : {}),
+      content: content.data,
+      draftVersion,
+    };
+    return pending;
+  }
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (saving || !reviewed()) return;
-    if (!pending) {
-      const content = skillContentInput.safeParse({
-        ...currentDraft,
-        key: props.entry
-          ? currentDraft.key
-          : currentDraft.name
-              .toLowerCase()
-              .replace(/[^a-z0-9]+/g, "-")
-              .replace(/^-|-$/g, "")
-              .slice(0, 64) || "custom-skill",
-      });
-      if (!content.success) {
-        setError(content.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"));
-        return;
-      }
-      pending = {
-        libraryId: initial.libraryId,
-        revisionId: crypto.randomUUID(),
-        expectedRevision,
-        scope: currentScope,
-        ...(props.projectId ? { projectId: props.projectId } : {}),
-        content: content.data,
-        draftVersion,
-      };
-    }
-    const submission = pending;
+    const submission = preparePendingSubmission();
+    if (!submission) return;
     const { draftVersion: submittedVersion, ...input } = submission;
     saving = true;
     setSaveState("saving");
@@ -182,14 +196,13 @@ export function SkillRevisionEditor(props: {
       </h3>
       <label>
         {t("settingsOps.fieldName")}
-        <input
+        <Input
           name="skill-name"
           required
           maxlength={100}
           value={draft().name}
           disabled={busy()}
-          onInput={(event) => {
-            const name = event.currentTarget.value;
+          onValueChange={(name) => {
             const key = name
               .toLowerCase()
               .replace(/[^a-z0-9]+/g, "-")
@@ -201,24 +214,24 @@ export function SkillRevisionEditor(props: {
       </label>
       <label>
         {t("settingsOps.fieldWhenToUse")}
-        <textarea
+        <Textarea
           required
           rows={2}
           maxlength={500}
           value={draft().description}
           disabled={busy()}
-          onInput={(event) => update({ description: event.currentTarget.value })}
+          onValueChange={(description) => update({ description })}
         />
       </label>
       <label>
         {t("settingsOps.skillsInstructionsTitle")}
-        <textarea
+        <Textarea
           required
           rows={9}
           maxlength={24000}
           value={draft().instructions}
           disabled={busy()}
-          onInput={(event) => update({ instructions: event.currentTarget.value })}
+          onValueChange={(instructions) => update({ instructions })}
         />
       </label>
       <div class="grid gap-1">
@@ -247,11 +260,7 @@ export function SkillRevisionEditor(props: {
         <h4>{t("settingsOps.skillsEditorOptionsTitle")}</h4>
         <label>
           {t("settingsOps.skillsInvocationName")}
-          <input
-            value={draft().key}
-            disabled={busy()}
-            onInput={(event) => update({ key: event.currentTarget.value })}
-          />
+          <Input value={draft().key} disabled={busy()} onValueChange={(key) => update({ key })} />
         </label>
         <div class="control-actions">
           <Show when={props.entry?.revisions[0]}>
@@ -298,11 +307,10 @@ export function SkillRevisionEditor(props: {
           {(file, index) => (
             <label>
               {file().path}
-              <textarea
+              <Textarea
                 rows={4}
                 value={file().body}
-                onInput={(event) => {
-                  const body = event.currentTarget.value;
+                onValueChange={(body) => {
                   update({
                     references: draft().references.map((value, current) =>
                       current === index ? { ...value, body } : value,

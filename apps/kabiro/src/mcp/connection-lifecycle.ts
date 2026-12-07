@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { UnauthorizedError } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt } from "drizzle-orm";
 import { mcpConnectInput } from "#domain/conversation/mcp-library";
-import { drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { mcpConnection, operation } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
@@ -22,6 +22,84 @@ import { persistMaterial } from "./secret-store";
 
 type ConnectInput = typeof mcpConnectInput._output;
 
+type TransactionDB = ReturnType<typeof drizzleTransaction>;
+
+async function findConnectReplayIn(
+  sql: DatabaseTransaction,
+  db: TransactionDB,
+  ctx: MCPConnectionContext,
+  id: string,
+  userId: string,
+  input: ConnectInput,
+  commandFingerprint: string,
+) {
+  const [previous] = await db
+    .select({
+      id: operation.id,
+      connectionId: operation.scopeId,
+      createdBy: operation.createdBy,
+      state: operation.state,
+      payload: operation.payload,
+      result: operation.result,
+    })
+    .from(operation)
+    .where(eq(operation.idempotencyKey, `mcp.connect:${input.commandId}`));
+  if (!previous) return null;
+  const previousPayload = connectPayload.parse(previous.payload);
+  if (
+    previous.connectionId !== id ||
+    previousPayload.revisionId !== input.revisionId ||
+    previous.createdBy !== userId ||
+    previousPayload.fingerprint !== commandFingerprint
+  )
+    throw new CommandError("conflict", "MCP command identity was reused");
+  if (previous.state !== "completed")
+    throw new CommandError(
+      "conflict",
+      "This connection attempt is incomplete. Start a new explicit connection",
+    );
+  const current = await ctx.library.connectionIn(sql, id);
+  if (
+    current.credentialEpoch !== input.commandId ||
+    ["reconnect", "revoked"].includes(current.state)
+  )
+    throw new CommandError(
+      "conflict",
+      "This authorization was replaced or failed. Start a new explicit connection",
+    );
+  const previousResult = previous.result ? connectResult.parse(previous.result) : null;
+  return {
+    replay: true as const,
+    operationId: previous.id,
+    authorizationUrl:
+      current.state === "authorizing" ? (previousResult?.authorizationUrl ?? null) : null,
+    authentication: null,
+  };
+}
+
+async function validateConnectRevisionIn(
+  sql: DatabaseTransaction,
+  db: TransactionDB,
+  ctx: MCPConnectionContext,
+  id: string,
+  input: ConnectInput,
+) {
+  const revision = await ctx.library.revisionIn(sql, input.revisionId);
+  if (revision.libraryId !== id)
+    throw new CommandError("conflict", "MCP revision belongs to another entry");
+  const [existing] = await db
+    .select({ version: mcpConnection.version })
+    .from(mcpConnection)
+    .where(eq(mcpConnection.id, id));
+  if ((existing?.version ?? 0) !== input.expectedVersion)
+    throw new CommandError("conflict", "The MCP connection changed. Reload before connecting");
+  if (revision.content.authentication === "bearer" && !input.token)
+    throw new CommandError("conflict", "Enter the read-only access token");
+  if (revision.content.authentication !== "bearer" && input.token)
+    throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
+  return revision;
+}
+
 async function admitConnection(
   ctx: MCPConnectionContext,
   id: string,
@@ -33,62 +111,9 @@ async function admitConnection(
     const db = drizzleTransaction(sql);
     await ctx.library.authorizeIn(sql, id, userId);
     await advisoryLock(db, `mcp-connect:${id}`);
-    const [previous] = await db
-      .select({
-        id: operation.id,
-        connectionId: operation.scopeId,
-        createdBy: operation.createdBy,
-        state: operation.state,
-        payload: operation.payload,
-        result: operation.result,
-      })
-      .from(operation)
-      .where(eq(operation.idempotencyKey, `mcp.connect:${input.commandId}`));
-    if (previous) {
-      const previousPayload = connectPayload.parse(previous.payload);
-      if (
-        previous.connectionId !== id ||
-        previousPayload.revisionId !== input.revisionId ||
-        previous.createdBy !== userId ||
-        previousPayload.fingerprint !== commandFingerprint
-      )
-        throw new CommandError("conflict", "MCP command identity was reused");
-      if (previous.state !== "completed")
-        throw new CommandError(
-          "conflict",
-          "This connection attempt is incomplete. Start a new explicit connection",
-        );
-      const current = await ctx.library.connectionIn(sql, id);
-      if (
-        current.credentialEpoch !== input.commandId ||
-        ["reconnect", "revoked"].includes(current.state)
-      )
-        throw new CommandError(
-          "conflict",
-          "This authorization was replaced or failed. Start a new explicit connection",
-        );
-      const previousResult = previous.result ? connectResult.parse(previous.result) : null;
-      return {
-        replay: true as const,
-        operationId: previous.id,
-        authorizationUrl:
-          current.state === "authorizing" ? (previousResult?.authorizationUrl ?? null) : null,
-        authentication: null,
-      };
-    }
-    const revision = await ctx.library.revisionIn(sql, input.revisionId);
-    if (revision.libraryId !== id)
-      throw new CommandError("conflict", "MCP revision belongs to another entry");
-    const [existing] = await db
-      .select({ version: mcpConnection.version })
-      .from(mcpConnection)
-      .where(eq(mcpConnection.id, id));
-    if ((existing?.version ?? 0) !== input.expectedVersion)
-      throw new CommandError("conflict", "The MCP connection changed. Reload before connecting");
-    if (revision.content.authentication === "bearer" && !input.token)
-      throw new CommandError("conflict", "Enter the read-only access token");
-    if (revision.content.authentication !== "bearer" && input.token)
-      throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
+    const replay = await findConnectReplayIn(sql, db, ctx, id, userId, input, commandFingerprint);
+    if (replay) return replay;
+    const revision = await validateConnectRevisionIn(sql, db, ctx, id, input);
     await db
       .insert(mcpConnection)
       .values({

@@ -14,7 +14,7 @@ import { lockChangeWriterIn } from "../access/change-writer";
 import type { createAgentController } from "../agent/api";
 import type { createChangeController } from "../change/api";
 import { CommandError } from "../command-error";
-import { broadcastWorkerGateForChangeIn } from "../conversations/api";
+import { type BroadcastPhraser, broadcastWorkerGateForChangeIn } from "../conversations/api";
 import type { createDeliveryController } from "../delivery/api";
 import { monitoringAuthorityIn } from "./authority";
 import {
@@ -28,7 +28,30 @@ type AutofixDeps = {
   changes: Pick<ReturnType<typeof createChangeController>, "start">;
   agent: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
   delivery: Pick<ReturnType<typeof createDeliveryController>, "get" | "approve">;
+  broadcastPhraser?: BroadcastPhraser;
 };
+
+function isCurrentIncompleteReview(
+  delivery: Record<string, unknown> | null | undefined,
+): string | null {
+  const reviewId = delivery?.["reviewId"];
+  if (
+    typeof reviewId === "string" &&
+    delivery?.["reviewState"] === "incomplete" &&
+    delivery["reviewCurrent"] === true
+  )
+    return reviewId;
+  return null;
+}
+
+function isReadyForAutoApproval(delivery: Record<string, unknown> | null | undefined): boolean {
+  return (
+    delivery?.["verificationState"] === "succeeded" &&
+    delivery["reviewState"] === "passed" &&
+    !delivery["approvedAt"] &&
+    !Number(delivery["openReviewThreads"])
+  );
+}
 
 export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
   async function commission(incident: Incident) {
@@ -174,14 +197,31 @@ export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
         )
         .returning({ id: monitoringIncident.id });
       if (updated.length > 0) {
-        await broadcastWorkerGateForChangeIn(sql, {
-          changeId,
-          gate: "blocked",
-          gateKey: `monitoring-blocked:${incidentId}:${reviewId}`,
-          summary: "Independent review is incomplete — needs a human decision.",
-        });
+        await broadcastWorkerGateForChangeIn(
+          sql,
+          {
+            changeId,
+            gate: "blocked",
+            gateKey: `monitoring-blocked:${incidentId}:${reviewId}`,
+            summary: "Independent review is incomplete — needs a human decision.",
+          },
+          deps.broadcastPhraser,
+        );
       }
     });
+  }
+
+  async function checkAuthorityOrSettle(incidentId: string): Promise<boolean> {
+    try {
+      await database.client.begin((sql) => monitoringAuthorityIn(database, sql, incidentId));
+      return true;
+    } catch (cause) {
+      if (!(cause instanceof CommandError)) throw cause;
+      await settleIncidentFailure(database, incidentId, cause.message);
+      // Native execution observes the revoked turn authority and stops its
+      // exact owner. A stale worker must not stop a newer human's Change turn.
+      return false;
+    }
   }
 
   return async function advanceImplementation(incident: Incident) {
@@ -224,15 +264,7 @@ export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
       );
       return;
     }
-    try {
-      await database.client.begin((sql) => monitoringAuthorityIn(database, sql, incident.id));
-    } catch (cause) {
-      if (!(cause instanceof CommandError)) throw cause;
-      await settleIncidentFailure(database, incident.id, cause.message);
-      // Native execution observes the revoked turn authority and stops its
-      // exact owner. A stale worker must not stop a newer human's Change turn.
-      return;
-    }
+    if (!(await checkAuthorityOrSettle(incident.id))) return;
     if (change.humanWork || ["failed", "cancelled", "cancelling"].includes(change.state)) {
       await settleIncidentFailure(
         database,
@@ -244,21 +276,12 @@ export function createIncidentAutofix(database: Database, deps: AutofixDeps) {
       return;
     }
     if (change.state === "branch-pending" || change.state === "starting") return;
-    const reviewId = delivery?.["reviewId"];
-    if (
-      typeof reviewId === "string" &&
-      delivery?.["reviewState"] === "incomplete" &&
-      delivery["reviewCurrent"] === true
-    ) {
-      await blockIncompleteReview(incident.id, change.id, reviewId);
+    const incompleteReviewId = isCurrentIncompleteReview(delivery);
+    if (incompleteReviewId) {
+      await blockIncompleteReview(incident.id, change.id, incompleteReviewId);
       return;
     }
-    if (
-      delivery?.["verificationState"] === "succeeded" &&
-      delivery["reviewState"] === "passed" &&
-      !delivery["approvedAt"] &&
-      !Number(delivery["openReviewThreads"])
-    ) {
+    if (isReadyForAutoApproval(delivery)) {
       const authority = await database.client.begin((sql) =>
         monitoringAuthorityIn(database, sql, incident.id),
       );

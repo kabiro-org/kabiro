@@ -1,5 +1,5 @@
 import { and, eq, sql as query } from "drizzle-orm";
-import type { createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { auditEvent, change, changeWriter, developmentWorkspace, operation } from "#db/schema";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
@@ -89,18 +89,7 @@ export async function withExclusiveWriter<T>(
   changeID: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  const connection = database.coordination();
-  const key = `change-writer-operation:${changeID}`;
-  try {
-    await connection`SELECT pg_advisory_lock(hashtext(${key}))`;
-    return await work();
-  } finally {
-    try {
-      await connection`SELECT pg_advisory_unlock(hashtext(${key}))`;
-    } finally {
-      await connection.end({ timeout: 1 });
-    }
-  }
+  return withAdvisoryLock(database, `change-writer-operation:${changeID}`, () => work());
 }
 
 export async function hasCollaborativeWorkspace(db: WriterTransactionDB, changeID: string) {

@@ -31,6 +31,133 @@ import {
   uuidPattern,
 } from "./sources-types";
 
+async function collectTurnConversationEvidence(
+  db: LearningDrizzle,
+  turn: {
+    conversationId: string | null;
+    input: Record<string, unknown>;
+    createdAt: Date;
+    updatedAt: Date;
+  },
+  collector: EvidenceCollector,
+): Promise<boolean> {
+  if (!turn.conversationId) return false;
+  const questionId = turn.input["questionEntryId"];
+  if (typeof questionId === "string" && uuidPattern.test(questionId)) {
+    const [question] = await db
+      .select({ body: conversationEntry.body, payload: conversationEntry.payload })
+      .from(conversationEntry)
+      .where(
+        and(
+          eq(conversationEntry.id, questionId),
+          eq(conversationEntry.conversationId, turn.conversationId),
+        ),
+      );
+    if (question) collector.add(`question:${questionId}`, "task", question, 3_000);
+  }
+  const entries = await db
+    .select({
+      id: conversationEntry.id,
+      body: conversationEntry.body,
+      payload: conversationEntry.payload,
+      citations: conversationEntry.citations,
+    })
+    .from(conversationEntry)
+    .where(
+      and(
+        eq(conversationEntry.conversationId, turn.conversationId),
+        inArray(conversationEntry.actor, ["project-agent", "change-agent"]),
+        gte(conversationEntry.createdAt, turn.createdAt),
+        lte(conversationEntry.createdAt, turn.updatedAt),
+        eq(
+          typedSQL<string>`coalesce(${conversationEntry.payload}->>'contextId','')`,
+          String(turn.input["contextId"] ?? ""),
+        ),
+      ),
+    )
+    .orderBy(asc(conversationEntry.ordinal))
+    .limit(3);
+  let developerOnly = false;
+  for (const entry of entries) {
+    if (
+      entry.payload["visibility"] === "developer" ||
+      JSON.stringify(entry.citations).includes('"code"')
+    )
+      developerOnly = true;
+    collector.add(
+      `entry:${entry.id}`,
+      "outcome",
+      {
+        body: entry.body,
+        citations: entry.citations,
+        requirement: entry.payload["requirement"],
+        design: entry.payload["technicalDesignRevisionId"],
+      },
+      2_000,
+    );
+  }
+  return developerOnly;
+}
+
+async function collectTurnSkills(
+  db: LearningDrizzle,
+  turnId: string,
+  collector: EvidenceCollector,
+): Promise<boolean> {
+  const skills = await db
+    .select({
+      id: skillRevision.id,
+      version: skillRevision.revision,
+      digest: skillRevision.contentDigest,
+      scope: skillLibrary.scope,
+      libraryId: skillLibrary.id,
+      personalLoaded: typedSQL<boolean>`bool_or(${skillLibrary.scope}='personal') OVER ()`,
+      content: typedSQL<Record<string, unknown>>`jsonb_build_object(
+        'key',${skillRevision.content}->'key','name',${skillRevision.content}->'name',
+        'description',${skillRevision.content}->'description','roles',${skillRevision.content}->'roles',
+        'instructions',${skillRevision.content}->'instructions',
+        'omitted','Bundled references and executable resources are not copied into this review.')`,
+    })
+    .from(operationRecord)
+    .innerJoin(
+      skillRevision,
+      eq(
+        typedSQL<string>`${skillRevision.id}::text`,
+        typedSQL<string>`${operationRecord.payload}->>'revisionId'`,
+      ),
+    )
+    .leftJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
+    .where(
+      and(
+        eq(operationRecord.kind, "coding.turn_skill"),
+        eq(operationRecord.scopeType, "agent_turn"),
+        eq(operationRecord.scopeId, turnId),
+      ),
+    )
+    .orderBy(asc(skillRevision.id))
+    .limit(6);
+  let personal = false;
+  for (const skill of skills) {
+    if (skill.scope === "personal" || skill.personalLoaded) personal = true;
+    collector.add(`skill:${skill.id}`, "configuration", skill, 2_000);
+    if (!skill.libraryId || !skill.content || typeof skill.content !== "object") continue;
+    const content = skill.content as Record<string, unknown>;
+    for (const field of ["instructions", "description"] as const)
+      collector.editable(
+        {
+          kind: "skill",
+          id: skill.libraryId,
+          revisionId: skill.id,
+          version: skill.version,
+          field,
+        },
+        `skill:${skill.id}`,
+        content[field],
+      );
+  }
+  return personal;
+}
+
 export async function collectTurnEvidence(
   db: LearningDrizzle,
   operation: SourceOperation,
@@ -113,62 +240,7 @@ export async function collectTurnEvidence(
     )
     .orderBy(asc(typedSQL<number>`(${operationRecord.payload}->>'ordinal')::int`));
 
-  const questionId = turn.input["questionEntryId"];
-  if (turn.conversationId && typeof questionId === "string" && uuidPattern.test(questionId)) {
-    const [question] = await db
-      .select({ body: conversationEntry.body, payload: conversationEntry.payload })
-      .from(conversationEntry)
-      .where(
-        and(
-          eq(conversationEntry.id, questionId),
-          eq(conversationEntry.conversationId, turn.conversationId),
-        ),
-      );
-    if (question) collector.add(`question:${questionId}`, "task", question, 3_000);
-  }
-
-  if (turn.conversationId) {
-    const entries = await db
-      .select({
-        id: conversationEntry.id,
-        body: conversationEntry.body,
-        payload: conversationEntry.payload,
-        citations: conversationEntry.citations,
-      })
-      .from(conversationEntry)
-      .where(
-        and(
-          eq(conversationEntry.conversationId, turn.conversationId),
-          inArray(conversationEntry.actor, ["project-agent", "change-agent"]),
-          gte(conversationEntry.createdAt, turn.createdAt),
-          lte(conversationEntry.createdAt, turn.updatedAt),
-          eq(
-            typedSQL<string>`coalesce(${conversationEntry.payload}->>'contextId','')`,
-            String(turn.input["contextId"] ?? ""),
-          ),
-        ),
-      )
-      .orderBy(asc(conversationEntry.ordinal))
-      .limit(3);
-    for (const entry of entries) {
-      if (
-        entry.payload["visibility"] === "developer" ||
-        JSON.stringify(entry.citations).includes('"code"')
-      )
-        developerOnly = true;
-      collector.add(
-        `entry:${entry.id}`,
-        "outcome",
-        {
-          body: entry.body,
-          citations: entry.citations,
-          requirement: entry.payload["requirement"],
-          design: entry.payload["technicalDesignRevisionId"],
-        },
-        2_000,
-      );
-    }
-  }
+  if (await collectTurnConversationEvidence(db, turn, collector)) developerOnly = true;
 
   const designs = await db
     .select({
@@ -226,57 +298,7 @@ export async function collectTurnEvidence(
   for (const review of reviews)
     collector.add(`candidate-review:${review.id}`, "artifact", review, 6_000);
 
-  const skills = await db
-    .select({
-      id: skillRevision.id,
-      version: skillRevision.revision,
-      digest: skillRevision.contentDigest,
-      scope: skillLibrary.scope,
-      libraryId: skillLibrary.id,
-      personalLoaded: typedSQL<boolean>`bool_or(${skillLibrary.scope}='personal') OVER ()`,
-      content: typedSQL<Record<string, unknown>>`jsonb_build_object(
-        'key',${skillRevision.content}->'key','name',${skillRevision.content}->'name',
-        'description',${skillRevision.content}->'description','roles',${skillRevision.content}->'roles',
-        'instructions',${skillRevision.content}->'instructions',
-        'omitted','Bundled references and executable resources are not copied into this review.')`,
-    })
-    .from(operationRecord)
-    .innerJoin(
-      skillRevision,
-      eq(
-        typedSQL<string>`${skillRevision.id}::text`,
-        typedSQL<string>`${operationRecord.payload}->>'revisionId'`,
-      ),
-    )
-    .leftJoin(skillLibrary, eq(skillLibrary.id, skillRevision.libraryId))
-    .where(
-      and(
-        eq(operationRecord.kind, "coding.turn_skill"),
-        eq(operationRecord.scopeType, "agent_turn"),
-        eq(operationRecord.scopeId, turn.id),
-      ),
-    )
-    .orderBy(asc(skillRevision.id))
-    .limit(6);
-  for (const skill of skills) {
-    if (skill.scope === "personal" || skill.personalLoaded) ownerId = turn.createdBy;
-    collector.add(`skill:${skill.id}`, "configuration", skill, 2_000);
-    if (skill.libraryId && skill.content && typeof skill.content === "object") {
-      const content = skill.content as Record<string, unknown>;
-      for (const field of ["instructions", "description"] as const)
-        collector.editable(
-          {
-            kind: "skill",
-            id: skill.libraryId,
-            revisionId: skill.id,
-            version: skill.version,
-            field,
-          },
-          `skill:${skill.id}`,
-          content[field],
-        );
-    }
-  }
+  if (await collectTurnSkills(db, turn.id, collector)) ownerId = turn.createdBy;
 
   // Raw source excerpts are supplementary, not a reason to drop the task,
   // exact Verification or loaded guidance when the item ceiling is reached.

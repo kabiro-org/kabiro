@@ -1,6 +1,6 @@
 import { and, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { modelSettings, operation as operationTable, usageOperation } from "#db/schema";
 import {
   type ModelProbeResult,
@@ -38,6 +38,67 @@ type RoleProbePayload = {
 
 type RoleSelectionInput = z.output<typeof modelRoleConnectionInput>;
 
+type TransactionDB = ReturnType<typeof drizzleTransaction>;
+
+async function findRoleProbeReplayIn(
+  db: TransactionDB,
+  userID: string,
+  input: RoleSelectionInput,
+): Promise<ModelProbeResult | undefined> {
+  const [previous] = await db
+    .select({
+      state: operationTable.state,
+      result: operationTable.result,
+      createdBy: operationTable.createdBy,
+      payload: operationTable.payload,
+    })
+    .from(operationTable)
+    .where(
+      and(eq(operationTable.id, input.commandID), eq(operationTable.kind, MODEL_ROLE_PROBE_KIND)),
+    );
+  if (!previous) return undefined;
+  const payload = previous.payload as RoleProbePayload;
+  const matches =
+    previous.createdBy === userID &&
+    payload.connectionID === input.connectionID &&
+    Number(payload.connectionVersion) === input.version &&
+    payload.modelId === input.modelId &&
+    payload.role === input.role &&
+    Number(payload.settingsVersion) === input.settingsVersion &&
+    (payload.reasoningEffort ?? null) === (input.reasoningEffort ?? null);
+  if (!matches) throw connectionConflict();
+  if (previous.state === "probing")
+    throw new CommandError(
+      "conflict",
+      "This check is already admitted. Observe its result; do not send another paid check.",
+    );
+  return modelProbeResult.parse(previous.result);
+}
+
+async function assertMaintenanceAllowedIn(db: TransactionDB): Promise<void> {
+  const [maintenance] = await db
+    .select({ state: operationTable.state })
+    .from(operationTable)
+    .where(
+      and(
+        eq(operationTable.kind, "installation.maintenance"),
+        eq(operationTable.idempotencyKey, "installation.maintenance:singleton"),
+      ),
+    )
+    .for("share");
+  if (!maintenance) throw new Error("Installation maintenance state is unavailable");
+  if (maintenance.state === "enabled")
+    throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
+}
+
+async function resolveProbeReasoningEffortIn(
+  sql: DatabaseTransaction,
+  input: RoleSelectionInput,
+): Promise<PlanningReasoning> {
+  if (input.role === "build") return input.reasoningEffort ?? (await codingReasoningIn(sql));
+  return input.reasoningEffort ?? "medium";
+}
+
 async function admitRoleProbe(
   database: ModelsDatabase,
   userID: string,
@@ -48,44 +109,14 @@ async function admitRoleProbe(
     const db = drizzleTransaction(sql);
     await sql`SELECT pg_advisory_xact_lock(hashtext('kabiro-model-settings'))`;
     await requireSystemManager(sql, userID);
-    const [previous] = await db
-      .select({
-        state: operationTable.state,
-        result: operationTable.result,
-        createdBy: operationTable.createdBy,
-        payload: operationTable.payload,
-      })
-      .from(operationTable)
-      .where(
-        and(eq(operationTable.id, input.commandID), eq(operationTable.kind, MODEL_ROLE_PROBE_KIND)),
-      );
-    if (previous) {
-      const payload = previous.payload as RoleProbePayload;
-      if (
-        previous.createdBy !== userID ||
-        payload.connectionID !== input.connectionID ||
-        Number(payload.connectionVersion) !== input.version ||
-        payload.modelId !== input.modelId ||
-        payload.role !== input.role ||
-        Number(payload.settingsVersion) !== input.settingsVersion ||
-        (payload.reasoningEffort ?? null) !== (input.reasoningEffort ?? null)
-      )
-        throw connectionConflict();
-      if (previous.state === "probing")
-        throw new CommandError(
-          "conflict",
-          "This check is already admitted. Observe its result; do not send another paid check.",
-        );
-      return modelProbeResult.parse(previous.result);
-    }
+    const replay = await findRoleProbeReplayIn(db, userID, input);
+    if (replay) return replay;
     const [defaults] = await db
       .select({ version: modelSettings.version })
       .from(modelSettings)
       .where(and(eq(modelSettings.scopeType, "default"), eq(modelSettings.scopeKey, "default")));
     if ((defaults?.version ?? 0) !== input.settingsVersion) throw connectionConflict();
-    if (input.role === "build")
-      reasoningEffort = input.reasoningEffort ?? (await codingReasoningIn(sql));
-    else if (input.reasoningEffort) reasoningEffort = input.reasoningEffort;
+    reasoningEffort = await resolveProbeReasoningEffortIn(sql, input);
     const selected = await readCurrentConnectionVersion(sql, input.connectionID);
     if (selected?.version !== input.version) throw connectionConflict();
     if (input.reasoningEffort && selected.provider !== "openai")
@@ -93,19 +124,7 @@ async function admitRoleProbe(
         "conflict",
         "Reasoning selection is available for OpenAI models only.",
       );
-    const [maintenance] = await db
-      .select({ state: operationTable.state })
-      .from(operationTable)
-      .where(
-        and(
-          eq(operationTable.kind, "installation.maintenance"),
-          eq(operationTable.idempotencyKey, "installation.maintenance:singleton"),
-        ),
-      )
-      .for("share");
-    if (!maintenance) throw new Error("Installation maintenance state is unavailable");
-    if (maintenance.state === "enabled")
-      throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
+    await assertMaintenanceAllowedIn(db);
     await db.insert(operationTable).values({
       id: input.commandID,
       kind: MODEL_ROLE_PROBE_KIND,

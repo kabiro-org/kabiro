@@ -1,5 +1,6 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../i18n/client";
+import { Textarea } from "../ui/input";
 import { VoiceInputButton } from "../ui/voice-input";
 import {
   bindFloatingPopoverLifecycle,
@@ -203,11 +204,11 @@ export function MarkdownEditor(props: {
             <p class="inline-source-notice m-0 mb-2 text-xs text-ink-muted">
               {t("tickets.editorAdvancedMarkdownNotice")}
             </p>
-            <textarea
+            <Textarea
               class="source-editor min-h-80 w-full resize-y border-0 bg-transparent p-0 font-mono text-sm leading-[var(--leading-body)] text-ink shadow-none outline-0 [field-sizing:content]"
               aria-label={t("tickets.editorMarkdownSourceAria")}
               value={props.value}
-              onInput={(event) => props.onChange(event.currentTarget.value)}
+              onValueChange={props.onChange}
             />
           </div>
         }

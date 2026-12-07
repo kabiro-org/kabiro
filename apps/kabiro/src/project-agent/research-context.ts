@@ -60,13 +60,75 @@ function compactProjectReadOutput(toolName: string, value: unknown, input: unkno
   return undefined;
 }
 
+type CompactionSelector = (
+  toolName: string,
+  value: unknown,
+  input: unknown,
+) => Record<string, unknown> | undefined;
+
+type CallEntry = { toolName: string; input: unknown };
+
+function tryCompactToolPart(params: {
+  part: ToolMessage["content"][number] | undefined;
+  latestCalls: ReadonlySet<string>;
+  calls: ReadonlyMap<string, CallEntry>;
+  select: CompactionSelector;
+}): { replacement: ToolMessage["content"][number]; saved: number } | undefined {
+  const { part, latestCalls, calls, select } = params;
+  if (!part || latestCalls.has(part.toolCallId)) return undefined;
+  const call = calls.get(part.toolCallId);
+  if (call?.toolName !== part.toolName || part.output.type !== "json") return undefined;
+  const output = select(part.toolName, part.output.value, call.input);
+  if (!output) return undefined;
+  const saved =
+    Buffer.byteLength(JSON.stringify(part.output.value)) -
+    Buffer.byteLength(JSON.stringify(output));
+  if (saved <= 0) return undefined;
+  return {
+    replacement: { ...part, output: { type: "json", value: output as JsonToolOutput } },
+    saved,
+  };
+}
+
+function runCompactionPass(params: {
+  projected: Prompt[number][];
+  bytes: number;
+  latestCalls: ReadonlySet<string>;
+  calls: ReadonlyMap<string, CallEntry>;
+  select: CompactionSelector;
+}): { done: boolean; bytes: number } {
+  const { projected, latestCalls, calls, select } = params;
+  let bytes = params.bytes;
+  for (let messageIndex = 0; messageIndex < projected.length; messageIndex++) {
+    const message = projected[messageIndex];
+    if (message?.role !== "tool") continue;
+    for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
+      const compacted = tryCompactToolPart({
+        part: message.content[partIndex],
+        latestCalls,
+        calls,
+        select,
+      });
+      if (!compacted) continue;
+      const previous = projected[messageIndex];
+      if (previous?.role !== "tool") continue;
+      const content = [...previous.content];
+      content[partIndex] = compacted.replacement;
+      projected[messageIndex] = { ...previous, content };
+      bytes -= compacted.saved;
+      if (bytes <= maximumInputBytes) return { done: true, bytes };
+    }
+  }
+  return { done: false, bytes };
+}
+
 /** Project only older immutable reads; never change retained messages or tool execution. */
 export function compactResearchPrompt(prompt: Prompt): Prompt {
   const size = (messages: Prompt) =>
     nativeInputSize({ messages, systemMessages: [], maxMediaBytes: maximumMediaBytes }).textBytes;
-  let bytes = size(prompt);
+  const bytes = size(prompt);
   if (bytes <= maximumInputBytes) return prompt;
-  const calls = new Map<string, { toolName: string; input: unknown }>();
+  const calls = new Map<string, CallEntry>();
   let latestCalls = new Set<string>();
   for (const message of prompt) {
     if (message.role !== "assistant") continue;
@@ -78,56 +140,28 @@ export function compactResearchPrompt(prompt: Prompt): Prompt {
   }
   const projected = [...prompt];
 
-  function compactPass(
-    select: (
-      toolName: string,
-      value: unknown,
-      input: unknown,
-    ) => Record<string, unknown> | undefined,
-  ) {
-    for (let messageIndex = 0; messageIndex < projected.length; messageIndex++) {
-      const message = projected[messageIndex];
-      if (message?.role !== "tool") continue;
-      for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
-        const part = message.content[partIndex];
-        if (!part || latestCalls.has(part.toolCallId)) continue;
-        const call = calls.get(part.toolCallId);
-        if (call?.toolName !== part.toolName || part.output.type !== "json") continue;
-        const output = select(part.toolName, part.output.value, call.input);
-        if (!output) continue;
-        const saved =
-          Buffer.byteLength(JSON.stringify(part.output.value)) -
-          Buffer.byteLength(JSON.stringify(output));
-        if (saved <= 0) continue;
-        const previous = projected[messageIndex];
-        if (previous?.role !== "tool") continue;
-        const content = [...previous.content];
-        content[partIndex] = {
-          ...part,
-          output: { type: "json", value: output as JsonToolOutput },
-        };
-        projected[messageIndex] = { ...previous, content };
-        bytes -= saved;
-        if (bytes <= maximumInputBytes) return true;
-      }
-    }
-    return false;
-  }
-
   // Pass 1: compact older readCode pages first (largest immutable text payloads).
-  if (
-    compactPass((toolName, value, input) =>
+  const firstPass = runCompactionPass({
+    projected,
+    bytes,
+    latestCalls,
+    calls,
+    select: (toolName, value, input) =>
       toolName === "readCode" ? compactReadCodeOutput(value, input) : undefined,
-    )
-  )
-    return projected;
+  });
+  if (firstPass.done) return projected;
 
   // Pass 2: if still above bound, compact older read-only project/search results.
-  compactPass((toolName, value, input) =>
-    COMPACTABLE_READ_TOOLS.has(toolName)
-      ? compactProjectReadOutput(toolName, value, input)
-      : undefined,
-  );
+  runCompactionPass({
+    projected,
+    bytes: firstPass.bytes,
+    latestCalls,
+    calls,
+    select: (toolName, value, input) =>
+      COMPACTABLE_READ_TOOLS.has(toolName)
+        ? compactProjectReadOutput(toolName, value, input)
+        : undefined,
+  });
 
   // The unchanged guard rejects an oversized core, latest batch or other tool
   // output. Never clip authored decisions, images, mutations or unknown results.

@@ -1,8 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
 import type { EnvironmentSettingsView, ProjectEnvironment } from "#domain/project/environment";
 import { t } from "../i18n/client";
-import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../icon";
+import { Checkbox } from "../ui/checkbox";
+import { Input, Textarea } from "../ui/input";
 import {
   type ActionMenuState,
   type EnvironmentVariable,
@@ -24,8 +25,8 @@ function ProtectedValueField(props: {
     <div class="environment-value-field grid gap-2 min-w-0">
       <label class="control-field grid gap-2 text-xs min-w-0">
         {props.label}
-        <textarea
-          rows="2"
+        <Textarea
+          rows={2}
           class="environment-protected-value h-auto min-h-[var(--editor-format-control-height)] data-[masked=true]:[-webkit-text-security:disc]"
           data-masked={shown() ? "false" : "true"}
           aria-label={t("settingsCore.envValueForAria", { name: props.name })}
@@ -33,7 +34,7 @@ function ProtectedValueField(props: {
           spellcheck={false}
           placeholder={props.placeholder}
           value={props.value}
-          onInput={(event) => props.onInput(event.currentTarget.value)}
+          onValueChange={(value) => props.onInput(value)}
         />
       </label>
       <label class="control-check environment-check flex items-center gap-2 text-xs min-w-0 max-[600px]:min-h-11 pointer-coarse:min-h-11">
@@ -158,7 +159,7 @@ export function EnvironmentVariableList(props: {
       <Show when={props.current.canManage}>
         <div class="environment-quick-add grid gap-1.5 px-4 py-3 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]">
           <div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto] items-center gap-2 max-[640px]:grid-cols-[minmax(0,1fr)]">
-            <input
+            <Input
               type="text"
               autocomplete="off"
               spellcheck={false}
@@ -166,7 +167,7 @@ export function EnvironmentVariableList(props: {
               aria-label={t("settingsCore.envNameLabel")}
               placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
               value={quickName()}
-              onInput={(event) => setQuickName(event.currentTarget.value)}
+              onValueChange={setQuickName}
               onPaste={(event) => {
                 const pasted = event.clipboardData?.getData("text") ?? "";
                 if ((pasted.includes("\n") || pasted.includes("=")) && props.onPasteEnv(pasted)) {
@@ -182,7 +183,7 @@ export function EnvironmentVariableList(props: {
                 }
               }}
             />
-            <input
+            <Input
               type="password"
               autocomplete="new-password"
               spellcheck={false}
@@ -190,7 +191,7 @@ export function EnvironmentVariableList(props: {
               aria-label={t("settingsCore.envValueLabel")}
               placeholder={t("settingsCore.envQuickAddValuePlaceholder")}
               value={quickValue()}
-              onInput={(event) => setQuickValue(event.currentTarget.value)}
+              onValueChange={setQuickValue}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -238,7 +239,7 @@ export function EnvironmentVariableList(props: {
                     <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
                       <label class="control-field grid gap-1.5 text-xs min-w-0">
                         {t("settingsCore.envNameLabel")}
-                        <input
+                        <Input
                           ref={(element) =>
                             queueMicrotask(() => {
                               if (element.isConnected) element.focus();
@@ -252,11 +253,7 @@ export function EnvironmentVariableList(props: {
                           spellcheck={false}
                           placeholder="API_KEY"
                           value={entry().variable.name}
-                          onInput={(event) =>
-                            props.onChangeVariable(entry().index, {
-                              name: event.currentTarget.value,
-                            })
-                          }
+                          onValueChange={(name) => props.onChangeVariable(entry().index, { name })}
                         />
                       </label>
                       <ProtectedValueField

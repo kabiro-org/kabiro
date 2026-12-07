@@ -15,6 +15,80 @@ export function createReleaseCredentialsEndpoint(
   const { database, publication, secrets } = options;
   const { authorize, grantIntent, lock, project, provisionGrant, record } = grants;
 
+  type ReleaseRow = NonNullable<Awaited<ReturnType<typeof record>>>;
+  type ProjectContext = Awaited<ReturnType<typeof project>>;
+
+  function isActiveAttemptRow(
+    row: Awaited<ReturnType<typeof record>>,
+    attemptID: string,
+  ): row is ReleaseRow & {
+    runID: NonNullable<ReleaseRow["runID"]>;
+    jobHandle: NonNullable<ReleaseRow["jobHandle"]>;
+    runtimeAttemptID: NonNullable<ReleaseRow["runtimeAttemptID"]>;
+    contract: NonNullable<ReleaseRow["contract"]>;
+  } {
+    return Boolean(
+      row &&
+        row.attemptID === attemptID &&
+        row.runID &&
+        row.dispatchIntended &&
+        row.jobHandle &&
+        row.state === "running" &&
+        !row.ended &&
+        row.runtimeAttemptID &&
+        row.contract,
+    );
+  }
+
+  async function isAttestedWorkflowRun(
+    row: ReleaseRow & {
+      runID: NonNullable<ReleaseRow["runID"]>;
+      jobHandle: NonNullable<ReleaseRow["jobHandle"]>;
+    },
+    context: ProjectContext,
+    hasRuntime: boolean,
+  ): Promise<boolean> {
+    const actual = await publication.run(context.repository, row.runID);
+    if (!hasRuntime || !actual || actual.id !== row.runID) return false;
+    if (
+      actual.event !== "workflow_dispatch" ||
+      actual.workflow_id !== "kabiro-release.yml" ||
+      actual.trigger_user.login !== context.repository.owner ||
+      actual.commit_sha !== row.commitSHA
+    )
+      return false;
+    const inputs = JSON.parse(actual.event_payload).inputs;
+    if (
+      inputs?.kabiro_release_id !== row.attemptID ||
+      inputs?.version !== row.version ||
+      inputs?.package_owner !== releasePackageOwner(row.projectID)
+    )
+      return false;
+    return publication.attestTask(context.repository, row.jobHandle, actual);
+  }
+
+  async function assertVersionNotPublished(
+    projectID: string,
+    version: string,
+    contract: NonNullable<ReleaseRow["contract"]>,
+  ) {
+    const owner = releasePackageOwner(projectID);
+    for (const name of [...contract.images, ...(contract.chart ? [contract.chart] : [])]) {
+      if (await publication.versionExists(owner, name, version))
+        throw new CommandError(
+          "conflict",
+          "This version already contains artifacts. Publish a new version instead of overwriting them.",
+        );
+    }
+    for (const file of contract.files) {
+      if (await publication.versionExists(owner, file.name, version, "generic"))
+        throw new CommandError(
+          "conflict",
+          "This version already contains files. Publish a new version instead of overwriting them.",
+        );
+    }
+  }
+
   async function credentials(request: Request, attemptID: string) {
     const supplied = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     const expected = runtimePublicationToken(options.signingKey, attemptID);
@@ -41,19 +115,7 @@ export function createReleaseCredentialsEndpoint(
     return lock(link.releaseID, async (sql) => {
       const db = drizzleTransaction(sql);
       const row = await record(link.releaseID);
-      if (
-        !row ||
-        row.attemptID !== attemptID ||
-        !row.runID ||
-        !row.dispatchIntended ||
-        !row.jobHandle ||
-        row.state !== "running" ||
-        row.ended ||
-        !row.runtimeAttemptID ||
-        !row.contract
-      )
-        return new Response(null, { status: 409 });
-      const contract = row.contract;
+      if (!isActiveAttemptRow(row, attemptID)) return new Response(null, { status: 409 });
       await authorize(sql, row.createdBy, row.projectID);
       const [runtime] = await db
         .select({ id: runtimeAttempt.id })
@@ -67,21 +129,7 @@ export function createReleaseCredentialsEndpoint(
           ),
         );
       const context = await project(row.projectID);
-      const actual = await publication.run(context.repository, row.runID);
-      if (
-        !runtime ||
-        !actual ||
-        actual.id !== row.runID ||
-        actual.event !== "workflow_dispatch" ||
-        actual.workflow_id !== "kabiro-release.yml" ||
-        actual.trigger_user.login !== context.repository.owner ||
-        actual.commit_sha !== row.commitSHA ||
-        JSON.parse(actual.event_payload).inputs?.kabiro_release_id !== row.attemptID ||
-        JSON.parse(actual.event_payload).inputs?.version !== row.version ||
-        JSON.parse(actual.event_payload).inputs?.package_owner !==
-          releasePackageOwner(row.projectID) ||
-        !(await publication.attestTask(context.repository, row.jobHandle, actual))
-      )
+      if (!(await isAttestedWorkflowRun(row, context, Boolean(runtime))))
         return new Response(null, { status: 403 });
       let [grant] = await db
         .select({ id: operationTable.id })
@@ -109,27 +157,7 @@ export function createReleaseCredentialsEndpoint(
       let credential = await secrets.read(`release-publish/${row.projectID}/${grant.id}`);
       if (!credential?.token) {
         // A retry must not silently replace content already published under this version.
-        for (const name of [...contract.images, ...(contract.chart ? [contract.chart] : [])])
-          if (
-            await publication.versionExists(releasePackageOwner(row.projectID), name, row.version)
-          )
-            throw new CommandError(
-              "conflict",
-              "This version already contains artifacts. Publish a new version instead of overwriting them.",
-            );
-        for (const file of contract.files)
-          if (
-            await publication.versionExists(
-              releasePackageOwner(row.projectID),
-              file.name,
-              row.version,
-              "generic",
-            )
-          )
-            throw new CommandError(
-              "conflict",
-              "This version already contains files. Publish a new version instead of overwriting them.",
-            );
+        await assertVersionNotPublished(row.projectID, row.version, row.contract);
         const account = await provisionGrant(grant.id);
         const token = await sql.begin(async (tx) => {
           await projectDevelopmentAuthorityIn(tx, row.createdBy, row.projectID);

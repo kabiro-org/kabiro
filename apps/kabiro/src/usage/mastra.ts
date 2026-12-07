@@ -22,41 +22,41 @@ const messages = z.object({
   input_tokens_details: z.object({ cached_tokens: count }).optional(),
 });
 
-export function mastraCounters(usage: unknown, provider: string): UsageCounters {
-  // Only provider-native counters establish presence. SDK normalization supplies missing zeros.
+function unwrapRawUsage(usage: unknown): unknown {
   let raw = usage;
   for (let depth = 0; depth < 3; depth++) {
     const wrapper = rawInput.safeParse(raw);
     if (!wrapper.success || wrapper.data.raw === undefined) break;
     raw = wrapper.data.raw;
   }
-  const value = provider === "anthropic" ? messages.safeParse(raw) : chat.safeParse(raw);
-  if (provider === "anthropic" && value.success && "input_tokens" in value.data) {
-    const result = messages.parse(raw);
-    return usageCounters.parse({
-      input: result.input_tokens ?? null,
-      output: result.output_tokens ?? null,
-      cacheRead: result.cache_read_input_tokens ?? null,
-      cacheWrite: result.cache_creation_input_tokens ?? null,
-      reasoning: result.output_tokens_details?.thinking_tokens ?? null,
-    });
-  }
+  return raw;
+}
+
+function parseAnthropicCounters(raw: unknown): UsageCounters | null {
+  const parsed = messages.safeParse(raw);
+  if (!parsed.success || !("input_tokens" in parsed.data)) return null;
+  const result = parsed.data;
+  return usageCounters.parse({
+    input: result.input_tokens ?? null,
+    output: result.output_tokens ?? null,
+    cacheRead: result.cache_read_input_tokens ?? null,
+    cacheWrite: result.cache_creation_input_tokens ?? null,
+    reasoning: result.output_tokens_details?.thinking_tokens ?? null,
+  });
+}
+
+function parseChatOrResponseCounters(raw: unknown): UsageCounters {
   const parsedChat = chat.safeParse(raw);
   const parsedResponse = messages.safeParse(raw);
-  const input = parsedChat.success ? parsedChat.data.prompt_tokens : undefined;
-  const output = parsedChat.success ? parsedChat.data.completion_tokens : undefined;
+  const chatData = parsedChat.success ? parsedChat.data : undefined;
   const response = parsedResponse.success ? parsedResponse.data : undefined;
-  const cached = parsedChat.success
-    ? (parsedChat.data.prompt_tokens_details?.cached_tokens ??
-      parsedChat.data.prompt_cache_hit_tokens)
-    : undefined;
+  const cached =
+    chatData?.prompt_tokens_details?.cached_tokens ?? chatData?.prompt_cache_hit_tokens;
   const read = cached ?? response?.input_tokens_details?.cached_tokens;
   // Native OpenAI/DeepSeek do not charge cache writes. Absent cache reads are still unknown.
-  const write = parsedChat.success
-    ? (parsedChat.data.prompt_tokens_details?.cache_write_tokens ?? 0)
-    : 0;
-  const total = input ?? response?.input_tokens;
-  const fresh = parsedChat.success ? parsedChat.data.prompt_cache_miss_tokens : undefined;
+  const write = chatData?.prompt_tokens_details?.cache_write_tokens ?? 0;
+  const total = chatData?.prompt_tokens ?? response?.input_tokens;
+  const fresh = chatData?.prompt_cache_miss_tokens;
   const nonCached =
     fresh ??
     (total !== undefined && read !== undefined && total >= read + write
@@ -64,15 +64,24 @@ export function mastraCounters(usage: unknown, provider: string): UsageCounters 
       : null);
   return usageCounters.parse({
     input: nonCached,
-    output: output ?? response?.output_tokens ?? null,
+    output: chatData?.completion_tokens ?? response?.output_tokens ?? null,
     cacheRead: read ?? null,
     cacheWrite: write,
-    reasoning: parsedChat.success
-      ? (parsedChat.data.completion_tokens_details?.reasoning_tokens ??
-        response?.output_tokens_details?.reasoning_tokens ??
-        null)
-      : (response?.output_tokens_details?.reasoning_tokens ?? null),
+    reasoning:
+      chatData?.completion_tokens_details?.reasoning_tokens ??
+      response?.output_tokens_details?.reasoning_tokens ??
+      null,
   });
+}
+
+export function mastraCounters(usage: unknown, provider: string): UsageCounters {
+  // Only provider-native counters establish presence. SDK normalization supplies missing zeros.
+  const raw = unwrapRawUsage(usage);
+  if (provider === "anthropic") {
+    const anthropic = parseAnthropicCounters(raw);
+    if (anthropic) return anthropic;
+  }
+  return parseChatOrResponseCounters(raw);
 }
 
 export type MastraUsageSink = {

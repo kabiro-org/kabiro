@@ -61,7 +61,12 @@ export type RuntimeControllerOptions = {
   stopCoding?: (changeID: string, handoff?: PendingWriterHandoff) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
-  access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime">;
+  forgeConfig?: {
+    apiURL: string;
+    publicURL?: string;
+    owner: string;
+  };
+  access?: Pick<ReturnType<typeof createAccessController>, "requireRuntime" | "requireDevelopment">;
 };
 
 // Kabiro owns commands, authority and persisted intent. There is exactly one
@@ -75,17 +80,18 @@ export function createRuntimeController(
   const selected = options.configuration ?? configuredSubstrateInstallation();
   if (!selected) throw new Error("Kabiro requires its Substrate installation configuration");
   const installation = substrateInstallationConfiguration(selected);
-  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER)
-    throw new Error("Forgejo configuration is required");
+  const forgeAPIURL = options.forgeConfig?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
+  const forgePublicURL = options.forgeConfig?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
+  const forgeOwner = options.forgeConfig?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
+  if (!forgeAPIURL || !forgeOwner) throw new Error("Forgejo configuration is required");
   const forgeBinding = {
-    apiURL: KABIRO_FORGEJO_API_URL,
-    publicURL: KABIRO_FORGEJO_PUBLIC_URL,
-    owner: KABIRO_FORGEJO_OWNER,
+    apiURL: forgeAPIURL,
+    publicURL: forgePublicURL,
+    owner: forgeOwner,
   };
   const forge = options.forge;
   const access = options.access ?? createAccessController(database);
-  const repository = createProjectRepositoryReader(forge, KABIRO_FORGEJO_OWNER);
+  const repository = createProjectRepositoryReader(forge, forgeOwner);
   const shutdownCoding = createCodingRuntimeShutdown(database, hub);
   const projects = new Map<
     string,
@@ -200,7 +206,13 @@ export function createRuntimeController(
       selectedWorkspaceID?: string,
       recordStart?: PersonalStartRecorder,
     ) {
-      await authorizePersonalWorkspaceStart(database, projectID, userID, selectedWorkspaceID);
+      await authorizePersonalWorkspaceStart(
+        database,
+        projectID,
+        userID,
+        selectedWorkspaceID,
+        access,
+      );
       return this.get(
         await project(projectID).workspaces.start(
           userID,

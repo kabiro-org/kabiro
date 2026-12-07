@@ -87,6 +87,84 @@ export function createAgentCandidates(
     }
   }
 
+  async function recordMissingCommitFailure(
+    operation: { id: string; changeID: string; attemptID: string },
+    emptyCheckout: boolean,
+    absentPreparedCommit: boolean,
+  ) {
+    await turns.observeCommit(operation.id, async (transaction) => {
+      const db = drizzleTransaction(transaction);
+      const [previousSubmission] = emptyCheckout
+        ? await db
+            .select({ id: changeCommitOperation.id })
+            .from(changeCommitOperation)
+            .where(
+              and(
+                eq(changeCommitOperation.changeId, operation.changeID),
+                eq(changeCommitOperation.state, "succeeded"),
+                lt(
+                  changeCommitOperation.sequence,
+                  query`(${db
+                    .select({ sequence: changeCommitOperation.sequence })
+                    .from(changeCommitOperation)
+                    .where(eq(changeCommitOperation.id, operation.id))})`,
+                ),
+              ),
+            )
+            .limit(1)
+        : [];
+      const diagnostic = emptyCheckout
+        ? noChangesToSubmit + (previousSubmission ? earlierSubmissionUnchanged : "")
+        : "Prepared commit was not found. Files were left untouched; review the checkout before starting a new Build turn.";
+      const recorded = await db
+        .update(changeCommitOperation)
+        .set({
+          state: "failed",
+          lastError: diagnostic,
+          completedAt: query`now()`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(changeCommitOperation.id, operation.id),
+            eq(changeCommitOperation.state, "commit-intended"),
+            isNull(changeCommitOperation.commitSha),
+          ),
+        )
+        .returning({ id: changeCommitOperation.id });
+      if (!recorded[0]) return;
+      await db
+        .update(changeAgentSession)
+        .set({
+          state: absentPreparedCommit ? "failed" : "waiting",
+          lastError: diagnostic,
+          activeInboxId: null,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(changeAgentSession.changeId, operation.changeID),
+            eq(changeAgentSession.state, "waiting"),
+            eq(changeAgentSession.activeTurnId, operation.id),
+            eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
+            eq(changeAgentSession.stopPending, false),
+            exists(
+              db
+                .select({ id: changeAgentTurnIntent.turnId })
+                .from(changeAgentTurnIntent)
+                .where(
+                  and(
+                    eq(changeAgentTurnIntent.turnId, operation.id),
+                    eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
+                    eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
+                  ),
+                ),
+            ),
+          ),
+        );
+    });
+  }
+
   async function performCommit(operationID: string, recovering: boolean) {
     if (isClosed()) return;
     const operations = await database.db
@@ -240,77 +318,7 @@ export function createAgentCandidates(
         cause.message ===
           "the exact prepared commit was not found; current files were not committed";
       if (emptyCheckout || absentPreparedCommit) {
-        await turns.observeCommit(operation.id, async (transaction) => {
-          const db = drizzleTransaction(transaction);
-          const [previousSubmission] = emptyCheckout
-            ? await db
-                .select({ id: changeCommitOperation.id })
-                .from(changeCommitOperation)
-                .where(
-                  and(
-                    eq(changeCommitOperation.changeId, operation.changeID),
-                    eq(changeCommitOperation.state, "succeeded"),
-                    lt(
-                      changeCommitOperation.sequence,
-                      query`(${db
-                        .select({ sequence: changeCommitOperation.sequence })
-                        .from(changeCommitOperation)
-                        .where(eq(changeCommitOperation.id, operation.id))})`,
-                    ),
-                  ),
-                )
-                .limit(1)
-            : [];
-          const diagnostic = emptyCheckout
-            ? noChangesToSubmit + (previousSubmission ? earlierSubmissionUnchanged : "")
-            : "Prepared commit was not found. Files were left untouched; review the checkout before starting a new Build turn.";
-          const recorded = await db
-            .update(changeCommitOperation)
-            .set({
-              state: "failed",
-              lastError: diagnostic,
-              completedAt: query`now()`,
-              updatedAt: query`now()`,
-            })
-            .where(
-              and(
-                eq(changeCommitOperation.id, operation.id),
-                eq(changeCommitOperation.state, "commit-intended"),
-                isNull(changeCommitOperation.commitSha),
-              ),
-            )
-            .returning({ id: changeCommitOperation.id });
-          if (!recorded[0]) return;
-          await db
-            .update(changeAgentSession)
-            .set({
-              state: absentPreparedCommit ? "failed" : "waiting",
-              lastError: diagnostic,
-              activeInboxId: null,
-              updatedAt: query`now()`,
-            })
-            .where(
-              and(
-                eq(changeAgentSession.changeId, operation.changeID),
-                eq(changeAgentSession.state, "waiting"),
-                eq(changeAgentSession.activeTurnId, operation.id),
-                eq(changeAgentSession.runtimeAttemptId, operation.attemptID),
-                eq(changeAgentSession.stopPending, false),
-                exists(
-                  db
-                    .select({ id: changeAgentTurnIntent.turnId })
-                    .from(changeAgentTurnIntent)
-                    .where(
-                      and(
-                        eq(changeAgentTurnIntent.turnId, operation.id),
-                        eq(changeAgentTurnIntent.runtimeAttemptId, operation.attemptID),
-                        eq(changeAgentTurnIntent.sessionId, changeAgentSession.opencodeSessionId),
-                      ),
-                    ),
-                ),
-              ),
-            );
-        });
+        await recordMissingCommitFailure(operation, emptyCheckout, absentPreparedCommit);
         return;
       }
       // Only an authority rejection proves this frame did not execute. Transport,

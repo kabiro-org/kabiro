@@ -164,6 +164,85 @@ export function computeReviewUiRequired(
   );
 }
 
+async function verifyImmutablePrimaryResultIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  current: ReviewScope,
+  result: CandidateReviewResult,
+) {
+  if (JSON.stringify(current.result) === JSON.stringify(result)) return;
+  // PostgreSQL jsonb changes key order, so compare in SQL instead.
+  const [same] = await db
+    .select({ id: candidateReview.id })
+    .from(candidateReview)
+    .where(
+      and(
+        eq(candidateReview.id, current.id),
+        query`${candidateReview.result}=${JSON.stringify(result)}::jsonb`,
+      ),
+    );
+  if (!same) throw new CommandError("conflict", "The immutable review report changed");
+}
+
+async function validatePassedPrimaryReviewIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  current: ReviewScope,
+  result: CandidateReviewResult,
+  uiRequired: boolean,
+) {
+  const cases = await readReviewScenariosIn(db, current.id);
+  const missingCriterion = result.criteria.some(
+    (criterion) => !cases.some((item) => item.criterion === criterion.criterion),
+  );
+  const hasNormal = cases.some((item) => item.category === "normal");
+  const hasAdverse = cases.some(
+    (item) => item.category === "error" || item.category === "boundary",
+  );
+  if (
+    cases.some((item) => item.status !== "passed") ||
+    missingCriterion ||
+    !hasNormal ||
+    !hasAdverse
+  ) {
+    throw new CommandError(
+      "conflict",
+      "Passing review needs observed normal coverage, every approved criterion and a relevant adverse case",
+    );
+  }
+  const unobserved = cases.filter(
+    (item) =>
+      !hasCaseObservation(
+        current.evidence,
+        item.id,
+        item.observationKind ?? (uiRequired ? "app" : "source"),
+      ),
+  );
+  if (unobserved.length) {
+    throw new CommandError(
+      "conflict",
+      `Review cases need their own declared observations: ${unobserved.map((item) => item.id).join(", ")}`,
+    );
+  }
+  if (!uiRequired) return;
+  const hasAppNormal = cases.some(
+    (item) =>
+      (item.observationKind ?? "app") === "app" &&
+      item.category === "normal" &&
+      hasCaseObservation(current.evidence, item.id, "app"),
+  );
+  const hasAppAdverse = cases.some(
+    (item) =>
+      (item.observationKind ?? "app") === "app" &&
+      ["error", "boundary"].includes(item.category) &&
+      hasCaseObservation(current.evidence, item.id, "app"),
+  );
+  if (!hasAppNormal || !hasAppAdverse) {
+    throw new CommandError(
+      "conflict",
+      "User-facing changes need actual normal and adverse App cases; source checks cannot replace them",
+    );
+  }
+}
+
 export async function settlePrimaryReviewIn(
   sql: DatabaseTransaction,
   current: ReviewScope,
@@ -172,19 +251,7 @@ export async function settlePrimaryReviewIn(
 ) {
   const db = drizzleTransaction(sql);
   if (current.result) {
-    if (JSON.stringify(current.result) !== JSON.stringify(result)) {
-      // PostgreSQL jsonb changes key order, so compare in SQL instead.
-      const [same] = await db
-        .select({ id: candidateReview.id })
-        .from(candidateReview)
-        .where(
-          and(
-            eq(candidateReview.id, current.id),
-            query`${candidateReview.result}=${JSON.stringify(result)}::jsonb`,
-          ),
-        );
-      if (!same) throw new CommandError("conflict", "The immutable review report changed");
-    }
+    await verifyImmutablePrimaryResultIn(db, current, result);
     return;
   }
   if (result.verdict !== "incomplete") {
@@ -198,54 +265,7 @@ export async function settlePrimaryReviewIn(
       throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
     }
     if (result.verdict === "passed") {
-      const cases = await readReviewScenariosIn(db, current.id);
-      if (
-        cases.some((item) => item.status !== "passed") ||
-        result.criteria.some(
-          (criterion) => !cases.some((item) => item.criterion === criterion.criterion),
-        ) ||
-        !cases.some((item) => item.category === "normal") ||
-        !cases.some((item) => item.category === "error" || item.category === "boundary")
-      ) {
-        throw new CommandError(
-          "conflict",
-          "Passing review needs observed normal coverage, every approved criterion and a relevant adverse case",
-        );
-      }
-      const unobserved = cases.filter(
-        (item) =>
-          !hasCaseObservation(
-            current.evidence,
-            item.id,
-            item.observationKind ?? (uiRequired ? "app" : "source"),
-          ),
-      );
-      if (unobserved.length) {
-        throw new CommandError(
-          "conflict",
-          `Review cases need their own declared observations: ${unobserved.map((item) => item.id).join(", ")}`,
-        );
-      }
-      if (
-        uiRequired &&
-        (!cases.some(
-          (item) =>
-            (item.observationKind ?? "app") === "app" &&
-            item.category === "normal" &&
-            hasCaseObservation(current.evidence, item.id, "app"),
-        ) ||
-          !cases.some(
-            (item) =>
-              (item.observationKind ?? "app") === "app" &&
-              ["error", "boundary"].includes(item.category) &&
-              hasCaseObservation(current.evidence, item.id, "app"),
-          ))
-      ) {
-        throw new CommandError(
-          "conflict",
-          "User-facing changes need actual normal and adverse App cases; source checks cannot replace them",
-        );
-      }
+      await validatePassedPrimaryReviewIn(db, current, result, uiRequired);
     }
   }
   await db

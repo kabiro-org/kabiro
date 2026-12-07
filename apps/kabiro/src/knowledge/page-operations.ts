@@ -17,7 +17,15 @@ import { searchSnippet } from "./search-snippet";
 
 export type KnowledgeEdit = typeof knowledgeEditInput._output;
 
-export function createKnowledgePages(database: KnowledgeDatabase, repository: KnowledgeRepository) {
+export function createKnowledgePages(
+  database: KnowledgeDatabase,
+  repository: KnowledgeRepository,
+  providedAccess?: Pick<
+    ReturnType<typeof createAccessController>,
+    "requireDevelopment" | "canDevelop"
+  >,
+) {
+  const access = providedAccess ?? createAccessController(database);
   const documentSearchCache = createDocumentSearchCache();
 
   async function edit(pageID: string, input: KnowledgeEdit, userID: string, restoring = false) {
@@ -153,7 +161,7 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         .from(knowledgePage)
         .where(eq(knowledgePage.id, pageID));
       if (!page) throw new CommandError("not-found", "Wiki page not found");
-      await createAccessController(database).requireDevelopment(userID, page.projectId);
+      await access.requireDevelopment(userID, page.projectId);
       return { citations: page.citations };
     },
     async history(pageID: string, userID: string) {
@@ -162,7 +170,7 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         .from(knowledgePage)
         .where(eq(knowledgePage.id, pageID));
       if (!page) throw new CommandError("not-found", "Wiki page not found");
-      const develop = await createAccessController(database).canDevelop(userID, page.projectId);
+      const develop = await access.canDevelop(userID, page.projectId);
       return database.db
         .select({
           id: knowledgeRevision.id,
@@ -180,7 +188,7 @@ export function createKnowledgePages(database: KnowledgeDatabase, repository: Kn
         .orderBy(desc(knowledgeRevision.ordinal));
     },
     async search(projectID: string, query: string, userID: string) {
-      const develop = await createAccessController(database).canDevelop(userID, projectID);
+      const develop = await access.canDevelop(userID, projectID);
       const text = query.trim();
       if (!text) return [];
       const vector = expression`to_tsvector('simple',${knowledgePage.title}||' '||${knowledgePage.currentBody})`;

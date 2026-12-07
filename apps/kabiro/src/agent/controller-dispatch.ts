@@ -81,6 +81,177 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
   } = deps;
   const starters = new Set<string>();
 
+  async function hasComputeWait(attemptID: string) {
+    const rows = await database.db
+      .select({ id: operation.id })
+      .from(operation)
+      .where(
+        and(
+          eq(operation.kind, "runtime.compute_wait"),
+          eq(operation.scopeType, "runtime_attempt"),
+          eq(operation.scopeId, attemptID),
+          eq(operation.idempotencyKey, `runtime.compute_wait:${attemptID}`),
+        ),
+      );
+    return rows.length > 0;
+  }
+
+  async function hasActiveCodingPause(turnID: string) {
+    const rows = await database.db
+      .select({ id: operation.id })
+      .from(operation)
+      .where(activeCodingPausePredicate(turnID));
+    return rows.length > 0;
+  }
+
+  async function prepareRuntimeAttempt(
+    changeID: string,
+    userID: string,
+    turnID: string,
+    ownerToken: string,
+    intent: Awaited<ReturnType<AgentAdmission["intent"]>>,
+    isReview: boolean,
+    markStartupRejected: () => void,
+  ) {
+    if (!writers)
+      throw new CommandError("unavailable", "Change writer enforcement is not configured");
+    if (!(await writers.prepareAgent(changeID, turnID, ownerToken))) {
+      await turns.failRevokedPendingPreparation(
+        turnID,
+        ownerToken,
+        "Build authority changed before Source preparation",
+      );
+      await turns.releasePending(turnID, ownerToken);
+      return null;
+    }
+    if (!(await turns.validateExecution(turnID, ownerToken)))
+      throw new CommandError("conflict", "Build authority changed before runtime startup");
+    let current = await readCurrentChange(database, changeID);
+    if (intent.attemptID && intent.attemptID !== current.runtimeAttemptID) {
+      throw new Error("The recorded runtime generation changed before Build dispatch");
+    }
+    if (!current.runtimeAttemptID || current.runtimeState !== "ready") {
+      try {
+        await runtime.startPersisted(changeID, userID);
+      } catch (cause) {
+        markStartupRejected();
+        throw cause;
+      }
+      current = await readCurrentChange(database, changeID);
+    }
+    if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
+    const attemptID = current.runtimeAttemptID;
+    const prepared = await prepareTurnSession(database, {
+      turnID,
+      ownerToken,
+      changeID,
+      attemptID,
+      userID,
+      intent,
+      isReview,
+    });
+    if (!prepared) return null;
+    if (await hasComputeWait(attemptID)) {
+      await turns.releasePending(turnID, ownerToken);
+      return null;
+    }
+    return { attemptID, current };
+  }
+
+  async function submitPromptForTurn(params: {
+    owned: AgentTurnRecord;
+    ownerToken: string;
+    changeID: string;
+    userID: string;
+    attemptID: string;
+    current: Awaited<ReturnType<typeof readCurrentChange>>;
+    intent: Awaited<ReturnType<AgentAdmission["intent"]>>;
+    markDispatched: () => void;
+  }) {
+    const { owned, ownerToken, changeID, userID, attemptID, current, intent, markDispatched } =
+      params;
+    const turnID = owned.id;
+    if (owned.authority.mode !== "build") return;
+    const skillRevisionIDs = owned.authority.skillRevisionIds;
+    const reviewAuthority = owned.authority.review;
+    const change = await awaitReadyChange(database, changeID, turnID, attemptID, activity.isClosed);
+    const client = createOpenCodeClient(
+      createChangeAgentTransport(database, hub, change.runtimeAttemptID, turnID, ownerToken),
+    );
+    await awaitConfiguredModel(client, owned.authority.modelId, () =>
+      activity.isClosed() ? Promise.resolve(false) : turns.validateExecution(turnID, ownerToken),
+    );
+    const { location } = await readOpenCodeWorkspace(client);
+    await installNativeSkills(hub, turns, {
+      attemptID,
+      turnID,
+      ownerToken,
+      client,
+      location,
+      intent,
+      skillRevisionIDs,
+    });
+    // Initial role initialization may have preceded the first Source Parent.
+    // A real current-epoch read-only fence is mandatory here, including when
+    // the runtime was already ready or a previous restore used an old epoch.
+    if (!writers)
+      throw new CommandError("unavailable", "Change writer enforcement is not configured");
+    await writers.confirmSource(changeID, turnID, ownerToken, attemptID, intent.sessionID);
+    if (!(await turns.beginDispatch(turnID, ownerToken))) {
+      if (await hasActiveCodingPause(turnID)) return;
+      throw new CommandError("conflict", "Build authority changed before dispatch");
+    }
+    markDispatched();
+    if (reviewAuthority) {
+      await prepareReviewApps(hub, runtime, turns, activity, {
+        attemptID,
+        turnID,
+        ownerToken,
+        intent,
+        current,
+        candidate: reviewAuthority.commitSha,
+      });
+    }
+    await openOrCreateTurnSession({
+      client,
+      intent,
+      location,
+      modelID: owned.authority.modelId,
+      isReview: Boolean(reviewAuthority),
+      skillRevisionIDs,
+    });
+    await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
+    if (!(await turns.validateExecution(turnID, ownerToken)))
+      throw new CommandError("conflict", "Build authority changed before prompt submission");
+    await ensureOpenCodeMessageBoundary(client, intent.sessionID);
+    await usageJournal.prepare(turnID, client, intent.sessionID);
+    await syncOpenCodeTurnGuidance(client, intent, Boolean(reviewAuthority));
+    await connectTurnBrowserAndSources({
+      browser,
+      client,
+      turnID,
+      ownerToken,
+      isReview: Boolean(reviewAuthority),
+    });
+    const inbox = await promptRecordedOpenCodeInput(client, intent, true);
+    if (inbox.id !== intent.promptID) throw new Error("OpenCode returned another prompt identity");
+    const running = await markTurnSessionRunning(turns, {
+      turnID,
+      ownerToken,
+      changeID,
+      intent,
+      reviewID: reviewAuthority?.reviewId,
+    });
+    if (!running) {
+      // The accepted prompt may still be running, or Stop may already have
+      // released this Session to another turn. Only settle our owned record;
+      // a late response must never interrupt the Session's newer work.
+      throw new CommandError("conflict", "Build authority changed after prompt acceptance");
+    }
+    // Keep the independent renewal timer alive while monitoring this exact turn.
+    await monitor(changeID, userID, owned.id, ownerToken);
+  }
+
   async function execute(turnID: string) {
     if (activity.isClosed() || starters.has(turnID)) return;
     starters.add(turnID);
@@ -102,156 +273,33 @@ export function createAgentDispatcher(deps: AgentDispatchDeps): {
         return;
       const ownerToken = owned.ownerToken;
       const userID = owned.command.createdBy;
-      const skillRevisionIDs = owned.authority.skillRevisionIds;
       const changeID = owned.command.changeId;
-      const reviewAuthority = owned.authority.review;
       const intent = await admission.intent(turnID);
       stopRenewal = startExecutionRenewal(activity, renewExecution, turnID, ownerToken);
-      if (!writers)
-        throw new CommandError("unavailable", "Change writer enforcement is not configured");
-      if (!(await writers.prepareAgent(changeID, turnID, ownerToken))) {
-        await turns.failRevokedPendingPreparation(
-          turnID,
-          ownerToken,
-          "Build authority changed before Source preparation",
-        );
-        await turns.releasePending(turnID, ownerToken);
-        return;
-      }
-      if (!(await turns.validateExecution(turnID, ownerToken)))
-        throw new CommandError("conflict", "Build authority changed before runtime startup");
-      let current = await readCurrentChange(database, changeID);
-      if (intent.attemptID && intent.attemptID !== current.runtimeAttemptID) {
-        throw new Error("The recorded runtime generation changed before Build dispatch");
-      }
-      if (!current.runtimeAttemptID || current.runtimeState !== "ready") {
-        try {
-          await runtime.startPersisted(changeID, userID);
-        } catch (cause) {
-          startupRejected = true;
-          throw cause;
-        }
-        current = await readCurrentChange(database, changeID);
-      }
-      if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
-      const attemptID = current.runtimeAttemptID;
-      const prepared = await prepareTurnSession(database, {
-        turnID,
-        ownerToken,
+      const ready = await prepareRuntimeAttempt(
         changeID,
-        attemptID,
         userID,
-        intent,
-        isReview: Boolean(reviewAuthority),
-      });
-      if (!prepared) return;
-      if (
-        (
-          await database.db
-            .select({ id: operation.id })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, "runtime.compute_wait"),
-                eq(operation.scopeType, "runtime_attempt"),
-                eq(operation.scopeId, attemptID),
-                eq(operation.idempotencyKey, `runtime.compute_wait:${attemptID}`),
-              ),
-            )
-        ).length
-      ) {
-        await turns.releasePending(turnID, ownerToken);
-        return;
-      }
-      const change = await awaitReadyChange(
-        database,
-        changeID,
-        turnID,
-        attemptID,
-        activity.isClosed,
-      );
-      const client = createOpenCodeClient(
-        createChangeAgentTransport(database, hub, change.runtimeAttemptID, turnID, ownerToken),
-      );
-      await awaitConfiguredModel(client, owned.authority.modelId, () =>
-        activity.isClosed() ? Promise.resolve(false) : turns.validateExecution(turnID, ownerToken),
-      );
-      const { location } = await readOpenCodeWorkspace(client);
-      await installNativeSkills(hub, turns, {
-        attemptID,
         turnID,
         ownerToken,
-        client,
-        location,
         intent,
-        skillRevisionIDs,
-      });
-      // Initial role initialization may have preceded the first Source Parent.
-      // A real current-epoch read-only fence is mandatory here, including when
-      // the runtime was already ready or a previous restore used an old epoch.
-      await writers.confirmSource(changeID, turnID, ownerToken, attemptID, intent.sessionID);
-      if (!(await turns.beginDispatch(turnID, ownerToken))) {
-        if (
-          (
-            await database.db
-              .select({ id: operation.id })
-              .from(operation)
-              .where(activeCodingPausePredicate(turnID))
-          ).length
-        )
-          return;
-        throw new CommandError("conflict", "Build authority changed before dispatch");
-      }
-      dispatched = true;
-      if (reviewAuthority) {
-        await prepareReviewApps(hub, runtime, turns, activity, {
-          attemptID,
-          turnID,
-          ownerToken,
-          intent,
-          current,
-          candidate: reviewAuthority.commitSha,
-        });
-      }
-      await openOrCreateTurnSession({
-        client,
-        intent,
-        location,
-        modelID: owned.authority.modelId,
-        isReview: Boolean(reviewAuthority),
-        skillRevisionIDs,
-      });
-      await confirmNativeSession(database, changeID, turnID, attemptID, intent.sessionID);
-      if (!(await turns.validateExecution(turnID, ownerToken)))
-        throw new CommandError("conflict", "Build authority changed before prompt submission");
-      await ensureOpenCodeMessageBoundary(client, intent.sessionID);
-      await usageJournal.prepare(turnID, client, intent.sessionID);
-      await syncOpenCodeTurnGuidance(client, intent, Boolean(reviewAuthority));
-      await connectTurnBrowserAndSources({
-        browser,
-        client,
-        turnID,
-        ownerToken,
-        isReview: Boolean(reviewAuthority),
-      });
-      const inbox = await promptRecordedOpenCodeInput(client, intent, true);
-      if (inbox.id !== intent.promptID)
-        throw new Error("OpenCode returned another prompt identity");
-      const running = await markTurnSessionRunning(turns, {
-        turnID,
+        Boolean(owned.authority.review),
+        () => {
+          startupRejected = true;
+        },
+      );
+      if (!ready) return;
+      await submitPromptForTurn({
+        owned,
         ownerToken,
         changeID,
+        userID,
+        attemptID: ready.attemptID,
+        current: ready.current,
         intent,
-        reviewID: reviewAuthority?.reviewId,
+        markDispatched: () => {
+          dispatched = true;
+        },
       });
-      if (!running) {
-        // The accepted prompt may still be running, or Stop may already have
-        // released this Session to another turn. Only settle our owned record;
-        // a late response must never interrupt the Session's newer work.
-        throw new CommandError("conflict", "Build authority changed after prompt acceptance");
-      }
-      // Keep the independent renewal timer alive while monitoring this exact turn.
-      await monitor(changeID, userID, owned.id, ownerToken);
     } catch (cause) {
       await settleDispatchFailure(database, turns, activity, {
         turnID,

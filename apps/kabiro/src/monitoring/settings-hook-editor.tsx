@@ -1,7 +1,8 @@
 import { For, Show } from "solid-js";
 import { t } from "../i18n/client";
-import { Checkbox } from "../ui/checkbox";
 import { Icon } from "../icon";
+import { Checkbox } from "../ui/checkbox";
+import { Input, Textarea } from "../ui/input";
 import type { MonitoringSettingsState } from "./settings-state";
 
 export function MonitoringHookEditor(props: {
@@ -28,23 +29,23 @@ export function MonitoringHookEditor(props: {
           <fieldset class="grid gap-4 min-w-0 border-0 p-0 m-0" disabled={!props.state.editable()}>
             <label class="control-field">
               {t("settingsOps.fieldName")}
-              <input
+              <Input
                 required
                 maxlength={100}
                 value={activeDraft().input.name}
                 placeholder={t("settingsOps.monitoringNamePlaceholder")}
-                onInput={(event) => props.state.change({ name: event.currentTarget.value })}
+                onValueChange={(name) => props.state.change({ name })}
               />
             </label>
             <label class="control-field">
               {t("settingsOps.monitoringFieldTask")}
-              <textarea
+              <Textarea
                 required
                 class="min-h-[156px]"
                 rows={4}
                 maxlength={6000}
                 value={activeDraft().input.instructions}
-                onInput={(event) => props.state.change({ instructions: event.currentTarget.value })}
+                onValueChange={(instructions) => props.state.change({ instructions })}
               />
             </label>
             <fieldset

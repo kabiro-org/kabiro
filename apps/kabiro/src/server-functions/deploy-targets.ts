@@ -4,7 +4,7 @@ import type {
   DeployTargetSaveInput,
   DeployTargetVerifyDraftInput,
 } from "#domain/project/deploy-targets";
-import { kabiroRead, kabiroWrite } from "./context";
+import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 
 export const listProjectDeployTargets = createServerFn({ method: "POST" })
   .validator((args: [projectID: string]) => args)
@@ -15,7 +15,7 @@ export const listProjectDeployTargets = createServerFn({ method: "POST" })
 export const saveProjectDeployTarget = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, input: DeployTargetSaveInput]) => args)
   .handler(async ({ data: [projectID, input] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.deployTargets.save(context.actorID, z.uuid().parse(projectID), input),
     ),
   );

@@ -399,7 +399,7 @@
     content: attr(data-reserve);
   }
   .copy-feedback-label::after {
-    content: "Copy failed";
+    content: attr(data-reserve-error);
   }
   .copy-feedback-label::before,
   .copy-feedback-label::after {

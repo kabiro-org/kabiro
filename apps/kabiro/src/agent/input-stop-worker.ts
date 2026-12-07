@@ -64,7 +64,9 @@ async function prepareSessionDirectory(path: string) {
     throw new Error("Input Stop Session directory must contain no Project files or tools");
 }
 
-async function main() {
+type InputStopTarget = z.output<typeof input>;
+
+async function readStopTargetFromStdin(): Promise<InputStopTarget> {
   const reader = Bun.stdin.stream().getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
@@ -83,7 +85,10 @@ async function main() {
     reader.releaseLock();
   }
   const text = new TextDecoder().decode(Buffer.concat(chunks));
-  const target = input.parse(JSON.parse(text));
+  return input.parse(JSON.parse(text));
+}
+
+async function verifyStopEnvironment(version: string) {
   const info = await lstat(database);
   if (!info.isFile() || info.nlink !== 1)
     throw new Error("Original private Session database is not a single regular file");
@@ -98,12 +103,91 @@ async function main() {
   const packaged = await Bun.file(
     "/opt/kabiro/opencode/server/node_modules/@opencode/server/package.json",
   ).json();
-  if (packaged.version !== target.version)
+  if (packaged.version !== version)
     throw new Error("Input Stop requires the exact admitted OpenCode version");
   await mkdir(controlDirectory, { recursive: true, mode: 0o700 });
   const directory = await lstat(controlDirectory);
   if (!directory.isDirectory() || (await readdir(controlDirectory)).length)
     throw new Error("Input Stop requires an empty, private Session location");
+}
+
+async function waitForStopEngineReady(
+  client: ReturnType<typeof createOpenCodeClient>,
+  child: ReturnType<typeof Bun.spawn>,
+  version: string,
+) {
+  const readiness = AbortSignal.timeout(45_000);
+  for (;;) {
+    readiness.throwIfAborted();
+    if (child.exitCode !== null) throw new Error("Input Stop engine exited before readiness");
+    const server = await client.server.info({ signal: readiness }).catch(() => null);
+    if (!server) {
+      readiness.throwIfAborted();
+      await Bun.sleep(100);
+      continue;
+    }
+    if (server.version !== version) throw new Error("Input Stop engine version changed");
+    return;
+  }
+}
+
+async function performStopAgainstEngine(
+  client: ReturnType<typeof createOpenCodeClient>,
+  target: InputStopTarget,
+) {
+  let absent = false;
+  try {
+    const session = await client.session.get({ sessionID: target.sessionID });
+    if (
+      session.id !== target.sessionID ||
+      session.model?.providerID !== "kabiro" ||
+      session.model.id !== target.modelID
+    )
+      throw new Error("Input Stop Session differs from its admitted identity");
+    await prepareSessionDirectory(session.location.directory);
+  } catch (cause) {
+    const missing = z
+      .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.literal(target.sessionID) })
+      .safeParse(cause);
+    if (!missing.success) throw cause;
+    absent = true;
+  }
+  if (absent) return true;
+  if (target.mode === "observe") {
+    return confirmSettledOpenCodeInput(client, target.sessionID, target.promptID);
+  }
+  const interruption = await interruptOpenCodeSession(client, target.sessionID);
+  return (
+    interruption === "absent" ||
+    (interruption === "interrupted" &&
+      (await cancelQueuedOpenCodeInput(client, target.sessionID, target.promptID)) &&
+      (await confirmSettledOpenCodeInput(client, target.sessionID, target.promptID)))
+  );
+}
+
+async function shutdownStopEngine(child: ReturnType<typeof Bun.spawn>, home: string) {
+  if (child.exitCode === null) child.kill("SIGTERM");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      child.exited,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          if (child.exitCode === null) child.kill("SIGKILL");
+          resolve();
+        }, 5_000);
+      }),
+    ]);
+    await child.exited;
+  } finally {
+    clearTimeout(timer);
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  const target = await readStopTargetFromStdin();
+  await verifyStopEnvironment(target.version);
   const home = await mkdtemp("/tmp/kabiro-input-stop-");
   const password = crypto.randomUUID();
   const child = Bun.spawn([process.execPath, "/opt/kabiro/opencode/server/server.mjs"], {
@@ -138,66 +222,11 @@ async function main() {
   });
   let confirmed = false;
   try {
-    const readiness = AbortSignal.timeout(45_000);
-    for (;;) {
-      readiness.throwIfAborted();
-      if (child.exitCode !== null) throw new Error("Input Stop engine exited before readiness");
-      const server = await client.server.info({ signal: readiness }).catch(() => null);
-      if (!server) {
-        readiness.throwIfAborted();
-        await Bun.sleep(100);
-        continue;
-      }
-      if (server.version !== target.version) throw new Error("Input Stop engine version changed");
-      break;
-    }
-    let absent = false;
-    try {
-      const session = await client.session.get({ sessionID: target.sessionID });
-      if (
-        session.id !== target.sessionID ||
-        session.model?.providerID !== "kabiro" ||
-        session.model.id !== target.modelID
-      )
-        throw new Error("Input Stop Session differs from its admitted identity");
-      await prepareSessionDirectory(session.location.directory);
-    } catch (cause) {
-      const missing = z
-        .object({ _tag: z.literal("SessionNotFoundError"), sessionID: z.literal(target.sessionID) })
-        .safeParse(cause);
-      if (!missing.success) throw cause;
-      absent = true;
-    }
-    if (absent) confirmed = true;
-    else if (target.mode === "observe") {
-      confirmed = await confirmSettledOpenCodeInput(client, target.sessionID, target.promptID);
-    } else {
-      const interruption = await interruptOpenCodeSession(client, target.sessionID);
-      confirmed =
-        interruption === "absent" ||
-        (interruption === "interrupted" &&
-          (await cancelQueuedOpenCodeInput(client, target.sessionID, target.promptID)) &&
-          (await confirmSettledOpenCodeInput(client, target.sessionID, target.promptID)));
-    }
+    await waitForStopEngineReady(client, child, target.version);
+    confirmed = await performStopAgainstEngine(client, target);
     if (!confirmed) throw new Error("Input Stop remains unconfirmed");
   } finally {
-    if (child.exitCode === null) child.kill("SIGTERM");
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        child.exited,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(() => {
-            if (child.exitCode === null) child.kill("SIGKILL");
-            resolve();
-          }, 5_000);
-        }),
-      ]);
-      await child.exited;
-    } finally {
-      clearTimeout(timer);
-      await rm(home, { recursive: true, force: true });
-    }
+    await shutdownStopEngine(child, home);
   }
   console.log(JSON.stringify({ ...target, confirmed, engineExited: true }));
 }

@@ -301,6 +301,118 @@ export async function supportsInitialSourceRole(
   );
 }
 
+async function createInputStopOperationIn(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  workspaceID: string,
+  sources: NonNullable<SubstrateExecContext["sources"]>,
+  target: RetainedStopTarget,
+  saved: Awaited<ReturnType<typeof binding>>,
+  actor: Awaited<ReturnType<typeof observe>>,
+) {
+  if (
+    target.mode === "observe" ||
+    actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
+    !saved.checkpoint ||
+    !saved.actorUID
+  )
+    return null;
+  requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
+  await sources.requireIndependent(workspaceID, saved.actorUID, sql);
+  const [scope] = await drizzleTransaction(sql)
+    .select({ modelID: expression<string>`${agentTurn.authority}->>'modelId'` })
+    .from(changeAgentSession)
+    .innerJoin(
+      changeAgentTurnIntent,
+      eq(changeAgentTurnIntent.turnId, changeAgentSession.stopTurnId),
+    )
+    .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
+    .where(
+      and(
+        eq(changeAgentSession.changeId, target.changeID),
+        eq(changeAgentSession.state, "stopped"),
+        eq(changeAgentSession.stopPending, true),
+        eq(changeAgentSession.stopId, target.stopID),
+        eq(changeAgentSession.runtimeAttemptId, ctx.attemptID),
+        eq(changeAgentSession.opencodeSessionId, target.sessionID),
+        eq(changeAgentTurnIntent.runtimeAttemptId, ctx.attemptID),
+        eq(changeAgentTurnIntent.sessionId, target.sessionID),
+        eq(changeAgentTurnIntent.promptId, target.promptID),
+      ),
+    );
+  if (!scope) return null;
+  const version = await inputStopVersion(ctx);
+  if (!version) return null;
+  const assignment = nativeInputStopAssignment.parse({
+    stopID: target.stopID,
+    attemptID: ctx.attemptID,
+    sessionID: target.sessionID,
+    promptID: target.promptID,
+    modelID: scope.modelID,
+    version,
+    mode: "interrupt",
+  });
+  await drizzleTransaction(sql)
+    .insert(operationTable)
+    .values({
+      id: target.stopID,
+      kind: "runtime.input_stop",
+      scopeType: "runtime_attempt",
+      scopeId: ctx.attemptID,
+      idempotencyKey: `runtime.input_stop:${target.stopID}`,
+      state: "intended",
+      payload: {
+        stopId: target.stopID,
+        runtimeAttemptId: ctx.attemptID,
+        workspaceId: workspaceID,
+        changeId: target.changeID,
+        actorUid: saved.actorUID,
+        assignment,
+        checkpoint: saved.checkpoint,
+      },
+    });
+  return nativeInputStopIn(sql, ctx.attemptID, target.stopID);
+}
+
+async function advanceInputStopOperationIn(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  target: RetainedStopTarget,
+  saved: Awaited<ReturnType<typeof binding>>,
+  actor: Awaited<ReturnType<typeof observe>>,
+  operation: NonNullable<Awaited<ReturnType<typeof nativeInputStopIn>>>,
+  signal: AbortSignal,
+): Promise<"pending" | "working" | "complete"> {
+  if (!operation.resumed) {
+    // Admission above is durable before closing the independently editable
+    // Source. Export its latest offline edits, not the original pause copy.
+    if (target.mode === "observe" || actor.status.state !== "ACTOR_STATE_SUSPENDED")
+      return "pending";
+    requireDurableROOTFS(actor, saved, nativeSnapshot.parse(operation.checkpoint));
+    // This is the original Actor and its admitted Stop-only cold branch.
+    // The recorded RPC is never replayed after an uncertain response.
+    await resumeActorIn(ctx, sql, saved, actor, null, target.stopID, signal);
+    return signal.aborted ? "pending" : "working";
+  }
+  if (actor.status.state === "ACTOR_STATE_RUNNING") {
+    allow(ctx, operation.actorUID);
+    return "working";
+  }
+  if (
+    operation.result &&
+    ["ACTOR_STATE_SUSPENDED", "ACTOR_STATE_SUSPENDING"].includes(actor.status.state)
+  ) {
+    await suspendIn(ctx, sql);
+    if (operation.result.confirmed) {
+      await completeInputStopIn(ctx, sql, target.stopID);
+      return "complete";
+    }
+    return "pending";
+  }
+  return "pending";
+}
+
 export async function settleInputStop(
   ctx: SubstrateExecContext,
   target: RetainedStopTarget,
@@ -328,97 +440,18 @@ export async function settleInputStop(
       return "complete";
     }
     if (!operation) {
-      if (
-        target.mode === "observe" ||
-        actor.status.state !== "ACTOR_STATE_SUSPENDED" ||
-        !saved.checkpoint
-      )
-        return "pending";
-      requireDurableROOTFS(actor, saved, nativeSnapshot.parse(saved.checkpoint));
-      await sources.requireIndependent(workspaceID, saved.actorUID, sql);
-      const [scope] = await drizzleTransaction(sql)
-        .select({ modelID: expression<string>`${agentTurn.authority}->>'modelId'` })
-        .from(changeAgentSession)
-        .innerJoin(
-          changeAgentTurnIntent,
-          eq(changeAgentTurnIntent.turnId, changeAgentSession.stopTurnId),
-        )
-        .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeAgentSession.runtimeAttemptId))
-        .where(
-          and(
-            eq(changeAgentSession.changeId, target.changeID),
-            eq(changeAgentSession.state, "stopped"),
-            eq(changeAgentSession.stopPending, true),
-            eq(changeAgentSession.stopId, target.stopID),
-            eq(changeAgentSession.runtimeAttemptId, ctx.attemptID),
-            eq(changeAgentSession.opencodeSessionId, target.sessionID),
-            eq(changeAgentTurnIntent.runtimeAttemptId, ctx.attemptID),
-            eq(changeAgentTurnIntent.sessionId, target.sessionID),
-            eq(changeAgentTurnIntent.promptId, target.promptID),
-          ),
-        );
-      if (!scope) return "pending";
-      const version = await inputStopVersion(ctx);
-      if (!version) return "pending";
-      const assignment = nativeInputStopAssignment.parse({
-        stopID: target.stopID,
-        attemptID: ctx.attemptID,
-        sessionID: target.sessionID,
-        promptID: target.promptID,
-        modelID: scope.modelID,
-        version,
-        mode: "interrupt",
-      });
-      await drizzleTransaction(sql)
-        .insert(operationTable)
-        .values({
-          id: target.stopID,
-          kind: "runtime.input_stop",
-          scopeType: "runtime_attempt",
-          scopeId: ctx.attemptID,
-          idempotencyKey: `runtime.input_stop:${target.stopID}`,
-          state: "intended",
-          payload: {
-            stopId: target.stopID,
-            runtimeAttemptId: ctx.attemptID,
-            workspaceId: workspaceID,
-            changeId: target.changeID,
-            actorUid: saved.actorUID,
-            assignment,
-            checkpoint: saved.checkpoint,
-          },
-        });
-      operation = await nativeInputStopIn(sql, ctx.attemptID, target.stopID);
+      operation = await createInputStopOperationIn(
+        ctx,
+        sql,
+        workspaceID,
+        sources,
+        target,
+        saved,
+        actor,
+      );
     }
     if (!operation) return "pending";
-    if (!operation.resumed) {
-      // Admission above is durable before closing the independently editable
-      // Source. Export its latest offline edits, not the original pause copy.
-      if (target.mode === "observe" || actor.status.state !== "ACTOR_STATE_SUSPENDED")
-        return "pending";
-      requireDurableROOTFS(actor, saved, nativeSnapshot.parse(operation.checkpoint));
-      // This is the original Actor and its admitted Stop-only cold branch.
-      // The recorded RPC is never replayed after an uncertain response.
-      await resumeActorIn(ctx, sql, saved, actor, null, target.stopID, signal);
-      return signal.aborted ? "pending" : "working";
-    }
-    if (actor.status.state === "ACTOR_STATE_RUNNING") {
-      allow(ctx, operation.actorUID);
-      return "working";
-    }
-    if (
-      operation.result &&
-      ["ACTOR_STATE_SUSPENDED", "ACTOR_STATE_SUSPENDING"].includes(actor.status.state)
-    ) {
-      await suspendIn(ctx, sql);
-      if (operation.result.confirmed) {
-        await completeInputStopIn(ctx, sql, target.stopID);
-        return "complete";
-      }
-      return "pending";
-    }
-    return "pending";
+    return advanceInputStopOperationIn(ctx, sql, target, saved, actor, operation, signal);
   });
   if (progress === "complete") return true;
   if (progress !== "working" || signal.aborted) return false;

@@ -10,7 +10,7 @@ import {
   sql as query,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
   auditEvent,
@@ -40,6 +40,202 @@ import type {
 } from "./controller-types";
 import { deliveryDelegationIn } from "./coordination";
 
+type ApprovalTx = ReturnType<typeof drizzleTransaction>;
+
+async function reclaimDeliveryQueueSlotIn(tx: ApprovalTx, projectID: string, changeID: string) {
+  // A waiting reconciler may release our first claim during Forge reads.
+  // Reclaim only a vacant slot, then keep it locked through admission.
+  // Queue-before-Change matches claim's foreign-key lock order.
+  const queueKey = `project.delivery_queue:${projectID}`;
+  const changeKey = `project.delivery_queue.change:${changeID}`;
+  await tx
+    .update(operationTable)
+    .set({
+      activeKey: changeKey,
+      state: "active",
+      payload: { projectId: projectID, changeId: changeID },
+      updatedAt: query`now()`,
+    })
+    .where(
+      and(
+        eq(operationTable.kind, "project.delivery_queue"),
+        eq(operationTable.scopeType, "project"),
+        eq(operationTable.scopeId, projectID),
+        eq(operationTable.idempotencyKey, queueKey),
+        isNull(operationTable.activeKey),
+        eq(operationTable.state, "idle"),
+      ),
+    );
+  const [slot] = await tx
+    .select({ projectId: operationTable.scopeId })
+    .from(operationTable)
+    .where(
+      and(
+        eq(operationTable.kind, "project.delivery_queue"),
+        eq(operationTable.scopeType, "project"),
+        eq(operationTable.scopeId, projectID),
+        eq(operationTable.idempotencyKey, queueKey),
+        eq(operationTable.activeKey, changeKey),
+      ),
+    )
+    .for("share");
+  if (!slot)
+    throw new CommandError("conflict", "This candidate no longer owns the Project Delivery slot.");
+}
+
+async function verifyDelegatedDeliveryIn(
+  database: Database,
+  transaction: DatabaseTransaction,
+  tx: ApprovalTx,
+  params: {
+    changeID: string;
+    projectID: string;
+    userID: string;
+    monitoringIncidentID: string | undefined;
+    deliveryPolicyID: string | undefined;
+  },
+) {
+  const { changeID, projectID, userID, monitoringIncidentID, deliveryPolicyID } = params;
+  const delegated = monitoringIncidentID
+    ? await monitoringChangeAuthorityIn(database, transaction, changeID, monitoringIncidentID)
+    : null;
+  if (deliveryPolicyID) await deliveryDelegationIn(transaction, projectID, deliveryPolicyID);
+  if (delegated && delegated.userId !== userID)
+    throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
+  if (delegated) {
+    const [human] = await tx
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(eq(agentTurn.changeId, changeID), query`${agentTurn.input}->>'kind'='change-prompt'`),
+      )
+      .limit(1);
+    const [writer] = await tx
+      .select({ changeId: changeWriter.changeId })
+      .from(changeWriter)
+      .where(
+        and(
+          eq(changeWriter.changeId, changeID),
+          or(inArray(changeWriter.state, ["human", "handoff"]), isNotNull(changeWriter.userId)),
+        ),
+      );
+    if (human || writer)
+      throw new CommandError(
+        "conflict",
+        "A human took over this Change. Automatic Delivery is disabled.",
+      );
+  }
+  if (deliveryPolicyID) {
+    const [human] =
+      await transaction`SELECT change_id FROM kabiro.change_writer WHERE change_id=${changeID}
+      AND state IN ('human','handoff')
+      UNION ALL SELECT scope_id::uuid FROM kabiro.audit_event WHERE kind='access.change_editing_decision'
+        AND scope_type='change' AND scope_id=${changeID}
+        AND payload->>'kind' IN ('takeover','idle-takeover','approve') LIMIT 1`;
+    if (human)
+      throw new CommandError(
+        "conflict",
+        "Human editing requires human Delivery approval for this Change.",
+      );
+  }
+  return delegated;
+}
+
+async function verifyChangeReadyForDeliveryIn(
+  transaction: DatabaseTransaction,
+  tx: ApprovalTx,
+  params: {
+    changeID: string;
+    baseSHA: string;
+    verification: { id: string; commitSHA: string; reviewID: string };
+    allowHumanIncomplete: boolean;
+  },
+) {
+  const { changeID, baseSHA, verification, allowHumanIncomplete } = params;
+  const [current] = await transaction<
+    Array<{ state: string; requirementsCurrent: boolean }>
+  >`SELECT change.state,approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
+      WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
+    FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
+    JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
+    WHERE change.id = ${changeID} AND ticket.trashed_at IS NULL`;
+  if (current && !current.requirementsCurrent)
+    throw new CommandError(
+      "conflict",
+      "Requirements changed. Verify and review the current approved scope before Delivery.",
+    );
+  const [thread] = await tx
+    .select({ id: reviewFeedback.id })
+    .from(reviewFeedback)
+    .where(
+      and(
+        eq(reviewFeedback.changeId, changeID),
+        eq(reviewFeedback.kind, "thread"),
+        query`${reviewFeedback.state}<>'resolved'`,
+      ),
+    )
+    .limit(1);
+  if (thread)
+    throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
+  const [work] = await tx
+    .select({ id: agentTurn.id })
+    .from(agentTurn)
+    .where(
+      and(
+        eq(agentTurn.changeId, changeID),
+        inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+      ),
+    );
+  const [session] = await tx
+    .select({ state: changeAgentSession.state })
+    .from(changeAgentSession)
+    .where(eq(changeAgentSession.changeId, changeID));
+  const [commit] = await tx
+    .select({ sha: changeCommitOperation.commitSha })
+    .from(changeCommitOperation)
+    .where(
+      and(
+        eq(changeCommitOperation.changeId, changeID),
+        eq(changeCommitOperation.state, "succeeded"),
+      ),
+    )
+    .orderBy(desc(changeCommitOperation.sequence))
+    .limit(1);
+  const [review] = await transaction`
+    SELECT review.id FROM kabiro.candidate_review review
+    JOIN kabiro.verification verification ON verification.id=review.verification_id
+    JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
+    WHERE review.id=${verification.reviewID} AND review.change_id=${changeID}
+      AND review.commit_sha=${verification.commitSHA} AND review.base_sha=${baseSHA}
+      AND (
+        review.state='passed'
+        OR (
+          ${allowHumanIncomplete}::boolean
+          AND review.state='incomplete'
+          AND review.finding_source_id IS NULL
+          AND NOT EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
+            WHERE finding->>'severity' = 'blocking'
+          )
+        )
+      )
+      AND turn.state='completed' AND verification.state='succeeded'
+      AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
+    FOR SHARE OF review,verification,turn`;
+  if (
+    current?.state !== "active" ||
+    work ||
+    (session && session.state !== "committed") ||
+    commit?.sha !== verification.commitSHA ||
+    !review
+  )
+    throw new CommandError(
+      "conflict",
+      "Wait for the current implementation to finish before delivery.",
+    );
+}
+
 export async function approveDelivery(
   deps: {
     database: Database;
@@ -48,6 +244,7 @@ export async function approveDelivery(
     coordination: DeliveryCoordination;
     integration: DeliveryIntegration | undefined;
     reconcile: (changeID: string) => Promise<void>;
+    access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">;
   },
   changeID: string,
   userID: string,
@@ -55,8 +252,9 @@ export async function approveDelivery(
   deliveryPolicyID?: string,
 ) {
   const { database, db, forge, coordination, integration, reconcile } = deps;
+  const access = deps.access ?? createAccessController(database);
   const change = await readDeliveryChange(db, changeID);
-  if (change) await createAccessController(database).requireDevelopment(userID, change.projectID);
+  if (change) await access.requireDevelopment(userID, change.projectID);
   if (!change?.commitSHA)
     throw new CommandError("conflict", "Change has no delivered commit candidate");
   if (integration)
@@ -163,49 +361,7 @@ export async function approveDelivery(
   await database.client.begin(async (transaction) => {
     const tx = drizzleTransaction(transaction);
     await projectDevelopmentAuthorityIn(transaction, userID, change.projectID);
-    if (integration) {
-      // A waiting reconciler may release our first claim during Forge reads.
-      // Reclaim only a vacant slot, then keep it locked through admission.
-      // Queue-before-Change matches claim's foreign-key lock order.
-      const queueKey = `project.delivery_queue:${change.projectID}`;
-      const changeKey = `project.delivery_queue.change:${changeID}`;
-      await tx
-        .update(operationTable)
-        .set({
-          activeKey: changeKey,
-          state: "active",
-          payload: { projectId: change.projectID, changeId: changeID },
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.kind, "project.delivery_queue"),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, change.projectID),
-            eq(operationTable.idempotencyKey, queueKey),
-            isNull(operationTable.activeKey),
-            eq(operationTable.state, "idle"),
-          ),
-        );
-      const [slot] = await tx
-        .select({ projectId: operationTable.scopeId })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, "project.delivery_queue"),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, change.projectID),
-            eq(operationTable.idempotencyKey, queueKey),
-            eq(operationTable.activeKey, changeKey),
-          ),
-        )
-        .for("share");
-      if (!slot)
-        throw new CommandError(
-          "conflict",
-          "This candidate no longer owns the Project Delivery slot.",
-        );
-    }
+    if (integration) await reclaimDeliveryQueueSlotIn(tx, change.projectID, changeID);
     // Read scope only after the lock wait. A joined statement's earlier
     // snapshot cannot authorize Requirements committed while it waited.
     const lockedChange = alias(changeTable, "change");
@@ -216,128 +372,19 @@ export async function approveDelivery(
       .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
       .where(eq(lockedChange.id, changeID))
       .for("update", { of: [lockedChange, lockedTicket] });
-    const delegated = monitoringIncidentID
-      ? await monitoringChangeAuthorityIn(database, transaction, changeID, monitoringIncidentID)
-      : null;
-    if (deliveryPolicyID)
-      await deliveryDelegationIn(transaction, change.projectID, deliveryPolicyID);
-    if (delegated && delegated.userId !== userID)
-      throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
-    if (delegated) {
-      const [human] = await tx
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .where(
-          and(eq(agentTurn.changeId, changeID), query`${agentTurn.input}->>'kind'='change-prompt'`),
-        )
-        .limit(1);
-      const [writer] = await tx
-        .select({ changeId: changeWriter.changeId })
-        .from(changeWriter)
-        .where(
-          and(
-            eq(changeWriter.changeId, changeID),
-            or(inArray(changeWriter.state, ["human", "handoff"]), isNotNull(changeWriter.userId)),
-          ),
-        );
-      if (human || writer)
-        throw new CommandError(
-          "conflict",
-          "A human took over this Change. Automatic Delivery is disabled.",
-        );
-    }
-    if (deliveryPolicyID) {
-      const [human] =
-        await transaction`SELECT change_id FROM kabiro.change_writer WHERE change_id=${changeID}
-        AND state IN ('human','handoff')
-        UNION ALL SELECT scope_id::uuid FROM kabiro.audit_event WHERE kind='access.change_editing_decision'
-          AND scope_type='change' AND scope_id=${changeID}
-          AND payload->>'kind' IN ('takeover','idle-takeover','approve') LIMIT 1`;
-      if (human)
-        throw new CommandError(
-          "conflict",
-          "Human editing requires human Delivery approval for this Change.",
-        );
-    }
-    const [current] = await transaction<
-      Array<{ state: string; requirementsCurrent: boolean }>
-    >`SELECT change.state,approval.requirement_revision_id=(SELECT id FROM kabiro.requirement_revision
-        WHERE ticket_id=ticket.id ORDER BY ordinal DESC LIMIT 1) AS "requirementsCurrent"
-      FROM kabiro.change change JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-      JOIN kabiro.requirement_approval approval ON approval.id=change.requirement_approval_id
-      WHERE change.id = ${changeID} AND ticket.trashed_at IS NULL`;
-    if (current && !current.requirementsCurrent)
-      throw new CommandError(
-        "conflict",
-        "Requirements changed. Verify and review the current approved scope before Delivery.",
-      );
-    const [thread] = await tx
-      .select({ id: reviewFeedback.id })
-      .from(reviewFeedback)
-      .where(
-        and(
-          eq(reviewFeedback.changeId, changeID),
-          eq(reviewFeedback.kind, "thread"),
-          query`${reviewFeedback.state}<>'resolved'`,
-        ),
-      )
-      .limit(1);
-    if (thread)
-      throw new CommandError("conflict", "Resolve the open review Threads before Delivery.");
-    const [work] = await tx
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
-        ),
-      );
-    const [session] = await tx
-      .select({ state: changeAgentSession.state })
-      .from(changeAgentSession)
-      .where(eq(changeAgentSession.changeId, changeID));
-    const [commit] = await tx
-      .select({ sha: changeCommitOperation.commitSha })
-      .from(changeCommitOperation)
-      .where(
-        and(
-          eq(changeCommitOperation.changeId, changeID),
-          eq(changeCommitOperation.state, "succeeded"),
-        ),
-      )
-      .orderBy(desc(changeCommitOperation.sequence))
-      .limit(1);
-    const [review] = await transaction`
-      SELECT review.id FROM kabiro.candidate_review review
-      JOIN kabiro.verification verification ON verification.id=review.verification_id
-      JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
-      WHERE review.id=${verification.reviewID} AND review.change_id=${changeID}
-        AND review.commit_sha=${verification.commitSHA} AND review.base_sha=${change.baseSHA}
-        AND (
-          review.state='passed'
-          OR (
-            ${allowHumanIncomplete}::boolean
-            AND review.state='incomplete'
-            AND review.finding_source_id IS NULL
-            AND NOT EXISTS (
-              SELECT 1
-              FROM jsonb_array_elements(COALESCE(review.result->'findings', '[]'::jsonb)) finding
-              WHERE finding->>'severity' = 'blocking'
-            )
-          )
-        )
-        AND turn.state='completed' AND verification.state='succeeded'
-        AND review.ordinal=(SELECT MAX(ordinal) FROM kabiro.candidate_review WHERE verification_id=verification.id)
-      FOR SHARE OF review,verification,turn`;
-    if (
-      current?.state !== "active" ||
-      work ||
-      (session && session.state !== "committed") ||
-      commit?.sha !== verification.commitSHA ||
-      !review
-    )
-      throw new Error("Wait for the current implementation to finish before delivery.");
+    const delegated = await verifyDelegatedDeliveryIn(database, transaction, tx, {
+      changeID,
+      projectID: change.projectID,
+      userID,
+      monitoringIncidentID,
+      deliveryPolicyID,
+    });
+    await verifyChangeReadyForDeliveryIn(transaction, tx, {
+      changeID,
+      baseSHA: change.baseSHA,
+      verification,
+      allowHumanIncomplete,
+    });
     await tx
       .insert(deliveryApproval)
       .values({

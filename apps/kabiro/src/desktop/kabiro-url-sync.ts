@@ -3,6 +3,7 @@ import { createEffect, untrack } from "solid-js";
 import { takeSettingsReturn } from "../access/settings-return";
 import type { Change } from "../change/contracts";
 import type { DeliveryView } from "../delivery/contracts";
+import { t } from "../i18n/client";
 import type { createKnowledgeState } from "../knowledge/state";
 import { createDesktopNavigation, unavailableLink } from "../navigation/desktop";
 import { type KabiroLocation, kabiroPath } from "../navigation/location";
@@ -101,7 +102,7 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
           dependencies.openWorkspaceTab({
             id: `settings:${project?.id ?? "kabiro"}`,
             view: "settings",
-            label: "Settings",
+            label: t("common.settings"),
             ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
             settingsSelection: { scope: securityReturn.scope, category: securityReturn.category },
           });
@@ -131,6 +132,109 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
       return { view: "knowledge", projectID, ...(pageID ? { pageID } : {}) };
     }
     return projectID ? { view: "project", projectID } : { view: "home" };
+  }
+
+  async function applyProjectSelection(
+    projectID: string,
+    initialRestoration: boolean,
+    current: () => boolean,
+  ): Promise<boolean> {
+    if (!dependencies.projects.data()?.some((project) => project.id === projectID))
+      throw new Error(unavailableLink);
+    if (dependencies.selectedProjectID() === projectID) return true;
+    // Initial binding can finish under a user-open menu. It is not a
+    // manual switch that dismisses controls and resets local work.
+    if (initialRestoration) dependencies.setSelectedProjectID(projectID);
+    else dependencies.selectProject(projectID, false, false);
+    // Solid 2 batches writes. Commit the Project before reading scoped
+    // state or opening a tab, without publishing an intermediate URL.
+    await Promise.resolve();
+    return current();
+  }
+
+  async function applyTicketDestination(
+    destination: Extract<KabiroLocation, { view: "ticket" }>,
+    current: () => boolean,
+  ) {
+    if (
+      dependencies.selectedTicketID() === destination.ticketID &&
+      dependencies.detail()?.ticket.id === destination.ticketID &&
+      dependencies.workspaceView() === "ticket"
+    ) {
+      dependencies.setWorkspaceVisible(true);
+      return;
+    }
+    dependencies.selectTicket(destination.ticketID, false, false, false);
+    await Promise.resolve();
+    if (!current()) return;
+    const loaded = await dependencies.refreshTicketDetail(destination.ticketID).catch((cause) => {
+      if (current()) dependencies.discardUnavailableTicket(destination.ticketID);
+      throw cause;
+    });
+    if (!current()) return;
+    if (!loaded) {
+      dependencies.discardUnavailableTicket(destination.ticketID);
+      throw new Error(unavailableLink);
+    }
+    dependencies.updateWorkspaceTab({
+      id: `ticket:${destination.ticketID}`,
+      view: "ticket",
+      label: loaded.ticket.title,
+      ticketID: destination.ticketID,
+    });
+    await dependencies.refreshConversation(destination.projectID, destination.ticketID);
+  }
+
+  async function applyDestinationView(
+    destination: Exclude<KabiroLocation, { view: "unavailable" }>,
+    current: () => boolean,
+  ) {
+    switch (destination.view) {
+      case "ticket":
+        await applyTicketDestination(destination, current);
+        return;
+      case "agents":
+        dependencies.openWorkspaceTab(
+          { id: `agents:${destination.projectID}`, view: "agents", label: t("desktop.agents") },
+          false,
+        );
+        return;
+      case "system":
+        dependencies.openWorkspaceTab(
+          { id: `system:${destination.projectID}`, view: "system", label: t("desktop.system") },
+          false,
+        );
+        return;
+      case "knowledge":
+        dependencies.knowledge.select(destination.pageID);
+        await dependencies.knowledge.open(false);
+        return;
+      case "settings": {
+        const project = destination.projectID
+          ? dependencies.projects
+              .data()
+              ?.find((candidate) => candidate.id === destination.projectID)
+          : undefined;
+        dependencies.openWorkspaceTab(
+          {
+            id: `settings:${destination.projectID ?? "kabiro"}`,
+            view: "settings",
+            label: t("common.settings"),
+            ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
+          },
+          false,
+        );
+        return;
+      }
+      case "inbox":
+        dependencies.returnToInbox(false);
+        return;
+      default:
+        // Home uses the normal default-Project selection. Do not replay a
+        // Project switch when its initial projection completes under an open
+        // menu, or discard the retained tabs when returning to the Board.
+        dependencies.setWorkspaceVisible(false);
+    }
   }
 
   const desktopNavigation = createDesktopNavigation({
@@ -163,92 +267,10 @@ export function createKabiroUrlSync(dependencies: KabiroUrlSyncDependencies) {
         dependencies.projectSetup?.show(false);
       restoredLocation = true;
       if ("projectID" in destination && destination.projectID) {
-        if (!dependencies.projects.data()?.some((project) => project.id === destination.projectID))
-          throw new Error(unavailableLink);
-        if (dependencies.selectedProjectID() !== destination.projectID) {
-          // Initial binding can finish under a user-open menu. It is not a
-          // manual switch that dismisses controls and resets local work.
-          if (initialRestoration) dependencies.setSelectedProjectID(destination.projectID);
-          else dependencies.selectProject(destination.projectID, false, false);
-          // Solid 2 batches writes. Commit the Project before reading scoped
-          // state or opening a tab, without publishing an intermediate URL.
-          await Promise.resolve();
-          if (!current()) return;
-        }
-      }
-      if (destination.view === "ticket") {
-        if (
-          dependencies.selectedTicketID() === destination.ticketID &&
-          dependencies.detail()?.ticket.id === destination.ticketID &&
-          dependencies.workspaceView() === "ticket"
-        ) {
-          dependencies.setWorkspaceVisible(true);
+        if (!(await applyProjectSelection(destination.projectID, initialRestoration, current)))
           return;
-        }
-        dependencies.selectTicket(destination.ticketID, false, false, false);
-        await Promise.resolve();
-        if (!current()) return;
-        const loaded = await dependencies
-          .refreshTicketDetail(destination.ticketID)
-          .catch((cause) => {
-            if (current()) dependencies.discardUnavailableTicket(destination.ticketID);
-            throw cause;
-          });
-        if (!current()) return;
-        if (!loaded) {
-          dependencies.discardUnavailableTicket(destination.ticketID);
-          throw new Error(unavailableLink);
-        }
-        dependencies.updateWorkspaceTab({
-          id: `ticket:${destination.ticketID}`,
-          view: "ticket",
-          label: loaded.ticket.title,
-          ticketID: destination.ticketID,
-        });
-        await dependencies.refreshConversation(destination.projectID, destination.ticketID);
-      } else if (destination.view === "agents") {
-        dependencies.openWorkspaceTab(
-          {
-            id: `agents:${destination.projectID}`,
-            view: "agents",
-            label: "Agents",
-          },
-          false,
-        );
-      } else if (destination.view === "system") {
-        dependencies.openWorkspaceTab(
-          {
-            id: `system:${destination.projectID}`,
-            view: "system",
-            label: "System",
-          },
-          false,
-        );
-      } else if (destination.view === "knowledge") {
-        dependencies.knowledge.select(destination.pageID);
-        await dependencies.knowledge.open(false);
-      } else if (destination.view === "settings") {
-        const project = destination.projectID
-          ? dependencies.projects
-              .data()
-              ?.find((candidate) => candidate.id === destination.projectID)
-          : undefined;
-        dependencies.openWorkspaceTab(
-          {
-            id: `settings:${destination.projectID ?? "kabiro"}`,
-            view: "settings",
-            label: "Settings",
-            ...(project ? { settingsProject: { id: project.id, name: project.name } } : {}),
-          },
-          false,
-        );
-      } else if (destination.view === "inbox") dependencies.returnToInbox(false);
-      else {
-        // Home uses the normal default-Project selection. Do not replay a
-        // Project switch when its initial projection completes under an open
-        // menu, or discard the retained tabs when returning to the Board.
-        dependencies.setWorkspaceVisible(false);
       }
+      await applyDestinationView(destination, current);
     },
   });
 

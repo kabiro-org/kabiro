@@ -20,6 +20,7 @@ export function TextareaAttachments(props: {
   scopeKey?: string | undefined;
   privacy?: AttachmentPrivacy;
   content?: string;
+  onContentChange?: ((content: string) => void) | undefined;
 }) {
   let root: HTMLSpanElement | undefined;
   const [content, setContent] = createSignal("");
@@ -80,6 +81,7 @@ export function TextareaAttachments(props: {
               .filter(Boolean)
               .join("\n\n"),
           );
+          props.onContentChange?.(readAttachmentContent(target));
           target.dispatchEvent(new Event("input", { bubbles: true }));
           target.focus({ preventScroll: true });
         }}
@@ -89,6 +91,7 @@ export function TextareaAttachments(props: {
             if (!markdown || !target?.isConnected) return;
             const current = readAttachmentContent(target);
             restoreAttachmentContent(target, `${current ? `${current}\n\n` : ""}${markdown}`);
+            props.onContentChange?.(readAttachmentContent(target));
             target.dispatchEvent(new Event("input", { bubbles: true }));
           };
         }}

@@ -74,6 +74,44 @@ function sleep(milliseconds: number, signal: AbortSignal) {
 
 type Callable = (options: unknown) => Promise<unknown>;
 
+async function waitForRateLimit(
+  state: RateLimitState,
+  clock: () => number,
+  waited: (milliseconds: number) => Promise<void>,
+) {
+  for (let wait = state.until - clock(); wait > 0; wait = state.until - clock()) {
+    await waited(wait);
+  }
+}
+
+async function handleRateLimitFailure(params: {
+  cause: unknown;
+  attempt: number;
+  retries: number;
+  maximumWait: number;
+  options: RetryOptions;
+  clock: () => number;
+  waited: (milliseconds: number) => Promise<void>;
+}) {
+  const { cause, attempt, retries, maximumWait, options, clock, waited } = params;
+  const refusal = rateLimitRefusal(cause, clock());
+  if (!refusal || attempt >= retries) throw cause;
+  // Without a stated wait the provider gave no reason to expect a repeat to succeed.
+  const wait = refusal.waitMs;
+  if (
+    wait === undefined ||
+    wait > maximumWait ||
+    (options.requests && options.requests.remaining <= 0)
+  )
+    throw cause;
+  options.state.until = Math.max(options.state.until, clock() + wait);
+  await waited(Math.max(0, options.state.until - clock()));
+  await options.authorize?.();
+  if (!options.requests) return;
+  if (options.requests.remaining <= 0) throw new ModelExecutionBoundError("requests");
+  options.requests.remaining--;
+}
+
 /**
  * Wraps an AI SDK language model so a 429 waits for Retry-After and repeats the same provider
  * call instead of failing the whole agent run. Only a 429 that names its wait is repeated. Every repeat consumes the shared request budget,
@@ -103,33 +141,20 @@ export function retryRateLimited<T>(model: T, options: RetryOptions): T {
       writable: true,
       value: async (call: unknown) => {
         for (let attempt = 0; ; attempt++) {
-          for (
-            let wait = options.state.until - clock();
-            wait > 0;
-            wait = options.state.until - clock()
-          )
-            await waited(wait);
+          await waitForRateLimit(options.state, clock, waited);
           options.signal.throwIfAborted();
           try {
             return await original.call(model, call);
           } catch (cause) {
-            const refusal = rateLimitRefusal(cause, clock());
-            if (!refusal || attempt >= retries) throw cause;
-            // Without a stated wait the provider gave no reason to expect a repeat to succeed.
-            const wait = refusal.waitMs;
-            if (
-              wait === undefined ||
-              wait > maximumWait ||
-              (options.requests && options.requests.remaining <= 0)
-            )
-              throw cause;
-            options.state.until = Math.max(options.state.until, clock() + wait);
-            await waited(Math.max(0, options.state.until - clock()));
-            await options.authorize?.();
-            if (options.requests) {
-              if (options.requests.remaining <= 0) throw new ModelExecutionBoundError("requests");
-              options.requests.remaining--;
-            }
+            await handleRateLimitFailure({
+              cause,
+              attempt,
+              retries,
+              maximumWait,
+              options,
+              clock,
+              waited,
+            });
           }
         }
       },

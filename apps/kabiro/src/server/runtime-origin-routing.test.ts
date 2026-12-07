@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ServerWebSocket } from "bun";
+import { CommandError } from "../command-error";
+import type { DesktopVncSocketData } from "../runtime/desktop-vnc";
 import { RuntimeHub, type RuntimeSocketData } from "../runtime/hub";
 import { createApiProtocol } from "./protocols/api";
 import { createRuntimeProtocol } from "./protocols/runtime";
@@ -463,5 +465,139 @@ test("isolated App origins serve root pages, assets, APIs and sockets without en
     for (const server of servers) await server.stop(true);
     if (previousBaseURL === undefined) delete process.env["KABIRO_BASE_URL"];
     else process.env["KABIRO_BASE_URL"] = previousBaseURL;
+  }
+}, 10_000);
+
+test("VNC WebSocket upgrades enforce requireRuntime on preview VNC and change-scoped session ownership on live QA VNC", async () => {
+  const attemptID = "01994a7d-0000-7000-8000-000000000010";
+  const changeA = "01994a7d-0000-7000-8000-000000000021";
+  const changeB = "01994a7d-0000-7000-8000-000000000022";
+  const sessionForChangeB = "01994a7d-0000-7000-8000-000000000099";
+
+  let allowRuntime = false;
+  let apiAuthCalls = 0;
+  const runtimeChecks: Array<[string, string, string | undefined]> = [];
+  const openedSockets: DesktopVncSocketData[] = [];
+
+  const services = {
+    kabiroHost: "127.0.0.1",
+    kabiroPort: "0",
+    kabiroOrigin: origin,
+    developerIDEEdge: { matches: () => false },
+    requireSession: async () => ({ user: { id: "user-1" }, session: { id: "sess-1" } }),
+    accessController: {
+      authorizeAPI: async () => {
+        apiAuthCalls++;
+      },
+      requireRuntime: async (userID: string, attempt: string, channel?: string) => {
+        runtimeChecks.push([userID, attempt, channel]);
+        if (!allowRuntime) throw new CommandError("forbidden", "Runtime access denied");
+      },
+    },
+    desktopVncHandler: {
+      hasLiveSessionForChange: (sessionId: string, changeId: string) =>
+        sessionId === sessionForChangeB && changeId === changeB,
+      open: (socket: ServerWebSocket<DesktopVncSocketData>) => {
+        openedSockets.push(socket.data);
+        socket.send(JSON.stringify(socket.data));
+        socket.close(1000, "done");
+      },
+      message: () => {},
+      close: () => {},
+    },
+    runtimeReady: async () => true,
+    runtimeHub: { open: () => {}, close: () => {}, message: () => {} },
+    staticAssets: () => new Response("nope", { status: 404 }),
+    serverFunctionEndpoint: () => new Response("nope", { status: 404 }),
+    startFetch: () => new Response("nope", { status: 404 }),
+  } as unknown as Parameters<typeof startKabiroTransport>[0];
+
+  const servers = startKabiroTransport(services);
+  try {
+    const base = `http://127.0.0.1:${servers[0]?.port}`;
+    const upgradeHeaders = (reqOrigin = origin) => ({
+      host: "kabiro.example",
+      origin: reqOrigin,
+      upgrade: "websocket",
+      connection: "Upgrade",
+      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+      "sec-websocket-version": "13",
+    });
+
+    // 1. Unauthorized preview VNC must call requireRuntime(user, attempt, "app"), never authorizeAPI
+    const deniedPreview = await fetch(`${base}/runtime/${attemptID}/desktop/vnc`, {
+      headers: upgradeHeaders(),
+    });
+    expect(deniedPreview.status).toBe(403);
+    expect(runtimeChecks).toEqual([["user-1", attemptID, "app"]]);
+    expect(apiAuthCalls).toBe(0);
+    expect(openedSockets).toHaveLength(0);
+
+    // 2. Cross-origin preview VNC is rejected before auth
+    const crossOriginPreview = await fetch(`${base}/runtime/${attemptID}/desktop/vnc`, {
+      headers: upgradeHeaders("https://evil.example"),
+    });
+    expect(crossOriginPreview.status).toBe(403);
+
+    // 3. Cross-change sessionId on live-vnc is rejected with 404
+    const crossChangeLive = await fetch(
+      `${base}/api/changes/${changeA}/review/live-vnc?sessionId=${sessionForChangeB}`,
+      { headers: upgradeHeaders() },
+    );
+    expect(crossChangeLive.status).toBe(404);
+    expect(apiAuthCalls).toBe(1);
+    expect(openedSockets).toHaveLength(0);
+
+    // 4. Matching changeId + sessionId upgrades cleanly to read-only qa-live VNC
+    const liveSocket = new (
+      WebSocket as typeof WebSocket & {
+        new (url: string, options: Bun.WebSocketOptions): WebSocket;
+      }
+    )(
+      `${base.replace("http:", "ws:")}/api/changes/${changeB}/review/live-vnc?sessionId=${sessionForChangeB}`,
+      {
+        headers: { host: "kabiro.example", origin },
+      },
+    );
+    const livePayload = await new Promise<string>((resolve, reject) => {
+      liveSocket.onmessage = (event) => resolve(String(event.data));
+      liveSocket.onerror = () => reject(new Error("Live QA VNC upgrade failed"));
+    });
+    expect(JSON.parse(livePayload)).toEqual({
+      kind: "desktop-vnc",
+      mode: "qa-live",
+      readOnly: true,
+      userID: "user-1",
+      sessionId: sessionForChangeB,
+    });
+
+    // 5. Authorized preview VNC upgrades cleanly without calling authorizeAPI
+    allowRuntime = true;
+    const previewSocket = new (
+      WebSocket as typeof WebSocket & {
+        new (url: string, options: Bun.WebSocketOptions): WebSocket;
+      }
+    )(`${base.replace("http:", "ws:")}/runtime/${attemptID}/desktop/vnc`, {
+      headers: { host: "kabiro.example", origin },
+    });
+    const previewPayload = await new Promise<string>((resolve, reject) => {
+      previewSocket.onmessage = (event) => resolve(String(event.data));
+      previewSocket.onerror = () => reject(new Error("Preview VNC upgrade failed"));
+    });
+    expect(JSON.parse(previewPayload)).toEqual({
+      kind: "desktop-vnc",
+      mode: "preview",
+      readOnly: false,
+      userID: "user-1",
+      attemptID,
+    });
+    expect(runtimeChecks).toEqual([
+      ["user-1", attemptID, "app"],
+      ["user-1", attemptID, "app"],
+    ]);
+    // authorizeAPI was only called for the two /api/changes/.../live-vnc requests, never for /runtime/...
+    expect(apiAuthCalls).toBe(2);
+  } finally {
+    for (const server of servers) await server.stop(true);
   }
 }, 10_000);

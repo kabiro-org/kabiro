@@ -1,9 +1,10 @@
 import type { z } from "zod";
 import type { ProjectAgentOutput } from "#domain/conversation/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
-import type { AgentTurnRecord } from "../agent/turn-record";
 import type { createAgentTurnStore } from "../agent/api";
+import type { AgentTurnRecord } from "../agent/turn-record";
 import { CommandError } from "../command-error";
+import type { BroadcastPhraser } from "../conversations/api";
 import { type LearningSourceArtifact, retainLearningArtifactsIn } from "../learning/api";
 import {
   knownModelRejection,
@@ -113,6 +114,7 @@ export async function publishProjectOutput(
     database: ProjectAgentDatabase;
     turns: ReturnType<typeof createAgentTurnStore>;
     knowledge?: ProjectKnowledgeTools;
+    broadcastPhraser?: BroadcastPhraser;
   },
   params: {
     owner: AgentTurnRecord;
@@ -188,6 +190,7 @@ export async function publishProjectOutput(
           codeRead || Boolean(technicalPlanning),
           technical,
           fullPlanningSourceCommit,
+          deps.broadcastPhraser,
         );
         await retainLearningArtifactsIn(transaction, owner, learningArtifacts);
       },

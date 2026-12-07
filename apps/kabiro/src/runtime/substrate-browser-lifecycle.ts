@@ -188,6 +188,47 @@ export async function prepareBrowserConnection(
   connections.set(scope.id, { scope: { ...scope }, actorUID: actor.metadata.uid, client });
 }
 
+async function deleteBrowserNativeResource(
+  deps: BrowserProvisionDeps,
+  scope: BrowserExecutionScope,
+  row: BrowserBinding,
+  kind: "actor" | "template",
+) {
+  const actorKind = kind === "actor";
+  const state = actorKind ? row.actor : row.template;
+  if (state.phase !== "attempted" && state.phase !== "confirmed") return;
+  const ref = { atespace: row.atespace, name: row.actorName };
+  const request = actorKind ? { actor: ref } : { actorTemplate: ref };
+  const getMethod = actorKind ? "GetActor" : "GetActorTemplate";
+  const observed = await absentBoundNativeResource(deps.call, getMethod, request);
+  if (!observed) {
+    if (state.phase === "attempted")
+      throw new Error(
+        "Unknown native Browser Create has no confirmed UID; cleanup remains unconfirmed",
+      );
+    return;
+  }
+  if (actorKind && state.phase === "attempted") {
+    verifyOriginalTemplate(await deps.call("GetActorTemplate", { actorTemplate: ref }), row);
+  }
+  const original = actorKind
+    ? verifyOriginalActor(observed, row)
+    : verifyOriginalTemplate(observed, row);
+  await updateBrowserBinding(
+    deps.database,
+    scope,
+    actorKind
+      ? { actorUid: original.metadata.uid }
+      : { templateUid: original.metadata.uid, templateVersion: original.metadata.version },
+  );
+  await deps.call(actorKind ? "DeleteActor" : "DeleteActorTemplate", {
+    ...request,
+    options: { uid: original.metadata.uid, version: original.metadata.version },
+  });
+  if (await absentBoundNativeResource(deps.call, getMethod, request))
+    throw new Error("Native Browser Delete has not completed");
+}
+
 export async function closeBrowserResources(
   deps: BrowserProvisionDeps,
   scope: BrowserExecutionScope,
@@ -198,40 +239,7 @@ export async function closeBrowserResources(
   for (const kind of ["actor", "template"] as const) {
     const actorKind = kind === "actor";
     if (actorKind ? row.actorDeletedAt : row.templateDeletedAt) continue;
-    const state = actorKind ? row.actor : row.template;
-    if (state.phase === "attempted" || state.phase === "confirmed") {
-      const ref = { atespace: row.atespace, name: row.actorName };
-      const request = actorKind ? { actor: ref } : { actorTemplate: ref };
-      const getMethod = actorKind ? "GetActor" : "GetActorTemplate";
-      const observed = await absentBoundNativeResource(deps.call, getMethod, request);
-      if (observed) {
-        if (actorKind && state.phase === "attempted") {
-          verifyOriginalTemplate(await deps.call("GetActorTemplate", { actorTemplate: ref }), row);
-        }
-        const original = actorKind
-          ? verifyOriginalActor(observed, row)
-          : verifyOriginalTemplate(observed, row);
-        await updateBrowserBinding(
-          deps.database,
-          scope,
-          actorKind
-            ? { actorUid: original.metadata.uid }
-            : {
-                templateUid: original.metadata.uid,
-                templateVersion: original.metadata.version,
-              },
-        );
-        await deps.call(actorKind ? "DeleteActor" : "DeleteActorTemplate", {
-          ...request,
-          options: { uid: original.metadata.uid, version: original.metadata.version },
-        });
-        if (await absentBoundNativeResource(deps.call, getMethod, request))
-          throw new Error("Native Browser Delete has not completed");
-      } else if (state.phase === "attempted")
-        throw new Error(
-          "Unknown native Browser Create has no confirmed UID; cleanup remains unconfirmed",
-        );
-    }
+    await deleteBrowserNativeResource(deps, scope, row, kind);
     await updateBrowserBinding(
       deps.database,
       scope,

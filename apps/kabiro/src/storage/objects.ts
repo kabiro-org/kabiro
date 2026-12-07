@@ -17,6 +17,22 @@ export function objectStorageConfigured() {
   );
 }
 
+function buildObjectHeaders(
+  method: "GET" | "PUT" | "DELETE",
+  mediaType?: string,
+  range?: { start: number; end: number },
+): Record<string, string> {
+  return {
+    ...(mediaType ? { "content-type": mediaType } : {}),
+    ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
+    ...(method === "PUT" ? { "if-none-match": "*" } : {}),
+  };
+}
+
+function isAcceptableObjectResponse(method: "GET" | "PUT" | "DELETE", response: Response): boolean {
+  return response.ok || response.status === 404 || (method === "PUT" && response.status === 412);
+}
+
 export function createPrivateObjects(): PrivateObjects {
   const env = process.env;
   const bucket = env["KABIRO_OBJECT_S3_BUCKET"];
@@ -64,17 +80,9 @@ export function createPrivateObjects(): PrivateObjects {
         redirect: "error",
         signal: connection?.signal ?? AbortSignal.timeout(30_000),
         ...(data ? { body: new Uint8Array(data).buffer } : {}),
-        headers: {
-          ...(mediaType ? { "content-type": mediaType } : {}),
-          ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
-          ...(method === "PUT" ? { "if-none-match": "*" } : {}),
-        },
+        headers: buildObjectHeaders(method, mediaType, range),
       });
-      if (
-        !response.ok &&
-        response.status !== 404 &&
-        !(method === "PUT" && response.status === 412)
-      ) {
+      if (!isAcceptableObjectResponse(method, response)) {
         await response.body?.cancel();
         throw new CommandError(
           "unavailable",

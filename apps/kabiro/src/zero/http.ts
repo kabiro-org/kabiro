@@ -8,8 +8,19 @@ import { createAccessController } from "../access/api";
 
 type Database = ReturnType<typeof createDatabase>;
 type Session = { user: { id: string }; systemManager?: boolean };
+type ZeroAccess = Pick<ReturnType<typeof createAccessController>, "isSystemManager">;
 const createProvider = (db: Database["db"]) => zeroDrizzle(zeroSchema, db);
 const providers = new WeakMap<Database["db"], ReturnType<typeof createProvider>>();
+const fallbackAccess = new WeakMap<Database["db"], ZeroAccess>();
+
+function defaultAccess(database: Database): ZeroAccess {
+  let controller = fallbackAccess.get(database.db);
+  if (!controller) {
+    controller = createAccessController(database);
+    fallbackAccess.set(database.db, controller);
+  }
+  return controller;
+}
 
 export function zeroDatabase(database: Database) {
   let provider = providers.get(database.db);
@@ -24,11 +35,12 @@ export async function handleZeroQuery(
   request: Request,
   database: Database,
   session: Session | null,
+  access?: ZeroAccess,
 ) {
   if (!session) return Response.json({ error: "Authentication required" }, { status: 401 });
   const systemManager =
     session.systemManager ??
-    (await createAccessController(database).isSystemManager(session.user.id));
+    (await (access ?? defaultAccess(database)).isSystemManager(session.user.id));
   const result = await handleQueryRequest({
     schema: zeroSchema,
     request,

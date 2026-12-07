@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, ne, type SQL, sql as typedSQL } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
-import { type learningTarget, legacyWikiCallPattern } from "#domain/conversation/learning";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   auditEvent,
@@ -9,6 +8,7 @@ import {
   learningReview,
   learningProposal as proposalRecord,
 } from "#db/schema";
+import { type learningTarget, legacyWikiCallPattern } from "#domain/conversation/learning";
 import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -22,13 +22,19 @@ export type LearningRights = {
   ownUsage: boolean;
 };
 
+export type LearningAccess = Pick<
+  ReturnType<typeof createAccessController>,
+  "requireSystemManager" | "canDevelop"
+>;
+
 export async function resolveLearningRights(
   database: LearningDatabase,
   userId: string,
   projectId: string | null,
   personal: boolean,
+  providedAccess?: LearningAccess,
 ): Promise<LearningRights> {
-  const access = createAccessController(database);
+  const access = providedAccess ?? createAccessController(database);
   if (!projectId) {
     await access.requireSystemManager(userId);
     return { manager: true, developer: true, ownUsage: false };

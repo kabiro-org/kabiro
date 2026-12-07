@@ -4,6 +4,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import type { Epic } from "../projects/contracts";
 import { Dialog, DialogBackdrop, DialogContent } from "../ui/dialog";
+import { Input, Textarea } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { WindowHeading } from "../workspace-chrome";
 
@@ -67,21 +68,21 @@ export function EpicEditor(props: {
           </Show>
           <label class="grid gap-1">
             {t("tickets.epicTitleLabel")}
-            <input
+            <Input
               name="title"
-              value={props.current?.title ?? ""}
-              maxlength="200"
+              defaultValue={props.current?.title ?? ""}
+              maxlength={200}
               autofocus
               required
             />
           </label>
           <label class="grid gap-1">
             {t("tickets.descriptionLabel")}
-            <textarea
+            <Textarea
               name="description"
-              value={props.current?.description ?? ""}
-              maxlength="10000"
-              rows="3"
+              defaultValue={props.current?.description ?? ""}
+              maxlength={10000}
+              rows={3}
             />
           </label>
           <div class="grid gap-1">

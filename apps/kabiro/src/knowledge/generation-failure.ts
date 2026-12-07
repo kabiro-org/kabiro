@@ -46,6 +46,29 @@ export class WikiSourceEvidenceError extends Error {
   }
 }
 
+function providerErrorMessage(current: object): string | undefined {
+  if ("name" in current && current.name === "ModelExecutionBoundError")
+    return "The Wiki update reached its configured model execution bounds. No additional provider request was started. Saved pages are retained.";
+  // A Forge or storage HTTP refusal is not a model failure. Only the native
+  // provider error may select these static, content-free diagnostics.
+  if (!("name" in current) || current.name !== "AI_APICallError") return undefined;
+  const status = "statusCode" in current ? current.statusCode : undefined;
+  if (typeof status === "number" && status >= 500 && status <= 599)
+    return "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.";
+  switch (modelProbeFailure(current)) {
+    case "invalid-credentials":
+      return "The Wiki provider rejected its configured credentials. Check the model connection. Saved pages are retained.";
+    case "model-denied":
+      return "The Wiki model is not available on the configured connection or access was refused. Saved pages are retained.";
+    case "rate-limited":
+      return "The Wiki provider rate limit was reached. Saved pages are retained. Retry the update when capacity is available.";
+    case "unsupported":
+      return "The Wiki provider rejected the request for the configured model. Check the model connection and selected model. Saved pages are retained.";
+    default:
+      return undefined;
+  }
+}
+
 // These are Kabiro-owned failures. Never publish model prose, provider errors,
 // source paths, request bodies or credentials as a generation diagnostic.
 export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
@@ -63,25 +86,8 @@ export function wikiGenerationFailureMessage(cause: unknown, fallback: string) {
     return "Wiki research cited source it had not inspected. Saved pages are retained; retry the update.";
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    if ("name" in current && current.name === "ModelExecutionBoundError")
-      return "The Wiki update reached its configured model execution bounds. No additional provider request was started. Saved pages are retained.";
-    // A Forge or storage HTTP refusal is not a model failure. Only the native
-    // provider error may select these static, content-free diagnostics.
-    if ("name" in current && current.name === "AI_APICallError") {
-      const status = "statusCode" in current ? current.statusCode : undefined;
-      if (typeof status === "number" && status >= 500 && status <= 599)
-        return "The Wiki provider could not complete its request because of a server error. Kabiro did not automatically repeat the request. Saved pages are retained.";
-      switch (modelProbeFailure(current)) {
-        case "invalid-credentials":
-          return "The Wiki provider rejected its configured credentials. Check the model connection. Saved pages are retained.";
-        case "model-denied":
-          return "The Wiki model is not available on the configured connection or access was refused. Saved pages are retained.";
-        case "rate-limited":
-          return "The Wiki provider rate limit was reached. Saved pages are retained. Retry the update when capacity is available.";
-        case "unsupported":
-          return "The Wiki provider rejected the request for the configured model. Check the model connection and selected model. Saved pages are retained.";
-      }
-    }
+    const providerMessage = providerErrorMessage(current);
+    if (providerMessage) return providerMessage;
     current = "cause" in current ? current.cause : undefined;
   }
   return fallback;
@@ -109,6 +115,40 @@ export type StructuredFailure = {
   chars?: number;
 };
 
+function classifyFailureKind(
+  id: unknown,
+  current: StructuredFailure["kind"],
+): StructuredFailure["kind"] {
+  if (id === "STRUCTURED_OUTPUT_TRUNCATED") return "truncated";
+  if (current !== "malformed") return current;
+  if (id === "STRUCTURED_OUTPUT_OBJECT_UNDEFINED") return "empty";
+  if (id === "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED") return "invalid";
+  return current;
+}
+
+function recordDetailsLength(details: unknown): number | undefined {
+  if (!details || typeof details !== "object") return undefined;
+  const value = (details as Record<string, unknown>)["value"];
+  return typeof value === "string" ? value.length : undefined;
+}
+
+function collectZodIssues(zodIssues: unknown, issues: string[]) {
+  if (!Array.isArray(zodIssues) || issues.length) return false;
+  for (const issue of zodIssues.slice(0, 6)) {
+    const item = issue as { path?: unknown; code?: unknown };
+    const path = Array.isArray(item.path) ? item.path.join(".") : "";
+    issues.push(`${path || "result"}:${String(item.code ?? "invalid")}`);
+  }
+  return true;
+}
+
+function collectMessageIssues(message: unknown, issues: string[]) {
+  if (typeof message !== "string" || issues.length) return;
+  for (const match of message.matchAll(/^- (\S+?): (\S+(?: \S+){0,3})/gm)) {
+    if (issues.length < 6) issues.push(`${match[1]}:${match[2]?.slice(0, 40)}`);
+  }
+}
+
 /**
  * Why a structured result was refused. A cut-off answer (finish reason length) and an empty one
  * (the whole output budget spent before any JSON) need a larger budget and a shorter answer,
@@ -121,30 +161,11 @@ export function structuredFailure(cause: unknown): StructuredFailure {
   let current = cause;
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
     const record = current as Record<string, unknown>;
-    const id = record["id"];
-    const details = record["details"];
-    if (details && typeof details === "object") {
-      const value = (details as Record<string, unknown>)["value"];
-      if (typeof value === "string") chars ??= value.length;
-    }
-    if (id === "STRUCTURED_OUTPUT_TRUNCATED") kind = "truncated";
-    else if (id === "STRUCTURED_OUTPUT_OBJECT_UNDEFINED" && kind === "malformed") kind = "empty";
-    else if (id === "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED" && kind === "malformed")
-      kind = "invalid";
-    const zodIssues = record["issues"];
-    if (Array.isArray(zodIssues) && !issues.length) {
-      if (kind === "malformed") kind = "invalid";
-      for (const issue of zodIssues.slice(0, 6)) {
-        const item = issue as { path?: unknown; code?: unknown };
-        const path = Array.isArray(item.path) ? item.path.join(".") : "";
-        issues.push(`${path || "result"}:${String(item.code ?? "invalid")}`);
-      }
-    }
+    chars ??= recordDetailsLength(record["details"]);
+    kind = classifyFailureKind(record["id"], kind);
+    if (collectZodIssues(record["issues"], issues) && kind === "malformed") kind = "invalid";
     // The SDK error lists each failed path in its text; keep the paths and drop the messages.
-    const message = record["message"];
-    if (typeof message === "string" && !issues.length && kind === "invalid")
-      for (const match of message.matchAll(/^- (\S+?): (\S+(?: \S+){0,3})/gm))
-        if (issues.length < 6) issues.push(`${match[1]}:${match[2]?.slice(0, 40)}`);
+    if (kind === "invalid") collectMessageIssues(record["message"], issues);
     current = record["cause"];
   }
   // No object at all reaches validation as one root-level type error: the model spent its

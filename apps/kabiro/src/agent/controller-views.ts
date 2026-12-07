@@ -79,6 +79,169 @@ export type AgentViewsDeps = {
   activity: AgentActivity;
 };
 
+type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
+type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
+type TurnIntentRow = {
+  turnID: string;
+  commandID: string;
+  sessionID: string;
+  promptID: string;
+  bootstrap: boolean;
+  text: string | null;
+  at: number;
+};
+
+function resolveNoSessionState(turn: TurnObservation) {
+  if (turn?.state === "stopped") return "stopped" as const;
+  if (turn?.state === "failed" || turn?.state === "uncertain") return "failed" as const;
+  return turn ? ("starting" as const) : ("idle" as const);
+}
+
+function resolveSessionViewState(
+  session: SessionRow,
+  turn: TurnObservation,
+  preparingNewTurn: boolean,
+  failed: boolean,
+) {
+  if (preparingNewTurn) return "starting" as const;
+  if (session.state === "stopped") return "stopped" as const;
+  if (failed) return "failed" as const;
+  if (turn?.state === "pending" || turn?.state === "dispatching") return "starting" as const;
+  return session.state;
+}
+
+function resolveSessionLastError(
+  session: SessionRow,
+  turn: TurnObservation,
+  preparingNewTurn: boolean,
+  failed: boolean,
+) {
+  if (turn?.state === "uncertain")
+    return sanitizeFailureMessage(
+      `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${turn.summary ?? ""}`,
+    );
+  if (failed) return sanitizeFailureMessage(turn?.summary ?? session.lastError);
+  if (preparingNewTurn) return sanitizeFailureMessage(null);
+  return sanitizeFailureMessage(session.lastError);
+}
+
+function projectAdmittedMessages(intents: TurnIntentRow[]) {
+  return intents.toReversed().flatMap((intent) =>
+    !intent.bootstrap && intent.text !== null
+      ? [
+          {
+            id: intent.promptID,
+            commandId: intent.commandID,
+            role: "user" as const,
+            text: bounded(intent.text, 8_000),
+            at: intent.at,
+          },
+        ]
+      : [],
+  );
+}
+
+function buildMissingSessionView(params: {
+  turn: TurnObservation;
+  admittedMessages: ReturnType<typeof projectAdmittedMessages>;
+  pause: { reason: string; turnID: string } | null;
+  computeWait:
+    | "compute-capacity"
+    | "accounting-incomplete"
+    | "coding-budget-used"
+    | "finish-reserve-used"
+    | null;
+  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>;
+}) {
+  const { turn, admittedMessages, pause, computeWait, transcriptArchive } = params;
+  return {
+    state: resolveNoSessionState(turn),
+    turn,
+    lastError: sanitizeFailureMessage(turn?.summary),
+    commitOperation: undefined,
+    messages: [],
+    ...(admittedMessages.length ? { admittedMessages } : {}),
+    messagesAvailable: true,
+    sessionAvailable: false,
+    runtimeConnected: false,
+    stopPending: false,
+    stopId: null,
+    codingPause: pause,
+    computeWait,
+    transcriptArchive,
+  };
+}
+
+function buildSessionView(params: {
+  session: SessionRow;
+  turn: TurnObservation;
+  displayRuntimeState: string;
+  activityAttemptID: string;
+  runtimeConnected: boolean;
+  pause: { reason: string; turnID: string } | null;
+  computeWait:
+    | "compute-capacity"
+    | "accounting-incomplete"
+    | "coding-budget-used"
+    | "finish-reserve-used"
+    | null;
+  transcriptArchive: Awaited<ReturnType<AgentSessionArchives["status"]>>;
+  commitSHA: string | null;
+  pendingCommit:
+    | {
+        id: string;
+        state: "commit-intended" | "committed" | "push-intended";
+        lastError: string | null;
+      }
+    | undefined;
+  messages: ReturnType<typeof projectMessages>;
+  admittedMessages: ReturnType<typeof projectAdmittedMessages>;
+  messagesAvailable: boolean;
+  includeNavigation: boolean;
+}) {
+  const {
+    session,
+    turn,
+    displayRuntimeState,
+    runtimeConnected,
+    pause,
+    computeWait,
+    transcriptArchive,
+    commitSHA,
+    pendingCommit,
+    messages,
+    admittedMessages,
+    messagesAvailable,
+    includeNavigation,
+  } = params;
+  const failed = turn?.state === "uncertain" || turn?.state === "failed";
+  const preparingNewTurn = Boolean(
+    turn &&
+      turn.id !== session.activeTurnID &&
+      (turn.state === "pending" || turn.state === "dispatching"),
+  );
+  return {
+    codingPause: pause,
+    computeWait,
+    transcriptArchive,
+    state: resolveSessionViewState(session, turn, preparingNewTurn, failed),
+    turn,
+    runtimeState: displayRuntimeState,
+    lastError: resolveSessionLastError(session, turn, preparingNewTurn, failed),
+    commitSHA,
+    ...(pendingCommit ? { commitOperation: pendingCommit } : {}),
+    messages: navigationMessages(messages, includeNavigation),
+    ...(admittedMessages.length ? { admittedMessages } : {}),
+    messagesAvailable,
+    sessionAvailable: Boolean(
+      session.implementationSessionID && session.implementationSessionConfirmed,
+    ),
+    runtimeConnected,
+    stopPending: !preparingNewTurn && session.stopPending,
+    stopId: !preparingNewTurn && session.stopPending ? session.stopID : null,
+  };
+}
+
 export function createAgentViews(deps: AgentViewsDeps) {
   const { database, hub, archives, activity } = deps;
 
@@ -173,8 +336,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
     }
   }
 
-  async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
-    const transcriptArchive = await archives.status(changeID);
+  async function readComputeWaitReason(changeID: string) {
     const [waiting] = await database.db
       .select({
         reason: expression<
@@ -199,54 +361,41 @@ export function createAgentViews(deps: AgentViewsDeps) {
         ),
       )
       .where(eq(changeTable.id, changeID));
-    const turn = await readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) });
-    // Retain the native refusal as retry evidence, not an automatic-wait
-    // promise for an already settled Turn.
-    const computeWait =
-      turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
-    const intents = history
-      ? await database.db
-          .select({
-            turnID: changeAgentTurnIntent.turnId,
-            commandID: agentTurn.commandId,
-            sessionID: changeAgentTurnIntent.sessionId,
-            promptID: changeAgentTurnIntent.promptId,
-            bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
-            text: expression<string | null>`${agentTurn.input}->>'text'`,
-            at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
-          })
-          .from(changeAgentTurnIntent)
-          .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
-          .where(
-            and(
-              eq(changeAgentTurnIntent.changeId, changeID),
-              expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
-                .select({
-                  contextID: expression<
-                    string | null
-                  >`${ticketConversation.activeCodingContextId}::text`,
-                })
-                .from(ticketConversation)
-                .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
-                .where(eq(changeTable.id, changeID))})`,
-            ),
-          )
-          .orderBy(desc(changeAgentTurnIntent.createdAt), desc(changeAgentTurnIntent.turnId))
-          .limit(100)
-      : [];
-    const admittedMessages = intents.toReversed().flatMap((intent) =>
-      !intent.bootstrap && intent.text !== null
-        ? [
-            {
-              id: intent.promptID,
-              commandId: intent.commandID,
-              role: "user" as const,
-              text: bounded(intent.text, 8_000),
-              at: intent.at,
-            },
-          ]
-        : [],
-    );
+    return waiting?.reason ?? null;
+  }
+
+  async function readHistoryIntents(changeID: string): Promise<TurnIntentRow[]> {
+    return database.db
+      .select({
+        turnID: changeAgentTurnIntent.turnId,
+        commandID: agentTurn.commandId,
+        sessionID: changeAgentTurnIntent.sessionId,
+        promptID: changeAgentTurnIntent.promptId,
+        bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
+        text: expression<string | null>`${agentTurn.input}->>'text'`,
+        at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
+      })
+      .from(changeAgentTurnIntent)
+      .innerJoin(agentTurn, eq(agentTurn.id, changeAgentTurnIntent.turnId))
+      .where(
+        and(
+          eq(changeAgentTurnIntent.changeId, changeID),
+          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
+            .select({
+              contextID: expression<
+                string | null
+              >`${ticketConversation.activeCodingContextId}::text`,
+            })
+            .from(ticketConversation)
+            .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
+            .where(eq(changeTable.id, changeID))})`,
+        ),
+      )
+      .orderBy(desc(changeAgentTurnIntent.createdAt), desc(changeAgentTurnIntent.turnId))
+      .limit(100);
+  }
+
+  async function readActiveCodingPause(changeID: string) {
     const [pause] = await database.db
       .select({
         reason: expression<string>`${operation.payload}->>'reason'`,
@@ -280,98 +429,67 @@ export function createAgentViews(deps: AgentViewsDeps) {
       )
       .orderBy(desc(operation.createdAt))
       .limit(1);
+    return pause ?? null;
+  }
+
+  async function readSessionSnapshot(changeID: string, turn: TurnObservation) {
     // Git settlement updates the operation and Session together. Capture them
     // in one read snapshot so native history latency cannot split that outcome.
     // Release the pooled connection before any native transcript request.
-    const { session, operations, pendingCommits, emptyCommit } = await database.client.begin(
-      "isolation level repeatable read read only",
-      async (sql) => {
-        const session = await readAgentRow(database, changeID, sql);
-        const db = drizzleTransaction(sql);
-        const operations = await db
-          .select({ commitSHA: changeCommitOperation.commitSha })
-          .from(changeCommitOperation)
-          .where(
-            and(
-              eq(changeCommitOperation.changeId, changeID),
-              eq(changeCommitOperation.state, "succeeded"),
-            ),
-          )
-          .orderBy(desc(changeCommitOperation.sequence))
-          .limit(1);
-        const pendingCommits = await db
-          .select({
-            id: changeCommitOperation.id,
-            state: expression<
-              "commit-intended" | "committed" | "push-intended"
-            >`${changeCommitOperation.state}`,
-            lastError: changeCommitOperation.lastError,
-          })
-          .from(changeCommitOperation)
-          .where(
-            and(
-              eq(changeCommitOperation.changeId, changeID),
-              eq(changeCommitOperation.source, "agent"),
-              inArray(changeCommitOperation.state, [
-                "commit-intended",
-                "committed",
-                "push-intended",
-              ]),
-            ),
-          )
-          .limit(1);
-        const [emptyCommit] =
-          turn?.state === "completed"
-            ? await db
-                .select({ summary: expression<string>`${changeCommitOperation.lastError}` })
-                .from(changeCommitOperation)
-                .where(
-                  and(
-                    eq(changeCommitOperation.id, turn.id),
-                    eq(changeCommitOperation.changeId, changeID),
-                    eq(changeCommitOperation.state, "failed"),
-                    isNull(changeCommitOperation.commitSha),
-                    inArray(changeCommitOperation.lastError, [
-                      noChangesToSubmit,
-                      noChangesToSubmit + earlierSubmissionUnchanged,
-                    ]),
-                  ),
-                )
-            : [];
-        return { session, operations, pendingCommits, emptyCommit };
-      },
-    );
-    // Project only this exact Turn's empty commit, never a newer candidate's
-    // diagnostic onto historical turns or back into immutable turn history.
-    if (turn && emptyCommit) turn.summary = emptyCommit.summary;
-    if (!session) {
-      activity.bindActivity(changeID);
-      return {
-        state:
-          turn?.state === "stopped"
-            ? "stopped"
-            : turn?.state === "failed" || turn?.state === "uncertain"
-              ? "failed"
-              : turn
-                ? "starting"
-                : "idle",
-        turn,
-        lastError: sanitizeFailureMessage(turn?.summary),
-        commitOperation: undefined,
-        messages: [],
-        ...(admittedMessages.length ? { admittedMessages } : {}),
-        messagesAvailable: true,
-        sessionAvailable: false,
-        runtimeConnected: false,
-        stopPending: false,
-        stopId: null,
-        codingPause: pause ?? null,
-        computeWait,
-        transcriptArchive,
-      };
-    }
-    let messages: ReturnType<typeof projectMessages> = [];
-    let messagesAvailable = false;
+    return database.client.begin("isolation level repeatable read read only", async (sql) => {
+      const session = await readAgentRow(database, changeID, sql);
+      const db = drizzleTransaction(sql);
+      const operations = await db
+        .select({ commitSHA: changeCommitOperation.commitSha })
+        .from(changeCommitOperation)
+        .where(
+          and(
+            eq(changeCommitOperation.changeId, changeID),
+            eq(changeCommitOperation.state, "succeeded"),
+          ),
+        )
+        .orderBy(desc(changeCommitOperation.sequence))
+        .limit(1);
+      const pendingCommits = await db
+        .select({
+          id: changeCommitOperation.id,
+          state: expression<
+            "commit-intended" | "committed" | "push-intended"
+          >`${changeCommitOperation.state}`,
+          lastError: changeCommitOperation.lastError,
+        })
+        .from(changeCommitOperation)
+        .where(
+          and(
+            eq(changeCommitOperation.changeId, changeID),
+            eq(changeCommitOperation.source, "agent"),
+            inArray(changeCommitOperation.state, ["commit-intended", "committed", "push-intended"]),
+          ),
+        )
+        .limit(1);
+      const [emptyCommit] =
+        turn?.state === "completed"
+          ? await db
+              .select({ summary: expression<string>`${changeCommitOperation.lastError}` })
+              .from(changeCommitOperation)
+              .where(
+                and(
+                  eq(changeCommitOperation.id, turn.id),
+                  eq(changeCommitOperation.changeId, changeID),
+                  eq(changeCommitOperation.state, "failed"),
+                  isNull(changeCommitOperation.commitSha),
+                  inArray(changeCommitOperation.lastError, [
+                    noChangesToSubmit,
+                    noChangesToSubmit + earlierSubmissionUnchanged,
+                  ]),
+                ),
+              )
+          : [];
+      return { session, operations, pendingCommits, emptyCommit };
+    });
+  }
+
+  async function resolveActivityRuntime(changeID: string, session: SessionRow) {
     let activityAttemptID = session.runtimeAttemptID;
     let activityRuntimeState = session.runtimeState;
     let displayRuntimeState = session.runtimeState;
@@ -403,79 +521,105 @@ export function createAgentViews(deps: AgentViewsDeps) {
         }
       }
     }
-    if (session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready")
-      activity.bindActivity(changeID, activityAttemptID);
-    else activity.bindActivity(changeID);
-    if (
-      history &&
-      session.sessionConfirmed &&
-      session.sessionID &&
-      activityRuntimeState === "ready"
-    ) {
-      try {
-        const client = opencode(hub, activityAttemptID);
-        const page = await client.message.list(
-          { sessionID: session.sessionID, limit: 100 },
-          { signal: AbortSignal.timeout(2_000) },
-        );
-        const checkoutDirectory = includeNavigation
-          ? await readOpenCodeWorkspace(client)
-              .then((workspace) => workspace.checkoutDirectory)
-              .catch(() => undefined)
-          : undefined;
-        const sessionIntents = intents.filter((intent) => intent.sessionID === session.sessionID);
-        messages = projectMessages(
-          page,
-          new Map(
-            sessionIntents.map((intent) => [
-              intent.promptID,
-              intent.bootstrap ? null : intent.text,
-            ]),
-          ),
-          checkoutDirectory,
-        );
-        if (
-          session.implementationSessionConfirmed &&
-          session.implementationSessionID &&
-          session.implementationSessionID !== session.sessionID
-        ) {
-          const implementationPage = await client.message
-            .list(
-              { sessionID: session.implementationSessionID, limit: 100 },
-              { signal: AbortSignal.timeout(2_000) },
-            )
-            .catch(() => null);
-          if (implementationPage)
-            messages = [
-              ...projectMessages(
-                implementationPage,
-                new Map(
-                  intents
-                    .filter((intent) => intent.sessionID === session.implementationSessionID)
-                    .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
-                ),
-                checkoutDirectory,
+    return { activityAttemptID, activityRuntimeState, displayRuntimeState };
+  }
+
+  async function loadLiveSessionMessages(
+    activityAttemptID: string,
+    session: SessionRow & { sessionID: string },
+    intents: TurnIntentRow[],
+    turn: TurnObservation,
+    includeNavigation: boolean,
+  ): Promise<{ messages: ReturnType<typeof projectMessages>; messagesAvailable: boolean }> {
+    try {
+      const client = opencode(hub, activityAttemptID);
+      const page = await client.message.list(
+        { sessionID: session.sessionID, limit: 100 },
+        { signal: AbortSignal.timeout(2_000) },
+      );
+      const checkoutDirectory = includeNavigation
+        ? await readOpenCodeWorkspace(client)
+            .then((workspace) => workspace.checkoutDirectory)
+            .catch(() => undefined)
+        : undefined;
+      const sessionIntents = intents.filter((intent) => intent.sessionID === session.sessionID);
+      let messages = projectMessages(
+        page,
+        new Map(
+          sessionIntents.map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
+        ),
+        checkoutDirectory,
+      );
+      if (
+        session.implementationSessionConfirmed &&
+        session.implementationSessionID &&
+        session.implementationSessionID !== session.sessionID
+      ) {
+        const implementationPage = await client.message
+          .list(
+            { sessionID: session.implementationSessionID, limit: 100 },
+            { signal: AbortSignal.timeout(2_000) },
+          )
+          .catch(() => null);
+        if (implementationPage)
+          messages = [
+            ...projectMessages(
+              implementationPage,
+              new Map(
+                intents
+                  .filter((intent) => intent.sessionID === session.implementationSessionID)
+                  .map((intent) => [intent.promptID, intent.bootstrap ? null : intent.text]),
               ),
-              ...messages,
-            ].sort((a, b) => a.at - b.at);
-        }
-        if (turn) {
-          const intent = sessionIntents.find((intent) => intent.turnID === turn.id);
-          if (intent) turn.usage = observeOpenCodeUsage(page.data, intent.promptID);
-        }
-        messagesAvailable = true;
-      } catch {
-        // Unavailable live activity must not block persisted completion or Stop state.
+              checkoutDirectory,
+            ),
+            ...messages,
+          ].sort((a, b) => a.at - b.at);
       }
+      if (turn) {
+        const intent = sessionIntents.find((intent) => intent.turnID === turn.id);
+        if (intent) turn.usage = observeOpenCodeUsage(page.data, intent.promptID);
+      }
+      return { messages, messagesAvailable: true };
+    } catch {
+      // Unavailable live activity must not block persisted completion or Stop state.
+      return { messages: [], messagesAvailable: false };
     }
-    if (
-      history &&
-      !messagesAvailable &&
-      turn?.state === "completed" &&
-      turn.id === session.activeTurnID &&
-      session.sessionConfirmed &&
-      session.sessionID
-    ) {
+  }
+
+  async function resolveSessionMessages(params: {
+    changeID: string;
+    history: boolean;
+    includeNavigation: boolean;
+    activityAttemptID: string;
+    activityRuntimeState: string;
+    session: SessionRow;
+    intents: TurnIntentRow[];
+    turn: TurnObservation;
+  }) {
+    const {
+      changeID,
+      history,
+      includeNavigation,
+      activityAttemptID,
+      activityRuntimeState,
+      session,
+      intents,
+      turn,
+    } = params;
+    if (!history || !session.sessionConfirmed || !session.sessionID) {
+      return { messages: [] as ReturnType<typeof projectMessages>, messagesAvailable: false };
+    }
+    if (activityRuntimeState === "ready") {
+      const live = await loadLiveSessionMessages(
+        activityAttemptID,
+        { ...session, sessionID: session.sessionID },
+        intents,
+        turn,
+        includeNavigation,
+      );
+      if (live.messagesAvailable) return live;
+    }
+    if (turn?.state === "completed" && turn.id === session.activeTurnID) {
       const retained = await archives
         .retainedMessages({
           changeID,
@@ -484,53 +628,70 @@ export function createAgentViews(deps: AgentViewsDeps) {
           sessionID: session.sessionID,
         })
         .catch(() => undefined);
-      if (retained) {
-        messages = retained.messages;
-        messagesAvailable = retained.messagesAvailable;
-      }
+      if (retained) return retained;
     }
-    const failed = turn?.state === "uncertain" || turn?.state === "failed";
-    const preparingNewTurn = Boolean(
-      turn &&
-        turn.id !== session.activeTurnID &&
-        (turn.state === "pending" || turn.state === "dispatching"),
+    return { messages: [] as ReturnType<typeof projectMessages>, messagesAvailable: false };
+  }
+
+  async function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
+    const transcriptArchive = await archives.status(changeID);
+    const waitingReason = await readComputeWaitReason(changeID);
+    const turn = await readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) });
+    // Retain the native refusal as retry evidence, not an automatic-wait
+    // promise for an already settled Turn.
+    const computeWait =
+      turn?.state === "pending" || turn?.state === "dispatching" ? waitingReason : null;
+    const intents = history ? await readHistoryIntents(changeID) : [];
+    const admittedMessages = projectAdmittedMessages(intents);
+    const pause = await readActiveCodingPause(changeID);
+    const { session, operations, pendingCommits, emptyCommit } = await readSessionSnapshot(
+      changeID,
+      turn,
     );
-    return {
-      codingPause: pause ?? null,
+    // Project only this exact Turn's empty commit, never a newer candidate's
+    // diagnostic onto historical turns or back into immutable turn history.
+    if (turn && emptyCommit) turn.summary = emptyCommit.summary;
+    if (!session) {
+      activity.bindActivity(changeID);
+      return buildMissingSessionView({
+        turn,
+        admittedMessages,
+        pause,
+        computeWait,
+        transcriptArchive,
+      });
+    }
+    const { activityAttemptID, activityRuntimeState, displayRuntimeState } =
+      await resolveActivityRuntime(changeID, session);
+    if (session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready")
+      activity.bindActivity(changeID, activityAttemptID);
+    else activity.bindActivity(changeID);
+    const { messages, messagesAvailable } = await resolveSessionMessages({
+      changeID,
+      history,
+      includeNavigation,
+      activityAttemptID,
+      activityRuntimeState,
+      session,
+      intents,
+      turn,
+    });
+    return buildSessionView({
+      session,
+      turn,
+      displayRuntimeState,
+      activityAttemptID,
+      runtimeConnected: hub.connected(activityAttemptID),
+      pause,
       computeWait,
       transcriptArchive,
-      state: preparingNewTurn
-        ? "starting"
-        : session.state === "stopped"
-          ? "stopped"
-          : failed
-            ? "failed"
-            : turn?.state === "pending" || turn?.state === "dispatching"
-              ? "starting"
-              : session.state,
-      turn,
-      runtimeState: displayRuntimeState,
-      lastError: sanitizeFailureMessage(
-        turn?.state === "uncertain"
-          ? `Execution outcome uncertain. Stop or resolve this turn before new Build work. ${turn.summary ?? ""}`
-          : failed
-            ? (turn?.summary ?? session.lastError)
-            : preparingNewTurn
-              ? null
-              : session.lastError,
-      ),
       commitSHA: operations[0]?.commitSHA ?? null,
-      ...(pendingCommits[0] ? { commitOperation: pendingCommits[0] } : {}),
-      messages: navigationMessages(messages, includeNavigation),
-      ...(admittedMessages.length ? { admittedMessages } : {}),
+      pendingCommit: pendingCommits[0],
+      messages,
+      admittedMessages,
       messagesAvailable,
-      sessionAvailable: Boolean(
-        session.implementationSessionID && session.implementationSessionConfirmed,
-      ),
-      runtimeConnected: hub.connected(activityAttemptID),
-      stopPending: !preparingNewTurn && session.stopPending,
-      stopId: !preparingNewTurn && session.stopPending ? session.stopID : null,
-    };
+      includeNavigation,
+    });
   }
 
   async function newConversation(

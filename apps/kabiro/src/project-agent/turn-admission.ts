@@ -314,111 +314,125 @@ async function admitAnswerEntry(
   });
 }
 
+function requiresDevelopmentAuthority(command: AgentTurnCommand): boolean {
+  if (command.kind !== "project-message") return false;
+  return (
+    command.intent === "full-planning" ||
+    command.intent === "technical-planning" ||
+    Boolean(command.sourceCommit)
+  );
+}
+
+async function isTechnicalDesignCommand(
+  tx: DatabaseTransaction,
+  conversationID: string,
+  command: AgentTurnCommand,
+): Promise<boolean> {
+  if (command.kind === "project-message") {
+    return (
+      command.intent === "technical-planning" ||
+      (command.intent === undefined && Boolean(command.ticketId) && Boolean(command.sourceCommit))
+    );
+  }
+  if (command.kind === "project-answer") {
+    return isTechnicalPlanningAnswer(tx, conversationID, command);
+  }
+  return false;
+}
+
+async function admitProjectTurnInTransaction(
+  deps: ProjectTurnAdmissionDeps,
+  request: ProjectTurnRequest,
+  tx: DatabaseTransaction,
+) {
+  const { turns, modelSettings, modelConnections, skills } = deps;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${request.commandId}`}))`;
+  // A proposal can bind a draft to a Ticket. Resolve replay before looking for a new draft.
+  const previous = await turns.getByCommand(request.commandId, tx);
+  if (previous) {
+    await projectAuthorityIn(tx, request.createdBy, previous.command.projectId);
+    if (previous.command.kind !== request.kind || previous.authority.mode === "build") {
+      throw new CommandError(
+        "conflict",
+        "The Agent command identity was reused with different input",
+      );
+    }
+    return turns.admitIn(
+      tx,
+      agentTurnCommandInput.parse({
+        ...request,
+        conversationId: previous.command.conversationId,
+      }),
+      previous.authority,
+    );
+  }
+
+  const root = await ensureConversationIn(
+    tx,
+    request.projectId,
+    request.ticketId ?? undefined,
+    request.createdBy,
+    request.space,
+  );
+  const current = request.contextId ? await lockConversation(tx, root.id, request.contextId) : root;
+  if (!current) throw new CommandError("conflict", "This conversation is read-only.");
+  if (current.mode === "build")
+    throw new CommandError("conflict", "Build messages belong to the Change Agent");
+
+  const command = agentTurnCommandInput.parse({ ...request, conversationId: current.id });
+  if (requiresDevelopmentAuthority(command) && command.kind === "project-message") {
+    await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
+    if (!command.ticketId || !command.sourceCommit || current.mode !== "plan")
+      throw new CommandError(
+        "conflict",
+        "Technical Planning needs a selected Ticket and pinned source.",
+      );
+  }
+
+  const scope = { projectID: request.projectId, userID: request.createdBy };
+  const isTechnicalDesign = await isTechnicalDesignCommand(tx, current.id, command);
+  const { modelId, modelConnection } = isTechnicalDesign
+    ? await resolveTechnicalDesignModel({ modelSettings, modelConnections }, tx, scope)
+    : {
+        modelId: await modelSettings.resolve("planning", tx, scope),
+        modelConnection: await modelConnections.reference("planning", tx),
+      };
+  const assignedSkills = await skills.resolveAssignment("planning", tx, scope);
+  const authority = {
+    mode: current.mode,
+    conversationVersion: current.version,
+    ...(modelConnection ? { modelConnection } : {}),
+    modelId,
+    skillRevisionIds: assignedSkills.revisionIds,
+    requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
+  };
+
+  return turns.admitIn(tx, command, authority, async (admitTx, record) => {
+    const locked = await lockConversation(admitTx, current.id, request.contextId);
+    if (!locked || locked.mode !== current.mode || locked.version !== current.version)
+      throw new CommandError("conflict", "The conversation changed before admission");
+
+    const ticketContext = await admittedTicketContext(admitTx, command.projectId, command.ticketId);
+    const projectContext = await admittedProjectContext(
+      admitTx,
+      command.projectId,
+      command.ticketId,
+    );
+
+    if (command.kind === "project-message") {
+      await admitMessageEntry(admitTx, current, record, command, projectContext, ticketContext);
+      return;
+    }
+    if (command.kind !== "project-answer") throw new Error("Project command required");
+    await admitAnswerEntry(admitTx, current, record, command, projectContext, ticketContext);
+  });
+}
+
 export async function admitProjectTurn(
   deps: ProjectTurnAdmissionDeps,
   request: ProjectTurnRequest,
   transaction?: DatabaseTransaction,
 ) {
-  const { database, turns, modelSettings, modelConnections, skills } = deps;
-  const admit = async (tx: DatabaseTransaction) => {
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${`agent-command:${request.commandId}`}))`;
-    // A proposal can bind a draft to a Ticket. Resolve replay before looking for a new draft.
-    const previous = await turns.getByCommand(request.commandId, tx);
-    if (previous) {
-      await projectAuthorityIn(tx, request.createdBy, previous.command.projectId);
-      if (previous.command.kind !== request.kind || previous.authority.mode === "build") {
-        throw new CommandError(
-          "conflict",
-          "The Agent command identity was reused with different input",
-        );
-      }
-      return turns.admitIn(
-        tx,
-        agentTurnCommandInput.parse({
-          ...request,
-          conversationId: previous.command.conversationId,
-        }),
-        previous.authority,
-      );
-    }
-
-    const root = await ensureConversationIn(
-      tx,
-      request.projectId,
-      request.ticketId ?? undefined,
-      request.createdBy,
-      request.space,
-    );
-    const current = request.contextId
-      ? await lockConversation(tx, root.id, request.contextId)
-      : root;
-    if (!current) throw new CommandError("conflict", "This conversation is read-only.");
-    if (current.mode === "build")
-      throw new CommandError("conflict", "Build messages belong to the Change Agent");
-
-    const command = agentTurnCommandInput.parse({ ...request, conversationId: current.id });
-    if (
-      command.kind === "project-message" &&
-      (command.intent === "full-planning" ||
-        command.intent === "technical-planning" ||
-        Boolean(command.sourceCommit))
-    ) {
-      await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
-      if (!command.ticketId || !command.sourceCommit || current.mode !== "plan")
-        throw new CommandError(
-          "conflict",
-          "Technical Planning needs a selected Ticket and pinned source.",
-        );
-    }
-
-    const scope = { projectID: request.projectId, userID: request.createdBy };
-    const isTechnicalDesign =
-      (command.kind === "project-message" &&
-        (command.intent === "technical-planning" ||
-          (command.intent === undefined &&
-            Boolean(command.ticketId) &&
-            Boolean(command.sourceCommit)))) ||
-      (command.kind === "project-answer" &&
-        (await isTechnicalPlanningAnswer(tx, current.id, command)));
-    const { modelId, modelConnection } = isTechnicalDesign
-      ? await resolveTechnicalDesignModel({ modelSettings, modelConnections }, tx, scope)
-      : {
-          modelId: await modelSettings.resolve("planning", tx, scope),
-          modelConnection: await modelConnections.reference("planning", tx),
-        };
-    const assignedSkills = await skills.resolveAssignment("planning", tx, scope);
-    const authority = {
-      mode: current.mode,
-      conversationVersion: current.version,
-      ...(modelConnection ? { modelConnection } : {}),
-      modelId,
-      skillRevisionIds: assignedSkills.revisionIds,
-      requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
-    };
-
-    return turns.admitIn(tx, command, authority, async (admitTx, record) => {
-      const locked = await lockConversation(admitTx, current.id, request.contextId);
-      if (!locked || locked.mode !== current.mode || locked.version !== current.version)
-        throw new CommandError("conflict", "The conversation changed before admission");
-
-      const ticketContext = await admittedTicketContext(
-        admitTx,
-        command.projectId,
-        command.ticketId,
-      );
-      const projectContext = await admittedProjectContext(
-        admitTx,
-        command.projectId,
-        command.ticketId,
-      );
-
-      if (command.kind === "project-message") {
-        await admitMessageEntry(admitTx, current, record, command, projectContext, ticketContext);
-        return;
-      }
-      if (command.kind !== "project-answer") throw new Error("Project command required");
-      await admitAnswerEntry(admitTx, current, record, command, projectContext, ticketContext);
-    });
-  };
-  return transaction ? admit(transaction) : database.client.begin(admit);
+  const admit = (tx: DatabaseTransaction) => admitProjectTurnInTransaction(deps, request, tx);
+  return transaction ? admit(transaction) : deps.database.client.begin(admit);
 }

@@ -6,7 +6,7 @@ import {
   serializeString,
 } from "@solidjs/web/server-functions/client";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/build-directory";
-import { streamConversation } from "../../apps/kabiro/src/conversation-stream";
+import { streamConversation } from "../../apps/kabiro/src/conversations/client";
 import type {
   KabiroFunctionContext,
   KabiroServices,

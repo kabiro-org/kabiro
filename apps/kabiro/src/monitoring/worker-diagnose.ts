@@ -13,7 +13,7 @@ import {
 import { createRequirementRevision } from "#domain/requirement/requirement";
 import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
-import { broadcastWorkerGateIn } from "../conversations/api";
+import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { createKnowledgeController } from "../knowledge/api";
 import type { createMCPConnections } from "../mcp/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
@@ -52,6 +52,7 @@ type DiagnosisDeps = {
   connections: ReturnType<typeof createModelConnections>;
   diagnose?: typeof diagnoseMonitoringIncident;
   prepare?: typeof clarifyProjectInput;
+  broadcastPhraser?: BroadcastPhraser;
 };
 
 type AdmittedDiagnosis = {
@@ -59,6 +60,102 @@ type AdmittedDiagnosis = {
   reference: Awaited<ReturnType<ReturnType<typeof createModelConnections>["reference"]>>;
   skillAssignment: z.infer<typeof inputSkillAssignment>;
 };
+
+function classifyDiagnosisFailure(cause: unknown): {
+  state: "blocked" | "uncertain";
+  message: string;
+} {
+  const known =
+    cause instanceof CommandError ||
+    cause instanceof MonitoringDiagnosisError ||
+    cause instanceof ProjectAgentOutputError ||
+    cause instanceof ProjectContextLimitError ||
+    cause instanceof z.ZodError ||
+    knownModelRejection(cause);
+  if (cause instanceof CommandError || cause instanceof MonitoringDiagnosisError) {
+    return { state: "blocked", message: cause.message };
+  }
+  return {
+    state: known ? "blocked" : "uncertain",
+    message: known
+      ? "Input preparation was rejected. No automatic retry was started."
+      : "Input preparation outcome is uncertain. No automatic retry was started.",
+  };
+}
+
+async function insertClarifiedTicketIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  params: {
+    incident: Incident;
+    result: InputClarification;
+    userId: string;
+    policyId: string;
+    automatic: boolean;
+  },
+): Promise<string> {
+  const { incident, result, userId, policyId, automatic } = params;
+  if (!result.requirements || (automatic && !result.code.length))
+    throw new MonitoringDiagnosisError();
+  const ticketId = crypto.randomUUID();
+  const revision = createRequirementRevision({
+    id: crypto.randomUUID(),
+    ticketId,
+    ordinal: 1,
+    content: result.requirements,
+  });
+  const intro = automatic
+    ? "Autofix commissioned by an explicit Project Input delegation."
+    : "Prepared by the Project Harness from an external Input. Implementation requires approval.";
+  const referenceSuffix = incident.reference ? `\n\nSource: ${incident.reference}` : "";
+  const description = `${intro}\n\n${result.explanation}${referenceSuffix}`;
+  await db.insert(ticket).values({
+    id: ticketId,
+    projectId: incident.projectId,
+    title: result.title,
+    description,
+    state: "ready",
+    createdBy: userId,
+  });
+  await db.insert(requirementRevision).values({
+    id: revision.id,
+    ticketId,
+    ordinal: 1,
+    canonicalContent: revision.canonicalContent,
+    contentDigest: revision.contentDigest,
+    createdBy: userId,
+  });
+  if (automatic) {
+    await db.insert(requirementApproval).values({
+      id: crypto.randomUUID(),
+      ticketId,
+      requirementRevisionId: revision.id,
+      approvedBy: userId,
+      monitoringIncidentId: incident.id,
+      monitoringPolicyId: policyId,
+    });
+  }
+  await db.insert(ticketDocumentRevision).values({
+    id: crypto.randomUUID(),
+    ticketId,
+    ordinal: 1,
+    title: result.title,
+    description,
+    canonicalContent: revision.canonicalContent,
+    contentDigest: revision.contentDigest,
+    requirementRevisionId: revision.id,
+    inputDigest: revision.contentDigest,
+    createdBy: userId,
+    authorKind: "ai",
+  });
+  await db.insert(ticketConversation).values({
+    id: crypto.randomUUID(),
+    projectId: incident.projectId,
+    ticketId,
+    mode: automatic ? "build" : "plan",
+    createdBy: userId,
+  });
+  return ticketId;
+}
 
 export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps) {
   async function admitDiagnosis(
@@ -198,63 +295,12 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       }
       const automatic =
         current.delegation === "application-fix-and-delivery" && result.outcome === "fix";
-      if (!result.requirements || (automatic && !result.code.length))
-        throw new MonitoringDiagnosisError();
-      const ticketId = crypto.randomUUID();
-      const revision = createRequirementRevision({
-        id: crypto.randomUUID(),
-        ticketId,
-        ordinal: 1,
-        content: result.requirements,
-      });
-      const description = `${automatic ? "Autofix commissioned by an explicit Project Input delegation." : "Prepared by the Project Harness from an external Input. Implementation requires approval."}\n\n${result.explanation}${
-        incident.reference ? `\n\nSource: ${incident.reference}` : ""
-      }`;
-      await db.insert(ticket).values({
-        id: ticketId,
-        projectId: incident.projectId,
-        title: result.title,
-        description,
-        state: "ready",
-        createdBy: current.userId,
-      });
-      await db.insert(requirementRevision).values({
-        id: revision.id,
-        ticketId,
-        ordinal: 1,
-        canonicalContent: revision.canonicalContent,
-        contentDigest: revision.contentDigest,
-        createdBy: current.userId,
-      });
-      if (automatic) {
-        await db.insert(requirementApproval).values({
-          id: crypto.randomUUID(),
-          ticketId,
-          requirementRevisionId: revision.id,
-          approvedBy: current.userId,
-          monitoringIncidentId: incident.id,
-          monitoringPolicyId: current.policyId,
-        });
-      }
-      await db.insert(ticketDocumentRevision).values({
-        id: crypto.randomUUID(),
-        ticketId,
-        ordinal: 1,
-        title: result.title,
-        description,
-        canonicalContent: revision.canonicalContent,
-        contentDigest: revision.contentDigest,
-        requirementRevisionId: revision.id,
-        inputDigest: revision.contentDigest,
-        createdBy: current.userId,
-        authorKind: "ai",
-      });
-      await db.insert(ticketConversation).values({
-        id: crypto.randomUUID(),
-        projectId: incident.projectId,
-        ticketId,
-        mode: automatic ? "build" : "plan",
-        createdBy: current.userId,
+      const ticketId = await insertClarifiedTicketIn(db, {
+        incident,
+        result,
+        userId: current.userId,
+        policyId: current.policyId,
+        automatic,
       });
       await db
         .update(monitoringIncident)
@@ -269,13 +315,17 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         })
         .where(eq(monitoringIncident.id, incident.id));
       if (!automatic) {
-        await broadcastWorkerGateIn(sql, {
-          projectId: incident.projectId,
-          ticketId,
-          gate: "needs-reply",
-          gateKey: `monitoring-prepared:${incident.id}`,
-          summary: result.title,
-        });
+        await broadcastWorkerGateIn(
+          sql,
+          {
+            projectId: incident.projectId,
+            ticketId,
+            gate: "needs-reply",
+            gateKey: `monitoring-prepared:${incident.id}`,
+            summary: result.title,
+          },
+          deps.broadcastPhraser,
+        );
       }
     });
   }
@@ -338,24 +388,8 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       await lease.authorize();
       await persistOutcome(incident, token, result);
     } catch (cause) {
-      const known =
-        cause instanceof CommandError ||
-        cause instanceof MonitoringDiagnosisError ||
-        cause instanceof ProjectAgentOutputError ||
-        cause instanceof ProjectContextLimitError ||
-        cause instanceof z.ZodError ||
-        knownModelRejection(cause);
-      await settleIncidentFailure(
-        database,
-        incident.id,
-        cause instanceof CommandError || cause instanceof MonitoringDiagnosisError
-          ? cause.message
-          : known
-            ? "Input preparation was rejected. No automatic retry was started."
-            : "Input preparation outcome is uncertain. No automatic retry was started.",
-        known ? "blocked" : "uncertain",
-        { token },
-      );
+      const failure = classifyDiagnosisFailure(cause);
+      await settleIncidentFailure(database, incident.id, failure.message, failure.state, { token });
     } finally {
       await lease.stop();
     }

@@ -15,6 +15,235 @@ const INBOX_SECTION_BUTTON_BASE =
 const INBOX_ITEM_ACTION_CLASS =
   "workspace-action inbox-item-action relative size-8 p-0 pointer-coarse:size-11 data-[tooltip]:after:top-auto data-[tooltip]:after:bottom-[calc(100%+var(--space-1))] data-[tooltip]:after:left-auto data-[tooltip]:after:right-0 data-[tooltip]:after:translate-y-1 data-[tooltip]:hover:after:translate-y-0 data-[tooltip]:focus-visible:after:translate-y-0";
 
+function shouldIgnoreInboxKeydown(event: KeyboardEvent): boolean {
+  if (
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    !(event.target instanceof HTMLElement)
+  )
+    return true;
+  return Boolean(
+    event.target.closest(
+      "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']",
+    ),
+  );
+}
+
+function resolveInboxMarkNotice(
+  item: InboxItem,
+  current: InboxItem | undefined,
+  action: ReceiptAction,
+): string | undefined {
+  if (current?.eventId !== item.eventId) return undefined;
+  if (action === "archive" && current.archived) return t("knowledge.inboxNoticeArchived");
+  if (action === "unread" && current.unread) return t("knowledge.inboxNoticeUnread");
+  if (action === "read" && !current.unread && !current.archived) {
+    return item.archived
+      ? t("knowledge.inboxNoticeMovedToActivity")
+      : t("knowledge.inboxNoticeRead");
+  }
+  return undefined;
+}
+
+function inboxItemIconName(target: InboxItem["target"]) {
+  if (target === "conversation") return "agent" as const;
+  if (target === "review") return "comment" as const;
+  if (target === "coding") return "ide" as const;
+  if (target === "inputs") return "inbox" as const;
+  return "ticket" as const;
+}
+
+function removeFromIdSet(
+  setter: (fn: (current: ReadonlySet<string>) => ReadonlySet<string>) => void,
+  id: string,
+) {
+  setter((current) => {
+    if (!current.has(id)) return current;
+    const next = new Set(current);
+    next.delete(id);
+    return next;
+  });
+}
+
+function emptyInboxTitle(
+  error: string | undefined,
+  project: string,
+  section: InboxSection,
+): string {
+  if (error) return t("knowledge.inboxUnavailable");
+  if (project) return t("knowledge.inboxEmptyProject");
+  if (section === "action") return t("knowledge.inboxEmptyAction");
+  if (section === "archive") return t("knowledge.inboxEmptyArchive");
+  return t("knowledge.inboxEmptyActivity");
+}
+
+function emptyInboxHint(project: string, section: InboxSection): string {
+  if (project) return t("knowledge.inboxEmptyProjectHint");
+  if (section === "action") return t("knowledge.inboxEmptyActionHint");
+  if (section === "archive") return t("knowledge.inboxEmptyArchiveHint");
+  return t("knowledge.inboxEmptyActivityHint");
+}
+
+function InboxItemActions(props: {
+  item: InboxItem;
+  pending: boolean;
+  canMark: boolean;
+  onMark(item: InboxItem, action: ReceiptAction, opener: HTMLButtonElement): void;
+}) {
+  return (
+    <Show when={!props.item.needsAction}>
+      <fieldset
+        class="inbox-item-actions absolute end-3 top-1/2 -translate-y-1/2 flex min-w-0 m-0 p-0 border-0 items-center gap-1 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/item:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/item:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-data-[pending=true]/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-data-[pending=true]/item:pointer-events-auto max-[600px]:top-auto max-[600px]:bottom-3 max-[600px]:end-2 max-[600px]:translate-y-0"
+        aria-label={t("knowledge.inboxActionsFor", { title: props.item.title })}
+      >
+        <Show when={!props.item.archived}>
+          <button
+            type="button"
+            class={`${INBOX_ITEM_ACTION_CLASS} inbox-read`}
+            disabled={props.pending || !props.canMark}
+            data-tip={
+              props.item.unread ? t("knowledge.inboxMarkAsRead") : t("knowledge.inboxMarkAsUnread")
+            }
+            aria-label={
+              props.item.unread
+                ? t("knowledge.inboxMarkReadAria", { title: props.item.title })
+                : t("knowledge.inboxMarkUnreadAria", { title: props.item.title })
+            }
+            aria-describedby={`inbox-ticket-${props.item.id}`}
+            aria-keyshortcuts="u"
+            onClick={(event) =>
+              props.onMark(props.item, props.item.unread ? "read" : "unread", event.currentTarget)
+            }
+          >
+            <Icon name={props.item.unread ? "mail-open" : "mail"} />
+          </button>
+        </Show>
+        <button
+          type="button"
+          class={`${INBOX_ITEM_ACTION_CLASS} inbox-archive`}
+          disabled={props.pending || !props.canMark}
+          data-tip={
+            props.item.archived ? t("knowledge.inboxMoveToActivity") : t("knowledge.inboxArchive")
+          }
+          aria-label={
+            props.item.archived
+              ? t("knowledge.inboxMoveToActivityAria", { title: props.item.title })
+              : t("knowledge.inboxArchiveAria", { title: props.item.title })
+          }
+          aria-describedby={`inbox-ticket-${props.item.id}`}
+          aria-keyshortcuts={props.item.archived ? undefined : "e"}
+          onClick={(event) =>
+            props.onMark(props.item, props.item.archived ? "read" : "archive", event.currentTarget)
+          }
+        >
+          <Icon name={props.item.archived ? "unarchive" : "archive"} />
+        </button>
+      </fieldset>
+    </Show>
+  );
+}
+
+function InboxListRow(props: {
+  item: InboxItem;
+  pending: boolean;
+  exiting: boolean;
+  canMark: boolean;
+  onFocus(item: InboxItem): void;
+  onOpen(item: InboxItem): void;
+  onMark(item: InboxItem, action: ReceiptAction, opener: HTMLButtonElement): void;
+}) {
+  return (
+    <li
+      class="inbox-item group/item relative border-b border-line-subtle"
+      data-inbox-id={props.item.id}
+      data-unread={props.item.unread ? "true" : "false"}
+      data-needs-action={props.item.needsAction ? "true" : "false"}
+      data-pending={props.pending ? "true" : "false"}
+      data-exiting={props.exiting ? "true" : undefined}
+      aria-busy={props.pending ? "true" : "false"}
+    >
+      <button
+        type="button"
+        class="inbox-open min-w-0 w-full grid grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-3 border-0 shadow-none bg-transparent text-inherit [font:inherit] text-start cursor-pointer rounded-xs p-3 group-hover/item:bg-chrome-hover group-focus-within/item:bg-chrome-hover group-data-[needs-action=false]/item:pe-[calc(var(--space-8)*2+var(--space-6))] pointer-coarse:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-6))] max-[600px]:px-2 max-[600px]:gap-2 max-[600px]:group-data-[needs-action=false]/item:pe-2"
+        onFocus={() => props.onFocus(props.item)}
+        onClick={() => props.onOpen(props.item)}
+      >
+        <span
+          class="inbox-item-mark relative grid place-items-center mt-0.5 size-5 text-ink-muted group-data-[unread=true]/item:text-river-deep group-data-[needs-action=true]/item:text-river-deep group-data-[unread=true]/item:after:content-[''] group-data-[unread=true]/item:after:absolute group-data-[unread=true]/item:after:top-0 group-data-[unread=true]/item:after:right-0 group-data-[unread=true]/item:after:size-1 group-data-[unread=true]/item:after:rounded-pill group-data-[unread=true]/item:after:bg-river-deep"
+          aria-hidden="true"
+        >
+          <Icon name={inboxItemIconName(props.item.target)} />
+        </span>
+        <span class="inbox-item-content min-w-0 grid gap-0.5">
+          <span class="inbox-item-topline flex min-w-0 items-baseline gap-3">
+            <strong
+              class="flex-1 min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-md leading-[var(--leading-body)] font-medium group-data-[unread=true]/item:font-semibold group-data-[needs-action=true]/item:font-semibold"
+              id={`inbox-ticket-${props.item.id}`}
+              title={props.item.ticketTitle}
+            >
+              {props.item.ticketTitle}
+            </strong>
+            <time
+              class="flex-none text-xs tabular-nums text-ink-muted whitespace-nowrap"
+              datetime={props.item.createdAt}
+              title={formatDateTime(props.item.createdAt)}
+            >
+              {formatDateTime(props.item.createdAt, {
+                month: "short",
+                day: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </time>
+          </span>
+          <span class="inbox-preview line-clamp-2 [overflow-wrap:anywhere] max-w-[72ch] text-sm leading-[var(--leading-body)] text-ink-muted">
+            {props.item.preview.replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")}
+          </span>
+          <span class="inbox-item-meta flex items-center gap-x-3 gap-y-1 min-w-0 text-xs leading-[var(--leading-body)] text-ink-muted tabular-nums max-[600px]:group-data-[needs-action=false]/item:min-h-11 max-[600px]:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-3))]">
+            <span
+              class="inbox-item-context flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[var(--leading-body)] text-ink-muted"
+              title={`${props.item.projectName} · ${props.item.title}`}
+            >
+              {props.item.projectName} · {props.item.title}
+            </span>
+            <Show when={props.item.updates > 1}>
+              <span class="flex-none whitespace-nowrap">
+                {t("knowledge.inboxUpdatesCount", {
+                  count: formatNumber(props.item.updates),
+                })}
+              </span>
+            </Show>
+            <Show when={props.pending}>
+              <span class="flex-none whitespace-nowrap" role="status">
+                {t("common.saving")}
+              </span>
+            </Show>
+            <Show when={props.item.unread}>
+              <span class="sr-only">{t("knowledge.inboxUnread")}</span>
+            </Show>
+            <Show when={props.item.needsAction}>
+              <span class="inbox-request-hint inline-flex flex-none whitespace-nowrap items-center gap-1 ms-auto text-river-deep [&>svg]:-rotate-90">
+                <span class="sr-only">{t("knowledge.inboxOpenRequest")}</span>
+                <Icon name="chevron" />
+              </span>
+            </Show>
+          </span>
+        </span>
+      </button>
+      <InboxItemActions
+        item={props.item}
+        pending={props.pending}
+        canMark={props.canMark}
+        onMark={props.onMark}
+      />
+    </li>
+  );
+}
+
 export function InboxWorkspace(props: {
   position: InboxPosition;
   onPosition(patch: Partial<InboxPosition>): void;
@@ -134,54 +363,59 @@ export function InboxWorkspace(props: {
       visible().map((item) => item.id),
     );
   }
+  function handleRowActionShortcut(
+    event: KeyboardEvent,
+    row: HTMLElement | null,
+    item: InboxItem,
+    key: string,
+  ) {
+    if (event.repeat || isItemPending(item.id) || item.needsAction || item.archived) return;
+    if (key !== "e" && key !== "u") return;
+    const button = row?.querySelector<HTMLButtonElement>(
+      key === "e" ? ".inbox-archive" : ".inbox-read",
+    );
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    void mark(item, key === "e" ? "archive" : item.unread ? "read" : "unread", button);
+  }
   function keydown(event: KeyboardEvent) {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey ||
-      !(event.target instanceof HTMLElement) ||
-      event.target.closest(
-        "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']",
-      )
-    )
-      return;
-    const row = event.target.closest<HTMLElement>("[data-inbox-id]");
+    if (shouldIgnoreInboxKeydown(event)) return;
+    const row = (event.target as HTMLElement).closest<HTMLElement>("[data-inbox-id]");
     const index = visible().findIndex((item) => item.id === row?.dataset["inboxId"]);
     const item = visible()[index];
     if (!item) return;
     const key = event.key.toLowerCase();
     if (key === "j" || key === "k" || key === "arrowdown" || key === "arrowup") {
       event.preventDefault();
-      const next =
-        visible()[
-          Math.max(
-            0,
-            Math.min(visible().length - 1, index + (key === "j" || key === "arrowdown" ? 1 : -1)),
-          )
-        ];
+      const delta = key === "j" || key === "arrowdown" ? 1 : -1;
+      const next = visible()[Math.max(0, Math.min(visible().length - 1, index + delta))];
       if (next) focusItem(next.id);
-    } else if (
-      !event.repeat &&
-      !isItemPending(item.id) &&
-      !item.needsAction &&
-      (key === "e" || key === "u")
-    ) {
-      if (item.archived) return;
-      const button = row?.querySelector<HTMLButtonElement>(
-        key === "e" ? ".inbox-archive" : ".inbox-read",
-      );
-      if (!button || button.disabled) return;
-      event.preventDefault();
-      void mark(item, key === "e" ? "archive" : item.unread ? "read" : "unread", button);
+      return;
     }
+    handleRowActionShortcut(event, row, item, key);
   }
   function refresh() {
     setWriteError("");
     closeOptions();
     props.onRefresh?.();
+  }
+  function restoreFocusAfterMark(scope: string, index: number, opener: HTMLButtonElement) {
+    requestAnimationFrame(() => {
+      if (
+        !root?.isConnected ||
+        !root.getClientRects().length ||
+        scope !== `${section()}:${project()}` ||
+        (document.activeElement !== document.body && document.activeElement?.isConnected)
+      )
+        return;
+      const next = visible()[Math.min(index, visible().length - 1)];
+      const target = opener.isConnected
+        ? opener
+        : next
+          ? root.querySelector<HTMLElement>(`[data-inbox-id="${CSS.escape(next.id)}"] .inbox-open`)
+          : root.querySelector<HTMLElement>(".inbox-sections .is-current");
+      target?.focus({ preventScroll: true });
+    });
   }
   async function mark(item: InboxItem, action: ReceiptAction, opener: HTMLButtonElement) {
     if (isItemPending(item.id) || !props.onMark) return;
@@ -191,9 +425,7 @@ export function InboxWorkspace(props: {
     setNotice("");
     setWriteError("");
     const willExit = action === "archive" && !item.archived;
-    if (willExit) {
-      setExitingIDs((current) => new Set([...current, item.id]));
-    }
+    if (willExit) setExitingIDs((current) => new Set([...current, item.id]));
     try {
       if (willExit) {
         const reducedMotion =
@@ -204,53 +436,16 @@ export function InboxWorkspace(props: {
       await props.onMark(item, action);
       const current = items().find((value) => value.id === item.id);
       // Only acknowledge an outcome reflected in the caller's retained view.
-      if (current?.eventId === item.eventId) {
-        if (action === "archive" && current.archived) setNotice(t("knowledge.inboxNoticeArchived"));
-        else if (action === "unread" && current.unread) setNotice(t("knowledge.inboxNoticeUnread"));
-        else if (action === "read" && !current.unread && !current.archived)
-          setNotice(
-            item.archived
-              ? t("knowledge.inboxNoticeMovedToActivity")
-              : t("knowledge.inboxNoticeRead"),
-          );
-      }
+      const resolvedNotice = resolveInboxMarkNotice(item, current, action);
+      if (resolvedNotice) setNotice(resolvedNotice);
     } catch (cause) {
       setWriteError(
         cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.inboxWriteFailed"),
       );
     } finally {
-      if (willExit) {
-        setExitingIDs((current) => {
-          if (!current.has(item.id)) return current;
-          const next = new Set(current);
-          next.delete(item.id);
-          return next;
-        });
-      }
-      setLocalPending((current) => {
-        if (!current.has(item.id)) return current;
-        const next = new Set(current);
-        next.delete(item.id);
-        return next;
-      });
-      requestAnimationFrame(() => {
-        if (
-          !root?.isConnected ||
-          !root.getClientRects().length ||
-          scope !== `${section()}:${project()}` ||
-          (document.activeElement !== document.body && document.activeElement?.isConnected)
-        )
-          return;
-        const next = visible()[Math.min(index, visible().length - 1)];
-        const target = opener.isConnected
-          ? opener
-          : next
-            ? root.querySelector<HTMLElement>(
-                `[data-inbox-id="${CSS.escape(next.id)}"] .inbox-open`,
-              )
-            : root.querySelector<HTMLElement>(".inbox-sections .is-current");
-        target?.focus({ preventScroll: true });
-      });
+      if (willExit) removeFromIdSet(setExitingIDs, item.id);
+      removeFromIdSet(setLocalPending, item.id);
+      restoreFocusAfterMark(scope, index, opener);
     }
   }
   return (
@@ -411,26 +606,10 @@ export function InboxWorkspace(props: {
             <div class="inbox-empty empty-workspace flex-1 h-auto min-h-[12rem] p-6">
               <Icon name="inbox" />
               <h3 class="max-w-[30ch] m-0 text-ink text-lg font-medium">
-                {error()
-                  ? t("knowledge.inboxUnavailable")
-                  : project()
-                    ? t("knowledge.inboxEmptyProject")
-                    : section() === "action"
-                      ? t("knowledge.inboxEmptyAction")
-                      : section() === "archive"
-                        ? t("knowledge.inboxEmptyArchive")
-                        : t("knowledge.inboxEmptyActivity")}
+                {emptyInboxTitle(error(), project(), section())}
               </h3>
               <Show when={!error()}>
-                <p>
-                  {project()
-                    ? t("knowledge.inboxEmptyProjectHint")
-                    : section() === "action"
-                      ? t("knowledge.inboxEmptyActionHint")
-                      : section() === "archive"
-                        ? t("knowledge.inboxEmptyArchiveHint")
-                        : t("knowledge.inboxEmptyActivityHint")}
-                </p>
+                <p>{emptyInboxHint(project(), section())}</p>
                 <Show when={project()}>
                   <button type="button" class="workspace-action" onClick={() => setProject("")}>
                     {t("knowledge.inboxShowAllProjects")}
@@ -454,162 +633,20 @@ export function InboxWorkspace(props: {
           >
             <For each={visible()} keyed={(item) => item.id}>
               {(item) => (
-                <li
-                  class="inbox-item group/item relative border-b border-line-subtle"
-                  data-inbox-id={item().id}
-                  data-unread={item().unread ? "true" : "false"}
-                  data-needs-action={item().needsAction ? "true" : "false"}
-                  data-pending={isItemPending(item().id) ? "true" : "false"}
-                  data-exiting={exitingIDs().has(item().id) ? "true" : undefined}
-                  aria-busy={isItemPending(item().id) ? "true" : "false"}
-                >
-                  <button
-                    type="button"
-                    class="inbox-open min-w-0 w-full grid grid-cols-[var(--space-5)_minmax(0,1fr)] items-start gap-3 border-0 shadow-none bg-transparent text-inherit [font:inherit] text-start cursor-pointer rounded-xs p-3 group-hover/item:bg-chrome-hover group-focus-within/item:bg-chrome-hover group-data-[needs-action=false]/item:pe-[calc(var(--space-8)*2+var(--space-6))] pointer-coarse:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-6))] max-[600px]:px-2 max-[600px]:gap-2 max-[600px]:group-data-[needs-action=false]/item:pe-2"
-                    onFocus={() =>
-                      props.onPosition({
-                        selectedId: item().id,
-                        index: visible().findIndex((value) => value.id === item().id),
-                      })
-                    }
-                    onClick={() => open(item())}
-                  >
-                    <span
-                      class="inbox-item-mark relative grid place-items-center mt-0.5 size-5 text-ink-muted group-data-[unread=true]/item:text-river-deep group-data-[needs-action=true]/item:text-river-deep group-data-[unread=true]/item:after:content-[''] group-data-[unread=true]/item:after:absolute group-data-[unread=true]/item:after:top-0 group-data-[unread=true]/item:after:right-0 group-data-[unread=true]/item:after:size-1 group-data-[unread=true]/item:after:rounded-pill group-data-[unread=true]/item:after:bg-river-deep"
-                      aria-hidden="true"
-                    >
-                      <Icon
-                        name={
-                          item().target === "conversation"
-                            ? "agent"
-                            : item().target === "review"
-                              ? "comment"
-                              : item().target === "coding"
-                                ? "ide"
-                                : item().target === "inputs"
-                                  ? "inbox"
-                                  : "ticket"
-                        }
-                      />
-                    </span>
-                    <span class="inbox-item-content min-w-0 grid gap-0.5">
-                      <span class="inbox-item-topline flex min-w-0 items-baseline gap-3">
-                        <strong
-                          class="flex-1 min-w-0 line-clamp-2 [overflow-wrap:anywhere] text-md leading-[var(--leading-body)] font-medium group-data-[unread=true]/item:font-semibold group-data-[needs-action=true]/item:font-semibold"
-                          id={`inbox-ticket-${item().id}`}
-                          title={item().ticketTitle}
-                        >
-                          {item().ticketTitle}
-                        </strong>
-                        <time
-                          class="flex-none text-xs tabular-nums text-ink-muted whitespace-nowrap"
-                          datetime={item().createdAt}
-                          title={formatDateTime(item().createdAt)}
-                        >
-                          {formatDateTime(item().createdAt, {
-                            month: "short",
-                            day: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </time>
-                      </span>
-                      <span class="inbox-preview line-clamp-2 [overflow-wrap:anywhere] max-w-[72ch] text-sm leading-[var(--leading-body)] text-ink-muted">
-                        {item().preview.replace(/\[@([^\]]+)\]\(kabiro-person:[^)]+\)/g, "@$1")}
-                      </span>
-                      <span class="inbox-item-meta flex items-center gap-x-3 gap-y-1 min-w-0 text-xs leading-[var(--leading-body)] text-ink-muted tabular-nums max-[600px]:group-data-[needs-action=false]/item:min-h-11 max-[600px]:group-data-[needs-action=false]/item:pe-[calc(2*var(--touch-target)+var(--space-3))]">
-                        <span
-                          class="inbox-item-context flex-1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-xs leading-[var(--leading-body)] text-ink-muted"
-                          title={`${item().projectName} · ${item().title}`}
-                        >
-                          {item().projectName} · {item().title}
-                        </span>
-                        <Show when={item().updates > 1}>
-                          <span class="flex-none whitespace-nowrap">
-                            {t("knowledge.inboxUpdatesCount", {
-                              count: formatNumber(item().updates),
-                            })}
-                          </span>
-                        </Show>
-                        <Show when={isItemPending(item().id)}>
-                          <span class="flex-none whitespace-nowrap" role="status">
-                            {t("common.saving")}
-                          </span>
-                        </Show>
-                        <Show when={item().unread}>
-                          <span class="sr-only">{t("knowledge.inboxUnread")}</span>
-                        </Show>
-                        <Show when={item().needsAction}>
-                          <span class="inbox-request-hint inline-flex flex-none whitespace-nowrap items-center gap-1 ms-auto text-river-deep [&>svg]:-rotate-90">
-                            <span class="sr-only">{t("knowledge.inboxOpenRequest")}</span>
-                            <Icon name="chevron" />
-                          </span>
-                        </Show>
-                      </span>
-                    </span>
-                  </button>
-                  <Show when={!item().needsAction}>
-                    <fieldset
-                      class="inbox-item-actions absolute end-3 top-1/2 -translate-y-1/2 flex min-w-0 m-0 p-0 border-0 items-center gap-1 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:group-hover/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/item:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/item:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-data-[pending=true]/item:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-data-[pending=true]/item:pointer-events-auto max-[600px]:top-auto max-[600px]:bottom-3 max-[600px]:end-2 max-[600px]:translate-y-0"
-                      aria-label={t("knowledge.inboxActionsFor", { title: item().title })}
-                    >
-                      <Show when={!item().archived}>
-                        <button
-                          type="button"
-                          class={`${INBOX_ITEM_ACTION_CLASS} inbox-read`}
-                          disabled={isItemPending(item().id) || !props.onMark}
-                          data-tip={
-                            item().unread
-                              ? t("knowledge.inboxMarkAsRead")
-                              : t("knowledge.inboxMarkAsUnread")
-                          }
-                          aria-label={
-                            item().unread
-                              ? t("knowledge.inboxMarkReadAria", { title: item().title })
-                              : t("knowledge.inboxMarkUnreadAria", { title: item().title })
-                          }
-                          aria-describedby={`inbox-ticket-${item().id}`}
-                          aria-keyshortcuts="u"
-                          onClick={(event) =>
-                            void mark(
-                              item(),
-                              item().unread ? "read" : "unread",
-                              event.currentTarget,
-                            )
-                          }
-                        >
-                          <Icon name={item().unread ? "mail-open" : "mail"} />
-                        </button>
-                      </Show>
-                      <button
-                        type="button"
-                        class={`${INBOX_ITEM_ACTION_CLASS} inbox-archive`}
-                        disabled={isItemPending(item().id) || !props.onMark}
-                        data-tip={
-                          item().archived
-                            ? t("knowledge.inboxMoveToActivity")
-                            : t("knowledge.inboxArchive")
-                        }
-                        aria-label={
-                          item().archived
-                            ? t("knowledge.inboxMoveToActivityAria", { title: item().title })
-                            : t("knowledge.inboxArchiveAria", { title: item().title })
-                        }
-                        aria-describedby={`inbox-ticket-${item().id}`}
-                        aria-keyshortcuts={item().archived ? undefined : "e"}
-                        onClick={(event) =>
-                          void mark(
-                            item(),
-                            item().archived ? "read" : "archive",
-                            event.currentTarget,
-                          )
-                        }
-                      >
-                        <Icon name={item().archived ? "unarchive" : "archive"} />
-                      </button>
-                    </fieldset>
-                  </Show>
-                </li>
+                <InboxListRow
+                  item={item()}
+                  pending={isItemPending(item().id)}
+                  exiting={exitingIDs().has(item().id)}
+                  canMark={Boolean(props.onMark)}
+                  onFocus={(focused) =>
+                    props.onPosition({
+                      selectedId: focused.id,
+                      index: visible().findIndex((value) => value.id === focused.id),
+                    })
+                  }
+                  onOpen={open}
+                  onMark={(target, action, opener) => void mark(target, action, opener)}
+                />
               )}
             </For>
           </ul>

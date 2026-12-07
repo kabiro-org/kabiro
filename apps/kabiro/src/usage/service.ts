@@ -1,17 +1,23 @@
 import { and, asc, eq, isNotNull, isNull, not } from "drizzle-orm";
 import { z } from "zod";
-import { usageRate } from "#domain/conversation/usage";
-import { currentComputeView, usageSettingsView } from "#domain/conversation/usage-view";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
+import { usageRate } from "#domain/conversation/usage";
+import { currentComputeView, usageSettingsView } from "#domain/conversation/usage-view";
 import { createAccessController } from "../access/api";
 import { createContractRates } from "./contract-rates";
 import { createUsagePolicy } from "./policy";
 
-export function createUsageService(database: ReturnType<typeof createDatabase>) {
+export function createUsageService(
+  database: ReturnType<typeof createDatabase>,
+  providedAccess?: Pick<
+    ReturnType<typeof createAccessController>,
+    "requireProject" | "requireSystemManager"
+  >,
+) {
   const policies = createUsagePolicy(database);
   const rates = createContractRates(database);
-  const access = createAccessController(database);
+  const access = providedAccess ?? createAccessController(database);
   return {
     async get(userID: string, projectID: string | null) {
       return usageSettingsView.parse(await policies.get(userID, projectID));

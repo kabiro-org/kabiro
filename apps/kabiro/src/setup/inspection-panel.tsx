@@ -11,6 +11,7 @@ import {
   startSetupInspection,
   stopSetupInspection,
 } from "../server-functions/setup";
+import { Textarea } from "../ui/input";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { observeKabiroRead } from "../zero/reads";
 
@@ -26,6 +27,46 @@ const retainedCommand = z
       .strict(),
   })
   .strict();
+
+type RetainedCommand = z.infer<typeof retainedCommand>;
+
+function buildInspectionCommand(
+  operation: RetainedCommand["operation"],
+  current: SetupInspectionView | null | undefined,
+  currentAnswers: Record<string, string>,
+): RetainedCommand {
+  if (operation !== "inspect" && current) {
+    return { operation, body: { id: current.id } };
+  }
+  const hasProposalAnswers =
+    current?.state === "proposal" &&
+    Boolean(current.output?.questions.length || currentAnswers[setupFeedbackKey]);
+  const parentPatch = hasProposalAnswers
+    ? { parentID: current.id, answers: { ...currentAnswers } }
+    : current?.state === "failed"
+      ? { parentID: current.id }
+      : {};
+  return {
+    operation,
+    body: { id: crypto.randomUUID(), ...parentPatch },
+  };
+}
+
+function invokeInspectionCommand(projectID: string, command: RetainedCommand) {
+  if (command.operation === "inspect")
+    return serverCall(startSetupInspection({ data: [projectID, command.body] }));
+  if (command.operation === "confirm")
+    return serverCall(confirmSetupInspection({ data: [projectID, command.body.id] }));
+  return serverCall(stopSetupInspection({ data: [projectID, command.body.id] }));
+}
+
+function storeRetainedCommand(key: string, command: RetainedCommand) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(command));
+  } catch {
+    /* Retain in memory. */
+  }
+}
 
 export function SetupInspection(props: { projectID: string; storageKey: string }) {
   const [value, setValue] = createSignal<SetupInspectionView | null>();
@@ -130,6 +171,21 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
   onCleanup(() => {
     disposed = true;
   });
+  async function handleActionError(cause: unknown) {
+    if (disposed) return;
+    // A rejected command can be corrected after re-reading authoritative
+    // state. Lost responses and 5xx outcomes retain the immutable command.
+    if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
+      clearPending();
+      await load();
+    }
+    setError(
+      cause instanceof Error
+        ? plainErrorMessage(cause.message)
+        : t("settingsCore.setupUnavailable"),
+    );
+  }
+
   async function act(operation: "inspect" | "confirm" | "stop" = "inspect") {
     if (busy() || (pending() && pending()?.operation !== operation)) return;
     const projectID = props.projectID;
@@ -137,36 +193,11 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
     setError("");
     ++readVersion;
     setReading(false);
-    const current = value();
-    const command = pending() ?? {
-      operation,
-      body:
-        operation !== "inspect" && current
-          ? { id: current.id }
-          : {
-              id: crypto.randomUUID(),
-              ...(current?.state === "proposal" &&
-              (current.output?.questions.length || answers()[setupFeedbackKey])
-                ? { parentID: current.id, answers: { ...answers() } }
-                : current?.state === "failed"
-                  ? { parentID: current.id }
-                  : {}),
-            },
-    };
+    const command = pending() ?? buildInspectionCommand(operation, value(), answers());
     setPending(command);
+    storeRetainedCommand(commandKey(), command);
     try {
-      sessionStorage.setItem(commandKey(), JSON.stringify(command));
-    } catch {
-      /* Retain in memory. */
-    }
-    try {
-      const next = await serverCall(
-        operation === "inspect"
-          ? startSetupInspection({ data: [projectID, command.body] })
-          : operation === "confirm"
-            ? confirmSetupInspection({ data: [projectID, command.body.id] })
-            : stopSetupInspection({ data: [projectID, command.body.id] }),
-      );
+      const next = await invokeInspectionCommand(projectID, command);
       if (disposed || props.projectID !== projectID) return;
       ++readVersion;
       setReading(false);
@@ -175,19 +206,7 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
       setReadFailed(false);
       if (next.state === "inspecting") void load();
     } catch (cause) {
-      if (!disposed) {
-        // A rejected command can be corrected after re-reading authoritative
-        // state. Lost responses and 5xx outcomes retain the immutable command.
-        if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-          clearPending();
-          await load();
-        }
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsCore.setupUnavailable"),
-        );
-      }
+      await handleActionError(cause);
     } finally {
       if (!disposed) setBusy(false);
     }
@@ -244,13 +263,13 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
                     {(question) => (
                       <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
                         {question.question}
-                        <textarea
+                        <Textarea
                           class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
                           required
                           maxlength={2000}
                           disabled={blocked()}
                           value={answers()[question.id] ?? ""}
-                          onInput={(event) => answer(question.id, event.currentTarget.value)}
+                          onValueChange={(value) => answer(question.id, value)}
                         />
                       </label>
                     )}
@@ -315,13 +334,13 @@ export function SetupInspection(props: { projectID: string; storageKey: string }
                     >
                       <label class="grid gap-3 [font:inherit] tracking-normal normal-case">
                         {t("settingsCore.setupRequestedConfigChangesLabel")}
-                        <textarea
+                        <Textarea
                           class="w-full p-3 border border-line-default rounded-sm text-ink bg-input"
                           required
                           maxlength={2000}
                           disabled={blocked()}
                           value={answers()[setupFeedbackKey] ?? ""}
-                          onInput={(event) => answer(setupFeedbackKey, event.currentTarget.value)}
+                          onValueChange={(value) => answer(setupFeedbackKey, value)}
                         />
                       </label>
                       <p class="setup-note text-ink-muted text-sm leading-[var(--leading-body)]">

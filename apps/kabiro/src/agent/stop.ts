@@ -37,6 +37,42 @@ export function createChangeAgentStop(
 ) {
   const usage = createRecordedOpenCodeUsage(database);
 
+  async function evaluateStopProof(
+    changeID: string,
+    current: NonNullable<Awaited<ReturnType<typeof readPendingStopCandidate>>>,
+    mode: RetainedStopTarget["mode"],
+  ) {
+    // A fresh Session cannot receive its prompt before native confirmation
+    // is durable. Stop fences late confirmation. With exact compute teardown,
+    // an unconfirmed bootstrap therefore has no queued input to cancel.
+    // Reused or confirmed Sessions still require native history.
+    const freshBootstrap = isFreshUnconfirmedBootstrap(current);
+    const paused =
+      freshBootstrap && !current.implementationConfirmed && current.runtimeState === "paused"
+        ? await observeRuntime?.(current.attemptID)
+        : null;
+    const pausedBootstrap = isConfirmedPausedBootstrap(paused, current.attemptID, changeID);
+    // Only a never-confirmed fresh bootstrap may use the retained native
+    // compute fence. A confirmed/reused Session still needs queued-input
+    // settlement; Source durability alone can never supply that result.
+    const unsubmittedBootstrap =
+      freshBootstrap && (current.runtimeState === "stopped" || pausedBootstrap);
+    const retainedSettled =
+      !unsubmittedBootstrap &&
+      canAttemptRetainedSettle(current, hub.connected(current.attemptID)) &&
+      Boolean(
+        await settleRetained?.({
+          changeID,
+          stopID: current.stopID,
+          attemptID: current.attemptID,
+          sessionID: current.sessionID,
+          promptID: current.promptID,
+          mode,
+        }),
+      );
+    return { unsubmittedBootstrap, pausedBootstrap, retainedSettled };
+  }
+
   return {
     async persist(changeID: string, handoff?: PendingWriterHandoff, origin: StopOrigin = "user") {
       const stopID = crypto.randomUUID();
@@ -94,57 +130,30 @@ export function createChangeAgentStop(
       )
         return true;
       if (current.currentAttemptID !== current.attemptID) return false;
-      // A fresh Session cannot receive its prompt before native confirmation
-      // is durable. Stop fences late confirmation. With exact compute teardown,
-      // an unconfirmed bootstrap therefore has no queued input to cancel.
-      // Reused or confirmed Sessions still require native history.
-      const freshBootstrap = isFreshUnconfirmedBootstrap(current);
-      const paused =
-        freshBootstrap && !current.implementationConfirmed && current.runtimeState === "paused"
-          ? await observeRuntime?.(current.attemptID)
-          : null;
-      const pausedBootstrap = isConfirmedPausedBootstrap(paused, current.attemptID, changeID);
-      // Only a never-confirmed fresh bootstrap may use the retained native
-      // compute fence. A confirmed/reused Session still needs queued-input
-      // settlement; Source durability alone can never supply that result.
-      const unsubmittedBootstrap =
-        freshBootstrap && (current.runtimeState === "stopped" || pausedBootstrap);
-      const retainedSettled =
-        !unsubmittedBootstrap &&
-        canAttemptRetainedSettle(current, hub.connected(current.attemptID)) &&
-        Boolean(
-          await settleRetained?.({
-            changeID,
-            stopID: current.stopID,
-            attemptID: current.attemptID,
-            sessionID: current.sessionID,
-            promptID: current.promptID,
-            mode,
-          }),
-        );
+      const proof = await evaluateStopProof(changeID, current, mode);
       // OpenCode's queued state survives compute suspension. Destruction of a
       // runtime is not evidence that an assigned input has been removed.
       if (
         current.runtimeState === "stopped" &&
         current.intentAttemptID &&
-        !unsubmittedBootstrap &&
-        !retainedSettled
+        !proof.unsubmittedBootstrap &&
+        !proof.retainedSettled
       )
         return false;
       if (current.intentAttemptID && current.intentAttemptID !== current.attemptID) return false;
-      if (current.runtimeState !== "stopped" && !retainedSettled && !unsubmittedBootstrap) {
+      if (
+        current.runtimeState !== "stopped" &&
+        !proof.retainedSettled &&
+        !proof.unsubmittedBootstrap
+      ) {
         if (!(await dispatchLiveStop(database, hub, usage, changeID, current, mode))) return false;
       }
-      if (retainedSettled && current.turnID && current.turnState === "stopped") {
+      if (proof.retainedSettled && current.turnID && current.turnState === "stopped") {
         // Native work is settled, not its unobserved consumption. Preserve the
         // existing journal and mark any missing usage unknown, never zero.
         await usage.settle(current.turnID, "interrupted");
       }
-      return commitStopConfirmation(database, changeID, current, {
-        unsubmittedBootstrap,
-        pausedBootstrap,
-        retainedSettled,
-      });
+      return commitStopConfirmation(database, changeID, current, proof);
     },
   };
 }

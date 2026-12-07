@@ -47,6 +47,54 @@ async function shouldUnlockFailedSave(
   }
 }
 
+function formatProbeError(cause: unknown, aborted: boolean): string {
+  if (aborted) return t("settingsCore.modelsCheckStoppedError");
+  return cause instanceof Error
+    ? plainErrorMessage(cause.message)
+    : t("settingsCore.modelsCheckFailed");
+}
+
+function nextPendingAdoption(
+  catalogue: Catalogue | undefined,
+  connectionID: string,
+  current: PendingAdoption | undefined,
+): PendingAdoption {
+  const deployment = catalogue?.deployment.find(
+    (entry) => entry.connectionID === connectionID && entry.configured,
+  );
+  if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
+  const version =
+    catalogue?.connections.find((entry) => entry.connectionID === deployment.connectionID)
+      ?.version ?? 0;
+  if (current && current.role === deployment.role && current.version === version) return current;
+  return { commandID: crypto.randomUUID(), role: deployment.role, version };
+}
+
+function nextPendingCheck(
+  current: PendingCheck | undefined,
+  request: Omit<PendingCheck, "commandID">,
+): PendingCheck {
+  if (current) {
+    const { commandID: _commandID, ...previous } = current;
+    if (JSON.stringify(previous) === JSON.stringify(request)) return current;
+  }
+  return { commandID: crypto.randomUUID(), ...request };
+}
+
+function upsertCatalogueConnection(
+  previous: Catalogue | undefined,
+  saved: ModelConnectionView,
+): Catalogue | undefined {
+  if (!previous) return previous;
+  return {
+    ...previous,
+    connections: [
+      ...previous.connections.filter((entry) => entry.connectionID !== saved.connectionID),
+      saved,
+    ],
+  };
+}
+
 export function ModelConnectionSettings(props: {
   active?: boolean;
   settings: ModelSettingsView;
@@ -171,43 +219,15 @@ export function ModelConnectionSettings(props: {
         (entry) => entry.connectionID === selection.connectionID && entry.configured,
       );
       if (!selected) {
-        const deployment = data()?.deployment.find(
-          (entry) => entry.connectionID === selection.connectionID && entry.configured,
-        );
-        if (!deployment) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
-        const adoption = {
-          role: deployment.role,
-          version:
-            data()?.connections.find((entry) => entry.connectionID === deployment.connectionID)
-              ?.version ?? 0,
-        };
-        if (
-          !pendingAdoption ||
-          pendingAdoption.role !== adoption.role ||
-          pendingAdoption.version !== adoption.version
-        )
-          pendingAdoption = { commandID: crypto.randomUUID(), ...adoption };
+        pendingAdoption = nextPendingAdoption(data(), selection.connectionID, pendingAdoption);
         selected = await serverCall(
           adoptDeploymentModelConnection({ ...{ signal: abort.signal }, data: [pendingAdoption] }),
         );
         pendingAdoption = undefined;
         const saved = selected;
-        if (!disposed)
-          setData((previous) =>
-            previous
-              ? {
-                  ...previous,
-                  connections: [
-                    ...previous.connections.filter(
-                      (entry) => entry.connectionID !== saved.connectionID,
-                    ),
-                    saved,
-                  ],
-                }
-              : previous,
-          );
+        if (!disposed) setData((previous) => upsertCatalogueConnection(previous, saved));
       }
-      const request = {
+      pendingCheck = nextPendingCheck(pendingCheck, {
         settingsVersion: props.settings.version,
         connectionID: selected.connectionID,
         version: selected.version,
@@ -215,10 +235,7 @@ export function ModelConnectionSettings(props: {
         modelId: selection.modelId,
         confirmInference: true as const,
         ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-      };
-      const { commandID: _commandID, ...previous } = pendingCheck ?? {};
-      if (!pendingCheck || JSON.stringify(previous) !== JSON.stringify(request))
-        pendingCheck = { commandID: crypto.randomUUID(), ...request };
+      });
       const result = await serverCall(
         selectModelRole({ ...{ signal: abort.signal }, data: [pendingCheck] }),
       );
@@ -228,14 +245,7 @@ export function ModelConnectionSettings(props: {
         return result;
       }
     } catch (cause) {
-      if (!disposed)
-        setError(
-          abort.signal.aborted
-            ? t("settingsCore.modelsCheckStoppedError")
-            : cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("settingsCore.modelsCheckFailed"),
-        );
+      if (!disposed) setError(formatProbeError(cause, abort.signal.aborted));
     } finally {
       if (!disposed) updateProbe({ kind: "idle", pendingAdoption, pendingCheck });
     }

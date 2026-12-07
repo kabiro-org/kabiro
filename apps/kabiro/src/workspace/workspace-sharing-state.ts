@@ -1,7 +1,7 @@
 import type { WriterView } from "../agent/contracts";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { writerStatusText } from "../writer-status-label";
+import { writerStatusText } from "./writer-status-label";
 
 export type AvailableWorkspace = {
   workspaceID: string;

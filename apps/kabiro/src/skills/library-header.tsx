@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
+import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { LibraryFilterPopover } from "../ui/settings-controls";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
@@ -84,13 +85,13 @@ export function SkillLibraryHeader(props: {
         <Show when={props.browsing}>
           <label class="skill-search relative w-[clamp(150px,16vw,200px)] shrink @max-[760px]/skill-library:w-full [&_svg]:pointer-events-none [&_svg]:absolute [&_svg]:top-1/2 [&_svg]:left-3 [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:-translate-y-1/2 [&_svg]:text-ink-muted">
             <Icon name="search" />
-            <input
+            <Input
               type="search"
               class="h-[34px] min-h-[34px]! w-full pl-9 font-normal placeholder:text-ink-muted @max-[440px]/skill-library:h-[38px] @max-[440px]/skill-library:text-lg pointer-coarse:min-h-11!"
               aria-label={t("settingsOps.skillsSearchAria")}
               placeholder={t("settingsOps.skillsSearchPlaceholder")}
               value={props.filters.query}
-              onInput={(event) => props.onUpdateFilters({ query: event.currentTarget.value })}
+              onValueChange={(query) => props.onUpdateFilters({ query })}
             />
           </label>
           <LibraryFilterPopover

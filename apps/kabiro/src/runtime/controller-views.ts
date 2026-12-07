@@ -214,17 +214,87 @@ export async function readProcessOutput(database: Database, hub: RuntimeHub, att
   };
 }
 
+type ProcessActionOptions = {
+  beforeSend?: (send: () => void) => Promise<void>;
+  waitForReady?: boolean;
+  signal?: AbortSignal;
+};
+
+function resolveDeclaredAppForProcess(rawContract: unknown, process: string) {
+  const contract = parseSystemContract(JSON.stringify(rawContract));
+  const matched = contract.apps.find(
+    (item) => (item.id === contract.primaryApp ? "app" : `app-${item.id}`) === process,
+  );
+  if (!matched) throw new Error("Declared App readiness is unavailable");
+  return matched;
+}
+
+function wrapBeforeSend(options: ProcessActionOptions | undefined) {
+  if (!options) return undefined;
+  return async (send: () => void) => {
+    const forward = () => {
+      options.signal?.throwIfAborted();
+      send();
+    };
+    if (options.beforeSend) await options.beforeSend(forward);
+    else forward();
+  };
+}
+
+function assertProcessHealthPrerequisites(hub: RuntimeHub, attemptID: string, process: string) {
+  if (!hub.hasAppChannel(attemptID, process) || !hub.connected(attemptID))
+    throw new CommandError("unavailable", "App readiness lost its Runtime Attempt");
+  const stopped = hub
+    .processes(attemptID)
+    .some((item) => item.name === process && ["failed", "stopped"].includes(item.state));
+  if (stopped) throw new CommandError("unavailable", "Declared App stopped before readiness");
+}
+
+async function waitForDeclaredAppReadiness(
+  hub: RuntimeHub,
+  attemptID: string,
+  process: string,
+  healthPath: string,
+  options?: ProcessActionOptions,
+) {
+  // Use the original admitted channel and Connector readiness semantics:
+  // declared health path, elapsed lifecycle window and read-only retries.
+  // A running process or an old app_ready_at projection is not HTTP health.
+  const deadline = performance.now() + nativeLifecycleWindowMS;
+  for (;;) {
+    options?.signal?.throwIfAborted();
+    assertProcessHealthPrerequisites(hub, attemptID, process);
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new CommandError("unavailable", "Declared App did not become ready");
+    const timeout = AbortSignal.timeout(Math.min(2_000, Math.ceil(remaining)));
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    try {
+      const response = await hub.request(
+        attemptID,
+        process,
+        new Request(`http://kabiro-runtime.internal${healthPath}`, { signal }),
+        healthPath,
+        options?.beforeSend,
+      );
+      await response.body?.cancel();
+      if (response.status >= 200 && response.status < 400) return;
+    } catch (cause) {
+      options?.signal?.throwIfAborted();
+      if (cause instanceof CommandError) throw cause;
+      // Only health reads repeat. An unknown process-operation result
+      // exits above, without dispatching another restart.
+    }
+    await Bun.sleep(Math.min(250, Math.max(0, deadline - performance.now())));
+  }
+}
+
 export async function runProcessAction(
   database: Database,
   hub: RuntimeHub,
   attemptID: string,
   process: string,
   action: "start" | "stop" | "restart",
-  options?: {
-    beforeSend?: (send: () => void) => Promise<void>;
-    waitForReady?: boolean;
-    signal?: AbortSignal;
-  },
+  options?: ProcessActionOptions,
 ) {
   const [attempt] = await database.db
     .select({
@@ -248,69 +318,15 @@ export async function runProcessAction(
     throw new Error("Declared App process does not exist");
   const app =
     options?.waitForReady && action !== "stop"
-      ? (() => {
-          const contract = parseSystemContract(JSON.stringify(attempt.contract));
-          const matched = contract.apps.find(
-            (item) => (item.id === contract.primaryApp ? "app" : `app-${item.id}`) === process,
-          );
-          if (!matched) throw new Error("Declared App readiness is unavailable");
-          return matched;
-        })()
+      ? resolveDeclaredAppForProcess(attempt.contract, process)
       : undefined;
   options?.signal?.throwIfAborted();
   await hub.childRequest(
     attemptID,
     { operationId: crypto.randomUUID(), action: `process-${action}`, process },
-    options
-      ? async (send) => {
-          const forward = () => {
-            options.signal?.throwIfAborted();
-            send();
-          };
-          if (options.beforeSend) await options.beforeSend(forward);
-          else forward();
-        }
-      : undefined,
+    wrapBeforeSend(options),
   );
-  if (app) {
-    // Use the original admitted channel and Connector readiness semantics:
-    // declared health path, elapsed lifecycle window and read-only retries.
-    // A running process or an old app_ready_at projection is not HTTP health.
-    const deadline = performance.now() + nativeLifecycleWindowMS;
-    for (;;) {
-      options?.signal?.throwIfAborted();
-      if (!hub.hasAppChannel(attemptID, process) || !hub.connected(attemptID))
-        throw new CommandError("unavailable", "App readiness lost its Runtime Attempt");
-      if (
-        hub
-          .processes(attemptID)
-          .some((item) => item.name === process && ["failed", "stopped"].includes(item.state))
-      )
-        throw new CommandError("unavailable", "Declared App stopped before readiness");
-      const remaining = deadline - performance.now();
-      if (remaining <= 0)
-        throw new CommandError("unavailable", "Declared App did not become ready");
-      const timeout = AbortSignal.timeout(Math.min(2_000, Math.ceil(remaining)));
-      const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-      try {
-        const response = await hub.request(
-          attemptID,
-          process,
-          new Request(`http://kabiro-runtime.internal${app.healthPath}`, { signal }),
-          app.healthPath,
-          options?.beforeSend,
-        );
-        await response.body?.cancel();
-        if (response.status >= 200 && response.status < 400) break;
-      } catch (cause) {
-        options?.signal?.throwIfAborted();
-        if (cause instanceof CommandError) throw cause;
-        // Only health reads repeat. An unknown process-operation result
-        // exits above, without dispatching another restart.
-      }
-      await Bun.sleep(Math.min(250, Math.max(0, deadline - performance.now())));
-    }
-  }
+  if (app) await waitForDeclaredAppReadiness(hub, attemptID, process, app.healthPath, options);
   return readProcessOutput(database, hub, attemptID);
 }
 

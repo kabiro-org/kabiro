@@ -32,6 +32,44 @@ async function resolveRootDirectory(
   return nativeDirectory.parse(session.location.directory);
 }
 
+type SessionTreeState = {
+  directory: string | undefined;
+  seen: Set<string>;
+  result: string[];
+};
+
+async function collectParentChildren(
+  client: SessionTreeClient,
+  root: string,
+  parentID: string,
+  state: SessionTreeState,
+): Promise<void> {
+  let cursor: string | undefined;
+  const cursors = new Set<string>();
+  do {
+    const page = await client.session.list(
+      { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
+      { signal: AbortSignal.timeout(5_000) },
+    );
+    for (const child of page.data) {
+      state.directory = await resolveRootDirectory(client, root, state.directory);
+      if (child.parentID !== parentID || child.location.directory !== state.directory)
+        throw new Error("OpenCode child Session has inconsistent ancestry");
+      if (!state.seen.has(child.id)) {
+        state.seen.add(child.id);
+        state.result.push(child.id);
+      }
+    }
+    cursor = page.cursor.next ?? undefined;
+    if (cursor) {
+      if (cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
+      cursors.add(cursor);
+    }
+    if (state.seen.size > 1_000)
+      throw new Error("OpenCode Session tree exceeds its observation bound");
+  } while (cursor);
+}
+
 // Child Sessions and native shell commands may outlive the primary agent loop.
 // The same ancestry check owns lifecycle confirmation and usage attribution.
 export async function listOpenCodeSessionTree(
@@ -40,34 +78,15 @@ export async function listOpenCodeSessionTree(
   rootDirectory?: string,
 ) {
   const result = [root];
-  const seen = new Set(result);
-  let directory = rootDirectory;
-  for (let index = 0; index < result.length; index++) {
-    const parentID = result[index];
+  const state: SessionTreeState = {
+    directory: rootDirectory,
+    seen: new Set(result),
+    result,
+  };
+  for (let index = 0; index < state.result.length; index++) {
+    const parentID = state.result[index];
     if (!parentID) continue;
-    let cursor: string | undefined;
-    const cursors = new Set<string>();
-    do {
-      const page = await client.session.list(
-        { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
-        { signal: AbortSignal.timeout(5_000) },
-      );
-      for (const child of page.data) {
-        directory = await resolveRootDirectory(client, root, directory);
-        if (child.parentID !== parentID || child.location.directory !== directory)
-          throw new Error("OpenCode child Session has inconsistent ancestry");
-        if (!seen.has(child.id)) {
-          seen.add(child.id);
-          result.push(child.id);
-        }
-      }
-      cursor = page.cursor.next ?? undefined;
-      if (cursor) {
-        if (cursors.has(cursor)) throw new Error("OpenCode repeated a Session cursor");
-        cursors.add(cursor);
-      }
-      if (seen.size > 1_000) throw new Error("OpenCode Session tree exceeds its observation bound");
-    } while (cursor);
+    await collectParentChildren(client, root, parentID, state);
   }
-  return result;
+  return state.result;
 }

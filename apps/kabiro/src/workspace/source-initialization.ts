@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import { and, eq, sql as expression, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withCoordinationConnection,
+} from "#db/client";
 import {
   change,
   developmentWorkspace,
@@ -77,8 +82,7 @@ export async function confirmInitialSourcePublication(
   workspaceID: string,
   seedID: string,
 ) {
-  const sql = database.coordination();
-  try {
+  await withCoordinationConnection(database, async (sql) => {
     const confirmed = await drizzleTransaction(sql)
       .update(substrateSource)
       .set({
@@ -96,9 +100,7 @@ export async function confirmInitialSourcePublication(
       .returning({ workspaceID: substrateSource.workspaceId });
     if (confirmed.length !== 1)
       throw new CommandError("conflict", "Initial Source confirmation lost its owner");
-  } finally {
-    await sql.end({ timeout: 1 });
-  }
+  });
 }
 
 /** Bind a seed only to its first recipient, after any ungranted v2 Actors were deleted. */
@@ -158,9 +160,7 @@ export async function admitInitialSource(
   const workspaceID = personal
     ? personalWorkspaceIdentity(selection.projectID, userID).workspaceID
     : ticketWorkspaceIdentity(selection.changeID).workspaceID;
-  const sql = database.coordination();
-  let locked = false;
-  try {
+  return withCoordinationConnection(database, async (sql) => {
     const readIn = async (tx: DatabaseTransaction) => {
       const db = drizzleTransaction(tx);
       // PostgreSQL's OF lock target must be an unqualified relation alias.
@@ -237,7 +237,6 @@ export async function admitInitialSource(
     let current = await read();
     if (await retained()) return workspaceID;
     await sql`SELECT pg_advisory_lock(hashtext(${`runtime:${workspaceID}`}))`;
-    locked = true;
     current = await read();
     if (await retained()) return workspaceID;
     // Missing retained Actor Source is never permission to clone over its history.
@@ -287,13 +286,7 @@ export async function admitInitialSource(
       });
     });
     return workspaceID;
-  } finally {
-    try {
-      if (locked) await sql`SELECT pg_advisory_unlock(hashtext(${`runtime:${workspaceID}`}))`;
-    } finally {
-      await sql.end({ timeout: 1 });
-    }
-  }
+  });
 }
 
 /** Publish only a pinned, initialized Git tree; never reclone a confirmed missing tree. */

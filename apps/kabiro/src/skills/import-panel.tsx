@@ -2,9 +2,23 @@ import { createSignal, Show } from "solid-js";
 import type { SkillContent } from "#domain/conversation/skills";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { ChoiceSelect } from "../ui/select";
 import { serverCall } from "../server-functions/result";
 import { previewRepositorySkill, previewSkillImport } from "../server-functions/skills";
+import { Input } from "../ui/input";
+import { ChoiceSelect } from "../ui/select";
+
+async function decodeImportFile(
+  file: File,
+): Promise<{ body: string; encoding: "utf8" | "base64" }> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  try {
+    return { body: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf8" };
+  } catch {
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return { body: btoa(binary), encoding: "base64" };
+  }
+}
 
 export function SkillImportPanel(props: {
   onPreview: (preview: { content: SkillContent; warnings: string[] }) => void;
@@ -48,17 +62,7 @@ export function SkillImportPanel(props: {
         const relative = file.webkitRelativePath || file.name;
         if (prefix && !relative.startsWith(prefix))
           throw new Error(t("settingsOps.skillsImportIncompleteDir"));
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        let body: string;
-        let encoding: "utf8" | "base64" = "utf8";
-        try {
-          body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          let binary = "";
-          for (const byte of bytes) binary += String.fromCharCode(byte);
-          body = btoa(binary);
-          encoding = "base64";
-        }
+        const { body, encoding } = await decodeImportFile(file);
         files.push({ path: relative.slice(prefix.length), body, encoding });
       }
       return serverCall(previewSkillImport({ data: [{ files }] }));
@@ -136,34 +140,34 @@ export function SkillImportPanel(props: {
           <p>{t("settingsOps.skillsImportRepoHelp")}</p>
           <label>
             {t("settingsOps.skillsImportRepoUrl")}
-            <input
+            <Input
               required
               type="url"
               placeholder="https://github.com/owner/repository"
               disabled={busy()}
               value={repository()}
-              onInput={(event) => setRepository(event.currentTarget.value)}
+              onValueChange={setRepository}
             />
           </label>
           <label>
             {t("settingsOps.skillsImportExactCommit")}
-            <input
+            <Input
               required
               pattern="[a-f0-9]{40}"
               placeholder={t("settingsOps.skillsImportCommitPlaceholder")}
               disabled={busy()}
               value={commit()}
-              onInput={(event) => setCommit(event.currentTarget.value)}
+              onValueChange={setCommit}
             />
           </label>
           <label>
             {t("settingsOps.skillsImportSkillPath")}
-            <input
+            <Input
               required
               placeholder="skills/my-skill/SKILL.md"
               disabled={busy()}
               value={path()}
-              onInput={(event) => setPath(event.currentTarget.value)}
+              onValueChange={setPath}
             />
           </label>
           <button class="primary-button" type="submit" disabled={busy()}>

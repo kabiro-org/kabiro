@@ -238,6 +238,38 @@ export function createEnvironmentController(
       };
     });
   }
+  function assertMatchingExistingWrite(
+    existing: WriteRow,
+    projectID: string,
+    environment: ProjectEnvironment,
+    fingerprint: string,
+    userID: string,
+  ) {
+    if (
+      existing.projectID !== projectID ||
+      existing.environment !== environment ||
+      existing.fingerprint !== fingerprint ||
+      existing.state === "discarded" ||
+      existing.createdBy !== userID
+    )
+      throw conflict();
+  }
+  async function loadReplacementBundle(
+    active: SettingsRow,
+    input: EnvironmentWriteInput,
+  ): Promise<EnvironmentBundle> {
+    const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
+    if (active.secretKey && !previous)
+      throw new CommandError("unavailable", "The current environment values are unavailable.");
+    try {
+      return replaceEnvironment(input, previous?.bundle ?? emptyEnvironment);
+    } catch {
+      throw new CommandError(
+        "conflict",
+        "A new variable needs a value. Existing values remain masked.",
+      );
+    }
+  }
   async function save(
     projectID: string,
     userID: string,
@@ -259,14 +291,7 @@ export function createEnvironmentController(
         );
       const existing = await writeRow(sql, input.commandID);
       if (existing) {
-        if (
-          existing.projectID !== projectID ||
-          existing.environment !== environment ||
-          existing.fingerprint !== fingerprint ||
-          existing.state === "discarded" ||
-          existing.createdBy !== userID
-        )
-          throw conflict();
+        assertMatchingExistingWrite(existing, projectID, environment, fingerprint, userID);
         return { row: existing, bundle: undefined };
       }
       const active = await current(sql, projectID, environment);
@@ -283,18 +308,7 @@ export function createEnvironmentController(
           ),
         );
       if (pending) throw conflict();
-      const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
-      if (active.secretKey && !previous)
-        throw new CommandError("unavailable", "The current environment values are unavailable.");
-      let bundle: EnvironmentBundle;
-      try {
-        bundle = replaceEnvironment(input, previous?.bundle ?? emptyEnvironment);
-      } catch {
-        throw new CommandError(
-          "conflict",
-          "A new variable needs a value. Existing values remain masked.",
-        );
-      }
+      const bundle = await loadReplacementBundle(active, input);
       const row: WriteRow = {
         commandID: input.commandID,
         projectID,

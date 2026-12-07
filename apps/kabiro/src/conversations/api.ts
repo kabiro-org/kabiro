@@ -1,7 +1,7 @@
 export {
+  type BroadcastPhraser,
   broadcastWorkerGateForChangeIn,
   broadcastWorkerGateIn,
-  registerBroadcastPhraser,
 } from "./broadcast";
 export { createBroadcastPhraser } from "./broadcast-phraser";
 export {

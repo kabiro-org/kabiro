@@ -15,4 +15,10 @@ test("only the exact Kabiro origin passes, and a malformed origin is refused wit
   expect(sameKabiroOrigin(request("https://evil.example.com"))).toBe(false);
   expect(sameKabiroOrigin(request("null"))).toBe(false);
   expect(sameKabiroOrigin(request())).toBe(false);
+  expect(
+    sameKabiroOrigin(request("https://injected.example.com"), "https://injected.example.com"),
+  ).toBe(true);
+  expect(
+    sameKabiroOrigin(request("https://kabiro.example.com"), "https://injected.example.com"),
+  ).toBe(false);
 });

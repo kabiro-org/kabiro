@@ -23,6 +23,91 @@ export type DraftSaveState =
   | { kind: "saving"; wasEditing: boolean }
   | { kind: "conflict"; error: string };
 
+function readStoredTicketDraft(storageKey: string): TicketDraft | undefined {
+  try {
+    const value = JSON.parse(localStorage.getItem(storageKey) ?? "null") as TicketDraft | null;
+    if (
+      value &&
+      typeof value.title === "string" &&
+      typeof value.description === "string" &&
+      value.requirement &&
+      Array.isArray(value.requirement.acceptanceCriteria) &&
+      Array.isArray(value.requirement.nonGoals)
+    )
+      return value;
+  } catch {
+    /* Ignore invalid user-local draft storage without affecting saved work. */
+  }
+  return undefined;
+}
+
+function isUnchangedSavedBaseDraft(
+  draft: TicketDraft | undefined,
+  documents: TicketWorkspaceProps["current"]["documentRevisions"],
+  proposalID: string | undefined,
+): boolean {
+  if (!draft || proposalID || draft.proposalEntryId) return false;
+  const savedBase = documents.find((revision) => revision.id === draft.expectedDocumentId);
+  const savedRequirement = savedBase && parseRequirement(savedBase);
+  return Boolean(
+    savedBase &&
+      savedRequirement &&
+      draft.title.trim() === savedBase.title &&
+      draft.description.trim() === savedBase.description &&
+      sameRequirement(draft.requirement, savedRequirement),
+  );
+}
+
+function settleDisposedSaveIntoDraft(params: {
+  ownerDrafts: Map<string, TicketDraft>;
+  retainedOnDispose: TicketDraft | undefined;
+  ticketID: string;
+  storageKey: string | undefined;
+  saved: TicketDocumentSave | undefined;
+  input: {
+    expectedVersion: number;
+    expectedDocumentId: string | null;
+    requirementRevisionId: string | null;
+  };
+  snapshot: { title: string; description: string; requirement: RequirementContent };
+}) {
+  const { ownerDrafts, retainedOnDispose, ticketID, storageKey, saved, input, snapshot } = params;
+  const retained = ownerDrafts.get(ticketID);
+  if (
+    !saved ||
+    retained !== retainedOnDispose ||
+    retained?.expectedVersion !== input.expectedVersion ||
+    retained.expectedDocumentId !== input.expectedDocumentId ||
+    retained.requirementRevisionId !== input.requirementRevisionId
+  )
+    return;
+  const unchanged =
+    JSON.stringify(snapshot) ===
+    JSON.stringify({
+      title: retained.title.trim(),
+      description: retained.description.trim(),
+      requirement: normalizedRequirement(retained.requirement),
+    });
+  const next = unchanged
+    ? undefined
+    : {
+        ...retained,
+        expectedVersion: saved.ticketVersion,
+        expectedDocumentId: saved.id,
+        requirementRevisionId: saved.requirementRevisionId,
+      };
+  if (next) ownerDrafts.set(ticketID, next);
+  else ownerDrafts.delete(ticketID);
+  try {
+    if (storageKey) {
+      if (next) localStorage.setItem(storageKey, JSON.stringify(next));
+      else localStorage.removeItem(storageKey);
+    }
+  } catch {
+    /* The original Ticket's draft remains retained in memory. */
+  }
+}
+
 export function createTicketDraft(options: {
   props: TicketWorkspaceProps;
   onResetPopovers: () => void;
@@ -254,41 +339,10 @@ export function createTicketDraft(options: {
       untrack(retainDraft);
       draftKey = key;
       draftStorageKey = storageKey;
-      let draft = drafts.get(key);
-      if (!draft) {
-        try {
-          const value = JSON.parse(
-            localStorage.getItem(storageKey) ?? "null",
-          ) as TicketDraft | null;
-          if (
-            value &&
-            typeof value.title === "string" &&
-            typeof value.description === "string" &&
-            value.requirement &&
-            Array.isArray(value.requirement.acceptanceCriteria) &&
-            Array.isArray(value.requirement.nonGoals)
-          )
-            draft = value;
-        } catch {
-          /* Ignore invalid user-local draft storage without affecting saved work. */
-        }
-      }
+      let draft = drafts.get(key) ?? readStoredTicketDraft(storageKey);
       // Older clients retained unchanged focused text. Compare it with its exact
       // saved base, not just today's document, before calling it a human edit.
-      const savedBase =
-        !proposalID && !draft?.proposalEntryId
-          ? documents.find((revision) => revision.id === draft?.expectedDocumentId)
-          : undefined;
-      const savedRequirement = savedBase && parseRequirement(savedBase);
-      const unchangedBase = Boolean(
-        draft &&
-          savedBase &&
-          savedRequirement &&
-          draft.title.trim() === savedBase.title &&
-          draft.description.trim() === savedBase.description &&
-          sameRequirement(draft.requirement, savedRequirement),
-      );
-      if (unchangedBase) {
+      if (isUnchangedSavedBaseDraft(draft, documents, proposalID)) {
         drafts.delete(key);
         draft = undefined;
         onSettled(retainDraft);
@@ -413,6 +467,50 @@ export function createTicketDraft(options: {
     });
   }
 
+  function handleUnconfirmedSave() {
+    const stale =
+      baseVersion !== options.props.current.ticket.version ||
+      baseDocumentID !== (currentDocument()?.id ?? null);
+    setSaveState(
+      stale
+        ? {
+            kind: "conflict",
+            error: "This Ticket was changed after you started editing. Your draft is retained.",
+          }
+        : {
+            kind: "dirty",
+            error: "Could not save. Your draft is retained; check the connection and retry.",
+          },
+    );
+    retainDraft();
+  }
+
+  function applyConfirmedSave(
+    saved: TicketDocumentSave,
+    snapshot: { title: string; description: string; requirement: RequirementContent },
+    key: string | undefined,
+  ) {
+    baseVersion = saved.ticketVersion;
+    baseDocumentID = saved.id;
+    baseRequirementRevisionID = saved.requirementRevisionId;
+    if (
+      JSON.stringify(snapshot) !==
+      JSON.stringify({
+        title: draftTitle().trim(),
+        description: draftDescription().trim(),
+        requirement: currentRequirement(),
+      })
+    ) {
+      setSaveState({ kind: "dirty" });
+      scheduleAutosave();
+      return;
+    }
+    if (key) options.props.drafts.delete(key);
+    if (draftKey !== key) return;
+    setSaveState({ kind: "pristine", saved: true });
+    retainDraft();
+  }
+
   async function saveChanges() {
     if (!ownsEditor() || saving() || proposal() || conflict() || !hasChanges()) return;
     const key = draftKey;
@@ -447,79 +545,22 @@ export function createTicketDraft(options: {
     if (!ownsEditor()) {
       // Admitted saves may settle into their retained draft. Never reschedule a
       // disposed editor or replace a reopened editor's draft.
-      const retained = ownerDrafts.get(ticketID);
-      if (
-        saved &&
-        retained === retainedOnDispose &&
-        retained?.expectedVersion === input.expectedVersion &&
-        retained.expectedDocumentId === input.expectedDocumentId &&
-        retained.requirementRevisionId === input.requirementRevisionId
-      ) {
-        const unchanged =
-          JSON.stringify(snapshot) ===
-          JSON.stringify({
-            title: retained.title.trim(),
-            description: retained.description.trim(),
-            requirement: normalizedRequirement(retained.requirement),
-          });
-        const next = unchanged
-          ? undefined
-          : {
-              ...retained,
-              expectedVersion: saved.ticketVersion,
-              expectedDocumentId: saved.id,
-              requirementRevisionId: saved.requirementRevisionId,
-            };
-        if (next) ownerDrafts.set(ticketID, next);
-        else ownerDrafts.delete(ticketID);
-        try {
-          if (storageKey) {
-            if (next) localStorage.setItem(storageKey, JSON.stringify(next));
-            else localStorage.removeItem(storageKey);
-          }
-        } catch {
-          /* The original Ticket's draft remains retained in memory. */
-        }
-      }
+      settleDisposedSaveIntoDraft({
+        ownerDrafts,
+        retainedOnDispose,
+        ticketID,
+        storageKey,
+        saved,
+        input,
+        snapshot,
+      });
       return;
     }
     if (!saved) {
-      const stale =
-        baseVersion !== options.props.current.ticket.version ||
-        baseDocumentID !== (currentDocument()?.id ?? null);
-      setSaveState(
-        stale
-          ? {
-              kind: "conflict",
-              error: "This Ticket was changed after you started editing. Your draft is retained.",
-            }
-          : {
-              kind: "dirty",
-              error: "Could not save. Your draft is retained; check the connection and retry.",
-            },
-      );
-      retainDraft();
+      handleUnconfirmedSave();
       return;
     }
-    baseVersion = saved.ticketVersion;
-    baseDocumentID = saved.id;
-    baseRequirementRevisionID = saved.requirementRevisionId;
-    if (
-      JSON.stringify(snapshot) !==
-      JSON.stringify({
-        title: draftTitle().trim(),
-        description: draftDescription().trim(),
-        requirement: currentRequirement(),
-      })
-    ) {
-      setSaveState({ kind: "dirty" });
-      scheduleAutosave();
-      return;
-    }
-    if (key) options.props.drafts.delete(key);
-    if (draftKey !== key) return;
-    setSaveState({ kind: "pristine", saved: true });
-    retainDraft();
+    applyConfirmedSave(saved, snapshot, key);
   }
 
   async function confirmProposal() {

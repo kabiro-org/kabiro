@@ -28,15 +28,10 @@ export function cubicPoint(tVal: number, p0: number, p1: number, p2: number, p3:
   );
 }
 
-export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]): {
-  positioned: PositionedNode[];
-  edges: GraphEdge[];
-  width: number;
-  height: number;
-} {
-  if (nodes.length === 0) return { positioned: [], edges: [], width: 480, height: 240 };
-
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+function buildIncomingAdjacency(
+  nodes: readonly RepoWorkflowNode[],
+  nodeMap: ReadonlyMap<string, RepoWorkflowNode>,
+): Map<string, string[]> {
   const incoming = new Map<string, string[]>();
   for (const n of nodes) incoming.set(n.id, []);
   for (const n of nodes) {
@@ -46,7 +41,35 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
       }
     }
   }
+  return incoming;
+}
 
+function relaxLayerDepthsOnce(
+  nodes: readonly RepoWorkflowNode[],
+  nodeMap: ReadonlyMap<string, RepoWorkflowNode>,
+  depthMap: Map<string, number>,
+): boolean {
+  let changed = false;
+  for (const node of nodes) {
+    const currentDepth = depthMap.get(node.id);
+    if (currentDepth === undefined) continue;
+    for (const nextId of node.nextIds) {
+      if (!nodeMap.has(nextId) || nextId === node.id) continue;
+      const proposed = currentDepth + 1;
+      if (proposed > (depthMap.get(nextId) ?? -1) && proposed <= nodes.length) {
+        depthMap.set(nextId, proposed);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function computeTopologicalDepths(
+  nodes: readonly RepoWorkflowNode[],
+  nodeMap: ReadonlyMap<string, RepoWorkflowNode>,
+  incoming: ReadonlyMap<string, string[]>,
+): Map<string, number> {
   // Longest-path topological layering (handles parallel fan-out + diamond joins cleanly)
   const depthMap = new Map<string, number>();
   const roots = nodes.filter((n) => (incoming.get(n.id)?.length ?? 0) === 0);
@@ -57,20 +80,7 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
 
   const maxIterations = Math.max(nodes.length * 3, 12);
   for (let iter = 0; iter < maxIterations; iter += 1) {
-    let changed = false;
-    for (const node of nodes) {
-      const currentDepth = depthMap.get(node.id);
-      if (currentDepth === undefined) continue;
-      for (const nextId of node.nextIds) {
-        if (!nodeMap.has(nextId) || nextId === node.id) continue;
-        const proposed = currentDepth + 1;
-        if (proposed > (depthMap.get(nextId) ?? -1) && proposed <= nodes.length) {
-          depthMap.set(nextId, proposed);
-          changed = true;
-        }
-      }
-    }
-    if (!changed) break;
+    if (!relaxLayerDepthsOnce(nodes, nodeMap, depthMap)) break;
   }
 
   let fallbackDepth = Math.max(0, ...depthMap.values());
@@ -80,23 +90,26 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
       depthMap.set(node.id, fallbackDepth);
     }
   }
+  return depthMap;
+}
 
-  const layers = new Map<number, RepoWorkflowNode[]>();
-  for (const node of nodes) {
-    const d = depthMap.get(node.id) ?? 0;
-    const list = layers.get(d) ?? [];
-    list.push(node);
-    layers.set(d, list);
-  }
+function averagePredecessorY(
+  id: string,
+  incoming: ReadonlyMap<string, string[]>,
+  posById: ReadonlyMap<string, PositionedNode>,
+): number {
+  const preds = incoming.get(id) ?? [];
+  const ys = preds.map((pid) => posById.get(pid)?.y).filter((v): v is number => v !== undefined);
+  return ys.length > 0 ? ys.reduce((acc, v) => acc + v, 0) / ys.length : 0;
+}
 
-  const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
-  const maxRows = Math.max(1, ...sortedDepths.map((d) => layers.get(d)?.length ?? 1));
-  const canvasWidth = Math.max(
-    640,
-    PAD_X * 2 + (sortedDepths.length - 1) * LAYER_GAP_X + NODE_WIDTH,
-  );
-  const canvasHeight = Math.max(340, PAD_Y * 2 + (maxRows - 1) * ROW_GAP_Y + NODE_HEIGHT);
-
+function buildPositionedNodes(params: {
+  sortedDepths: readonly number[];
+  layers: ReadonlyMap<number, RepoWorkflowNode[]>;
+  incoming: ReadonlyMap<string, string[]>;
+  canvasHeight: number;
+}): { positioned: PositionedNode[]; posById: Map<string, PositionedNode> } {
+  const { sortedDepths, layers, incoming, canvasHeight } = params;
   const positioned: PositionedNode[] = [];
   const posById = new Map<string, PositionedNode>();
 
@@ -107,16 +120,11 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
 
     // Barycenter sort by predecessors' y to minimize edge crossings
     if (colIdx > 0 && layerNodes.length > 1) {
-      layerNodes.sort((a, b) => {
-        const avgY = (id: string) => {
-          const preds = incoming.get(id) ?? [];
-          const ys = preds
-            .map((pid) => posById.get(pid)?.y)
-            .filter((v): v is number => v !== undefined);
-          return ys.length > 0 ? ys.reduce((acc, v) => acc + v, 0) / ys.length : 0;
-        };
-        return avgY(a.id) - avgY(b.id);
-      });
+      layerNodes.sort(
+        (a, b) =>
+          averagePredecessorY(a.id, incoming, posById) -
+          averagePredecessorY(b.id, incoming, posById),
+      );
     }
 
     const totalColHeight = (layerNodes.length - 1) * ROW_GAP_Y + NODE_HEIGHT;
@@ -136,7 +144,13 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
       posById.set(node.id, item);
     }
   }
+  return { positioned, posById };
+}
 
+function buildGraphEdges(
+  positioned: readonly PositionedNode[],
+  posById: ReadonlyMap<string, PositionedNode>,
+): GraphEdge[] {
   const edges: GraphEdge[] = [];
   for (const item of positioned) {
     for (const nextId of item.node.nextIds) {
@@ -151,6 +165,44 @@ export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]):
       }
     }
   }
+  return edges;
+}
+
+export function layoutWorkflowHorizontalDAG(nodes: readonly RepoWorkflowNode[]): {
+  positioned: PositionedNode[];
+  edges: GraphEdge[];
+  width: number;
+  height: number;
+} {
+  if (nodes.length === 0) return { positioned: [], edges: [], width: 480, height: 240 };
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = buildIncomingAdjacency(nodes, nodeMap);
+  const depthMap = computeTopologicalDepths(nodes, nodeMap, incoming);
+
+  const layers = new Map<number, RepoWorkflowNode[]>();
+  for (const node of nodes) {
+    const d = depthMap.get(node.id) ?? 0;
+    const list = layers.get(d) ?? [];
+    list.push(node);
+    layers.set(d, list);
+  }
+
+  const sortedDepths = [...layers.keys()].sort((a, b) => a - b);
+  const maxRows = Math.max(1, ...sortedDepths.map((d) => layers.get(d)?.length ?? 1));
+  const canvasWidth = Math.max(
+    640,
+    PAD_X * 2 + (sortedDepths.length - 1) * LAYER_GAP_X + NODE_WIDTH,
+  );
+  const canvasHeight = Math.max(340, PAD_Y * 2 + (maxRows - 1) * ROW_GAP_Y + NODE_HEIGHT);
+
+  const { positioned, posById } = buildPositionedNodes({
+    sortedDepths,
+    layers,
+    incoming,
+    canvasHeight,
+  });
+  const edges = buildGraphEdges(positioned, posById);
 
   return { positioned, edges, width: canvasWidth, height: canvasHeight };
 }

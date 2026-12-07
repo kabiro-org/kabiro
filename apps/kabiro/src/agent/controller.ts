@@ -4,6 +4,7 @@ import type { DatabaseTransaction } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/conversation/model-settings";
 import { CommandError } from "../command-error";
+import type { BroadcastPhraser } from "../conversations/api";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -43,6 +44,8 @@ export function createAgentController(
   models?: {
     settings?: ReturnType<typeof createModelSettingsController>;
     connections?: ReturnType<typeof createModelConnections>;
+    allowedOrigins?: readonly string[];
+    broadcastPhraser?: BroadcastPhraser;
   },
 ) {
   const activity = createAgentActivity(hub, browser);
@@ -50,16 +53,19 @@ export function createAgentController(
   const usageJournal = createRecordedOpenCodeUsage(database);
   const archives = createSessionArchives(database, (attemptID) => opencode(hub, attemptID));
   const modelSettings = models?.settings ?? createModelSettingsController(database);
+  const allowedOrigins = models?.allowedOrigins
+    ? [...models.allowedOrigins]
+    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((origin) => origin.trim())
+        .filter(Boolean) ?? []);
   const modelConnections =
     models?.connections ??
     createModelConnections(
       database,
       createOpenBaoModelSecrets(),
       kabiroSigningSecret(),
-      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-        ?.split(",")
-        .map((origin) => origin.trim())
-        .filter(Boolean) ?? [],
+      allowedOrigins,
     );
   const admission = createChangeAdmission(
     database,
@@ -135,6 +141,7 @@ export function createAgentController(
     retainedMessages: views.retainedMessages,
     isClosed: activity.isClosed,
     signal: activity.signal,
+    ...(models?.broadcastPhraser ? { broadcastPhraser: models.broadcastPhraser } : {}),
   });
 
   return {

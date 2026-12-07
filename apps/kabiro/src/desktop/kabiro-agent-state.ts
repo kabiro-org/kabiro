@@ -15,8 +15,8 @@ import { t } from "../i18n/client";
 import type { ActivityNavigationRequest } from "../ide-messages";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
+import { runtimeStateLabel } from "../runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../runtime/contracts";
-import { runtimeStateLabel } from "../runtime-workspace-state";
 import type { WorkspaceTab, WorkspaceView } from "../workspace-tabs";
 import { createComposerState } from "./composer-state";
 import type { DesktopProject, TicketDetail } from "./contracts";
@@ -68,6 +68,47 @@ const idleAgentView: AgentView = {
   stopPending: false,
   stopId: null,
 };
+
+function defaultStagingTarget(
+  projectId: string,
+  staging: RuntimeAttempt | undefined,
+): RuntimeDockTarget {
+  return staging
+    ? {
+        id: `staging:${projectId}`,
+        label: t("desktop.staging"),
+        detail: runtimeStateLabel(staging.state),
+        attemptId: staging.id,
+      }
+    : {
+        id: `staging:${projectId}`,
+        label: t("desktop.staging"),
+        detail: t("desktop.opensWhenSelected"),
+        projectId,
+      };
+}
+
+function appPreviewTarget(
+  projectId: string,
+  preview: AppPreview,
+  staging: RuntimeAttempt | undefined,
+): RuntimeDockTarget {
+  const staged = !preview.attemptID || preview.attemptID === staging?.id;
+  const detail = !preview.attemptID
+    ? t("desktop.startsWhenSelected")
+    : staged
+      ? runtimeStateLabel(staging?.state ?? preview.state)
+      : t("desktop.development");
+  return {
+    id: staged
+      ? `staging:${projectId}:${preview.channel}`
+      : `app:${preview.attemptID}:${preview.channel}`,
+    label: preview.label,
+    detail,
+    ...(preview.attemptID ? { attemptId: preview.attemptID } : { projectId }),
+    appChannel: preview.channel,
+  };
+}
 
 export function createKabiroAgentState(dependencies: KabiroAgentStateDependencies) {
   const [agent, setAgent] = createSignal<AgentView>({ ...idleAgentView });
@@ -310,60 +351,19 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     const project = dependencies.selectedProject();
     if (!project || dependencies.lifecycleProjectID() !== project.id) return [];
     const staging = dependencies.stagingRuntimeFor(project.id);
-    const stagedApps = dependencies
+    const projectPreviews = dependencies
       .appPreviews()
-      .filter(
-        (preview) =>
-          preview.projectID === project.id &&
-          (!preview.attemptID || preview.attemptID === staging?.id),
-      );
-    const targets: RuntimeDockTarget[] = stagedApps.length
+      .filter((preview) => preview.projectID === project.id);
+    const hasStagedApps = projectPreviews.some(
+      (preview) => !preview.attemptID || preview.attemptID === staging?.id,
+    );
+    const targets: RuntimeDockTarget[] = hasStagedApps
       ? []
-      : staging
-        ? [
-            {
-              id: `staging:${project.id}`,
-              label: t("desktop.staging"),
-              detail: runtimeStateLabel(staging.state),
-              attemptId: staging.id,
-            },
-          ]
-        : [
-            {
-              id: `staging:${project.id}`,
-              label: t("desktop.staging"),
-              detail: t("desktop.opensWhenSelected"),
-              projectId: project.id,
-            },
-          ];
-    for (const preview of dependencies
-      .appPreviews()
-      .filter((item) => item.projectID === project.id)) {
-      const staged = !preview.attemptID || preview.attemptID === staging?.id;
-      targets.push({
-        id: staged
-          ? `staging:${project.id}:${preview.channel}`
-          : `app:${preview.attemptID}:${preview.channel}`,
-        label: preview.label,
-        detail: !preview.attemptID
-          ? t("desktop.startsWhenSelected")
-          : staged
-            ? runtimeStateLabel(staging?.state ?? preview.state)
-            : t("desktop.development"),
-        ...(preview.attemptID ? { attemptId: preview.attemptID } : { projectId: project.id }),
-        appChannel: preview.channel,
-      });
+      : [defaultStagingTarget(project.id, staging)];
+    for (const preview of projectPreviews) {
+      targets.push(appPreviewTarget(project.id, preview, staging));
     }
-    return targets.length
-      ? targets
-      : [
-          {
-            id: `staging:${project.id}`,
-            label: t("desktop.staging"),
-            detail: t("desktop.opensWhenSelected"),
-            projectId: project.id,
-          },
-        ];
+    return targets.length ? targets : [defaultStagingTarget(project.id, undefined)];
   };
 
   let conversationScroll: ReturnType<typeof followConversation> | undefined;

@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
+  findBrowserGatewayRootExecViolations,
   findEmptyCatchViolations,
-  findMaxExcessiveGoFunctionLines,
-  findMaxExcessiveTSFunctionLines,
+  findFreshWriteAuthViolations,
+  findLegacyTooltipViolations,
+  findNonApiAuthorizeViolations,
   findSignalPropBagViolations,
   findSuppressionViolations,
   findTestContractViolations,
+  findUnpooledCoordinationViolations,
+  findUnsafeShellRunnerViolations,
   hasControlledInputOnInput,
   hasRawSelectElement,
   hasRawTextareaElement,
@@ -19,6 +23,14 @@ describe("Kabiro hygiene checks", () => {
       source: `import type { Accessor } from "solid-js";\ninterface GiantProps {\n${Array.from(
         { length: 16 },
         (_, i) => `  s${i}: Accessor<string>;`,
+      ).join("\n")}\n}\n`,
+      expected: "exceeds 15 Accessor props (16)",
+    },
+    {
+      name: "rejects interface with >15 SourceAccessor props",
+      source: `import type { SourceAccessor } from "solid-js";\ninterface GiantSourceProps {\n${Array.from(
+        { length: 16 },
+        (_, i) => `  s${i}: SourceAccessor<string>;`,
       ).join("\n")}\n}\n`,
       expected: "exceeds 15 Accessor props (16)",
     },
@@ -123,40 +135,117 @@ describe("Kabiro hygiene checks", () => {
 
   test.each([
     {
-      name: "flags regular TS function exceeding 120 LOC",
-      file: "apps/kabiro/src/demo/helper.ts",
-      source: `export function tooLong() {\n${"  const x = 1;\n".repeat(122)}  return 1;\n}\n`,
-      expected: 125,
+      name: "flags direct database.coordination() call",
+      source: `const sql = database.coordination();\nawait sql\`SELECT 1\`;`,
+      expected: 1,
     },
     {
-      name: "allows Solid component up to 250 LOC",
-      file: "apps/kabiro/src/demo/view.tsx",
-      source: `export function GoodView() {\n${"  const x = 1;\n".repeat(200)}  return <div />;\n}\n`,
+      name: "allows pooled withAdvisoryLock helper",
+      source: `await withAdvisoryLock(database, "k", async (sql) => sql\`SELECT 1\`);`,
       expected: 0,
     },
-    {
-      name: "flags Solid component exceeding 250 LOC",
-      file: "apps/kabiro/src/demo/view.tsx",
-      source: `export function HugeView() {\n${"  const x = 1;\n".repeat(252)}  return <div />;\n}\n`,
-      expected: 255,
-    },
-  ])("$name", ({ file, source, expected }) => {
-    expect(findMaxExcessiveTSFunctionLines(file, source)).toBe(expected);
+  ])("$name", ({ source, expected }) => {
+    expect(findUnpooledCoordinationViolations("apps/kabiro/src/demo/a.ts", source)).toHaveLength(
+      expected,
+    );
   });
 
   test.each([
     {
-      name: "flags Go function exceeding 120 LOC",
-      source: `package demo\nfunc longFn() {\n${"\tx := 1\n".repeat(125)}}\n`,
-      expected: 127,
+      name: "flags ...process.env spread inside Bun.spawn",
+      source: `Bun.spawn(["/bin/sh", "-c", script], { env: { ...process.env, FOO: "1" } });`,
+      expected: 1,
     },
     {
-      name: "allows Go function within 120 LOC",
-      source: `package demo\nfunc shortFn() {\n${"\tx := 1\n".repeat(20)}}\n`,
+      name: "flags JSON.stringify inside shell script template",
+      source: `const s = ["set -euo pipefail", \`cd "$WORKDIR"/\${JSON.stringify(dir)}\`].join("\\n");`,
+      expected: 1,
+    },
+    {
+      name: "allows allowlisted env and single-quote shell escaping",
+      source: `Bun.spawn(["/bin/sh", "-c", \`set -euo pipefail\\ncd "\${shellQuote(dir)}"\`], { env: { PATH: "/usr/bin" } });`,
       expected: 0,
     },
   ])("$name", ({ source, expected }) => {
-    expect(findMaxExcessiveGoFunctionLines(source)).toBe(expected);
+    expect(
+      findUnsafeShellRunnerViolations("apps/kabiro/src/deploy-targets/runner.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags authorizeAPI used for /runtime/ route",
+      source: `async function upgradePreview(url: URL, request: Request) {\n  if (url.pathname.match(/^\\/runtime\\/([0-9a-f-]+)\\/desktop\\/vnc$/)) {\n    await accessController.authorizeAPI(request, userID);\n  }\n}`,
+      expected: 1,
+    },
+    {
+      name: "allows requireRuntime used for /runtime/ route",
+      source: `async function upgradePreview(url: URL, request: Request) {\n  if (url.pathname.match(/^\\/runtime\\/([0-9a-f-]+)\\/desktop\\/vnc$/)) {\n    await accessController.requireRuntime(userID, attemptID, "app");\n  }\n}`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findNonApiAuthorizeViolations("apps/kabiro/src/server/transport.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags sensitive server function using kabiroWrite instead of kabiroFreshWrite",
+      source: `export const saveModelConnection = createServerFn({ method: "POST" }).handler(async (input) => kabiroWrite(async () => input));`,
+      expected: 1,
+    },
+    {
+      name: "allows sensitive server function using kabiroFreshWrite",
+      source: `export const saveModelConnection = createServerFn({ method: "POST" }).handler(async (input) => kabiroFreshWrite(async () => input));`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findFreshWriteAuthViolations("apps/kabiro/src/server-functions/models.ts", source),
+    ).toHaveLength(expected);
+  });
+
+  test.each([
+    {
+      name: "flags legacy data-tooltip attribute",
+      source: `<button data-tooltip="Save">Save</button>`,
+      expected: 1,
+    },
+    {
+      name: "allows accessible data-tip attribute",
+      source: `<button data-tip="Save">Save</button>`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(findLegacyTooltipViolations("apps/kabiro/src/demo/view.tsx", source)).toHaveLength(
+      expected,
+    );
+  });
+
+  test.each([
+    {
+      name: "flags browser gateway exec.Command without privilege drop",
+      source: `package browser\nfunc runUnsafe() {\n\tcmd := exec.Command("/bin/sh", "-c", "id")\n\t_ = cmd.Run()\n}\n`,
+      expected: 1,
+    },
+    {
+      name: "allows browser gateway exec.Command with prepareNativeBrowserProcess",
+      source: `package browser\nfunc runSafe() {\n\tcmd := exec.Command("/bin/sh", "-c", "id")\n\tprepareNativeBrowserProcess(cmd)\n\t_ = cmd.Run()\n}\n`,
+      expected: 0,
+    },
+    {
+      name: "allows browser gateway exec.Command with prepareDesktopProcess",
+      source: `package browser\nfunc runSafeDesktop() {\n\tcmd := exec.CommandContext(ctx, bin, args...)\n\tprepareDesktopProcess(cmd)\n\t_ = cmd.Run()\n}\n`,
+      expected: 0,
+    },
+  ])("$name", ({ source, expected }) => {
+    expect(
+      findBrowserGatewayRootExecViolations(
+        "services/runtime-connector/internal/browser/desktop_driver.go",
+        source,
+      ),
+    ).toHaveLength(expected);
   });
 
   test.each([

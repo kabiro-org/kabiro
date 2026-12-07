@@ -176,6 +176,41 @@ export async function viewMCPLibraryIn(
   });
 }
 
+type MCPSaveInput = typeof mcpSaveInput._output;
+
+async function ensureMCPLibraryEntryIn(
+  sql: DatabaseTransaction,
+  db: ReturnType<typeof drizzleTransaction>,
+  userId: string,
+  input: MCPSaveInput,
+) {
+  const [old] = await db.select().from(mcpLibrary).where(eq(mcpLibrary.id, input.libraryId));
+  if (old) {
+    await authorizeIn(sql, old.id, userId);
+    const expectedProjectId = input.scope === "project" ? input.projectId : null;
+    if (old.scope !== input.scope || old.projectId !== expectedProjectId)
+      throw new CommandError(
+        "conflict",
+        "MCP ownership cannot change; create a separate shared definition",
+      );
+    return;
+  }
+  await db.insert(mcpLibrary).values({
+    id: input.libraryId,
+    scope: input.scope,
+    ownerId: input.scope === "personal" ? userId : null,
+    projectId: input.scope === "project" ? (input.projectId ?? null) : null,
+  });
+  if (input.content.provider === "custom")
+    await initializeLibraryCoverIn(
+      sql,
+      "mcp",
+      input.libraryId,
+      defaultLibraryCover(input.libraryId),
+      userId,
+    );
+}
+
 export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown, userId: string) {
   const input = mcpSaveInput.parse(value);
   return database.client.begin(async (sql) => {
@@ -184,33 +219,7 @@ export async function saveMCPLibraryEntry(database: MCPDatabase, value: unknown,
     if (!hasScopeManagerAccess(access, input.scope, input.projectId))
       throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
     await lockMCPKeyIn(sql, `mcp-entry:${input.libraryId}`);
-    const [old] = await db.select().from(mcpLibrary).where(eq(mcpLibrary.id, input.libraryId));
-    if (old) {
-      await authorizeIn(sql, old.id, userId);
-      if (
-        old.scope !== input.scope ||
-        old.projectId !== (input.scope === "project" ? input.projectId : null)
-      )
-        throw new CommandError(
-          "conflict",
-          "MCP ownership cannot change; create a separate shared definition",
-        );
-    } else {
-      await db.insert(mcpLibrary).values({
-        id: input.libraryId,
-        scope: input.scope,
-        ownerId: input.scope === "personal" ? userId : null,
-        projectId: input.scope === "project" ? (input.projectId ?? null) : null,
-      });
-      if (input.content.provider === "custom")
-        await initializeLibraryCoverIn(
-          sql,
-          "mcp",
-          input.libraryId,
-          defaultLibraryCover(input.libraryId),
-          userId,
-        );
-    }
+    await ensureMCPLibraryEntryIn(sql, db, userId, input);
     const content = mcpDefinition.parse(input.content);
     const digest = mcpDigest(content);
     const [replay] = await db

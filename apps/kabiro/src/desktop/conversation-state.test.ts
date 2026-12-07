@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
-import { splitInlineCode } from "../interview-options";
+import { splitInlineCode } from "../conversations/client";
 import type { ConversationView } from "../project-agent/contracts";
 import { createConversationSelection } from "../project-agent/selection";
 import {

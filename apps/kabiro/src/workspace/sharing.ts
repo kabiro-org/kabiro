@@ -21,6 +21,35 @@ type Database = ReturnType<typeof createDatabase>;
 
 const SHARE_DECISION_KIND = "workspace.share_decision";
 
+async function loadExistingShareDecision(
+  db: ReturnType<typeof drizzleTransaction>,
+  idempotencyKey: string,
+  actorID: string,
+  input: ReturnType<typeof workspaceShareInput.parse>,
+) {
+  const [previous] = await db
+    .select({
+      workspaceID: operation.scopeId,
+      userID: query<string>`${operation.payload}->>'userId'`,
+      actorID: operation.createdBy,
+      permission: query<"observe" | "collaborate" | null>`${operation.payload}->>'permission'`,
+      expectedVersion: query<string>`${operation.payload}->>'expectedVersion'`,
+      result: operation.result,
+    })
+    .from(operation)
+    .where(eq(operation.idempotencyKey, idempotencyKey));
+  if (!previous) return null;
+  if (
+    previous.workspaceID !== input.workspaceID ||
+    previous.userID !== input.userID ||
+    previous.actorID !== actorID ||
+    previous.permission !== input.permission ||
+    Number(previous.expectedVersion) !== input.expectedVersion
+  )
+    throw new CommandError("conflict", "This sharing command already records a different decision");
+  return workspaceShareView.parse(previous.result);
+}
+
 export function createWorkspaceSharing(
   database: Database,
   revoke: (workspaceID: string, userID: string) => void | Promise<void>,
@@ -129,33 +158,8 @@ export function createWorkspaceSharing(
         if (input.userID === actorID)
           throw new CommandError("conflict", "The owner cannot remove their own Workspace access");
         const idempotencyKey = `${SHARE_DECISION_KIND}:${input.commandID}`;
-        const [previous] = await db
-          .select({
-            workspaceID: operation.scopeId,
-            userID: query<string>`${operation.payload}->>'userId'`,
-            actorID: operation.createdBy,
-            permission: query<
-              "observe" | "collaborate" | null
-            >`${operation.payload}->>'permission'`,
-            expectedVersion: query<string>`${operation.payload}->>'expectedVersion'`,
-            result: operation.result,
-          })
-          .from(operation)
-          .where(eq(operation.idempotencyKey, idempotencyKey));
-        if (previous) {
-          if (
-            previous.workspaceID !== input.workspaceID ||
-            previous.userID !== input.userID ||
-            previous.actorID !== actorID ||
-            previous.permission !== input.permission ||
-            Number(previous.expectedVersion) !== input.expectedVersion
-          )
-            throw new CommandError(
-              "conflict",
-              "This sharing command already records a different decision",
-            );
-          return workspaceShareView.parse(previous.result);
-        }
+        const existing = await loadExistingShareDecision(db, idempotencyKey, actorID, input);
+        if (existing) return existing;
         // Removal still works after a member lost Project access. New grants do not elevate it.
         if (input.permission !== null)
           await projectDevelopmentAuthorityIn(sql, input.userID, workspace.projectID);

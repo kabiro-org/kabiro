@@ -130,6 +130,101 @@ export function createSubstrateVerification(
     };
     return createSubstrateExecution(database, hub, secret, bound, shutdownCoding, editor);
   }
+  async function hasRetryablePredecessor(
+    db: ReturnType<typeof drizzleTransaction>,
+    verificationID: string,
+    previousAttemptID: string,
+  ) {
+    const [replacement] = await db
+      .select({ id: verification.id })
+      .from(verification)
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, previousAttemptID))
+      .where(
+        and(
+          eq(verification.id, verificationID),
+          isNull(verification.runtimeAttemptId),
+          eq(verification.state, "pending"),
+          eq(runtimeAttempt.verificationId, verification.id),
+          eq(runtimeAttempt.state, "stopped"),
+          isNotNull(runtimeAttempt.deletedAt),
+          exists(
+            db
+              .select({ id: auditEvent.id })
+              .from(auditEvent)
+              .where(
+                and(
+                  eq(auditEvent.kind, "usage.policy_command"),
+                  eq(auditEvent.scopeType, "execution_policy"),
+                  eq(
+                    auditEvent.scopeId,
+                    query`'checks-bootstrap-retry:' || ${verification.changeId}::text`,
+                  ),
+                  eq(
+                    query`${auditEvent.payload}->'input'->>'verificationID'`,
+                    query`${verification.id}::text`,
+                  ),
+                  eq(
+                    query`${auditEvent.payload}->'input'->>'runtimeAttemptID'`,
+                    query`${runtimeAttempt.id}::text`,
+                  ),
+                  eq(
+                    query`${auditEvent.payload}->'result'->>'runtimeAttemptID'`,
+                    query`${runtimeAttempt.id}::text`,
+                  ),
+                  eq(query`${auditEvent.payload}->'result'->>'state'`, "failed"),
+                ),
+              ),
+          ),
+        ),
+      );
+    return Boolean(replacement);
+  }
+
+  async function resolveVerificationPlan(
+    sql: Database["client"],
+    verificationID: string,
+    userID: string,
+  ) {
+    const db = drizzleTransaction(sql);
+    const [previous] = await db
+      .select({
+        attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
+        generation: substrateProvision.generation,
+        intent: query<Provision["intent"]>`${substrateProvision.intent}`,
+      })
+      .from(substrateProvision)
+      .where(
+        and(
+          eq(substrateProvision.ownerId, verificationID),
+          eq(substrateProvision.kind, "verification"),
+        ),
+      )
+      .orderBy(desc(substrateProvision.generation))
+      .limit(1);
+    // A saved explicit retry releases only its exact cleaned-up predecessor.
+    // Provisioning without an Attempt, lost replies and retained executions
+    // continue observing their original names, never allocate a successor.
+    const replacement = previous
+      ? await hasRetryablePredecessor(db, verificationID, previous.attemptID)
+      : false;
+    const prior = replacement ? undefined : previous;
+    const selectedConfiguration = prior
+      ? retainedSubstrateConfiguration(config, prior.intent.configuration)
+      : config;
+    const generation = replacement ? (previous?.generation ?? 0) + 1 : (prior?.generation ?? 1);
+    const attemptID = runtimeIdentity(verificationID, generation).attemptID;
+    const scope = await sql.begin((tx) =>
+      substrateVerificationAuthorityIn(tx, config.projectID, verificationID, userID, attemptID),
+    );
+    if (!prior) await capacity?.requireReady(substrateResourceReservation(selectedConfiguration));
+    const environment = prior?.intent.environment ??
+      (await readProjectEnvironmentIn(sql, config.projectID, "development")) ?? {
+        version: 0,
+        secretKey: null,
+      };
+    return { prior, selectedConfiguration, generation, attemptID, scope, environment };
+  }
+
   return {
     async forAttempt(attemptID: string) {
       const [row] = await database.db
@@ -175,98 +270,13 @@ export function createSubstrateVerification(
         database,
         `native-verification:${verificationID}`,
         async (sql) => {
-          const db = drizzleTransaction(sql);
           await assertCurrentSubstrateDatabase(
             sql,
             config.database,
             "Native Verification database differs from its configuration",
           );
-          const [previous] = await db
-            .select({
-              attemptID: query<string>`${substrateProvision.runtimeAttemptId}`,
-              generation: substrateProvision.generation,
-              intent: query<Provision["intent"]>`${substrateProvision.intent}`,
-            })
-            .from(substrateProvision)
-            .where(
-              and(
-                eq(substrateProvision.ownerId, verificationID),
-                eq(substrateProvision.kind, "verification"),
-              ),
-            )
-            .orderBy(desc(substrateProvision.generation))
-            .limit(1);
-          // A saved explicit retry releases only its exact cleaned-up predecessor.
-          // Provisioning without an Attempt, lost replies and retained executions
-          // continue observing their original names, never allocate a successor.
-          const [replacement] = previous
-            ? await db
-                .select({ id: verification.id })
-                .from(verification)
-                .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, previous.attemptID))
-                .where(
-                  and(
-                    eq(verification.id, verificationID),
-                    isNull(verification.runtimeAttemptId),
-                    eq(verification.state, "pending"),
-                    eq(runtimeAttempt.verificationId, verification.id),
-                    eq(runtimeAttempt.state, "stopped"),
-                    isNotNull(runtimeAttempt.deletedAt),
-                    exists(
-                      db
-                        .select({ id: auditEvent.id })
-                        .from(auditEvent)
-                        .where(
-                          and(
-                            eq(auditEvent.kind, "usage.policy_command"),
-                            eq(auditEvent.scopeType, "execution_policy"),
-                            eq(
-                              auditEvent.scopeId,
-                              query`'checks-bootstrap-retry:' || ${verification.changeId}::text`,
-                            ),
-                            eq(
-                              query`${auditEvent.payload}->'input'->>'verificationID'`,
-                              query`${verification.id}::text`,
-                            ),
-                            eq(
-                              query`${auditEvent.payload}->'input'->>'runtimeAttemptID'`,
-                              query`${runtimeAttempt.id}::text`,
-                            ),
-                            eq(
-                              query`${auditEvent.payload}->'result'->>'runtimeAttemptID'`,
-                              query`${runtimeAttempt.id}::text`,
-                            ),
-                            eq(query`${auditEvent.payload}->'result'->>'state'`, "failed"),
-                          ),
-                        ),
-                    ),
-                  ),
-                )
-            : [];
-          const prior = replacement ? undefined : previous;
-          const selectedConfiguration = prior
-            ? retainedSubstrateConfiguration(config, prior.intent.configuration)
-            : config;
-          const generation = replacement
-            ? (previous?.generation ?? 0) + 1
-            : (prior?.generation ?? 1);
-          const attemptID = runtimeIdentity(verificationID, generation).attemptID;
-          const scope = await sql.begin((tx) =>
-            substrateVerificationAuthorityIn(
-              tx,
-              config.projectID,
-              verificationID,
-              userID,
-              attemptID,
-            ),
-          );
-          if (!prior)
-            await capacity?.requireReady(substrateResourceReservation(selectedConfiguration));
-          const environment = prior?.intent.environment ??
-            (await readProjectEnvironmentIn(sql, config.projectID, "development")) ?? {
-              version: 0,
-              secretKey: null,
-            };
+          const { prior, selectedConfiguration, generation, attemptID, scope, environment } =
+            await resolveVerificationPlan(sql, verificationID, userID);
           const atespace = substrateAtespaceName(attemptID, selectedConfiguration.atespace);
           const forgeURL = new URL(substrateRepositoryCloneURL(scope.repository, config)).origin;
           const nativeProject = await nativeProjectConfiguration(

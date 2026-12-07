@@ -115,6 +115,266 @@ function matchesRestoreAuth(
   );
 }
 
+type RestoreReceipt = z.infer<typeof restoreCommitSchema>;
+type RestoreAuth = {
+  auth: string | undefined;
+  actorHeader: string | null;
+  generationHeader: string | null;
+};
+
+async function respondForActorOwnedLease(
+  sql: DatabaseTransaction,
+  initialState: Extract<ReturnType<typeof classifySourceLease>, { owner: "actor" }>,
+  attempt: RestoreAttempt & { actorUID: string },
+  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
+  receipt: RestoreReceipt | null,
+  requestURL: string,
+): Promise<Response> {
+  if (
+    initialState.phase === "actor-live" &&
+    initialState.actorUID === attempt.actorUID &&
+    !receipt &&
+    !inputStop &&
+    !new URL(requestURL).search
+  ) {
+    // A native ROOTFS wake already contains this Actor's canonical
+    // checkout. Authorize its retained private import identity, never
+    // offer the obsolete initial seed for another materialization.
+    const role = await readSourceWriter(initialState, sql);
+    return Response.json(
+      {
+        version: 2,
+        retained: true,
+        actorUID: attempt.actorUID,
+        writerEpoch: initialState.writerEpoch,
+        changeWriterEpoch: role.epoch,
+        readOnly: !role.writable,
+        checkpoint: null,
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
+  }
+  // A lost ACK can only confirm the same committed grant. GET never
+  // replays a checkpoint over a tree this Actor may already have changed.
+  if (
+    !receipt ||
+    initialState.phase !== "actor-live" ||
+    initialState.actorUID !== attempt.actorUID ||
+    initialState.writerEpoch !== receipt.writerEpoch ||
+    initialState.checkpoint?.id !== receipt.checkpointID
+  )
+    return new Response(null, { status: 409 });
+  const role = await readSourceWriter(initialState, sql);
+  return Response.json(
+    {
+      version: 2,
+      actorUID: attempt.actorUID,
+      ...receipt,
+      changeWriterEpoch: role.epoch,
+      readOnly: Boolean(inputStop) || !role.writable,
+    },
+    { headers: { "cache-control": "no-store" } },
+  );
+}
+
+async function verifyInitialRestoreLease(
+  deps: RestoreEndpointDeps,
+  attemptID: string,
+  credentials: RestoreAuth,
+  receipt: RestoreReceipt | null,
+  requestURL: string,
+) {
+  return deps.database.client.begin(async (sql) => {
+    const attempt = await loadRestoreAttempt(sql, attemptID, true);
+    if (
+      !matchesRestoreAuth(
+        attempt,
+        credentials.auth,
+        credentials.actorHeader,
+        credentials.generationHeader,
+      )
+    )
+      return { response: new Response(null, { status: 403 }) };
+    const inputStop = await nativeInputStopIn(sql, attemptID);
+    if (inputStop && (!inputStop.resumed || inputStop.completed))
+      return { response: new Response(null, { status: 409 }) };
+    if (!inputStop) {
+      const principal = await substrateRuntimePrincipalIn(sql, attemptID);
+      await substrateWorkspaceGrantIn(deps.database, sql, attempt.workspaceID, principal);
+    }
+    const initialRow = await readSourceLease(attempt.workspaceID, sql);
+    if (!initialRow) return { response: new Response(null, { status: 409 }) };
+    const initialState = classifySourceLease(initialRow);
+    if (initialState.owner === "actor") {
+      return {
+        response: await respondForActorOwnedLease(
+          sql,
+          initialState,
+          attempt,
+          inputStop,
+          receipt,
+          requestURL,
+        ),
+      };
+    }
+    await requireSourceRecipient(initialState, attempt.actorUID, sql);
+    return {
+      response: null,
+      attempt,
+      inputStop,
+      state: initialState,
+    };
+  });
+}
+
+async function validateFrozenCheckpointProvenance(
+  owner: Parameters<Parameters<typeof withSourceLock>[3]>[0],
+  attempt: RestoreAttempt & { actorUID: string },
+  state: Extract<ReturnType<typeof classifySourceLease>, { phase: "service-frozen" }>,
+  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
+  plannedEpoch: number,
+): Promise<boolean> {
+  if (
+    inputStop &&
+    (state.checkpoint.id !== inputStop.sourceCheckpointID ||
+      plannedEpoch !== inputStop.sourceWriterEpoch)
+  )
+    return false;
+  if (state.checkpoint.actorUID === null) {
+    return Boolean(
+      !inputStop &&
+        state.seedConfirmedAt &&
+        state.seed &&
+        state.checkpoint.seedID === state.seed.id &&
+        state.seed.workspaceID === attempt.workspaceID,
+    );
+  }
+  if (state.checkpoint.actorUID === attempt.actorUID) return true;
+  const [predecessor] = await drizzleTransaction(owner)
+    .select({ actorUID: runtimeAttempt.actorUid })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.workspaceId, attempt.workspaceID),
+        expression`${runtimeAttempt.generation}<${attempt.generation}`,
+        eq(runtimeAttempt.state, "stopped"),
+        expression`${runtimeAttempt.deletedAt} IS NOT NULL`,
+        eq(runtimeAttempt.actorUid, state.checkpoint.actorUID),
+      ),
+    );
+  return Boolean(predecessor);
+}
+
+async function commitRestoreReceipt(
+  deps: RestoreEndpointDeps,
+  attemptID: string,
+  credentials: RestoreAuth,
+  frozenState: Extract<ReturnType<typeof classifySourceLease>, { phase: "service-frozen" }>,
+  plannedEpoch: number,
+  receipt: RestoreReceipt,
+) {
+  if (receipt.checkpointID !== frozenState.checkpoint.id || receipt.writerEpoch !== plannedEpoch)
+    return new Response(null, { status: 409 });
+  await verifiedManifest(deps.objects, frozenState.checkpoint);
+  await deps.hosts.stopHost(frozenState.workspaceID);
+  return deps.database.client.begin(async (sql) => {
+    const current = await loadRestoreAttempt(sql, attemptID, true);
+    if (
+      !matchesRestoreAuth(
+        current,
+        credentials.auth,
+        credentials.actorHeader,
+        credentials.generationHeader,
+      )
+    )
+      return new Response(null, { status: 403 });
+    const currentInputStop = await nativeInputStopIn(sql, attemptID);
+    if (currentInputStop && (!currentInputStop.resumed || currentInputStop.completed))
+      return new Response(null, { status: 409 });
+    if (
+      currentInputStop &&
+      (frozenState.checkpoint.id !== currentInputStop.sourceCheckpointID ||
+        plannedEpoch !== currentInputStop.sourceWriterEpoch)
+    )
+      return new Response(null, { status: 409 });
+    if (!currentInputStop) {
+      const principal = await substrateRuntimePrincipalIn(sql, attemptID);
+      await substrateWorkspaceGrantIn(deps.database, sql, current.workspaceID, principal);
+    }
+    await requireSourceRecipient(frozenState, current.actorUID, sql);
+    const role = await readSourceWriter(
+      { ...frozenState, writable: true, writerEpoch: plannedEpoch },
+      sql,
+    );
+    await transferSourceOwner(frozenState, "actor", deps.revoke, sql, current.actorUID);
+    // This durable writer grant precedes the ACK. Cold entry or
+    // cold Work entry requires that exact confirmation.
+    return Response.json(
+      {
+        version: 2,
+        actorUID: current.actorUID,
+        ...receipt,
+        changeWriterEpoch: role.epoch,
+        readOnly: Boolean(currentInputStop) || !role.writable,
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
+  });
+}
+
+async function serveRestoreManifestOrChunk(
+  deps: RestoreEndpointDeps,
+  request: Request,
+  attempt: RestoreAttempt & { actorUID: string },
+  state: Extract<ReturnType<typeof classifySourceLease>, { phase: "service-frozen" }>,
+  inputStop: Awaited<ReturnType<typeof nativeInputStopIn>>,
+  plannedEpoch: number,
+  owner: Parameters<Parameters<typeof withSourceLock>[3]>[0],
+) {
+  const url = new URL(request.url);
+  const chunk = url.searchParams.get("chunk");
+  if (chunk === null) {
+    await verifiedManifest(deps.objects, state.checkpoint);
+    const role = await readSourceWriter(
+      { ...state, writable: true, writerEpoch: plannedEpoch },
+      owner,
+    );
+    return Response.json(
+      {
+        version: 2,
+        actorUID: attempt.actorUID,
+        checkpointActorUID: state.checkpoint.actorUID,
+        checkpointSeedID: state.checkpoint.seedID ?? null,
+        writerEpoch: plannedEpoch,
+        changeWriterEpoch: role.epoch,
+        readOnly: Boolean(inputStop) || !role.writable,
+        checkpoint: state.checkpoint,
+        ...(inputStop ? { inputStop: inputStop.assignment } : {}),
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
+  }
+  if (
+    !/^\d{1,4}$/.test(chunk) ||
+    request.headers.get("X-Kabiro-Source-Writer-Epoch") !== String(plannedEpoch) ||
+    url.searchParams.get("checkpoint") !== state.checkpoint.id ||
+    Number(chunk) >= state.checkpoint.bundle.chunks.length
+  )
+    return new Response(null, { status: 409 });
+  return new Response(
+    new Uint8Array(
+      checkedBundle(
+        await deps.objects.read(objectKey(state.checkpoint, `chunk-${Number(chunk)}`)),
+        state.checkpoint,
+        Number(chunk),
+      ),
+    ).buffer,
+    {
+      headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
+    },
+  );
+}
+
 export async function handleSourceRestoreEndpoint(
   deps: RestoreEndpointDeps,
   request: Request,
@@ -140,15 +400,24 @@ export async function handleSourceRestoreEndpoint(
       : null;
   if (commit && !commit.success) return new Response(null, { status: 400 });
 
-  const auth = request.headers.get("authorization")?.replace(/^Bearer /, "");
-  const actorHeader = request.headers.get("X-Kabiro-Runtime-Actor-UID");
-  const generationHeader = request.headers.get("X-Kabiro-Runtime-Generation");
+  const credentials: RestoreAuth = {
+    auth: request.headers.get("authorization")?.replace(/^Bearer /, ""),
+    actorHeader: request.headers.get("X-Kabiro-Runtime-Actor-UID"),
+    generationHeader: request.headers.get("X-Kabiro-Runtime-Generation"),
+  };
 
   // Phase 1: Short read transaction committed before acquiring the Source lock.
   const initialAttempt = await deps.database.client.begin((sql) =>
     loadRestoreAttempt(sql, attemptID, false),
   );
-  if (!matchesRestoreAuth(initialAttempt, auth, actorHeader, generationHeader))
+  if (
+    !matchesRestoreAuth(
+      initialAttempt,
+      credentials.auth,
+      credentials.actorHeader,
+      credentials.generationHeader,
+    )
+  )
     return new Response(null, { status: 403 });
 
   const receipt = commit?.success ? commit.data : null;
@@ -160,79 +429,13 @@ export async function handleSourceRestoreEndpoint(
     initialAttempt.workspaceID,
     deps.database.client,
     async (owner) => {
-      const verified = await deps.database.client.begin(async (sql) => {
-        const attempt = await loadRestoreAttempt(sql, attemptID, true);
-        if (!matchesRestoreAuth(attempt, auth, actorHeader, generationHeader))
-          return { response: new Response(null, { status: 403 }) };
-        const inputStop = await nativeInputStopIn(sql, attemptID);
-        if (inputStop && (!inputStop.resumed || inputStop.completed))
-          return { response: new Response(null, { status: 409 }) };
-        if (!inputStop) {
-          const principal = await substrateRuntimePrincipalIn(sql, attemptID);
-          await substrateWorkspaceGrantIn(deps.database, sql, attempt.workspaceID, principal);
-        }
-        const initialRow = await readSourceLease(attempt.workspaceID, sql);
-        if (!initialRow) return { response: new Response(null, { status: 409 }) };
-        const initialState = classifySourceLease(initialRow);
-        if (
-          initialState.phase === "actor-live" &&
-          initialState.actorUID === attempt.actorUID &&
-          !receipt &&
-          !inputStop &&
-          !new URL(request.url).search
-        ) {
-          // A native ROOTFS wake already contains this Actor's canonical
-          // checkout. Authorize its retained private import identity, never
-          // offer the obsolete initial seed for another materialization.
-          const role = await readSourceWriter(initialState, sql);
-          return {
-            response: Response.json(
-              {
-                version: 2,
-                retained: true,
-                actorUID: attempt.actorUID,
-                writerEpoch: initialState.writerEpoch,
-                changeWriterEpoch: role.epoch,
-                readOnly: !role.writable,
-                checkpoint: null,
-              },
-              { headers: { "cache-control": "no-store" } },
-            ),
-          };
-        }
-        if (initialState.owner === "actor") {
-          // A lost ACK can only confirm the same committed grant. GET never
-          // replays a checkpoint over a tree this Actor may already have changed.
-          if (
-            !receipt ||
-            initialState.phase !== "actor-live" ||
-            initialState.actorUID !== attempt.actorUID ||
-            initialState.writerEpoch !== receipt.writerEpoch ||
-            initialState.checkpoint?.id !== receipt.checkpointID
-          )
-            return { response: new Response(null, { status: 409 }) };
-          const role = await readSourceWriter(initialState, sql);
-          return {
-            response: Response.json(
-              {
-                version: 2,
-                actorUID: attempt.actorUID,
-                ...receipt,
-                changeWriterEpoch: role.epoch,
-                readOnly: Boolean(inputStop) || !role.writable,
-              },
-              { headers: { "cache-control": "no-store" } },
-            ),
-          };
-        }
-        await requireSourceRecipient(initialState, attempt.actorUID, sql);
-        return {
-          response: null,
-          attempt,
-          inputStop,
-          state: initialState,
-        };
-      });
+      const verified = await verifyInitialRestoreLease(
+        deps,
+        attemptID,
+        credentials,
+        receipt,
+        request.url,
+      );
       if (verified.response) return verified.response;
 
       const { attempt, inputStop } = verified;
@@ -254,119 +457,20 @@ export async function handleSourceRestoreEndpoint(
       if (state.phase !== "service-frozen") return new Response(null, { status: 409 });
       const plannedEpoch = state.writerEpoch + 1;
       if (
-        inputStop &&
-        (state.checkpoint.id !== inputStop.sourceCheckpointID ||
-          plannedEpoch !== inputStop.sourceWriterEpoch)
+        !(await validateFrozenCheckpointProvenance(owner, attempt, state, inputStop, plannedEpoch))
       )
         return new Response(null, { status: 409 });
-      if (state.checkpoint.actorUID === null) {
-        if (
-          inputStop ||
-          !state.seedConfirmedAt ||
-          !state.seed ||
-          state.checkpoint.seedID !== state.seed.id ||
-          state.seed.workspaceID !== attempt.workspaceID
-        )
-          return new Response(null, { status: 409 });
-      } else if (state.checkpoint.actorUID !== attempt.actorUID) {
-        const [predecessor] = await drizzleTransaction(owner)
-          .select({ actorUID: runtimeAttempt.actorUid })
-          .from(runtimeAttempt)
-          .where(
-            and(
-              eq(runtimeAttempt.workspaceId, attempt.workspaceID),
-              expression`${runtimeAttempt.generation}<${attempt.generation}`,
-              eq(runtimeAttempt.state, "stopped"),
-              expression`${runtimeAttempt.deletedAt} IS NOT NULL`,
-              eq(runtimeAttempt.actorUid, state.checkpoint.actorUID),
-            ),
-          );
-        if (!predecessor) return new Response(null, { status: 409 });
-      }
       if (receipt) {
-        if (receipt.checkpointID !== state.checkpoint.id || receipt.writerEpoch !== plannedEpoch)
-          return new Response(null, { status: 409 });
-        await verifiedManifest(deps.objects, state.checkpoint);
-        await deps.hosts.stopHost(attempt.workspaceID);
-        const frozenState = state;
-        return deps.database.client.begin(async (sql) => {
-          const current = await loadRestoreAttempt(sql, attemptID, true);
-          if (!matchesRestoreAuth(current, auth, actorHeader, generationHeader))
-            return new Response(null, { status: 403 });
-          const currentInputStop = await nativeInputStopIn(sql, attemptID);
-          if (currentInputStop && (!currentInputStop.resumed || currentInputStop.completed))
-            return new Response(null, { status: 409 });
-          if (
-            currentInputStop &&
-            (frozenState.checkpoint.id !== currentInputStop.sourceCheckpointID ||
-              plannedEpoch !== currentInputStop.sourceWriterEpoch)
-          )
-            return new Response(null, { status: 409 });
-          if (!currentInputStop) {
-            const principal = await substrateRuntimePrincipalIn(sql, attemptID);
-            await substrateWorkspaceGrantIn(deps.database, sql, current.workspaceID, principal);
-          }
-          await requireSourceRecipient(frozenState, current.actorUID, sql);
-          const role = await readSourceWriter(
-            { ...frozenState, writable: true, writerEpoch: plannedEpoch },
-            sql,
-          );
-          await transferSourceOwner(frozenState, "actor", deps.revoke, sql, current.actorUID);
-          // This durable writer grant precedes the ACK. Cold entry or
-          // cold Work entry requires that exact confirmation.
-          return Response.json(
-            {
-              version: 2,
-              actorUID: current.actorUID,
-              ...receipt,
-              changeWriterEpoch: role.epoch,
-              readOnly: Boolean(currentInputStop) || !role.writable,
-            },
-            { headers: { "cache-control": "no-store" } },
-          );
-        });
+        return commitRestoreReceipt(deps, attemptID, credentials, state, plannedEpoch, receipt);
       }
-      const url = new URL(request.url);
-      const chunk = url.searchParams.get("chunk");
-      if (chunk === null) {
-        await verifiedManifest(deps.objects, state.checkpoint);
-        const role = await readSourceWriter(
-          { ...state, writable: true, writerEpoch: plannedEpoch },
-          owner,
-        );
-        return Response.json(
-          {
-            version: 2,
-            actorUID: attempt.actorUID,
-            checkpointActorUID: state.checkpoint.actorUID,
-            checkpointSeedID: state.checkpoint.seedID ?? null,
-            writerEpoch: plannedEpoch,
-            changeWriterEpoch: role.epoch,
-            readOnly: Boolean(inputStop) || !role.writable,
-            checkpoint: state.checkpoint,
-            ...(inputStop ? { inputStop: inputStop.assignment } : {}),
-          },
-          { headers: { "cache-control": "no-store" } },
-        );
-      }
-      if (
-        !/^\d{1,4}$/.test(chunk) ||
-        request.headers.get("X-Kabiro-Source-Writer-Epoch") !== String(plannedEpoch) ||
-        url.searchParams.get("checkpoint") !== state.checkpoint.id ||
-        Number(chunk) >= state.checkpoint.bundle.chunks.length
-      )
-        return new Response(null, { status: 409 });
-      return new Response(
-        new Uint8Array(
-          checkedBundle(
-            await deps.objects.read(objectKey(state.checkpoint, `chunk-${Number(chunk)}`)),
-            state.checkpoint,
-            Number(chunk),
-          ),
-        ).buffer,
-        {
-          headers: { "content-type": "application/octet-stream", "cache-control": "no-store" },
-        },
+      return serveRestoreManifestOrChunk(
+        deps,
+        request,
+        attempt,
+        state,
+        inputStop,
+        plannedEpoch,
+        owner,
       );
     },
   );

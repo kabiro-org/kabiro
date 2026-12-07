@@ -1,5 +1,10 @@
 import { eq, sql as expression } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
 import { change, changeWriter, developmentWorkspace, substrateSource, ticket } from "#db/schema";
 import { CommandError } from "../command-error";
 import { type InitialSourceSeed, initialSourceSeed } from "./source-initialization";
@@ -108,65 +113,66 @@ export type NonWritableSourceLease =
 export type FrozenSourceLease = ServiceFrozenSourceLease | ActorFrozenSourceLease;
 export type ClassifiedSourceLease = ServiceSourceLease | ActorSourceLease;
 
-export function classifySourceLease(row: SubstrateSourceLeaseRow): ClassifiedSourceLease {
-  if (row.owner === "service") {
-    if (!row.serviceBase)
-      throw new CommandError("unavailable", "Independent Source owner is unconfirmed");
-    if (row.writable) {
-      if (row.checkpointID !== null)
-        throw new CommandError("conflict", "Source freeze is unconfirmed");
-      if (row.seed && row.serviceBase === row.seed.id) {
-        if (row.seedConfirmedAt === null)
-          return {
-            ...row,
-            phase: "seed-pending",
-            owner: "service",
-            writable: true,
-            serviceBase: row.serviceBase,
-            seed: row.seed,
-            seedConfirmedAt: null,
-            checkpointID: null,
-          };
+function classifyServiceSourceLease(row: SubstrateSourceLeaseRow): ServiceSourceLease {
+  if (!row.serviceBase)
+    throw new CommandError("unavailable", "Independent Source owner is unconfirmed");
+  if (row.writable) {
+    if (row.checkpointID !== null)
+      throw new CommandError("conflict", "Source freeze is unconfirmed");
+    if (row.seed && row.serviceBase === row.seed.id) {
+      if (row.seedConfirmedAt === null)
         return {
           ...row,
-          phase: "seed-ready",
+          phase: "seed-pending",
           owner: "service",
           writable: true,
           serviceBase: row.serviceBase,
           seed: row.seed,
-          seedConfirmedAt: row.seedConfirmedAt,
+          seedConfirmedAt: null,
           checkpointID: null,
         };
-      }
       return {
         ...row,
-        phase: "service-live",
+        phase: "seed-ready",
         owner: "service",
         writable: true,
         serviceBase: row.serviceBase,
+        seed: row.seed,
+        seedConfirmedAt: row.seedConfirmedAt,
         checkpointID: null,
       };
     }
-    if (!row.checkpointID) throw new CommandError("conflict", "Source freeze is unconfirmed");
-    if (row.checkpoint?.id === row.checkpointID)
-      return {
-        ...row,
-        phase: "service-frozen",
-        owner: "service",
-        writable: false,
-        serviceBase: row.serviceBase,
-        checkpointID: row.checkpointID,
-        checkpoint: row.checkpoint,
-      };
     return {
       ...row,
-      phase: "service-freezing",
+      phase: "service-live",
+      owner: "service",
+      writable: true,
+      serviceBase: row.serviceBase,
+      checkpointID: null,
+    };
+  }
+  if (!row.checkpointID) throw new CommandError("conflict", "Source freeze is unconfirmed");
+  if (row.checkpoint?.id === row.checkpointID)
+    return {
+      ...row,
+      phase: "service-frozen",
       owner: "service",
       writable: false,
       serviceBase: row.serviceBase,
       checkpointID: row.checkpointID,
+      checkpoint: row.checkpoint,
     };
-  }
+  return {
+    ...row,
+    phase: "service-freezing",
+    owner: "service",
+    writable: false,
+    serviceBase: row.serviceBase,
+    checkpointID: row.checkpointID,
+  };
+}
+
+function classifyActorSourceLease(row: SubstrateSourceLeaseRow): ActorSourceLease {
   if (!row.actorUID) throw new CommandError("conflict", "Source owner changed");
   if (row.writable) {
     if (row.checkpointID !== null)
@@ -201,6 +207,10 @@ export function classifySourceLease(row: SubstrateSourceLeaseRow): ClassifiedSou
   };
 }
 
+export function classifySourceLease(row: SubstrateSourceLeaseRow): ClassifiedSourceLease {
+  return row.owner === "service" ? classifyServiceSourceLease(row) : classifyActorSourceLease(row);
+}
+
 export function isLiveServiceLease(lease: ClassifiedSourceLease): lease is LiveServiceSourceLease {
   return (
     lease.phase === "seed-pending" || lease.phase === "seed-ready" || lease.phase === "service-live"
@@ -224,17 +234,7 @@ export async function withSourceLock<T>(
     });
   // Freeze and object publication are durable facts even if a later external
   // reply is lost. A session lock serializes them without rolling them back.
-  const owner = database.coordination();
-  try {
-    await owner`SELECT pg_advisory_lock(hashtext(${`source:${workspaceID}`}))`;
-    return await action(owner);
-  } finally {
-    try {
-      await owner`SELECT pg_advisory_unlock(hashtext(${`source:${workspaceID}`}))`;
-    } finally {
-      await owner.end({ timeout: 1 });
-    }
-  }
+  return withAdvisoryLock(database, `source:${workspaceID}`, (owner) => action(owner));
 }
 
 export async function readSourceLease(

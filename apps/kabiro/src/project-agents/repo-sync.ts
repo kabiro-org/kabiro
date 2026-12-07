@@ -26,6 +26,77 @@ function repositoryNameFromURL(rawUrl: string): string | null {
   return match?.[1] ?? null;
 }
 
+async function loadForgeRepositoryFiles(params: {
+  database: ReturnType<typeof createDatabase>;
+  forge: ReturnType<typeof createForgejoClient> | undefined;
+  forgeOwner: string | undefined;
+  projectID: string;
+}): Promise<{ repoPaths: string[]; fileByPath: Map<string, string> }> {
+  const { database, forge, forgeOwner, projectID } = params;
+  const fileByPath = new Map<string, string>();
+  if (!forge || !forgeOwner) return { repoPaths: [], fileByPath };
+
+  const [proj] = await database.db
+    .select({ repositoryUrl: project.repositoryUrl })
+    .from(project)
+    .where(eq(project.id, projectID));
+  const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
+  if (!repoName) return { repoPaths: [], fileByPath };
+
+  try {
+    const repository = { owner: forgeOwner, name: repoName };
+    const defaultBranch = await forge.getDefaultBranch(repository);
+    const entries = await forge.listFiles(repository, defaultBranch.headSha);
+    const repoPaths = entries.map((entry) => entry.path);
+    const candidateFiles = entries
+      .filter(
+        (entry) =>
+          (isMastraCandidatePath(entry.path) || isMastraPackageManifestPath(entry.path)) &&
+          entry.size <= 128_000,
+      )
+      .slice(0, 115);
+    const loaded = await Promise.all(
+      candidateFiles.map(async (entry) => ({
+        path: entry.path,
+        content: (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
+      })),
+    );
+    for (const f of loaded) {
+      if (f.content.length > 0) fileByPath.set(f.path, f.content);
+    }
+    return { repoPaths, fileByPath };
+  } catch {
+    /* Repository may be initializing or unreachable; never block Studio. */
+    return { repoPaths: [], fileByPath };
+  }
+}
+
+async function applyPersonalWorkspaceOverlay(params: {
+  database: ReturnType<typeof createDatabase>;
+  runtimeHub: Pick<RuntimeHub, "connected" | "parentOperation" | "childRequest"> | undefined;
+  userID: string | undefined;
+  projectID: string;
+  repoPaths: string[];
+  fileByPath: Map<string, string>;
+}): Promise<string[]> {
+  const { database, runtimeHub, userID, projectID, repoPaths, fileByPath } = params;
+  if (!userID || !runtimeHub) return repoPaths;
+  const overlay = await readPersonalWorkspaceOverlay(
+    database,
+    runtimeHub,
+    userID,
+    projectID,
+    (path) => isMastraCandidatePath(path) || isMastraPackageManifestPath(path),
+  );
+  if (!overlay) return repoPaths;
+  const pathSet = new Set(repoPaths);
+  for (const p of overlay.dirtyPaths) pathSet.add(p);
+  for (const f of overlay.files) {
+    fileByPath.set(f.path, f.content);
+  }
+  return [...pathSet];
+}
+
 export function createProjectAgentRepoSync(dependencies: {
   database: ReturnType<typeof createDatabase>;
   forge?: ReturnType<typeof createForgejoClient> | undefined;
@@ -54,62 +125,21 @@ export function createProjectAgentRepoSync(dependencies: {
       repoProcessors: [],
       repoScorers: [],
     };
-    let repoPaths: string[] = [];
-    const fileByPath = new Map<string, string>();
-
-    if (forge && forgeOwner) {
-      const [proj] = await database.db
-        .select({ repositoryUrl: project.repositoryUrl })
-        .from(project)
-        .where(eq(project.id, projectID));
-      const repoName = proj?.repositoryUrl ? repositoryNameFromURL(proj.repositoryUrl) : null;
-      if (repoName) {
-        try {
-          const repository = { owner: forgeOwner, name: repoName };
-          const defaultBranch = await forge.getDefaultBranch(repository);
-          const entries = await forge.listFiles(repository, defaultBranch.headSha);
-          repoPaths = entries.map((entry) => entry.path);
-          const candidateFiles = entries
-            .filter(
-              (entry) =>
-                (isMastraCandidatePath(entry.path) || isMastraPackageManifestPath(entry.path)) &&
-                entry.size <= 128_000,
-            )
-            .slice(0, 115);
-          const loaded = await Promise.all(
-            candidateFiles.map(async (entry) => ({
-              path: entry.path,
-              content:
-                (await forge.getOptionalFile(repository, entry.path, defaultBranch.headSha)) ?? "",
-            })),
-          );
-          for (const f of loaded) {
-            if (f.content.length > 0) fileByPath.set(f.path, f.content);
-          }
-        } catch {
-          /* Repository may be initializing or unreachable; never block Studio. */
-        }
-      }
-    }
-
+    const { repoPaths: initialPaths, fileByPath } = await loadForgeRepositoryFiles({
+      database,
+      forge,
+      forgeOwner,
+      projectID,
+    });
     // Live Personal Workspace overlay for awake Developer workspaces (zero cold wakes)
-    if (userID && runtimeHub) {
-      const overlay = await readPersonalWorkspaceOverlay(
-        database,
-        runtimeHub,
-        userID,
-        projectID,
-        (path) => isMastraCandidatePath(path) || isMastraPackageManifestPath(path),
-      );
-      if (overlay) {
-        const pathSet = new Set(repoPaths);
-        for (const p of overlay.dirtyPaths) pathSet.add(p);
-        repoPaths = [...pathSet];
-        for (const f of overlay.files) {
-          fileByPath.set(f.path, f.content);
-        }
-      }
-    }
+    const repoPaths = await applyPersonalWorkspaceOverlay({
+      database,
+      runtimeHub,
+      userID,
+      projectID,
+      repoPaths: initialPaths,
+      fileByPath,
+    });
 
     const repoTargetFolders = discoverRepoTargetFolders(repoPaths);
     const loadedFiles = [...fileByPath.entries()].map(([path, content]) => ({ path, content }));

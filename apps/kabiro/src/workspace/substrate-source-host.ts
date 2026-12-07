@@ -79,28 +79,16 @@ export function createSourceHostManager(
     await rmdir(host.directory).catch(() => {}); // empty, exact owned IPC directory only
   }
 
-  async function materialize(saved: SourceCheckpoint, base: string) {
-    await verifiedManifest(objects, saved);
-    const marker = join(base, "confirmed.json");
+  async function fsyncDirectory(path: string) {
+    const handle = await open(path, "r");
     try {
-      if ((await readFile(marker, "utf8")) !== JSON.stringify(saved))
-        throw new Error("Source materialization identity changed");
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await handle.sync();
+    } finally {
+      await handle.close();
     }
-    try {
-      await lstat(base);
-      throw new CommandError("unavailable", "Unconfirmed existing Source was preserved");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    // A previous incomplete extraction is never reused or deleted. New staging
-    // identity, validated complete archive and its marker publish together. A
-    // process crash must not leave a published tree without its confirmation.
-    await mkdir(dirname(base), { recursive: true, mode: 0o700 });
-    const staging = await mkdtemp(join(dirname(base), `staging-${saved.id}-`));
-    const file = join(staging, "source.tar");
+  }
+
+  async function writeVerifiedBundleArchive(saved: SourceCheckpoint, file: string) {
     const output = await open(file, "wx", 0o600);
     const hash = createHash("sha256");
     try {
@@ -129,6 +117,31 @@ export function createSourceHostManager(
     }
     if (hash.digest("hex") !== saved.bundle.sha256)
       throw new CommandError("unavailable", "Source bundle checksum differs; old data retained");
+  }
+
+  async function materialize(saved: SourceCheckpoint, base: string) {
+    await verifiedManifest(objects, saved);
+    const marker = join(base, "confirmed.json");
+    try {
+      if ((await readFile(marker, "utf8")) !== JSON.stringify(saved))
+        throw new Error("Source materialization identity changed");
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      await lstat(base);
+      throw new CommandError("unavailable", "Unconfirmed existing Source was preserved");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    // A previous incomplete extraction is never reused or deleted. New staging
+    // identity, validated complete archive and its marker publish together. A
+    // process crash must not leave a published tree without its confirmation.
+    await mkdir(dirname(base), { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(dirname(base), `staging-${saved.id}-`));
+    const file = join(staging, "source.tar");
+    await writeVerifiedBundleArchive(saved, file);
     const child = Bun.spawn([binary, "source-materialize", file, join(staging, "project")], {
       stdout: "ignore",
       stderr: "ignore",
@@ -146,20 +159,94 @@ export function createSourceHostManager(
     } finally {
       await confirmation.close();
     }
-    const staged = await open(staging, "r");
-    try {
-      await staged.sync();
-    } finally {
-      await staged.close();
-    }
+    await fsyncDirectory(staging);
     // The existing Workspace lock excludes another publication or file writer.
     await rename(staging, base);
-    const parent = await open(dirname(base), "r");
-    try {
-      await parent.sync();
-    } finally {
-      await parent.close();
+    await fsyncDirectory(dirname(base));
+  }
+
+  async function prepareServiceSourceTree(
+    state: ServiceSourceLease,
+    base: string,
+    seedBased: boolean,
+  ) {
+    // Its base stays fixed throughout offline edits and freeze retries. Never
+    // import a prior checkpoint over an existing service-owned dirty tree.
+    if (seedBased && state.seed) {
+      if (state.actorUID !== null || state.seed.workspaceID !== state.workspaceID)
+        throw new CommandError("unavailable", "Initial Source owner identity changed");
+      await materializeInitialSource(binary, root, state.seed, state.seedConfirmedAt !== null);
+      if (!state.seedConfirmedAt)
+        await confirmInitialSourcePublication(database, state.workspaceID, state.seed.id);
+      return;
     }
+    if (!state.checkpoint)
+      throw new CommandError("unavailable", "Independent Source checkpoint is unavailable");
+    const marker = join(base, "confirmed.json");
+    const markerExists = await stat(marker).then(
+      () => true,
+      () => false,
+    );
+    if (!markerExists) {
+      if (state.checkpoint.id !== state.serviceBase)
+        throw new CommandError(
+          "unavailable",
+          "Service-owned Source is missing; reinitialization refused",
+        );
+      await materialize(state.checkpoint, base);
+    }
+    let materialized: SourceCheckpoint;
+    try {
+      materialized = sourceCheckpoint.parse(JSON.parse(await readFile(marker, "utf8")));
+    } catch {
+      throw new CommandError(
+        "unavailable",
+        "Source materialization identity changed; existing data was preserved",
+      );
+    }
+    if (
+      materialized.id !== state.serviceBase ||
+      materialized.workspaceID !== state.workspaceID ||
+      materialized.actorUID !== state.actorUID ||
+      materialized.writerEpoch >= state.writerEpoch ||
+      materialized.generation > state.generation
+    )
+      throw new CommandError(
+        "unavailable",
+        "Source materialization identity changed; existing data was preserved",
+      );
+    await verifiedManifest(objects, materialized);
+  }
+
+  async function waitForSourceHostReady(
+    child: ReturnType<typeof Bun.spawn>,
+    workspaceID: string,
+    socket: string,
+    access: { token: string; serviceId: string; epoch: number },
+  ) {
+    for (let i = 0; i < 100; i++) {
+      if (child.exitCode !== null)
+        throw new CommandError("unavailable", "Independent Source process exited");
+      try {
+        const result = await fetch(`http://source.internal/v1/workspaces/${workspaceID}/stat`, {
+          unix: socket,
+          method: "POST",
+          body: '{"path":""}',
+          headers: {
+            authorization: `Bearer ${access.token}`,
+            "X-Kabiro-Source-Service": access.serviceId,
+            "X-Kabiro-Source-Epoch": String(access.epoch),
+          },
+          signal: AbortSignal.timeout(1000),
+        });
+        await result.body?.cancel();
+        if (result.ok) return;
+      } catch {
+        /* bounded connection readiness only */
+      }
+      await Bun.sleep(100);
+    }
+    throw new CommandError("unavailable", "Independent Source connection is unconfirmed");
   }
 
   async function ensureService(state: ServiceSourceLease, sql: SourceSQL) {
@@ -176,53 +263,7 @@ export function createSourceHostManager(
     }
     if (retained) await stopHost(state.workspaceID);
     const base = join(root, state.workspaceID, state.serviceBase);
-    // Its base stays fixed throughout offline edits and freeze retries. Never
-    // import a prior checkpoint over an existing service-owned dirty tree.
-    if (seedBased && state.seed) {
-      if (state.actorUID !== null || state.seed.workspaceID !== state.workspaceID)
-        throw new CommandError("unavailable", "Initial Source owner identity changed");
-      await materializeInitialSource(binary, root, state.seed, state.seedConfirmedAt !== null);
-      if (!state.seedConfirmedAt)
-        await confirmInitialSourcePublication(database, state.workspaceID, state.seed.id);
-    } else {
-      if (!state.checkpoint)
-        throw new CommandError("unavailable", "Independent Source checkpoint is unavailable");
-      const marker = join(base, "confirmed.json");
-      if (
-        !(await stat(marker).then(
-          () => true,
-          () => false,
-        ))
-      ) {
-        if (state.checkpoint.id !== state.serviceBase)
-          throw new CommandError(
-            "unavailable",
-            "Service-owned Source is missing; reinitialization refused",
-          );
-        await materialize(state.checkpoint, base);
-      }
-      let materialized: SourceCheckpoint;
-      try {
-        materialized = sourceCheckpoint.parse(JSON.parse(await readFile(marker, "utf8")));
-      } catch {
-        throw new CommandError(
-          "unavailable",
-          "Source materialization identity changed; existing data was preserved",
-        );
-      }
-      if (
-        materialized.id !== state.serviceBase ||
-        materialized.workspaceID !== state.workspaceID ||
-        materialized.actorUID !== state.actorUID ||
-        materialized.writerEpoch >= state.writerEpoch ||
-        materialized.generation > state.generation
-      )
-        throw new CommandError(
-          "unavailable",
-          "Source materialization identity changed; existing data was preserved",
-        );
-      await verifiedManifest(objects, materialized);
-    }
+    await prepareServiceSourceTree(state, base, seedBased);
     const role = await readSourceWriter(state, sql);
     const access = {
       workspaceId: state.workspaceID,
@@ -248,39 +289,8 @@ export function createSourceHostManager(
       socket,
       directory,
       child,
-      ready: Promise.resolve(),
+      ready: waitForSourceHostReady(child, state.workspaceID, socket, access),
     };
-    host.ready = (async () => {
-      for (let i = 0; i < 100; i++) {
-        if (child.exitCode !== null)
-          throw new CommandError("unavailable", "Independent Source process exited");
-        try {
-          const result = await fetch(
-            `http://source.internal/v1/workspaces/${state.workspaceID}/stat`,
-            {
-              unix: socket,
-              method: "POST",
-              body: '{"path":""}',
-              headers: {
-                authorization: `Bearer ${access.token}`,
-                "X-Kabiro-Source-Service": access.serviceId,
-                "X-Kabiro-Source-Epoch": String(access.epoch),
-              },
-              signal: AbortSignal.timeout(1000),
-            },
-          );
-          if (result.ok) {
-            await result.body?.cancel();
-            return;
-          }
-          await result.body?.cancel();
-        } catch {
-          /* bounded connection readiness only */
-        }
-        await Bun.sleep(100);
-      }
-      throw new CommandError("unavailable", "Independent Source connection is unconfirmed");
-    })();
     hosts.set(state.workspaceID, host);
     try {
       await host.ready;

@@ -1,6 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, ne, sql as typedSQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { learningProposal, learningTarget, learningView } from "#domain/conversation/learning";
 import { drizzleTransaction } from "#db/client";
 import {
   learningCase as caseRecord,
@@ -8,9 +7,11 @@ import {
   operation,
   learningProposal as proposalRecord,
 } from "#db/schema";
+import { learningProposal, learningTarget, learningView } from "#domain/conversation/learning";
 import { CommandError } from "../command-error";
 import {
   caseVisibility,
+  type LearningAccess,
   type LearningDatabase,
   type LearningTargets,
   policyIdempotencyKey,
@@ -35,41 +36,104 @@ const reviewFields = {
   cases: learningReview.input,
 };
 
+type ViewDrizzle = ReturnType<typeof drizzleTransaction>;
+
+function comparisonStateFor(trial: Record<string, unknown> | undefined) {
+  if (!trial) return "untested";
+  if (trial["state"] === "running") return "running";
+  return trial["state"] === "completed" ? "not-demonstrated" : "unconfirmed";
+}
+
+async function loadPoliciesForView(
+  db: ViewDrizzle,
+  projectId: string | null,
+  ownerId: string | null,
+) {
+  if (!projectId) return [];
+  const policyKeys = ownerId
+    ? [policyIdempotencyKey(projectId, null), policyIdempotencyKey(projectId, ownerId)]
+    : [policyIdempotencyKey(projectId, null)];
+  return db
+    .select({
+      ownerId: typedSQL<string | null>`${operation.payload}->>'ownerId'`,
+      enabled: typedSQL<boolean>`(${operation.payload}->>'enabled')::boolean`,
+      automaticSkills: typedSQL<boolean>`(${operation.payload}->>'automaticSkills')::boolean`,
+      version: typedSQL<number>`(${operation.payload}->>'version')::int`,
+    })
+    .from(operation)
+    .where(
+      and(
+        eq(operation.kind, "learning.policy"),
+        eq(operation.scopeType, "project"),
+        eq(operation.scopeId, projectId),
+        inArray(operation.idempotencyKey, policyKeys),
+      ),
+    );
+}
+
+async function loadComparisonsForView(
+  db: ViewDrizzle,
+  projectId: string | null,
+  reviewVisible: ReturnType<typeof reviewVisibility>,
+): Promise<Array<Record<string, unknown>>> {
+  if (!projectId) return [];
+  const rows = await db
+    .select({
+      id: operation.id,
+      proposalId: typedSQL<string>`${operation.payload}->>'proposalId'`,
+      phase: typedSQL<"adopt" | "recover">`${operation.payload}->>'phase'`,
+      title: typedSQL<string>`${proposalRecord.content}->>'title'`,
+      state: operation.state,
+      reason: typedSQL<
+        string | null
+      >`coalesce(${operation.error}, ${operation.payload}->>'reason')`,
+      modelId: typedSQL<string>`${operation.payload}->>'modelId'`,
+      rubric: typedSQL<string>`${operation.payload}->>'rubric'`,
+      createdAt: operation.createdAt,
+      result: typedSQL<unknown>`coalesce(NULLIF(${operation.payload}->'result', 'null'::jsonb), ${operation.result})`,
+      candidateFirst: typedSQL<boolean>`(${operation.payload}->'input'->>'candidateFirst')::boolean`,
+      evidence: typedSQL<unknown>`${operation.payload}->'input'->'cases'`,
+      baselineTarget: typedSQL<unknown>`${operation.payload}->'input'->'baselineTarget'`,
+      before: typedSQL<string>`${operation.payload}->'input'->>'before'`,
+      after: typedSQL<string>`${operation.payload}->'input'->>'after'`,
+      responses: typedSQL<unknown[]>`coalesce((
+        SELECT jsonb_agg(step->'result' ORDER BY (step->>'stage')::int)
+        FROM jsonb_array_elements(coalesce(${operation.payload}->'steps', '[]'::jsonb)) AS step
+        WHERE (step->>'stage')::int < 2 AND step->>'state' = 'completed'
+      ),'[]'::jsonb)`,
+    })
+    .from(operation)
+    .innerJoin(proposalRecord, eq(typedSQL<string>`${proposalRecord.id}::text`, operation.scopeId))
+    .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
+    .where(
+      and(
+        eq(operation.kind, "learning.trial"),
+        eq(operation.scopeType, "learning_proposal"),
+        reviewVisible,
+      ),
+    )
+    .orderBy(desc(operation.createdAt))
+    .limit(24);
+  return rows.map((row) => ({
+    ...row,
+    createdAt: new Date(row.createdAt).toISOString(),
+  }));
+}
+
 export async function loadLearningView(
   database: LearningDatabase,
   targets: LearningTargets,
   userId: string,
   projectId: string | null,
   personal = false,
+  access?: LearningAccess,
 ) {
   const db = drizzleTransaction(database.client);
-  const permitted = await resolveLearningRights(database, userId, projectId, personal);
+  const permitted = await resolveLearningRights(database, userId, projectId, personal, access);
   const ownerId = personal ? userId : null;
   const reviewVisible = reviewVisibility(projectId, ownerId, permitted);
   const caseVisible = caseVisibility(projectId, ownerId, permitted);
-  const policyKeys = projectId
-    ? ownerId
-      ? [policyIdempotencyKey(projectId, null), policyIdempotencyKey(projectId, ownerId)]
-      : [policyIdempotencyKey(projectId, null)]
-    : [];
-  const policies = projectId
-    ? await db
-        .select({
-          ownerId: typedSQL<string | null>`${operation.payload}->>'ownerId'`,
-          enabled: typedSQL<boolean>`(${operation.payload}->>'enabled')::boolean`,
-          automaticSkills: typedSQL<boolean>`(${operation.payload}->>'automaticSkills')::boolean`,
-          version: typedSQL<number>`(${operation.payload}->>'version')::int`,
-        })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, "learning.policy"),
-            eq(operation.scopeType, "project"),
-            eq(operation.scopeId, projectId),
-            inArray(operation.idempotencyKey, policyKeys),
-          ),
-        )
-    : [];
+  const policies = await loadPoliciesForView(db, projectId, ownerId);
   const policy = policies.find((item) => item.ownerId === ownerId);
   const parentEnabled = policies.find((item) => item.ownerId === null)?.enabled ?? true;
   const metrics = await loadLearningMetrics(database, {
@@ -232,54 +296,8 @@ export async function loadLearningView(
       };
     }),
   );
-  const comparisons: Array<Record<string, unknown>> = projectId
-    ? [
-        ...(await db
-          .select({
-            id: operation.id,
-            proposalId: typedSQL<string>`${operation.payload}->>'proposalId'`,
-            phase: typedSQL<"adopt" | "recover">`${operation.payload}->>'phase'`,
-            title: typedSQL<string>`${proposalRecord.content}->>'title'`,
-            state: operation.state,
-            reason: typedSQL<
-              string | null
-            >`coalesce(${operation.error}, ${operation.payload}->>'reason')`,
-            modelId: typedSQL<string>`${operation.payload}->>'modelId'`,
-            rubric: typedSQL<string>`${operation.payload}->>'rubric'`,
-            createdAt: operation.createdAt,
-            result: typedSQL<unknown>`coalesce(NULLIF(${operation.payload}->'result', 'null'::jsonb), ${operation.result})`,
-            candidateFirst: typedSQL<boolean>`(${operation.payload}->'input'->>'candidateFirst')::boolean`,
-            evidence: typedSQL<unknown>`${operation.payload}->'input'->'cases'`,
-            baselineTarget: typedSQL<unknown>`${operation.payload}->'input'->'baselineTarget'`,
-            before: typedSQL<string>`${operation.payload}->'input'->>'before'`,
-            after: typedSQL<string>`${operation.payload}->'input'->>'after'`,
-            responses: typedSQL<unknown[]>`coalesce((
-              SELECT jsonb_agg(step->'result' ORDER BY (step->>'stage')::int)
-              FROM jsonb_array_elements(coalesce(${operation.payload}->'steps', '[]'::jsonb)) AS step
-              WHERE (step->>'stage')::int < 2 AND step->>'state' = 'completed'
-            ),'[]'::jsonb)`,
-          })
-          .from(operation)
-          .innerJoin(
-            proposalRecord,
-            eq(typedSQL<string>`${proposalRecord.id}::text`, operation.scopeId),
-          )
-          .innerJoin(learningReview, eq(learningReview.id, proposalRecord.reviewId))
-          .where(
-            and(
-              eq(operation.kind, "learning.trial"),
-              eq(operation.scopeType, "learning_proposal"),
-              reviewVisible,
-            ),
-          )
-          .orderBy(desc(operation.createdAt))
-          .limit(24)),
-      ].map((row) => ({
-        ...row,
-        createdAt: new Date(row["createdAt"] as Date).toISOString(),
-      }))
-    : [];
-  const fresh = await resolveLearningRights(database, userId, projectId, personal);
+  const comparisons = await loadComparisonsForView(db, projectId, reviewVisible);
+  const fresh = await resolveLearningRights(database, userId, projectId, personal, access);
   if ((permitted.developer && !fresh.developer) || (permitted.manager && !fresh.manager))
     throw new CommandError(
       "conflict",
@@ -306,13 +324,7 @@ export async function loadLearningView(
       );
       return {
         ...proposal,
-        comparisonState: !trial
-          ? "untested"
-          : trial["state"] === "running"
-            ? "running"
-            : trial["state"] === "completed"
-              ? "not-demonstrated"
-              : "unconfirmed",
+        comparisonState: comparisonStateFor(trial),
       };
     }),
     applications: applicationViews,

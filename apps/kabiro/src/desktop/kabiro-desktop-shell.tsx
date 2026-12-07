@@ -1,6 +1,6 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import type { Accessor, SourceAccessor } from "solid-js";
-import { createSignal, Show, untrack } from "solid-js";
+import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace/ssh";
 import { AttachmentProvider } from "../attachments/ui";
 import { t } from "../i18n/client";
@@ -152,6 +152,7 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
       chordTimer = undefined;
     }
   };
+  onCleanup(clearChord);
 
   const navigationShortcutsEnabled = () =>
     !commandPaletteOpen() &&
@@ -255,14 +256,6 @@ export function KabiroDesktopShell(props: KabiroDesktopShellProps) {
       if (topDockModel.selectedProject() && topDockModel.hasLiveApp()) {
         topDockModel.openPreview(false);
       }
-    },
-    { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
-  );
-  useShortcut(
-    "s",
-    () => {
-      clearChord();
-      topDockModel.openSettings();
     },
     { allowInInput: false, when: () => navigationShortcutsEnabled() && gChordActive() },
   );

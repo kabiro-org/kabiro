@@ -115,6 +115,91 @@ export async function resolveWorkspaceTarget(
   return selectedWorkspaceID;
 }
 
+async function authorizeAndRecordExistingWorkspaceStart(
+  sql: SubstrateDatabase["client"],
+  projectID: string,
+  workspaceID: string,
+  userID: string,
+  changeID: string | undefined,
+  recordStart: ((sql: DatabaseTransaction, workspaceID: string) => Promise<void>) | undefined,
+) {
+  let startRecorded = false;
+  await sql.begin(async (tx) => {
+    if (changeID) await projectAuthorityIn(tx, userID, projectID);
+    else await projectDevelopmentAuthorityIn(tx, userID, projectID);
+    if (!recordStart) return;
+    const [existing] = await drizzleTransaction(tx)
+      .select({ id: developmentWorkspace.id })
+      .from(developmentWorkspace)
+      .where(eq(developmentWorkspace.id, workspaceID));
+    if (existing) {
+      await recordStart(tx, workspaceID);
+      startRecorded = true;
+    }
+  });
+  return startRecorded;
+}
+
+async function advanceStoppedWorkspacePredecessor(options: {
+  database: SubstrateDatabase;
+  sql: SubstrateDatabase["client"];
+  editor: SubstrateCall;
+  sources: SubstrateSourceHandoff;
+  workspaceID: string;
+  userID: string;
+  latest: { generation: number; intent: WorkspaceProvision["intent"] };
+  attemptID: string;
+}) {
+  const { database, sql, editor, sources, workspaceID, userID, latest, attemptID } = options;
+  const [predecessor] = await drizzleTransaction(sql)
+    .select({
+      state: runtimeAttempt.state,
+      actorUID: runtimeAttempt.actorUid,
+      deleted: query<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
+    })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, attemptID),
+        eq(runtimeAttempt.workspaceId, workspaceID),
+        eq(runtimeAttempt.generation, latest.generation),
+      ),
+    );
+  if (predecessor?.state !== "stopped") return false;
+  if (!predecessor.deleted || !predecessor.actorUID)
+    throw new CommandError(
+      "unavailable",
+      "Original native cleanup is unconfirmed; no replacement was created",
+    );
+  await sql.begin((tx) => substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true));
+  await sources.requireIndependent(workspaceID, predecessor.actorUID, sql);
+  if (
+    await absentBoundNativeResource(editor, "GetActor", {
+      actor: {
+        atespace: substrateAtespaceName(attemptID, latest.intent.configuration.atespace),
+        name: `runtime-${attemptID.replaceAll("-", "")}`,
+      },
+    })
+  )
+    throw new CommandError(
+      "conflict",
+      "Original native Actor is no longer absent; no replacement was created",
+    );
+  return true;
+}
+
+async function resolveFreshWorkspaceConfiguration(
+  sql: SubstrateDatabase["client"],
+  desiredConfiguration: SubstrateWorkspaceConfiguration,
+) {
+  const projectPolicy = await policyIn(sql, desiredConfiguration.projectID);
+  if (projectPolicy.effective.computeTier === "small") return desiredConfiguration;
+  return {
+    ...desiredConfiguration,
+    resources: computeTierResources(projectPolicy.effective.computeTier, "workspace"),
+  };
+}
+
 export async function classifyWorkspaceProvisionPhase(options: {
   database: SubstrateDatabase;
   sql: SubstrateDatabase["client"];
@@ -154,77 +239,39 @@ export async function classifyWorkspaceProvisionPhase(options: {
     originalConfiguration.database,
     "Native provisioning requires its explicitly owned database",
   );
-  let startRecorded = false;
-  await sql.begin(async (tx) => {
-    if (changeID) await projectAuthorityIn(tx, userID, originalConfiguration.projectID);
-    else await projectDevelopmentAuthorityIn(tx, userID, originalConfiguration.projectID);
-    if (recordStart) {
-      const [existing] = await drizzleTransaction(tx)
-        .select({ id: developmentWorkspace.id })
-        .from(developmentWorkspace)
-        .where(eq(developmentWorkspace.id, workspaceID));
-      if (existing) {
-        await recordStart(tx, workspaceID);
-        startRecorded = true;
-      }
-    }
-  });
+  const startRecorded = await authorizeAndRecordExistingWorkspaceStart(
+    sql,
+    originalConfiguration.projectID,
+    workspaceID,
+    userID,
+    changeID,
+    recordStart,
+  );
   let prior = latest;
   let generation = latest?.generation ?? 1;
   let attemptID = runtimeIdentity(workspaceID, generation).attemptID;
-  if (latest && options.sources && originalConfiguration.deployment === "fresh-workspaces") {
-    const [predecessor] = await db
-      .select({
-        state: runtimeAttempt.state,
-        actorUID: runtimeAttempt.actorUid,
-        deleted: query<boolean>`${runtimeAttempt.deletedAt} IS NOT NULL`,
-      })
-      .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          eq(runtimeAttempt.workspaceId, workspaceID),
-          eq(runtimeAttempt.generation, generation),
-        ),
-      );
-    if (predecessor?.state === "stopped") {
-      if (!predecessor.deleted || !predecessor.actorUID)
-        throw new CommandError(
-          "unavailable",
-          "Original native cleanup is unconfirmed; no replacement was created",
-        );
-      await sql.begin((tx) => substrateWorkspaceGrantIn(database, tx, workspaceID, userID, true));
-      await options.sources.requireIndependent(workspaceID, predecessor.actorUID, sql);
-      if (
-        await absentBoundNativeResource(options.editor, "GetActor", {
-          actor: {
-            atespace: substrateAtespaceName(attemptID, latest.intent.configuration.atespace),
-            name: `runtime-${attemptID.replaceAll("-", "")}`,
-          },
-        })
-      )
-        throw new CommandError(
-          "conflict",
-          "Original native Actor is no longer absent; no replacement was created",
-        );
-      generation++;
-      attemptID = runtimeIdentity(workspaceID, generation).attemptID;
-      prior = undefined;
-    }
-  }
-  let freshConfiguration = desiredConfiguration;
-  if (!prior) {
-    const projectPolicy = await policyIn(sql, desiredConfiguration.projectID);
-    if (projectPolicy.effective.computeTier !== "small") {
-      freshConfiguration = {
-        ...desiredConfiguration,
-        resources: computeTierResources(projectPolicy.effective.computeTier, "workspace"),
-      };
-    }
+  if (
+    latest &&
+    options.sources &&
+    originalConfiguration.deployment === "fresh-workspaces" &&
+    (await advanceStoppedWorkspacePredecessor({
+      database,
+      sql,
+      editor: options.editor,
+      sources: options.sources,
+      workspaceID,
+      userID,
+      latest,
+      attemptID,
+    }))
+  ) {
+    generation++;
+    attemptID = runtimeIdentity(workspaceID, generation).attemptID;
+    prior = undefined;
   }
   const config = prior
     ? retainedSubstrateConfiguration(desiredConfiguration, prior.intent.configuration)
-    : freshConfiguration;
+    : await resolveFreshWorkspaceConfiguration(sql, desiredConfiguration);
   const atespace = substrateAtespaceName(attemptID, config.atespace);
   if (!prior && !recordStart)
     await options.capacity?.requireReady(substrateResourceReservation(config));

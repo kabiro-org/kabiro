@@ -49,60 +49,65 @@ export function createTicketTrashController(
         ),
       );
   }
+  async function collectRejections(tasks: Array<Promise<unknown>>): Promise<unknown[]> {
+    const settled = await Promise.allSettled(tasks);
+    return settled.filter((item) => item.status === "rejected").map((item) => item.reason);
+  }
+
+  async function stopTicketWork(ticketID: string) {
+    // Outside the Ticket transaction: Turn settlement locks Turn before Ticket.
+    await database.db
+      .update(agentTurn)
+      .set({
+        state: "stopped",
+        ownerToken: null,
+        ownerExpiresAt: null,
+        outcomeSummary: "Ticket moved to Trash.",
+        updatedAt: sql<Date>`now()`,
+      })
+      .where(
+        and(
+          eq(agentTurn.ticketId, ticketID),
+          isNull(agentTurn.changeId),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+        ),
+      );
+    const changes = await database.db
+      .select({ id: change.id })
+      .from(change)
+      .where(eq(change.ticketId, ticketID));
+    const failures = [
+      ...(await collectRejections(changes.map((item) => agent.stop(item.id)))),
+      ...(await collectRejections(changes.map((item) => verification.stopForTrash(item.id)))),
+      ...(await collectRejections(
+        (await unstoppedAttempts(ticketID)).map((item) => runtime.stop(item.id)),
+      )),
+    ];
+    if (failures.length) throw failures[0];
+  }
+
+  async function confirmAttemptsStopped(ticketID: string) {
+    for (let observation = 0; observation < 60 && !closed; observation += 1) {
+      const [work] = await unstoppedAttempts(ticketID).limit(1);
+      if (!work) {
+        await database.db
+          .update(ticket)
+          .set({ trashStopPending: false, trashError: null })
+          .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
+        return;
+      }
+      await Bun.sleep(1_000);
+    }
+    if (!closed)
+      throw new Error("Workspace stop is not confirmed. Retry stopping before restoring.");
+  }
+
   async function reconcile(ticketID: string) {
     if (closed || running.has(ticketID)) return;
     running.add(ticketID);
     try {
-      // Outside the Ticket transaction: Turn settlement locks Turn before Ticket.
-      await database.db
-        .update(agentTurn)
-        .set({
-          state: "stopped",
-          ownerToken: null,
-          ownerExpiresAt: null,
-          outcomeSummary: "Ticket moved to Trash.",
-          updatedAt: sql<Date>`now()`,
-        })
-        .where(
-          and(
-            eq(agentTurn.ticketId, ticketID),
-            isNull(agentTurn.changeId),
-            inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-          ),
-        );
-      const changes = await database.db
-        .select({ id: change.id })
-        .from(change)
-        .where(eq(change.ticketId, ticketID));
-      const failures: unknown[] = [];
-      for (const settled of await Promise.allSettled(changes.map((item) => agent.stop(item.id)))) {
-        if (settled.status === "rejected") failures.push(settled.reason);
-      }
-      for (const settled of await Promise.allSettled(
-        changes.map((item) => verification.stopForTrash(item.id)),
-      )) {
-        if (settled.status === "rejected") failures.push(settled.reason);
-      }
-      const attempts = await unstoppedAttempts(ticketID);
-      for (const settled of await Promise.allSettled(
-        attempts.map((item) => runtime.stop(item.id)),
-      )) {
-        if (settled.status === "rejected") failures.push(settled.reason);
-      }
-      if (failures.length) throw failures[0];
-      for (let observation = 0; observation < 60 && !closed; observation += 1) {
-        const [work] = await unstoppedAttempts(ticketID).limit(1);
-        if (!work) {
-          await database.db
-            .update(ticket)
-            .set({ trashStopPending: false, trashError: null })
-            .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
-          return;
-        }
-        await Bun.sleep(1_000);
-      }
-      if (!closed)
-        throw new Error("Workspace stop is not confirmed. Retry stopping before restoring.");
+      await stopTicketWork(ticketID);
+      await confirmAttemptsStopped(ticketID);
     } catch {
       if (!closed)
         await database.db

@@ -5,7 +5,7 @@ import {
   type ProjectEnvironment,
   projectEnvironment,
 } from "#domain/project/environment";
-import { kabiroRead, kabiroWrite } from "./context";
+import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
 export const getEnvironment = createServerFn({ method: "POST" })
@@ -31,7 +31,7 @@ export const saveEnvironment = createServerFn({ method: "POST" })
     ) => args,
   )
   .handler(async ({ data: [projectID, environment, input] }) =>
-    kabiroWrite((context) =>
+    kabiroFreshWrite((context) =>
       context.environments.save(
         z.uuid().parse(projectID),
         context.actorID,

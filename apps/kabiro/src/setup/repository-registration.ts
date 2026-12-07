@@ -37,11 +37,12 @@ export function createRepositoryRegistration(options: {
   forgeOrigin: string;
   secrets: ImportSecrets;
   signingKey: string;
+  access?: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const sql = options.database.client;
   const db = options.database.db;
-  const access = createAccessController(options.database);
+  const access = options.access ?? createAccessController(options.database);
 
   async function removeCredential(row: RepositoryIntentSnapshot) {
     if (!row.credentialKey) return;
@@ -215,6 +216,45 @@ export function createRepositoryRegistration(options: {
     if (files.some((file, index) => loaded[index] !== file.content)) throw setupConflictError();
   }
 
+  async function loadVerifiedImportToken(
+    row: RepositoryIntentSnapshot,
+  ): Promise<string | undefined> {
+    if (!row.credentialKey) return undefined;
+    const stored = await options.secrets.read(row.credentialKey);
+    if (!stored || stored.commandID !== row.commandID || stored.fingerprint !== row.fingerprint)
+      throw setupUnavailableError();
+    return stored.token;
+  }
+
+  async function ensureObservedRepository(
+    repository: { owner: string; name: string },
+    row: RepositoryIntentSnapshot,
+    current: RepositoryIntentSnapshot,
+    authorizeCreate: boolean,
+  ) {
+    const existing = await options.forge.setupRepository(repository, row.setupID);
+    if (existing) return existing;
+    if (!authorizeCreate) {
+      assertRepositoryIntentMutable(current, { state: "uncertain" });
+      await updateRepositoryIntentState(db, row.commandID, { state: "uncertain" });
+      await updateActiveDraftState(db, row.setupID, row.userID, {
+        state: "checking",
+        error:
+          "Repository creation is still unconfirmed. Kabiro keeps checking without repeating creation or import.",
+      });
+      return null;
+    }
+    const token = await loadVerifiedImportToken(row);
+    assertRepositoryIntentMutable(current, { state: "create-intended" });
+    await updateRepositoryIntentState(db, row.commandID, { state: "create-intended" });
+    return options.forge.createSetupRepository({
+      repository,
+      setupID: row.setupID,
+      ...(row.kind === "import" ? { sourceURL: row.sourceURL } : {}),
+      ...(token ? { importToken: token } : {}),
+    });
+  }
+
   async function execute(row: RepositoryIntentSnapshot, authorizeCreate: boolean) {
     // Cross-process serialization covers the external call, not just SQL intent.
     try {
@@ -230,38 +270,8 @@ export function createRepositoryRegistration(options: {
             return;
           }
           const repository = { owner: options.forgeOwner, name: row.slug };
-          let observed = await options.forge.setupRepository(repository, row.setupID);
-          if (!observed) {
-            if (!authorizeCreate) {
-              assertRepositoryIntentMutable(current, { state: "uncertain" });
-              await updateRepositoryIntentState(db, row.commandID, { state: "uncertain" });
-              await updateActiveDraftState(db, row.setupID, row.userID, {
-                state: "checking",
-                error:
-                  "Repository creation is still unconfirmed. Kabiro keeps checking without repeating creation or import.",
-              });
-              return;
-            }
-            let token: string | undefined;
-            if (row.credentialKey) {
-              const stored = await options.secrets.read(row.credentialKey);
-              if (
-                !stored ||
-                stored.commandID !== row.commandID ||
-                stored.fingerprint !== row.fingerprint
-              )
-                throw setupUnavailableError();
-              token = stored.token;
-            }
-            assertRepositoryIntentMutable(current, { state: "create-intended" });
-            await updateRepositoryIntentState(db, row.commandID, { state: "create-intended" });
-            observed = await options.forge.createSetupRepository({
-              repository,
-              setupID: row.setupID,
-              ...(row.kind === "import" ? { sourceURL: row.sourceURL } : {}),
-              ...(token ? { importToken: token } : {}),
-            });
-          }
+          let observed = await ensureObservedRepository(repository, row, current, authorizeCreate);
+          if (!observed) return;
           if (isStarterProjectKind(row.kind)) {
             await ensureStarterFiles(repository, observed.defaultBranch, row, current);
             observed = { defaultBranch: "main", empty: false };

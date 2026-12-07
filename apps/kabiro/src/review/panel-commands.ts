@@ -172,6 +172,50 @@ export function mountReviewScope(options: {
   };
 }
 
+async function dispatchReviewCommand(
+  changeID: string,
+  current: ReturnType<typeof pendingCommand.parse>,
+) {
+  if (current.action === "feedback") {
+    await serverCall(createReviewFeedback({ data: [changeID, current.input] }));
+    return;
+  }
+  if (current.action === "update") {
+    await serverCall(updateReviewFeedback({ data: [changeID, current.input] }));
+    return;
+  }
+  await serverCall(sendReviewRevision({ data: [changeID, current.input] }));
+}
+
+function handleReviewCommandError(
+  ctx: PanelCommandContext,
+  key: string,
+  epoch: number,
+  cause: unknown,
+) {
+  if (!ctx.tracker.isCurrent(epoch)) return;
+  // A confirmed rejection did not admit work. Unknown transport outcomes
+  // keep their exact command identity, including across a page reload.
+  if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
+    ctx.tracker.setPending(undefined);
+    clearPendingCommand(key);
+    ctx.setCommandState({ kind: "idle" });
+    void ctx.refresh(true).catch(() => {});
+  } else {
+    const retainedCommand = ctx.tracker.pending();
+    ctx.setCommandState(
+      retainedCommand ? { kind: "unconfirmed", command: retainedCommand } : { kind: "idle" },
+    );
+  }
+  ctx.setBanner((prev) => ({
+    ...prev,
+    error:
+      cause instanceof Error
+        ? plainErrorMessage(cause.message)
+        : "Review could not save. Retry the same command.",
+  }));
+}
+
 export async function executeReviewCommand(
   ctx: PanelCommandContext,
   action: string,
@@ -204,11 +248,7 @@ export async function executeReviewCommand(
     ctx.setCommandState({ kind: "submitting", command: current });
     persistPendingCommand(key, current);
     const changeID = ctx.changeID();
-    if (current.action === "feedback")
-      await serverCall(createReviewFeedback({ data: [changeID, current.input] }));
-    else if (current.action === "update")
-      await serverCall(updateReviewFeedback({ data: [changeID, current.input] }));
-    else await serverCall(sendReviewRevision({ data: [changeID, current.input] }));
+    await dispatchReviewCommand(changeID, current);
     clearPendingCommand(key);
     if (!ctx.tracker.isCurrent(epoch)) return false;
     ctx.tracker.setPending(undefined);
@@ -228,29 +268,59 @@ export async function executeReviewCommand(
     window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
     return true;
   } catch (cause) {
-    if (ctx.tracker.isCurrent(epoch)) {
-      // A confirmed rejection did not admit work. Unknown transport outcomes
-      // keep their exact command identity, including across a page reload.
-      if (cause instanceof APIRequestError && cause.status >= 400 && cause.status < 500) {
-        ctx.tracker.setPending(undefined);
-        clearPendingCommand(key);
-        ctx.setCommandState({ kind: "idle" });
-        void ctx.refresh(true).catch(() => {});
-      } else {
-        const retainedCommand = ctx.tracker.pending();
-        ctx.setCommandState(
-          retainedCommand ? { kind: "unconfirmed", command: retainedCommand } : { kind: "idle" },
-        );
-      }
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : "Review could not save. Retry the same command.",
-      );
-    }
+    handleReviewCommandError(ctx, key, epoch, cause);
     return false;
   } finally {
     ctx.tracker.endFlight(epoch);
+  }
+}
+
+async function uploadCapturedStill(
+  ctx: PanelCommandContext,
+  frozen: NonNullable<ComposerPhase["capture"]>,
+): Promise<{ id: string; page?: string | undefined } | undefined> {
+  if (!frozen.frame) return undefined;
+  try {
+    return await uploadReviewStill(ctx.changeID(), {
+      id: frozen.id,
+      frame: frozen.frame,
+      context: frozen.context,
+    });
+  } catch (cause) {
+    if (frozen.context.source === "recording") throw cause;
+    ctx.setBanner((prev) => ({
+      ...prev,
+      notice: t("workspace.reviewContextImageFailed"),
+    }));
+    return undefined;
+  }
+}
+
+async function prepareCapturedAnnotation(
+  ctx: PanelCommandContext,
+  epoch: number,
+  frozen: NonNullable<ComposerPhase["capture"]>,
+): Promise<{ ok: true; annotation: unknown } | { ok: false }> {
+  if (!ctx.tracker.beginFlight()) return { ok: false };
+  ctx.setCommandState({ kind: "uploading" });
+  try {
+    const media = await uploadCapturedStill(ctx, frozen);
+    if (!ctx.tracker.isCurrent(epoch)) return { ok: false };
+    return { ok: true, annotation: buildFeedbackAnnotation(frozen, media) };
+  } catch (cause) {
+    if (ctx.tracker.isCurrent(epoch))
+      ctx.setBanner((prev) => ({
+        ...prev,
+        error:
+          cause instanceof Error
+            ? plainErrorMessage(cause.message)
+            : "Original frame could not save. Your comment is retained.",
+      }));
+    return { ok: false };
+  } finally {
+    ctx.tracker.endFlight(epoch);
+    if (ctx.tracker.isCurrent(epoch))
+      ctx.setCommandState((prev) => (prev.kind === "uploading" ? { kind: "idle" } : prev));
   }
 }
 
@@ -261,42 +331,9 @@ export async function submitReviewFeedback(ctx: PanelCommandContext, event: Subm
   const frozen = ctx.getComposerPhase().capture;
   let annotation: unknown;
   if (frozen && !ctx.tracker.pending()) {
-    if (!ctx.tracker.beginFlight()) return;
-    ctx.setCommandState({ kind: "uploading" });
-    try {
-      let media: { id: string; page?: string | undefined } | undefined;
-      if (frozen.frame) {
-        try {
-          media = await uploadReviewStill(ctx.changeID(), {
-            id: frozen.id,
-            frame: frozen.frame,
-            context: frozen.context,
-          });
-        } catch (cause) {
-          if (frozen.context.source === "recording") throw cause;
-          ctx.setBanner((prev) => ({
-            ...prev,
-            notice: t("workspace.reviewContextImageFailed"),
-          }));
-        }
-      }
-      if (!ctx.tracker.isCurrent(epoch)) return;
-      annotation = buildFeedbackAnnotation(frozen, media);
-    } catch (cause) {
-      if (ctx.tracker.isCurrent(epoch))
-        ctx.setBanner((prev) => ({
-          ...prev,
-          error:
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : "Original frame could not save. Your comment is retained.",
-        }));
-      return;
-    } finally {
-      ctx.tracker.endFlight(epoch);
-      if (ctx.tracker.isCurrent(epoch))
-        ctx.setCommandState((prev) => (prev.kind === "uploading" ? { kind: "idle" } : prev));
-    }
+    const prepared = await prepareCapturedAnnotation(ctx, epoch, frozen);
+    if (!prepared.ok) return;
+    annotation = prepared.annotation;
   }
   const submitted = ctx.getDraft();
   if (

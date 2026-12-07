@@ -2,6 +2,7 @@ import type { ErroredQuery, ResultType } from "@rocicorp/zero";
 import { createEffect, createSignal, Show } from "solid-js";
 import { useZeroConnection } from "#zero-solid";
 import { t } from "../i18n/client";
+import { Button } from "../ui/button";
 import { useKabiroReadStatus } from "./reads";
 
 type QueryStatus = {
@@ -9,6 +10,22 @@ type QueryStatus = {
   error(): ErroredQuery | undefined;
   retry(): void;
 };
+
+function resolveSyncErrorMessage(params: {
+  state: string | undefined;
+  waited: boolean;
+  errorWaited: boolean;
+  hasPartialErrors: boolean;
+  readError: string;
+}): string | undefined {
+  const { state, waited, errorWaited, hasPartialErrors, readError } = params;
+  if (state === "disconnected") return waited ? t("settingsOps.syncInterrupted") : "";
+  if (state === "error" || state === "closed")
+    return errorWaited ? t("settingsOps.syncInterrupted") : "";
+  if (hasPartialErrors) return errorWaited ? t("settingsOps.syncPartialReconnect") : "";
+  if (readError) return t("settingsOps.syncPaused");
+  return undefined;
+}
 
 export function PlanningSyncStatus(props: {
   queries: readonly QueryStatus[];
@@ -119,12 +136,16 @@ export function PlanningSyncStatus(props: {
     if (connection.hiddenTabDisconnect()) return "";
     if (connection.automaticRecovery()) return waited() ? progress() : "";
     if (!online()) return t("settingsOps.syncOffline");
-    if (state === "disconnected") return waited() ? t("settingsOps.syncInterrupted") : "";
-    if (state === "error" || state === "closed")
-      return errorWaited() ? t("settingsOps.syncInterrupted") : "";
-    if (props.queries.some((query) => query.error()) || reads?.errors().length)
-      return errorWaited() ? t("settingsOps.syncPartialReconnect") : "";
-    if (props.readError) return t("settingsOps.syncPaused");
+    const hasPartialErrors =
+      props.queries.some((query) => Boolean(query.error())) || Boolean(reads?.errors().length);
+    const errorMessage = resolveSyncErrorMessage({
+      state,
+      waited: waited(),
+      errorWaited: errorWaited(),
+      hasPartialErrors,
+      readError: props.readError,
+    });
+    if (errorMessage !== undefined) return errorMessage;
     return waited() ? progress() : "";
   };
   const showRetry = () => {
@@ -144,19 +165,14 @@ export function PlanningSyncStatus(props: {
       >
         <span>{message()}</span>
         <Show when={connection.state()?.name === "needs-auth"}>
-          <button type="button" class="quiet-button" onClick={() => location.reload()}>
+          <Button class="quiet-button" onClick={() => location.reload()}>
             {t("settingsOps.syncSignInAgainBtn")}
-          </button>
+          </Button>
         </Show>
         <Show when={showRetry()}>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={retrying()}
-            onClick={() => void retry()}
-          >
+          <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
             {t("common.retry")}
-          </button>
+          </Button>
         </Show>
       </div>
     </Show>

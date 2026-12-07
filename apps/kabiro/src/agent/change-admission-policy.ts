@@ -40,7 +40,7 @@ async function readConnectionProviderIn(
   return connection?.provider;
 }
 
-export async function resolveAdmissionPolicyIn(params: {
+type AdmissionPolicyParams = {
   database: AdmissionDatabase;
   sql: DatabaseTransaction;
   skills: ReturnType<typeof createSkillController>;
@@ -52,18 +52,140 @@ export async function resolveAdmissionPolicyIn(params: {
   userID: string;
   input: ChangeAgentInput;
   current: ChangeContext;
-}) {
-  const {
-    database,
-    sql,
-    skills,
-    defaultModel,
-    resolveConnection,
-    changeID,
-    userID,
-    input,
-    current,
-  } = params;
+};
+
+async function assertCodingNotPausedIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  changeID: string,
+  contextID: string | null,
+  input: ChangeAgentInput,
+  isResumePrompt: boolean,
+) {
+  const paused = await db
+    .select({ turnID: query<string>`(${operation.scopeId})::uuid` })
+    .from(operation)
+    .innerJoin(agentTurn, eq(query`${agentTurn.id}::text`, operation.scopeId))
+    .where(
+      and(
+        eq(operation.kind, "usage.coding_pause"),
+        eq(operation.scopeType, "agent_turn"),
+        eq(operation.state, "paused"),
+        query`(${operation.payload}->>'resumedByTurnId') IS NULL`,
+        eq(agentTurn.changeId, changeID),
+        query`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${contextID}`,
+      ),
+    );
+  if (paused.length && input.kind !== "change-repair" && !isResumePrompt)
+    throw new CommandError(
+      "conflict",
+      "Coding is paused. Resume the retained work from the Ticket.",
+    );
+}
+
+function validateCodingReasoning(
+  input: ChangeAgentInput,
+  firstTurn: { modelId: string; authority: unknown } | undefined,
+  codingReasoning: string | null | undefined,
+  connectionProvider: string | undefined,
+) {
+  if (input.kind !== "change-start" || !input.codingReasoning) return;
+  if (firstTurn && input.codingReasoning !== codingReasoning)
+    throw new CommandError(
+      "conflict",
+      "This Change keeps its original reasoning. Start a new Change to choose different reasoning.",
+    );
+  if ((connectionProvider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") !== "openai")
+    throw new CommandError(
+      "conflict",
+      "Reasoning selection is available for OpenAI Coding models only.",
+    );
+}
+
+async function resolveModelConfigIn(
+  params: AdmissionPolicyParams,
+  db: ReturnType<typeof drizzleTransaction>,
+  firstTurn: { modelId: string; authority: unknown } | undefined,
+  firstAuthority: ReturnType<typeof agentTurnAuthorityInput.parse> | undefined,
+  monitoringIncidentID: string | null | undefined,
+  budget: Awaited<ReturnType<typeof codingBudgetIn>>,
+) {
+  const { database, sql, defaultModel, resolveConnection, userID, input, current } = params;
+  const modelID =
+    firstTurn?.modelId ??
+    (typeof defaultModel === "string"
+      ? defaultModel
+      : await defaultModel(sql, {
+          projectID: current.projectID,
+          userID,
+          personal: !monitoringIncidentID,
+        }));
+  const modelConnection = firstTurn
+    ? firstAuthority?.modelConnection
+    : await resolveConnection?.(sql);
+  const codingReasoning = firstTurn
+    ? firstAuthority?.mode === "build"
+      ? firstAuthority.codingReasoning
+      : undefined
+    : input.kind === "change-start" && input.codingReasoning
+      ? input.codingReasoning
+      : await codingReasoningIn(sql);
+  const needsConnectionProvider =
+    (input.kind === "change-start" && Boolean(input.codingReasoning)) ||
+    (budget.allowed && budget.effective.codingUSD !== null);
+  const connectionProvider = needsConnectionProvider
+    ? await readConnectionProviderIn(db, modelConnection)
+    : undefined;
+  validateCodingReasoning(input, firstTurn, codingReasoning, connectionProvider);
+  if (budget.allowed && budget.effective.codingUSD !== null) {
+    const rate = await createContractRates(database).get(
+      connectionProvider ?? "openai",
+      modelID,
+      sql,
+    );
+    if (!rate || rate.tiers.some((tier) => tier.input === null || tier.output === null))
+      throw new CommandError(
+        "conflict",
+        "Coding needs known input and output prices before starting with an enabled allowance. Set contract prices in Usage & limits.",
+      );
+  }
+  return { modelID, modelConnection, codingReasoning };
+}
+
+async function assertSessionReadyForAdmissionIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  changeID: string,
+  current: ChangeContext,
+  input: ChangeAgentInput,
+) {
+  if (current.stopPending)
+    throw new CommandError(
+      "conflict",
+      "Stop is recorded. Wait for runtime confirmation before resuming Build.",
+    );
+  if (current.sessionState === "starting" || current.sessionState === "working")
+    throw new CommandError("conflict", "The Change Agent already owns active Build work");
+  if (input.kind !== "change-start" && !current.sessionID)
+    throw new CommandError("conflict", "Change Agent has not been started");
+  if (input.kind === "change-repair" && current.sessionState !== "committed")
+    throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
+  const commits = await db
+    .select({ id: changeCommitOperation.id })
+    .from(changeCommitOperation)
+    .where(
+      and(
+        eq(changeCommitOperation.changeId, changeID),
+        notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
+      ),
+    );
+  if (commits[0])
+    throw new CommandError(
+      "conflict",
+      "Wait for the current commit operation before starting Build",
+    );
+}
+
+export async function resolveAdmissionPolicyIn(params: AdmissionPolicyParams) {
+  const { database, sql, skills, changeID, userID, input, current } = params;
   const db = drizzleTransaction(sql);
   const isResumePrompt = input.kind === "change-prompt" && input.resume === true;
   if (
@@ -90,25 +212,7 @@ export async function resolveAdmissionPolicyIn(params: {
   if (input.kind === "change-start" && input.codingReasoning)
     await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
   else await projectAuthorityIn(sql, userID, current.projectID);
-  const paused = await db
-    .select({ turnID: query<string>`(${operation.scopeId})::uuid` })
-    .from(operation)
-    .innerJoin(agentTurn, eq(query`${agentTurn.id}::text`, operation.scopeId))
-    .where(
-      and(
-        eq(operation.kind, "usage.coding_pause"),
-        eq(operation.scopeType, "agent_turn"),
-        eq(operation.state, "paused"),
-        query`(${operation.payload}->>'resumedByTurnId') IS NULL`,
-        eq(agentTurn.changeId, changeID),
-        query`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM ${current.contextID}`,
-      ),
-    );
-  if (paused.length && input.kind !== "change-repair" && !isResumePrompt)
-    throw new CommandError(
-      "conflict",
-      "Coding is paused. Resume the retained work from the Ticket.",
-    );
+  await assertCodingNotPausedIn(db, changeID, current.contextID, input, isResumePrompt);
   const budget = await codingBudgetIn(
     sql,
     current.projectID,
@@ -148,55 +252,14 @@ export async function resolveAdmissionPolicyIn(params: {
     if (delegated.userId !== userID)
       throw new CommandError("forbidden", "Autofix must use its recorded Project delegation");
   }
-  const modelID =
-    firstTurn?.modelId ??
-    (typeof defaultModel === "string"
-      ? defaultModel
-      : await defaultModel(sql, {
-          projectID: current.projectID,
-          userID,
-          personal: !monitoringIncidentID,
-        }));
-  const modelConnection = firstTurn
-    ? firstAuthority?.modelConnection
-    : await resolveConnection?.(sql);
-  const codingReasoning = firstTurn
-    ? firstAuthority?.mode === "build"
-      ? firstAuthority.codingReasoning
-      : undefined
-    : input.kind === "change-start" && input.codingReasoning
-      ? input.codingReasoning
-      : await codingReasoningIn(sql);
-  const needsConnectionProvider =
-    (input.kind === "change-start" && Boolean(input.codingReasoning)) ||
-    (budget.allowed && budget.effective.codingUSD !== null);
-  const connectionProvider = needsConnectionProvider
-    ? await readConnectionProviderIn(db, modelConnection)
-    : undefined;
-  if (input.kind === "change-start" && input.codingReasoning) {
-    if (firstTurn && input.codingReasoning !== codingReasoning)
-      throw new CommandError(
-        "conflict",
-        "This Change keeps its original reasoning. Start a new Change to choose different reasoning.",
-      );
-    if ((connectionProvider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") !== "openai")
-      throw new CommandError(
-        "conflict",
-        "Reasoning selection is available for OpenAI Coding models only.",
-      );
-  }
-  if (budget.allowed && budget.effective.codingUSD !== null) {
-    const rate = await createContractRates(database).get(
-      connectionProvider ?? "openai",
-      modelID,
-      sql,
-    );
-    if (!rate || rate.tiers.some((tier) => tier.input === null || tier.output === null))
-      throw new CommandError(
-        "conflict",
-        "Coding needs known input and output prices before starting with an enabled allowance. Set contract prices in Usage & limits.",
-      );
-  }
+  const { modelID, modelConnection, codingReasoning } = await resolveModelConfigIn(
+    params,
+    db,
+    firstTurn,
+    firstAuthority,
+    monitoringIncidentID,
+    budget,
+  );
   const assignedSkills = firstAuthority
     ? {
         revisionIds: firstAuthority.skillRevisionIds,
@@ -208,31 +271,7 @@ export async function resolveAdmissionPolicyIn(params: {
         personal: !monitoringIncidentID,
       });
   const admittedSkills = await skills.load(assignedSkills.revisionIds, sql);
-  if (current.stopPending)
-    throw new CommandError(
-      "conflict",
-      "Stop is recorded. Wait for runtime confirmation before resuming Build.",
-    );
-  if (current.sessionState === "starting" || current.sessionState === "working")
-    throw new CommandError("conflict", "The Change Agent already owns active Build work");
-  if (input.kind !== "change-start" && !current.sessionID)
-    throw new CommandError("conflict", "Change Agent has not been started");
-  if (input.kind === "change-repair" && current.sessionState !== "committed")
-    throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
-  const commits = await db
-    .select({ id: changeCommitOperation.id })
-    .from(changeCommitOperation)
-    .where(
-      and(
-        eq(changeCommitOperation.changeId, changeID),
-        notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-      ),
-    );
-  if (commits[0])
-    throw new CommandError(
-      "conflict",
-      "Wait for the current commit operation before starting Build",
-    );
+  await assertSessionReadyForAdmissionIn(db, changeID, current, input);
   return {
     budget,
     monitoringIncidentID,

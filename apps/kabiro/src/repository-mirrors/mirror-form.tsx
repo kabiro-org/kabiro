@@ -2,6 +2,7 @@ import { createUniqueId, Show } from "solid-js";
 import type { RepositoryMirror } from "#domain/project/repository-mirror";
 import { t } from "../i18n/client";
 import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
 import { describeMirrorStatus, formatMirrorTimestamp, type MirrorDraftState } from "./mirror-state";
 
 export function MirrorTargetCard(props: {
@@ -93,7 +94,7 @@ export function MirrorAddForm(props: {
       <p>{t("settingsOps.mirrorAddFormDesc")}</p>
       <label class="control-field">
         {t("settingsOps.mirrorTargetUrlLabel")}
-        <input
+        <Input
           ref={props.targetRef}
           type="url"
           required
@@ -101,25 +102,23 @@ export function MirrorAddForm(props: {
           placeholder="https://github.com/team/project.git"
           value={props.draft.target}
           disabled={props.busy}
-          onInput={(event) =>
-            props.onChange({ target: event.currentTarget.value, confirmed: false })
-          }
+          onValueChange={(target) => props.onChange({ target, confirmed: false })}
         />
       </label>
       <div class="repository-mirror-access grid grid-cols-[repeat(2,minmax(0,1fr))] gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
         <label class="control-field">
           {t("settingsOps.mirrorGitUsernameLabel")}
-          <input
+          <Input
             required
             autocomplete="off"
             value={props.draft.username}
             disabled={props.busy}
-            onInput={(event) => props.onChange({ username: event.currentTarget.value })}
+            onValueChange={(username) => props.onChange({ username })}
           />
         </label>
         <label class="control-field">
           {t("settingsOps.releaseAccessTokenLabel")}
-          <input
+          <Input
             type="password"
             required
             autocomplete="new-password"
@@ -127,7 +126,7 @@ export function MirrorAddForm(props: {
             aria-describedby={tokenHelpID}
             value={props.draft.token}
             disabled={props.busy}
-            onInput={(event) => props.onChange({ token: event.currentTarget.value })}
+            onValueChange={(token) => props.onChange({ token })}
           />
         </label>
       </div>

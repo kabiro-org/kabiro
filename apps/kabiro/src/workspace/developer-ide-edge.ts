@@ -4,15 +4,12 @@ import { invalidateDeveloperIDEEndpoint } from "#runtime-kubernetes/developer-id
 import { CommandError } from "../command-error";
 import { json } from "../http";
 import { kabiroRequestURL } from "../request-origin";
-import {
-  scopeRuntimeEmbedding,
-  scopeTheiaConnectionCookie,
-  theiaConnectionToken,
-} from "../runtime/api";
+import { scopeRuntimeEmbedding, theiaConnectionToken } from "../runtime/api";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import { createDeveloperIDEAccess, developerIDEPath } from "./developer-ide-access";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import { developerIDEOrigin } from "./developer-ide-origin";
+import { proxyEditorUpstream, reconnectingEditorDocument } from "./developer-ide-proxy";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
 import { boundedSourceBody } from "./source-body";
 import type { createWorkspaceSourceController } from "./source-controller";
@@ -38,27 +35,196 @@ interface Connection {
 }
 const editorRoute =
   /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/([1-9][0-9]*)(\/.*)$/;
+const collaborationRoute =
+  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/;
+const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
+const sourceActionRoute =
+  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
 
-const editorApplicationFile = /^\/[\w.-]+\.(?:js|css|wasm|woff2?|ttf|svg)$/;
-const hashedEditorApplicationFile =
-  /^\/(?:[\w.-]+\.[0-9a-f]{8,}|[0-9a-f]{16,})\.(?:js|css|woff2?|ttf|svg|wasm)$/i;
+function parseEditorRoute(request: Request, kabiroOrigin: string) {
+  const url = kabiroRequestURL(request, kabiroOrigin);
+  const matched = url.pathname.match(editorRoute);
+  const userID = matched?.[1];
+  const epoch = Number(matched?.[2]);
+  const suffix = matched?.[3];
+  if (!userID || !suffix || !Number.isSafeInteger(epoch)) return null;
+  return { url, userID, epoch, suffix };
+}
 
-function reconnectingEditorDocument() {
-  // Only the initial, unsuccessful document retries its read. A working Theia
-  // document never receives this timer, so dirty buffers are not reloaded.
+function trackStreamingResponse(
+  response: Response,
+  controller: AbortController,
+  finish: () => void,
+) {
+  if (!response.body) {
+    finish();
+    return response;
+  }
+  const reader = response.body.getReader();
   return new Response(
-    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="1"><title>Opening your editor</title><style>body{margin:0;min-height:100dvh;display:grid;place-items:center;background:Canvas;color:CanvasText;font:16px/1.5 system-ui,sans-serif}p{max-width:36ch;padding:24px;text-align:center}</style></head><body><p role="status">Reconnecting to your editor…</p></body></html>`,
-    {
-      status: 503,
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "referrer-policy": "no-referrer",
-        "retry-after": "1",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+    new ReadableStream<Uint8Array>({
+      async pull(target) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            target.close();
+            finish();
+          } else target.enqueue(chunk.value);
+        } catch {
+          target.error(new Error("Editor connection closed"));
+          finish();
+        }
       },
-    },
+      async cancel() {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        finish();
+      },
+    }),
+    { status: response.status, statusText: response.statusText, headers: response.headers },
   );
+}
+
+async function handleCollaborationRequest(
+  suffix: string,
+  request: Request,
+  collaboration: ReturnType<typeof createWorkspaceCollaboration> | undefined,
+  userID: string,
+  sessionID: string,
+): Promise<Response | null> {
+  const shared = suffix.match(collaborationRoute);
+  if (!shared?.[1] || !shared[2]) return null;
+  if (!collaboration) throw new CommandError("unavailable", "Shared editing is unavailable");
+  const workspaceID = shared[1];
+  const action = shared[2];
+  if (action === "participants" && request.method === "GET")
+    return json(await collaboration.participants(workspaceID, userID));
+  if (request.method !== "POST") return new Response(null, { status: 405 });
+  const bytes = await boundedSourceBody(request, request.signal);
+  const input: unknown = JSON.parse(new TextDecoder().decode(bytes));
+  if (action === "read") {
+    return json(
+      await collaboration.read(
+        userID,
+        workspaceID,
+        String((input as { path?: string }).path ?? ""),
+      ),
+    );
+  }
+  if (action === "resolve") return json(await collaboration.resolve(userID, workspaceID, input));
+  if (action === "save") return json(await collaboration.save(userID, workspaceID, input));
+  return json(await collaboration.sync({ userID, sessionID, kind: "person" }, workspaceID, input));
+}
+
+async function handleSourceContextRequest(
+  suffix: string,
+  request: Request,
+  sources: ReturnType<typeof createWorkspaceSourceController>,
+  userID: string,
+): Promise<Response | null> {
+  const presentation = suffix.match(sourceContextRoute);
+  if (!presentation?.[1]) return null;
+  if (request.method !== "GET") return new Response(null, { status: 405 });
+  const source = await sources.get(presentation[1], userID);
+  return json({ workspaceID: source.workspaceID, label: source.label });
+}
+
+function forwardSocketMessage(connection: Connection, message: string | Uint8Array, bytes: number) {
+  if (connection.backend.readyState === WebSocket.OPEN) {
+    connection.backend.send(typeof message === "string" ? message : new Uint8Array(message));
+    return;
+  }
+  if (connection.backend.readyState === WebSocket.CONNECTING) {
+    connection.queue.push(typeof message === "string" ? message : message.slice());
+    connection.bytes += bytes;
+  }
+}
+
+function createAbortTracker(
+  request: Request,
+  requests: Map<AbortController, string>,
+  token: string,
+) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  request.signal.addEventListener("abort", onAbort, { once: true });
+  if (request.signal.aborted) controller.abort();
+  requests.set(controller, token);
+  const finish = () => {
+    requests.delete(controller);
+    request.signal.removeEventListener("abort", onAbort);
+  };
+  return { controller, finish };
+}
+
+type ParsedEditorRoute = NonNullable<ReturnType<typeof parseEditorRoute>>;
+
+function isInitialEditorDocument(request: Request, suffix: string) {
+  return (
+    request.method === "GET" &&
+    suffix === "/" &&
+    request.headers.get("accept")?.includes("text/html") === true
+  );
+}
+
+function shouldRenderReconnectingDocument(
+  initialDocument: boolean,
+  aborted: boolean,
+  cause: unknown,
+) {
+  return (
+    initialDocument && !aborted && cause instanceof CommandError && cause.code === "unavailable"
+  );
+}
+
+async function authorizeEditorRoute(
+  request: Request,
+  kabiroOrigin: string,
+  access: ReturnType<typeof createDeveloperIDEAccess>,
+): Promise<
+  | { kind: "response"; response: Response }
+  | {
+      kind: "authorized";
+      parsed: ParsedEditorRoute;
+      authorized: NonNullable<Awaited<ReturnType<typeof access.authorize>>>;
+    }
+> {
+  const parsed = parseEditorRoute(request, kabiroOrigin);
+  if (!parsed)
+    return { kind: "response", response: json({ error: "Editor path is invalid" }, 404) };
+  const redeemed = await access.redeem(parsed.url, parsed.userID, parsed.epoch);
+  if (redeemed) return { kind: "response", response: redeemed };
+  const authorized = await access.authorize(request, parsed.userID, parsed.epoch);
+  if (!authorized) {
+    return { kind: "response", response: json({ error: "Editor access required" }, 401) };
+  }
+  const mutating = request.method !== "GET" && request.method !== "HEAD";
+  if (mutating && request.headers.get("origin") !== parsed.url.origin) {
+    return { kind: "response", response: json({ error: "Editor origin is invalid" }, 403) };
+  }
+  return { kind: "authorized", parsed, authorized };
+}
+
+async function handleImmediateEditorRoutes(
+  parsed: ParsedEditorRoute,
+  request: Request,
+  kabiroOrigin: string,
+  sessionID: string,
+  collaboration: ReturnType<typeof createWorkspaceCollaboration> | undefined,
+  sources: ReturnType<typeof createWorkspaceSourceController>,
+): Promise<Response | null> {
+  if (parsed.suffix === "/__kabiro/context" && request.method === "GET") {
+    return json({ kabiroOrigin, userID: parsed.userID, epoch: parsed.epoch });
+  }
+  const collabResponse = await handleCollaborationRequest(
+    parsed.suffix,
+    request,
+    collaboration,
+    parsed.userID,
+    sessionID,
+  );
+  if (collabResponse) return collabResponse;
+  return handleSourceContextRequest(parsed.suffix, request, sources, parsed.userID);
 }
 
 export function createDeveloperIDEEdge(
@@ -77,35 +243,52 @@ export function createDeveloperIDEEdge(
       if (socket.data.token === token) socket.close(1008, "Editor access revoked");
     for (const [controller, owner] of requests) if (owner === token) controller.abort();
   });
-  function track(response: Response, controller: AbortController, finish: () => void) {
-    if (!response.body) {
-      finish();
-      return response;
-    }
-    const reader = response.body.getReader();
-    return new Response(
-      new ReadableStream<Uint8Array>({
-        async pull(target) {
-          try {
-            const chunk = await reader.read();
-            if (chunk.done) {
-              target.close();
-              finish();
-            } else target.enqueue(chunk.value);
-          } catch {
-            target.error(new Error("Editor connection closed"));
-            finish();
-          }
-        },
-        async cancel() {
-          controller.abort();
-          await reader.cancel().catch(() => {});
-          finish();
-        },
-      }),
-      { status: response.status, statusText: response.statusText, headers: response.headers },
+
+  async function dispatchTrackedRoute(input: {
+    request: Request;
+    url: URL;
+    userID: string;
+    epoch: number;
+    suffix: string;
+    authorized: NonNullable<Awaited<ReturnType<typeof access.authorize>>>;
+    signal: AbortSignal;
+    initialDocument: boolean;
+  }) {
+    const execution = await runtime.route(
+      input.suffix,
+      new Request(input.request, { signal: input.signal }),
+      input.authorized,
     );
+    if (execution) return { kind: "track" as const, response: execution };
+    const source = input.suffix.match(sourceActionRoute);
+    if (source?.[1] && source[2]) {
+      const response = await sources.forward(
+        source[1],
+        input.userID,
+        source[2],
+        new Request(input.request, { signal: input.signal }),
+      );
+      return { kind: "track" as const, response };
+    }
+    if (input.suffix.startsWith("/__kabiro/")) {
+      return {
+        kind: "track" as const,
+        response: json({ error: "Editor operation is unavailable" }, 404),
+      };
+    }
+    return proxyEditorUpstream({
+      request: input.request,
+      url: input.url,
+      editors,
+      kabiroOrigin,
+      userID: input.userID,
+      epoch: input.epoch,
+      suffix: input.suffix,
+      signal: input.signal,
+      initialDocument: input.initialDocument,
+    });
   }
+
   return {
     matches(path: string) {
       return editorRoute.test(path);
@@ -140,18 +323,10 @@ export function createDeveloperIDEEdge(
       return url.href;
     },
     async socketData(request: Request): Promise<DeveloperEditorSocketData | Response> {
-      const url = kabiroRequestURL(request, kabiroOrigin);
-      const matched = url.pathname.match(editorRoute);
-      const userID = matched?.[1];
-      const epoch = Number(matched?.[2]);
-      const suffix = matched?.[3];
-      if (
-        !userID ||
-        !suffix ||
-        !Number.isSafeInteger(epoch) ||
-        request.headers.get("origin") !== url.origin
-      )
+      const parsed = parseEditorRoute(request, kabiroOrigin);
+      if (!parsed || request.headers.get("origin") !== parsed.url.origin)
         return json({ error: "Editor origin is invalid" }, 403);
+      const { url, userID, epoch, suffix } = parsed;
       const authorized = await access.authorize(request, userID, epoch);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       // Pinned Theia multiplexes its RPC channels over native Socket.IO.
@@ -182,216 +357,48 @@ export function createDeveloperIDEEdge(
       );
     },
     async route(request: Request) {
-      const url = kabiroRequestURL(request, kabiroOrigin);
-      const matched = url.pathname.match(editorRoute);
-      const userID = matched?.[1];
-      const epoch = Number(matched?.[2]);
-      const suffix = matched?.[3];
-      if (!userID || !suffix || !Number.isSafeInteger(epoch))
-        return json({ error: "Editor path is invalid" }, 404);
-      const redeemed = await access.redeem(url, userID, epoch);
-      if (redeemed) return redeemed;
-      const authorized = await access.authorize(request, userID, epoch);
-      if (!authorized) return json({ error: "Editor access required" }, 401);
-      if (
-        request.method !== "GET" &&
-        request.method !== "HEAD" &&
-        request.headers.get("origin") !== url.origin
-      )
-        return json({ error: "Editor origin is invalid" }, 403);
-      if (suffix === "/__kabiro/context" && request.method === "GET")
-        return json({ kabiroOrigin, userID, epoch });
-      const shared = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/collaboration\/(sync|save|participants|read|resolve)$/,
+      const gate = await authorizeEditorRoute(request, kabiroOrigin, access);
+      if (gate.kind === "response") return gate.response;
+      const { parsed, authorized } = gate;
+      const immediate = await handleImmediateEditorRoutes(
+        parsed,
+        request,
+        kabiroOrigin,
+        authorized.grant.sessionID,
+        collaboration,
+        sources,
       );
-      if (shared?.[1] && shared[2]) {
-        if (!collaboration) throw new CommandError("unavailable", "Shared editing is unavailable");
-        const workspaceID = shared[1];
-        if (shared[2] === "participants" && request.method === "GET")
-          return json(await collaboration.participants(workspaceID, userID));
-        if (request.method !== "POST") return new Response(null, { status: 405 });
-        const bytes = await boundedSourceBody(request, request.signal);
-        const input: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        return json(
-          shared[2] === "read"
-            ? await collaboration.read(
-                userID,
-                workspaceID,
-                String((input as { path?: string }).path ?? ""),
-              )
-            : shared[2] === "resolve"
-              ? await collaboration.resolve(userID, workspaceID, input)
-              : shared[2] === "save"
-                ? await collaboration.save(userID, workspaceID, input)
-                : await collaboration.sync(
-                    { userID, sessionID: authorized.grant.sessionID, kind: "person" },
-                    workspaceID,
-                    input,
-                  ),
-        );
-      }
-      const presentation = suffix.match(
-        /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/,
-      );
-      if (presentation?.[1]) {
-        if (request.method !== "GET") return new Response(null, { status: 405 });
-        const source = await sources.get(presentation[1], userID);
-        return json({ workspaceID: source.workspaceID, label: source.label });
-      }
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      request.signal.addEventListener("abort", onAbort, { once: true });
-      if (request.signal.aborted) controller.abort();
-      requests.set(controller, authorized.token);
-      const finish = () => {
-        requests.delete(controller);
-        request.signal.removeEventListener("abort", onAbort);
-      };
-      const initialDocument =
-        request.method === "GET" &&
-        suffix === "/" &&
-        request.headers.get("accept")?.includes("text/html") === true;
+      if (immediate) return immediate;
+
+      const { controller, finish } = createAbortTracker(request, requests, authorized.token);
+      const initialDocument = isInitialEditorDocument(request, parsed.suffix);
       try {
-        let response: Response;
-        const execution = await runtime.route(
-          suffix,
-          new Request(request, { signal: controller.signal }),
+        const result = await dispatchTrackedRoute({
+          request,
+          url: parsed.url,
+          userID: parsed.userID,
+          epoch: parsed.epoch,
+          suffix: parsed.suffix,
           authorized,
-        );
-        const source = suffix.match(
-          /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/,
-        );
-        if (execution) response = execution;
-        else if (source?.[1] && source[2])
-          response = await sources.forward(
-            source[1],
-            userID,
-            source[2],
-            new Request(request, { signal: controller.signal }),
-          );
-        else if (suffix.startsWith("/__kabiro/"))
-          response = json({ error: "Editor operation is unavailable" }, 404);
-        else {
-          let origin = await editors.connection(userID, epoch);
-          const headers = new Headers();
-          for (const name of ["accept", "accept-language", "content-type", "if-none-match"]) {
-            const value = request.headers.get(name);
-            if (value) headers.set(name, value);
-          }
-          // Theia's own application files are large and identical for every user. They
-          // pass through in the encoding the browser negotiated; fingerprinted bundles
-          // are cached immutably while unhashed entry files revalidate by ETag.
-          const application = request.method === "GET" && editorApplicationFile.test(suffix);
-          const encoding = request.headers.get("accept-encoding");
-          if (application && encoding) headers.set("accept-encoding", encoding);
-          const token = theiaConnectionToken(request.headers);
-          if (token) headers.set("cookie", `theia-connection-token=${token}`);
-          let target = new URL(`${suffix}${url.search}`, origin);
-          if (target.origin !== origin) {
-            finish();
-            return json({ error: "Editor path is invalid" }, 400);
-          }
-          const body =
-            request.method !== "GET" && request.method !== "HEAD"
-              ? await boundedSourceBody(request, controller.signal)
-              : undefined;
-          const fetchUpstream = (upstreamTarget: URL) =>
-            fetch(upstreamTarget, {
-              method: request.method,
-              headers,
-              ...(body !== undefined ? { body } : {}),
-              signal: controller.signal,
-              redirect: "manual",
-              ...(application ? { decompress: false } : {}),
-            });
-          let upstream: Response;
-          try {
-            upstream = await fetchUpstream(target);
-          } catch {
-            if (controller.signal.aborted) {
-              throw new CommandError("unavailable", "Editor connection is temporarily unavailable");
-            }
-            invalidateDeveloperIDEEndpoint(userID, epoch);
-            const refreshedOrigin = await editors.connection(userID, epoch);
-            if (refreshedOrigin === origin) {
-              throw new CommandError("unavailable", "Editor connection is temporarily unavailable");
-            }
-            const refreshedTarget = new URL(`${suffix}${url.search}`, refreshedOrigin);
-            if (refreshedTarget.origin !== refreshedOrigin) {
-              finish();
-              return json({ error: "Editor path is invalid" }, 400);
-            }
-            origin = refreshedOrigin;
-            target = refreshedTarget;
-            upstream = await fetchUpstream(target).catch(() => {
-              throw new CommandError("unavailable", "Editor connection is temporarily unavailable");
-            });
-          }
-          if (initialDocument && upstream.status === 503) {
-            await upstream.body?.cancel();
-            finish();
-            return scopeRuntimeEmbedding(reconnectingEditorDocument(), kabiroOrigin);
-          }
-          const outgoing = new Headers(upstream.headers);
-          outgoing.delete("set-cookie");
-          if (application) {
-            outgoing.set("vary", "Accept-Encoding");
-            outgoing.set(
-              "cache-control",
-              [200, 304].includes(upstream.status)
-                ? hashedEditorApplicationFile.test(suffix)
-                  ? "private, max-age=3600, immutable"
-                  : upstream.headers.has("etag")
-                    ? "private, no-cache"
-                    : "no-store"
-                : "no-store",
-            );
-          } else {
-            outgoing.delete("content-length");
-            outgoing.delete("content-encoding");
-            outgoing.set(
-              "cache-control",
-              request.method === "GET" &&
-                (suffix === "/" || suffix === "/index.html") &&
-                [200, 304].includes(upstream.status)
-                ? "private, no-cache"
-                : "no-store",
-            );
-          }
-          const location = upstream.headers.get("location");
-          if (location) {
-            const redirected = new URL(location, target);
-            if (redirected.origin !== origin)
-              throw new Error("Editor attempted an external redirect");
-            outgoing.set(
-              "location",
-              `${developerIDEPath(userID, epoch).slice(0, -1)}${redirected.pathname}${redirected.search}`,
-            );
-          }
-          response = new Response(upstream.body, { status: upstream.status, headers: outgoing });
-          const connectionCookie = upstream.headers
-            .get("set-cookie")
-            ?.match(/(?:^|,\s*)theia-connection-token=([A-Za-z0-9._~-]{1,256})(?:;|$)/);
-          if (connectionCookie) {
-            const scoped = scopeTheiaConnectionCookie(
-              new Response(null, { headers: upstream.headers }),
-              developerIDEPath(userID, epoch),
-            ).headers.get("set-cookie");
-            if (scoped) response.headers.set("set-cookie", scoped);
-          }
+          signal: controller.signal,
+          initialDocument,
+        });
+        if (result.kind === "direct") {
+          finish();
+          return result.response;
         }
-        return track(scopeRuntimeEmbedding(response, kabiroOrigin), controller, finish);
+        return trackStreamingResponse(
+          scopeRuntimeEmbedding(result.response, kabiroOrigin),
+          controller,
+          finish,
+        );
       } catch (cause) {
         const aborted = controller.signal.aborted;
         finish();
         controller.abort();
-        if (
-          initialDocument &&
-          !aborted &&
-          cause instanceof CommandError &&
-          cause.code === "unavailable"
-        )
+        if (shouldRenderReconnectingDocument(initialDocument, aborted, cause)) {
           return scopeRuntimeEmbedding(reconnectingEditorDocument(), kabiroOrigin);
+        }
         throw cause;
       }
     },
@@ -444,19 +451,14 @@ export function createDeveloperIDEEdge(
         return;
       }
       const bytes = typeof message === "string" ? Buffer.byteLength(message) : message.byteLength;
-      if (
+      const exceedsLimit =
         connection.backend.bufferedAmount + connection.bytes + bytes > 12 << 20 ||
-        connection.queue.length >= 64
-      ) {
+        connection.queue.length >= 64;
+      if (exceedsLimit) {
         socket.close(1009, "Editor input limit exceeded");
         return;
       }
-      if (connection.backend.readyState === WebSocket.OPEN)
-        connection.backend.send(typeof message === "string" ? message : new Uint8Array(message));
-      else if (connection.backend.readyState === WebSocket.CONNECTING) {
-        connection.queue.push(typeof message === "string" ? message : message.slice());
-        connection.bytes += bytes;
-      }
+      forwardSocketMessage(connection, message, bytes);
     },
     close(socket: EditorSocket) {
       const connection = sockets.get(socket);

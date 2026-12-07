@@ -36,6 +36,137 @@ export type TicketCheckDetails = {
   cleanupError?: string | undefined;
 };
 
+function resolveAlertOnlyLabel(
+  details: TicketCheckDetails | undefined,
+  hasPrepFailure: boolean,
+  waitingForCapacity: boolean,
+): string | undefined {
+  if (details?.checksStopId) return t("tickets.checksPaused");
+  if (details?.promotionFailure) return t("tickets.checksMainPreviewNeedsAttention");
+  if (details?.cleanupError) return t("tickets.checksCleanupAttention");
+  if (hasPrepFailure) return t("tickets.checksPrepNeedsAttention");
+  if (waitingForCapacity) return t("tickets.checksWaitingCapacity");
+  return undefined;
+}
+
+function resolveSucceededVerificationLabel(reviewState: string | undefined): string {
+  if (reviewState === "passed") return t("tickets.checksAndReviewPassed");
+  if (reviewState === "changes-requested") return t("tickets.checksReviewFoundDefects");
+  if (reviewState === "incomplete") return t("tickets.checksAutoReviewIncomplete");
+  if (["failed", "stopped", "uncertain"].includes(reviewState ?? ""))
+    return t("tickets.checksAutoReviewInterrupted");
+  return t("tickets.checksRunningAutoReview");
+}
+
+function resolveVerificationStateLabel(
+  details: TicketCheckDetails | undefined,
+  waitingForCapacity: boolean,
+): string | undefined {
+  switch (details?.verificationState) {
+    case "succeeded":
+      return resolveSucceededVerificationLabel(details.reviewState);
+    case "failed":
+      return details.verificationFailureKind === "execution-failed"
+        ? t("tickets.checksEnvFailed")
+        : t("tickets.checksNeedAttention");
+    case "running":
+      return t("tickets.checksRunning");
+    case "runner-starting":
+    case "pending":
+      if (details.verificationPreparationFailure) return t("tickets.checksPrepNeedsAttention");
+      return waitingForCapacity ? t("tickets.checksWaitingCapacity") : t("tickets.checksPreparing");
+    case "cancelled":
+      return t("tickets.checksStopped");
+    default:
+      return undefined;
+  }
+}
+
+function resolveCheckDetailSummary(
+  details: TicketCheckDetails | undefined,
+  unsubmitted: boolean,
+  passed: boolean,
+  waitingForCapacity: boolean,
+): string {
+  if (unsubmitted) return t("tickets.checksDetailUnsubmitted");
+  if (details?.checksStopId) return t("tickets.checksDetailPaused");
+  if (details?.promotionState) return t("tickets.checksDetailMerged");
+  if (details?.approvedAt) return t("tickets.checksDetailApproved");
+  if (passed) return t("tickets.checksDetailNeedsApproval");
+  if (waitingForCapacity) return t("tickets.checksCapacityMessage");
+  return t("tickets.checksDetailBlocked");
+}
+
+function resolveBuildingDetailSummary(
+  verificationState: string | undefined,
+  preparing: boolean | undefined,
+): string {
+  if (verificationState) return t("tickets.checksDetailCorrectionsNotApproved");
+  return preparing ? t("tickets.checksDetailPreparing") : t("tickets.checksDetailImplementing");
+}
+
+function evalGateToneClass(tone: "fail" | "pass" | "pending"): string {
+  if (tone === "fail") return "font-medium text-danger";
+  if (tone === "pass") return "text-[var(--color-success)]";
+  return "text-ink-muted";
+}
+
+function isCheckBusy(
+  details: TicketCheckDetails | undefined,
+  building: boolean,
+  unsubmitted: boolean,
+): boolean {
+  if (isActiveTurnState(details?.correctionState) || building) return true;
+  if (unsubmitted) return false;
+  if (["pending", "runner-starting", "running"].includes(details?.verificationState ?? ""))
+    return true;
+  return (
+    details?.verificationState === "succeeded" &&
+    (!details.reviewState || ["pending", "running"].includes(details.reviewState))
+  );
+}
+
+function TicketCheckAlertsFallback(props: {
+  details: TicketCheckDetails | undefined;
+  waitingForCapacity: boolean;
+  hasPrepFailure: boolean;
+}) {
+  return (
+    <>
+      <Show when={props.details?.checksStopId}>
+        <p>{t("tickets.checksDetailPaused")}</p>
+      </Show>
+      <Show when={props.waitingForCapacity}>
+        <p>{t("tickets.checksCapacityMessage")}</p>
+      </Show>
+      <Show when={props.hasPrepFailure}>
+        <p>
+          {t("tickets.checksLastPrepIssue", {
+            issue: props.details?.verificationPreparationFailure,
+          })}
+        </p>
+      </Show>
+      <Show when={props.details?.promotionState && props.details?.promotionFailure}>
+        <p>
+          {t("tickets.checksMainPreviewState", {
+            state: localizePromotionState(props.details?.promotionState),
+          })}
+        </p>
+      </Show>
+      <Show when={props.details?.promotionFailure}>
+        {(failure) => <p role="note">{failure()}</p>}
+      </Show>
+      <Show when={props.details?.cleanupError}>
+        <p>
+          {props.details?.promotionState === "succeeded"
+            ? deliveryCleanupProgress(props.details?.cleanupError)
+            : t("tickets.checksMainPreviewNotReady")}
+        </p>
+      </Show>
+    </>
+  );
+}
+
 export function TicketChecks(props: {
   details: TicketCheckDetails | undefined;
   agentEvals?: ProjectAgentEvalSummary | undefined;
@@ -68,14 +199,8 @@ export function TicketChecks(props: {
     ["pending", "runner-starting"].includes(props.details?.verificationState ?? "") &&
     Boolean(props.details?.verificationPreparationFailure);
   const label = () => {
-    if (props.alertsOnly) {
-      if (props.details?.checksStopId) return t("tickets.checksPaused");
-      if (props.details?.promotionFailure) return t("tickets.checksMainPreviewNeedsAttention");
-      if (props.details?.cleanupError) return t("tickets.checksCleanupAttention");
-      if (hasPrepFailure()) return t("tickets.checksPrepNeedsAttention");
-      if (waitingForCapacity()) return t("tickets.checksWaitingCapacity");
-      return undefined;
-    }
+    if (props.alertsOnly)
+      return resolveAlertOnlyLabel(props.details, hasPrepFailure(), waitingForCapacity());
     if (props.details?.checksStopId) return t("tickets.checksPaused");
     if (props.paused) return t("tickets.checksCodingPaused");
     if (isActiveTurnState(props.details?.correctionState)) return t("tickets.checksAutoCorrection");
@@ -84,49 +209,13 @@ export function TicketChecks(props: {
     if (props.building)
       return props.preparing ? t("tickets.checksPreparingImpl") : t("tickets.checksImplInProgress");
     if (unsubmitted()) return t("tickets.checksCorrectionsUnsubmitted");
-    switch (props.details?.verificationState) {
-      case "succeeded":
-        return props.details?.reviewState === "passed"
-          ? t("tickets.checksAndReviewPassed")
-          : props.details?.reviewState === "changes-requested"
-            ? t("tickets.checksReviewFoundDefects")
-            : props.details?.reviewState === "incomplete"
-              ? t("tickets.checksAutoReviewIncomplete")
-              : ["failed", "stopped", "uncertain"].includes(props.details?.reviewState ?? "")
-                ? t("tickets.checksAutoReviewInterrupted")
-                : t("tickets.checksRunningAutoReview");
-      case "failed":
-        return props.details?.verificationFailureKind === "execution-failed"
-          ? t("tickets.checksEnvFailed")
-          : t("tickets.checksNeedAttention");
-      case "running":
-        return t("tickets.checksRunning");
-      case "runner-starting":
-      case "pending":
-        return props.details?.verificationPreparationFailure
-          ? t("tickets.checksPrepNeedsAttention")
-          : waitingForCapacity()
-            ? t("tickets.checksWaitingCapacity")
-            : t("tickets.checksPreparing");
-      case "cancelled":
-        return t("tickets.checksStopped");
-      default:
-        return undefined;
-    }
+    return resolveVerificationStateLabel(props.details, waitingForCapacity());
   };
   const busy = () =>
     !props.alertsOnly &&
     !props.paused &&
     !props.details?.checksStopId &&
-    (isActiveTurnState(props.details?.correctionState) ||
-      props.building ||
-      (!unsubmitted() &&
-        (["pending", "runner-starting", "running"].includes(
-          props.details?.verificationState ?? "",
-        ) ||
-          (props.details?.verificationState === "succeeded" &&
-            (!props.details.reviewState ||
-              ["pending", "running"].includes(props.details.reviewState))))));
+    isCheckBusy(props.details, props.building, Boolean(unsubmitted()));
   const outcome = () => {
     if (busy()) return "busy" as const;
     if (passed()) return "success" as const;
@@ -170,38 +259,11 @@ export function TicketChecks(props: {
           <Show
             when={!props.alertsOnly}
             fallback={
-              <>
-                <Show when={props.details?.checksStopId}>
-                  <p>{t("tickets.checksDetailPaused")}</p>
-                </Show>
-                <Show when={waitingForCapacity()}>
-                  <p>{t("tickets.checksCapacityMessage")}</p>
-                </Show>
-                <Show when={hasPrepFailure()}>
-                  <p>
-                    {t("tickets.checksLastPrepIssue", {
-                      issue: props.details?.verificationPreparationFailure,
-                    })}
-                  </p>
-                </Show>
-                <Show when={props.details?.promotionState && props.details?.promotionFailure}>
-                  <p>
-                    {t("tickets.checksMainPreviewState", {
-                      state: localizePromotionState(props.details?.promotionState),
-                    })}
-                  </p>
-                </Show>
-                <Show when={props.details?.promotionFailure}>
-                  {(failure) => <p role="note">{failure()}</p>}
-                </Show>
-                <Show when={props.details?.cleanupError}>
-                  <p>
-                    {props.details?.promotionState === "succeeded"
-                      ? deliveryCleanupProgress(props.details?.cleanupError)
-                      : t("tickets.checksMainPreviewNotReady")}
-                  </p>
-                </Show>
-              </>
+              <TicketCheckAlertsFallback
+                details={props.details}
+                waitingForCapacity={waitingForCapacity()}
+                hasPrepFailure={hasPrepFailure()}
+              />
             }
           >
             <Show
@@ -209,29 +271,18 @@ export function TicketChecks(props: {
               fallback={
                 <Show when={!props.details?.checksRetryAttemptId}>
                   <p>
-                    {unsubmitted()
-                      ? t("tickets.checksDetailUnsubmitted")
-                      : props.details?.checksStopId
-                        ? t("tickets.checksDetailPaused")
-                        : props.details?.promotionState
-                          ? t("tickets.checksDetailMerged")
-                          : props.details?.approvedAt
-                            ? t("tickets.checksDetailApproved")
-                            : passed()
-                              ? t("tickets.checksDetailNeedsApproval")
-                              : waitingForCapacity()
-                                ? t("tickets.checksCapacityMessage")
-                                : t("tickets.checksDetailBlocked")}
+                    {resolveCheckDetailSummary(
+                      props.details,
+                      Boolean(unsubmitted()),
+                      passed(),
+                      waitingForCapacity(),
+                    )}
                   </p>
                 </Show>
               }
             >
               <p>
-                {props.details?.verificationState
-                  ? t("tickets.checksDetailCorrectionsNotApproved")
-                  : props.preparing
-                    ? t("tickets.checksDetailPreparing")
-                    : t("tickets.checksDetailImplementing")}
+                {resolveBuildingDetailSummary(props.details?.verificationState, props.preparing)}
               </p>
             </Show>
             <Show when={forgejoSsoURL(props.details?.actionRunUrl)}>
@@ -263,19 +314,7 @@ export function TicketChecks(props: {
               <p>{t("tickets.checksDelegationNote")}</p>
             </Show>
             <Show when={formatAgentEvalGateLine(props.agentEvals)}>
-              {(gate) => (
-                <p
-                  class={
-                    gate().tone === "fail"
-                      ? "font-medium text-danger"
-                      : gate().tone === "pass"
-                        ? "text-[var(--color-success)]"
-                        : "text-ink-muted"
-                  }
-                >
-                  {gate().text}
-                </p>
-              )}
+              {(gate) => <p class={evalGateToneClass(gate().tone)}>{gate().text}</p>}
             </Show>
             <For each={props.details?.reviewFindings}>
               {(finding) => (

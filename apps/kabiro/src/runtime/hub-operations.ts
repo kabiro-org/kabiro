@@ -19,49 +19,70 @@ export class RuntimeOperationManager {
     this.#channels = channels;
   }
 
+  #handleChildOperationResponse(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    attemptID: string,
+    operationId: string,
+    message: ConnectorMessage,
+  ) {
+    const pending = this.#pendingChildOperations.get(operationId);
+    if (!pending || pending.attemptID !== attemptID || pending.connector !== socket) return;
+    clearTimeout(pending.timer);
+    this.#pendingChildOperations.delete(operationId);
+    if (message.error) pending.reject(new Error(message.error));
+    else pending.resolve(message.data);
+  }
+
+  #handleParentOperationResponse(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    attemptID: string,
+    operationId: string,
+    message: ConnectorMessage,
+  ) {
+    const pending = this.#pendingOperations.get(operationId);
+    if (
+      !pending ||
+      pending.attemptID !== attemptID ||
+      pending.connector !== socket ||
+      this.#channels.parents.get(pending.attemptID) !== socket ||
+      pending.action !== message.action
+    )
+      return;
+    clearTimeout(pending.timer);
+    this.#pendingOperations.delete(operationId);
+    if (message.error) {
+      pending.reject(new RuntimeParentOperationError(pending.action, message.error));
+      return;
+    }
+    pending.resolve({
+      ...(message.commitSha ? { commitSHA: message.commitSha } : {}),
+      ...(message.remoteSha ? { remoteSHA: message.remoteSha } : {}),
+      ...(message.data !== undefined ? { data: message.data } : {}),
+    });
+  }
+
   handleOperationResponse(
     socket: ServerWebSocket<RuntimeSocketData>,
     message: ConnectorMessage,
   ): boolean {
     if (socket.data.kind !== "connector") return false;
-    if (
-      socket.data.role === "child" &&
-      message.type === "operation-response" &&
-      message.operationId
-    ) {
-      const pending = this.#pendingChildOperations.get(message.operationId);
-      if (!pending || pending.attemptID !== socket.data.attemptID || pending.connector !== socket)
-        return true;
-      clearTimeout(pending.timer);
-      this.#pendingChildOperations.delete(message.operationId);
-      if (message.error) pending.reject(new Error(message.error));
-      else pending.resolve(message.data);
+    if (message.type !== "operation-response" || !message.operationId) return false;
+    if (socket.data.role === "child") {
+      this.#handleChildOperationResponse(
+        socket,
+        socket.data.attemptID,
+        message.operationId,
+        message,
+      );
       return true;
     }
-    if (
-      socket.data.role === "parent" &&
-      message.type === "operation-response" &&
-      message.operationId
-    ) {
-      const pending = this.#pendingOperations.get(message.operationId);
-      if (
-        !pending ||
-        pending.attemptID !== socket.data.attemptID ||
-        pending.connector !== socket ||
-        this.#channels.parents.get(pending.attemptID) !== socket ||
-        pending.action !== message.action
-      )
-        return true;
-      clearTimeout(pending.timer);
-      this.#pendingOperations.delete(message.operationId);
-      if (message.error)
-        pending.reject(new RuntimeParentOperationError(pending.action, message.error));
-      else
-        pending.resolve({
-          ...(message.commitSha ? { commitSHA: message.commitSha } : {}),
-          ...(message.remoteSha ? { remoteSHA: message.remoteSha } : {}),
-          ...(message.data !== undefined ? { data: message.data } : {}),
-        });
+    if (socket.data.role === "parent") {
+      this.#handleParentOperationResponse(
+        socket,
+        socket.data.attemptID,
+        message.operationId,
+        message,
+      );
       return true;
     }
     return false;

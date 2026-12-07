@@ -8,6 +8,7 @@ import {
   ownProfileInput,
   passwordChangeInput,
 } from "../access/commands";
+import { CommandError } from "../command-error";
 import { kabiroFreshWrite, kabiroRead, kabiroWrite } from "./context";
 import { registerSharedReads } from "./shared-reads";
 
@@ -170,8 +171,8 @@ export const listSSHKeys = createServerFn({ method: "POST" })
 export const addSSHKey = createServerFn({ method: "POST" })
   .validator((args: [input: z.input<typeof addSSHKeyInput>]) => args)
   .handler(async ({ data: [input] }) =>
-    kabiroWrite(async (context) => {
-      if (!context.sshKeys) throw new Error("SSH keys are unavailable");
+    kabiroFreshWrite(async (context) => {
+      if (!context.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
       return context.sshKeys.add(context.actorID, addSSHKeyInput.parse(input));
     }),
   );
@@ -179,8 +180,8 @@ export const addSSHKey = createServerFn({ method: "POST" })
 export const removeSSHKey = createServerFn({ method: "POST" })
   .validator((args: [keyID: string]) => args)
   .handler(async ({ data: [keyID] }) =>
-    kabiroWrite(async (context) => {
-      if (!context.sshKeys) throw new Error("SSH keys are unavailable");
+    kabiroFreshWrite(async (context) => {
+      if (!context.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
       return context.sshKeys.remove(context.actorID, z.uuid().parse(keyID));
     }),
   );

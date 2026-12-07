@@ -4,15 +4,16 @@ import { identityConfiguration } from "#domain/identity/configuration";
 import { protocolRequest } from "../api-client";
 import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
-import { Checkbox } from "../ui/checkbox";
-import { ChoiceSelect } from "../ui/select";
-import { SettingsCard } from "../ui/settings-controls";
 import {
   activateIdentityConfiguration,
   getIdentityConfiguration,
   saveIdentityConfiguration,
 } from "../server-functions/access";
 import { type ServerValue, serverCall } from "../server-functions/result";
+import { Checkbox } from "../ui/checkbox";
+import { Input } from "../ui/input";
+import { ChoiceSelect } from "../ui/select";
+import { SettingsCard } from "../ui/settings-controls";
 
 export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | undefined }) {
   const [current, setCurrent] =
@@ -164,14 +165,14 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
               <Show when={mode() === "oidc"}>
                 <label class="control-field">
                   {t("settingsCore.identityIssuerLabel")}
-                  <input
+                  <Input
                     name="issuer"
                     type="url"
                     value={issuer()}
                     required
                     disabled={busy()}
                     placeholder="https://login.microsoftonline.com/tenant-id/v2.0"
-                    onInput={(event) => setIssuer(event.currentTarget.value)}
+                    onValueChange={setIssuer}
                   />
                   <small class="text-ink-muted text-xs">
                     {t("settingsCore.identityIssuerHint")}
@@ -179,9 +180,9 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                 </label>
                 <label class="control-field">
                   {t("settingsCore.identityClientIdLabel")}
-                  <input
+                  <Input
                     name="clientID"
-                    value={value().clientID ?? ""}
+                    defaultValue={value().clientID ?? ""}
                     required
                     disabled={busy()}
                     autocomplete="off"
@@ -189,7 +190,7 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                 </label>
                 <label class="control-field">
                   {t("settingsCore.identityClientSecretLabel")}
-                  <input
+                  <Input
                     name="clientSecret"
                     type="password"
                     required={value().mode !== "oidc"}
@@ -208,9 +209,9 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                 </label>
                 <label class="control-field">
                   {t("settingsCore.identityDomainLabel")}
-                  <input
+                  <Input
                     name="domain"
-                    value={value().domain ?? ""}
+                    defaultValue={value().domain ?? ""}
                     required
                     disabled={busy()}
                     placeholder={t("settingsCore.identityDomainPlaceholder")}
@@ -232,7 +233,7 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                   <div class="access-directory-fields grid gap-3 p-4 border border-line-subtle rounded-md bg-card shadow-card">
                     <label class="control-field">
                       {t("settingsCore.identityScimTokenLabel")}
-                      <input
+                      <Input
                         name="directoryToken"
                         type="password"
                         minlength={32}
@@ -242,7 +243,7 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
                     </label>
                     <label class="control-field">
                       {t("settingsCore.identityScimClaimLabel")}
-                      <input name="directorySubjectClaim" value="oid" disabled={busy()} />
+                      <Input name="directorySubjectClaim" defaultValue="oid" disabled={busy()} />
                     </label>
                     <p class="model-settings-note">
                       {t("settingsCore.identityScimNote", { origin: location.origin })}
@@ -252,13 +253,13 @@ export function IdentitySettings(props: { beforeCompanySignIn?: (() => void) | u
               </Show>
               <label class="control-field">
                 {t("settingsCore.identitySessionDurationLabel")}
-                <input
+                <Input
                   name="sessionDays"
                   type="number"
                   min={1}
                   max={30}
-                  value={days()}
-                  onInput={(event) => setDays(Number(event.currentTarget.value))}
+                  value={String(days())}
+                  onValueChange={(next) => setDays(Number(next))}
                   disabled={busy()}
                 />
                 <small class="text-ink-muted text-xs">

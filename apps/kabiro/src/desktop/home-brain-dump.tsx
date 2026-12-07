@@ -3,6 +3,7 @@ import { TextareaAttachments } from "../attachments/ui";
 import type { Change, Ticket } from "../change/contracts";
 import { t } from "../i18n/client";
 import { ticketReference } from "../projects/ticket-content";
+import { Textarea } from "../ui/input";
 import { insertDictatedText, VoiceInputButton } from "../ui/voice-input";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 
@@ -208,7 +209,7 @@ export function HomeBrainDump(props: HomeBrainDumpProps) {
             disabled={isBusy()}
             scopeKey={`home-dump:${props.projectID ?? "none"}`}
           >
-            <textarea
+            <Textarea
               ref={bindTextareaRef}
               rows={1}
               name="brain-dump"
@@ -221,9 +222,9 @@ export function HomeBrainDump(props: HomeBrainDumpProps) {
               }
               disabled={isBusy()}
               value={text()}
-              onInput={(event) => {
-                setText(event.currentTarget.value);
-                syncHeight(event.currentTarget);
+              onValueChange={(next) => {
+                setText(next);
+                if (textareaRef) syncHeight(textareaRef);
               }}
               onKeyDown={handleKeyDown}
             />

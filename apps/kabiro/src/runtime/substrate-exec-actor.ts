@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { and, eq, exists, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { operation, runtimeAttempt } from "#db/schema";
 import { hashConnectorToken } from "#domain/runtime/identity";
 import {
@@ -87,22 +87,12 @@ export function locked<T>(
   action: (sql: Database["client"]) => Promise<T>,
 ) {
   return trackNativeOperation(
-    (async () => {
-      const sql = ctx.database.coordination();
-      try {
-        await sql`SELECT pg_advisory_lock(hashtext(${`runtime:${ctx.ownerID}`}))`;
-        const [db] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
-        if (db?.name !== ctx.config.database)
-          throw new Error("Native adapter is limited to its explicitly owned database");
-        return await action(sql);
-      } finally {
-        try {
-          await sql`SELECT pg_advisory_unlock(hashtext(${`runtime:${ctx.ownerID}`}))`;
-        } finally {
-          await sql.end({ timeout: 1 });
-        }
-      }
-    })(),
+    withAdvisoryLock(ctx.database, `runtime:${ctx.ownerID}`, async (sql) => {
+      const [db] = await sql<{ name: string }[]>`SELECT current_database() AS name`;
+      if (db?.name !== ctx.config.database)
+        throw new Error("Native adapter is limited to its explicitly owned database");
+      return await action(sql);
+    }),
   );
 }
 

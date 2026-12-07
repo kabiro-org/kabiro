@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { and, asc, eq, exists, sql as expression, isNull, or } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import { operation, project, runtimeAttempt } from "#db/schema";
 import { type SetupTask, setupTask } from "#domain/project/setup";
 import { createAccessController } from "../access/api";
@@ -21,10 +21,11 @@ export function createSetupReadiness(input: {
   wiki(projectID: string, userID: string, automatic: boolean): Promise<string>;
   preview(projectID: string, userID: string): Promise<string>;
   requiredVariables?(projectID: string): Promise<readonly string[]>;
+  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
 }) {
   const sql = input.database.client;
   const db = input.database.db;
-  const access = createAccessController(input.database);
+  const access = input.access ?? createAccessController(input.database);
   const running = new Map<string, Promise<void>>();
   const rerun = new Map<
     string,
@@ -322,74 +323,63 @@ export function createSetupReadiness(input: {
     retryWiki: boolean,
   ) {
     // Coordination must not consume the pool used by the tasks it protects.
-    const connection = input.database.coordination();
-    try {
-      const [lock] = await connection<
-        { held: boolean }[]
-      >`SELECT pg_try_advisory_lock(hashtext(${`project-readiness:${projectID}`})) AS held`;
-      if (!lock?.held) return;
-      try {
-        await seed(projectID, userID);
-        // Owning this lock proves there is no live coordinator in another process.
-        // Missing acknowledgements never authorize another paid generation.
-        if (recovering)
-          await db
-            .update(operation)
-            .set({
-              state: "failed",
-              error: "Setup was interrupted. Check and retry this step.",
-              completedAt: expression`now()`,
-              updatedAt: expression`now()`,
-            })
-            .where(
-              and(
-                eq(operation.kind, "projects.setup_readiness"),
-                eq(operation.scopeType, "project"),
-                eq(operation.scopeId, projectID),
-                eq(operation.state, "running"),
-                expression`${operation.result}->>'operationId' IS NULL`,
-              ),
-            );
-        if (starter) await task(projectID, userID, "configuration", async () => undefined);
-        await Promise.all([
-          task(projectID, userID, "hook", async () => {
-            await input.hook(projectID);
-            return undefined;
-          }),
-          task(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
-        ]);
-        // Imported code never starts before its configuration is confirmed.
-        const configured = (await status(projectID, userID)).some(
-          (row) => row.task === "configuration" && row.state === "ready",
-        );
-        if (!configured) return;
-        await Promise.all([
-          ...(starter
-            ? [
-                secrets(projectID, userID, "development-secrets", "development"),
-                secrets(projectID, userID, "preview-secrets", "main-preview"),
-              ]
-            : [
-                importedSettings(projectID, userID, "development-secrets", "development"),
-                importedSettings(projectID, userID, "preview-secrets", "main-preview"),
-              ]),
-          task(projectID, userID, "protection", async () => {
-            await input.protection(projectID);
-            return undefined;
-          }),
-        ]);
-        const ready = await status(projectID, userID);
-        const isReady = (name: SetupTask) =>
-          ready.some((row) => row.task === name && row.state === "ready");
-        if (isReady("preview-secrets")) {
-          await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
-        }
-      } finally {
-        await connection`SELECT pg_advisory_unlock(hashtext(${`project-readiness:${projectID}`}))`;
+    await withTryAdvisoryLock(input.database, `project-readiness:${projectID}`, async () => {
+      await seed(projectID, userID);
+      // Owning this lock proves there is no live coordinator in another process.
+      // Missing acknowledgements never authorize another paid generation.
+      if (recovering)
+        await db
+          .update(operation)
+          .set({
+            state: "failed",
+            error: "Setup was interrupted. Check and retry this step.",
+            completedAt: expression`now()`,
+            updatedAt: expression`now()`,
+          })
+          .where(
+            and(
+              eq(operation.kind, "projects.setup_readiness"),
+              eq(operation.scopeType, "project"),
+              eq(operation.scopeId, projectID),
+              eq(operation.state, "running"),
+              expression`${operation.result}->>'operationId' IS NULL`,
+            ),
+          );
+      if (starter) await task(projectID, userID, "configuration", async () => undefined);
+      await Promise.all([
+        task(projectID, userID, "hook", async () => {
+          await input.hook(projectID);
+          return undefined;
+        }),
+        task(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
+      ]);
+      // Imported code never starts before its configuration is confirmed.
+      const configured = (await status(projectID, userID)).some(
+        (row) => row.task === "configuration" && row.state === "ready",
+      );
+      if (!configured) return;
+      await Promise.all([
+        ...(starter
+          ? [
+              secrets(projectID, userID, "development-secrets", "development"),
+              secrets(projectID, userID, "preview-secrets", "main-preview"),
+            ]
+          : [
+              importedSettings(projectID, userID, "development-secrets", "development"),
+              importedSettings(projectID, userID, "preview-secrets", "main-preview"),
+            ]),
+        task(projectID, userID, "protection", async () => {
+          await input.protection(projectID);
+          return undefined;
+        }),
+      ]);
+      const ready = await status(projectID, userID);
+      const isReady = (name: SetupTask) =>
+        ready.some((row) => row.task === name && row.state === "ready");
+      if (isReady("preview-secrets")) {
+        await task(projectID, userID, "main-preview", () => input.preview(projectID, userID));
       }
-    } finally {
-      await connection.end({ timeout: 1 });
-    }
+    });
   }
 
   function start(

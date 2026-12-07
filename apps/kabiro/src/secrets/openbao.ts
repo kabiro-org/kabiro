@@ -60,6 +60,24 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
       await file.close();
     }
   }
+  async function readBoundedJSON(response: Response): Promise<unknown> {
+    const reader = response.body?.getReader();
+    if (!reader) throw unavailable();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.byteLength;
+        if (size > 2_097_152) throw unavailable();
+        chunks.push(next.value);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+  }
   async function request(path: string, method: "GET" | "POST" | "DELETE", body?: unknown) {
     if (!configured || !address) throw unavailable();
     try {
@@ -89,22 +107,7 @@ export function createOpenBaoKV(input: OpenBaoOptions = openBaoEnvironment()) {
         await response.body?.cancel();
         return undefined;
       }
-      const reader = response.body?.getReader();
-      if (!reader) throw unavailable();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          size += next.value.byteLength;
-          if (size > 2_097_152) throw unavailable();
-          chunks.push(next.value);
-        }
-      } finally {
-        await reader.cancel();
-      }
-      return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      return await readBoundedJSON(response);
     } catch {
       throw unavailable();
     }

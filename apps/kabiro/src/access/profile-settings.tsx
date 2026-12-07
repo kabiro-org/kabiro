@@ -3,6 +3,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { updateOwnProfile } from "../server-functions/access";
 import { serverCall } from "../server-functions/result";
+import { Input } from "../ui/input";
 import { SettingsCard } from "../ui/settings-controls";
 
 export interface UserProfileSnapshot {
@@ -198,15 +199,15 @@ export function ProfileSettings(props: {
           <span class="text-sm font-medium text-ink-soft">
             {t("settingsCore.profileDisplayNameLabel")}
           </span>
-          <input
+          <Input
             type="text"
             name="displayName"
             maxlength={120}
             required
             value={name()}
             disabled={saving()}
-            onInput={(event) => {
-              setName(event.currentTarget.value);
+            onValueChange={(next) => {
+              setName(next);
               setSavedMessage("");
             }}
           />

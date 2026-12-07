@@ -4,6 +4,7 @@ import { monitoringIncident, projectAgentRun } from "#db/schema";
 import type { createAgentController } from "../agent/api";
 import type { createChangeController } from "../change/api";
 import { CommandError } from "../command-error";
+import type { BroadcastPhraser } from "../conversations/api";
 import type { createDeliveryController } from "../delivery/api";
 import { reportFailure } from "../failure-log";
 import type { createKnowledgeController } from "../knowledge/api";
@@ -39,22 +40,26 @@ export function createMonitoringWorker(
     agent: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
     delivery: Pick<ReturnType<typeof createDeliveryController>, "get" | "approve">;
     signingKey: string;
+    modelSettings?: ReturnType<typeof createModelSettingsController>;
+    modelConnections?: ReturnType<typeof createModelConnections>;
+    modelAllowedOrigins?: readonly string[];
+    broadcastPhraser?: BroadcastPhraser;
     // Controlled controller tests replace inference, never production engines.
     diagnose?: typeof diagnoseMonitoringIncident;
     prepare?: typeof clarifyProjectInput;
   },
 ) {
-  const models = createModelSettingsController(database);
+  const models = input.modelSettings ?? createModelSettingsController(database);
   const skills = createSkillController(database);
-  const connections = createModelConnections(
-    database,
-    createOpenBaoModelSecrets(),
-    input.signingKey,
-    process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
-      ?.split(",")
-      .map((value) => value.trim())
-      .filter(Boolean) ?? [],
-  );
+  const allowedOrigins = input.modelAllowedOrigins
+    ? [...input.modelAllowedOrigins]
+    : (process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((value) => value.trim())
+        .filter(Boolean) ?? []);
+  const connections =
+    input.modelConnections ??
+    createModelConnections(database, createOpenBaoModelSecrets(), input.signingKey, allowedOrigins);
   const diagnose = createIncidentDiagnoser(database, {
     mcp: input.mcp,
     code: input.code,
@@ -63,11 +68,13 @@ export function createMonitoringWorker(
     connections,
     ...(input.diagnose ? { diagnose: input.diagnose } : {}),
     ...(input.prepare ? { prepare: input.prepare } : {}),
+    ...(input.broadcastPhraser ? { broadcastPhraser: input.broadcastPhraser } : {}),
   });
   const advanceImplementation = createIncidentAutofix(database, {
     changes: input.changes,
     agent: input.agent,
     delivery: input.delivery,
+    ...(input.broadcastPhraser ? { broadcastPhraser: input.broadcastPhraser } : {}),
   });
 
   const running = new Map<string, AbortController>();

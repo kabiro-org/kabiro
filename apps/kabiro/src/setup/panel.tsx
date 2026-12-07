@@ -17,6 +17,7 @@ import {
   saveSetupDraft,
   startAnotherSetupDraft,
 } from "../server-functions/setup";
+import { Input } from "../ui/input";
 import { SetupInspection } from "./inspection-panel";
 import { SetupReadiness } from "./readiness-panel";
 
@@ -359,14 +360,13 @@ export function ProjectSetupPanel(props: {
                 </fieldset>
                 <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
                   {t("settingsCore.setupProjectNameLabel")}
-                  <input
+                  <Input
                     class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
                     disabled={props.setup.pending()}
                     required
                     maxlength={200}
                     value={fields().name}
-                    onInput={(event) => {
-                      const name = event.currentTarget.value;
+                    onValueChange={(name) => {
                       const prior = fields();
                       update({
                         name,
@@ -390,26 +390,26 @@ export function ProjectSetupPanel(props: {
                 </label>
                 <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
                   {t("settingsCore.setupRepoNameLabel")}
-                  <input
+                  <Input
                     class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
                     disabled={props.setup.pending()}
                     required
                     pattern="[a-z](?:[a-z0-9]|-){1,62}"
                     value={fields().slug}
-                    onInput={(event) => update({ slug: event.currentTarget.value })}
+                    onValueChange={(slug) => update({ slug })}
                   />
                 </label>
                 <Show when={fields().kind === "import"}>
                   <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
                     {t("settingsCore.setupGitUrlLabel")}
-                    <input
+                    <Input
                       class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
                       disabled={props.setup.pending()}
                       required
                       type="url"
                       placeholder="https://github.com/team/project.git"
                       value={fields().sourceURL}
-                      onInput={(event) => update({ sourceURL: event.currentTarget.value })}
+                      onValueChange={(sourceURL) => update({ sourceURL })}
                     />
                   </label>
                   <label class="grid gap-2 text-sm font-sans tracking-normal normal-case">
@@ -417,7 +417,7 @@ export function ProjectSetupPanel(props: {
                     <span class="setup-optional text-xs text-ink-muted">
                       {t("settingsCore.setupAccessTokenHint")}
                     </span>
-                    <input
+                    <Input
                       class="w-full p-3 border border-line-default rounded-sm bg-input text-ink"
                       type="password"
                       autocomplete="off"

@@ -153,6 +153,7 @@ export async function wireServices({
         owner: forgeOwner,
         signingKey: runtimeSecret,
         allowedOrigins: config.gitImportOrigins,
+        access: platform.accessController,
       }),
       learning: platform.learningService,
       inbox: createInboxService(database),

@@ -15,6 +15,7 @@ import { markdownHTML } from "../editor/client";
 import { formatDateTime, formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { Textarea } from "../ui/input";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { reviewTime } from "./playback";
 
@@ -25,23 +26,12 @@ const REVIEW_MESSAGE_BODY_CLASS =
   "review-message-body markdown-body whitespace-normal [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_.kabiro-mention]:text-river-deep [&_.kabiro-mention]:font-medium [&_.kabiro-mention]:whitespace-normal [&_.kabiro-attachment-preview]:block [&_.kabiro-attachment-preview]:w-fit [&_.kabiro-attachment-preview]:max-w-full [&_.kabiro-attachment-preview]:text-river-deep [&_.kabiro-attachment-preview]:no-underline [&_.kabiro-attachment-preview]:rounded-control [&_.kabiro-attachment-preview:focus-visible]:outline-2 [&_.kabiro-attachment-preview:focus-visible]:outline-focus [&_.kabiro-attachment-preview:focus-visible]:outline-offset-1 [&_.kabiro-attachment-image]:block [&_.kabiro-attachment-image]:max-w-full [&_.kabiro-attachment-image]:max-h-[32rem] [&_.kabiro-attachment-image]:w-auto [&_.kabiro-attachment-image]:h-auto [&_.kabiro-attachment-image]:object-contain [&_.kabiro-attachment-preview_.kabiro-attachment-image]:my-0 [&_.attachment-image-action]:inline-flex [&_.attachment-image-action]:items-center [&_.attachment-image-action]:min-h-[var(--control-height)] [&_.attachment-image-action]:text-river-deep [&_.attachment-image-action]:font-sans [&_.attachment-image-action]:text-sm [&_.attachment-image-action]:font-medium [&_.attachment-image-action]:leading-[var(--leading-label)] [&_.attachment-image-action]:underline [&_.attachment-image-action]:underline-offset-[0.16em] [&_.kabiro-attachment-file]:inline-block [&_.kabiro-attachment-file]:max-w-full [&_.kabiro-attachment-file]:overflow-hidden [&_.kabiro-attachment-file]:text-ellipsis [&_.kabiro-attachment-file]:whitespace-nowrap [&_.kabiro-attachment-file]:align-middle [&_.kabiro-attachment-file]:p-3 [&_.kabiro-attachment-file]:text-river-deep [&_.kabiro-attachment-file]:bg-input [&_.kabiro-attachment-file]:border [&_.kabiro-attachment-file]:border-line-default [&_.kabiro-attachment-file]:rounded-control [&_.kabiro-attachment-file]:no-underline [&_.kabiro-attachment-file:hover]:bg-accent-strong [&_.kabiro-attachment-file:hover]:underline";
 
 function authorInitials(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toLocaleUpperCase();
+  const parts = name.trim().split(/\s+/);
+  return `${parts[0]?.[0] ?? ""}${parts[1]?.[0] ?? ""}`.toLocaleUpperCase();
 }
 
-function formatMessageTime(value: string): string {
-  return formatDateTime(value, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+const formatMessageTime = (value: string) =>
+  formatDateTime(value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 function feedbackThreadStatus(item: ReviewFeedback): string | undefined {
   if (item.state === "implemented") return t("workspace.feedbackStatusReadyToRecheck");
@@ -50,6 +40,39 @@ function feedbackThreadStatus(item: ReviewFeedback): string | undefined {
   if (item.correctionState === "sent") return t("workspace.feedbackStatusRevisionSent");
   if (item.correctionState === "retry") return t("workspace.feedbackStatusRevisionRetry");
   return undefined;
+}
+
+function ReviewAuthorByline(props: { author: string; createdAt: string; title?: string }) {
+  return (
+    <>
+      <span
+        class="review-avatar inline-flex items-center justify-center size-6 flex-none rounded-pill bg-accent text-river-deep text-[10.5px] font-semibold"
+        aria-hidden="true"
+      >
+        {authorInitials(props.author)}
+      </span>
+      <div class="review-message-byline flex flex-[1_1_9rem] min-w-0 flex-row items-baseline flex-wrap gap-1.5 leading-[var(--leading-label)] [&>strong]:text-sm [&>strong]:font-medium [&>strong]:[overflow-wrap:anywhere] [&>time]:text-ink-muted [&>time]:text-xs">
+        <strong>{props.author}</strong>
+        <time datetime={props.createdAt} title={props.title}>
+          {formatMessageTime(props.createdAt)}
+        </time>
+      </div>
+    </>
+  );
+}
+
+function ReplyMessageRow(props: { message: ReviewFeedback["messages"][number] }) {
+  return (
+    <div class="review-message">
+      <header class="review-message-heading flex items-center flex-wrap gap-2">
+        <ReviewAuthorByline author={props.message.author} createdAt={props.message.createdAt} />
+      </header>
+      <div
+        class={`${REVIEW_MESSAGE_BODY_CLASS} ms-[calc(var(--space-8)+var(--space-2))]`}
+        innerHTML={markdownHTML(props.message.body)}
+      />
+    </div>
+  );
 }
 
 export function FeedbackItem(props: {
@@ -81,48 +104,30 @@ export function FeedbackItem(props: {
   createEffect(replying, (shown) => {
     if (shown) queueMicrotask(() => replyInput?.focus());
   });
+  const annotation = () => props.item.annotation;
   const representation = () => {
-    const annotation = props.item.annotation;
-    return annotation?.source === "preview" ? annotation.representation : undefined;
+    const a = annotation();
+    return a?.source === "preview" ? a.representation : undefined;
   };
   const timestamp = () => {
-    const annotation = props.item.annotation;
-    return annotation?.source === "recording" || annotation?.source === "terminal"
-      ? annotation.timestampMs
-      : undefined;
+    const a = annotation();
+    return a?.source === "recording" || a?.source === "terminal" ? a.timestampMs : undefined;
   };
   const annotationMediaId = () => {
-    const annotation = props.item.annotation;
-    return annotation && annotation.source !== "terminal" ? annotation.mediaId : undefined;
+    const a = annotation();
+    return a && a.source !== "terminal" ? a.mediaId : undefined;
   };
   const terminalExcerpt = () => {
-    const annotation = props.item.annotation;
-    return annotation?.source === "terminal" ? annotation.excerpt : undefined;
+    const a = annotation();
+    return a?.source === "terminal" ? a.excerpt : undefined;
   };
   const status = () => feedbackThreadStatus(props.item);
   const readyForRecheck = () =>
     props.item.kind === "thread" &&
     props.item.state !== "resolved" &&
     (props.item.state === "implemented" || props.item.correctionState === "sent");
-  const replyMessage = (message: Accessor<ReviewFeedback["messages"][number]>) => (
-    <div class="review-message">
-      <header class="review-message-heading flex items-center flex-wrap gap-2">
-        <span
-          class="review-avatar inline-flex items-center justify-center size-6 flex-none rounded-pill bg-accent text-river-deep text-[10.5px] font-semibold"
-          aria-hidden="true"
-        >
-          {authorInitials(message().author)}
-        </span>
-        <div class="review-message-byline flex flex-[1_1_9rem] min-w-0 flex-row items-baseline flex-wrap gap-1.5 leading-[var(--leading-label)] [&>strong]:text-sm [&>strong]:font-medium [&>strong]:[overflow-wrap:anywhere] [&>time]:text-ink-muted [&>time]:text-xs">
-          <strong>{message().author}</strong>
-          <time datetime={message().createdAt}>{formatMessageTime(message().createdAt)}</time>
-        </div>
-      </header>
-      <div
-        class={`${REVIEW_MESSAGE_BODY_CLASS} ms-[calc(var(--space-8)+var(--space-2))]`}
-        innerHTML={markdownHTML(message().body)}
-      />
-    </div>
+  const replyMessage = (m: Accessor<ReviewFeedback["messages"][number]>) => (
+    <ReplyMessageRow message={m()} />
   );
   return (
     <article
@@ -136,31 +141,19 @@ export function FeedbackItem(props: {
       }
     >
       <header class="review-message-heading flex items-center flex-wrap gap-2">
-        <span
-          class="review-avatar inline-flex items-center justify-center size-6 flex-none rounded-pill bg-accent text-river-deep text-[10.5px] font-semibold"
-          aria-hidden="true"
-        >
-          {authorInitials(props.item.author)}
-        </span>
-        <div class="review-message-byline flex flex-[1_1_9rem] min-w-0 flex-row items-baseline flex-wrap gap-1.5 leading-[var(--leading-label)] [&>strong]:text-sm [&>strong]:font-medium [&>strong]:[overflow-wrap:anywhere] [&>time]:text-ink-muted [&>time]:text-xs">
-          <strong>{props.item.author}</strong>
-          <time
-            datetime={props.item.createdAt}
-            title={
-              props.previous
-                ? t("workspace.feedbackTimeTitlePrevious", {
-                    time: formatMessageTime(props.item.createdAt),
-                    sha: props.item.commitSha.slice(0, 8),
-                  })
-                : t("workspace.feedbackTimeTitleCurrent", {
-                    time: formatMessageTime(props.item.createdAt),
-                    sha: props.item.commitSha.slice(0, 8),
-                  })
-            }
-          >
-            {formatMessageTime(props.item.createdAt)}
-          </time>
-        </div>
+        <ReviewAuthorByline
+          author={props.item.author}
+          createdAt={props.item.createdAt}
+          title={t(
+            props.previous
+              ? "workspace.feedbackTimeTitlePrevious"
+              : "workspace.feedbackTimeTitleCurrent",
+            {
+              time: formatMessageTime(props.item.createdAt),
+              sha: props.item.commitSha.slice(0, 8),
+            },
+          )}
+        />
         <Show when={props.item.kind === "thread" && status()}>
           <span
             class={`review-thread-state is-${props.item.state} ms-[calc(var(--space-6)+var(--space-2))] text-xs ${props.item.state === "implemented" ? "text-river-deep" : "text-ink-muted"}`}
@@ -422,12 +415,13 @@ export function FeedbackItem(props: {
                 scopeKey={`feedback:${props.item.id}:reply`}
                 privacy="feedback"
                 content={props.reply}
+                onContentChange={props.onReply}
               >
                 <label class="review-reply-field block w-full m-0">
                   <span class="sr-only">
                     {t("workspace.feedbackReplyToAria", { author: props.item.author })}
                   </span>
-                  <textarea
+                  <Textarea
                     ref={replyInput}
                     class="block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none"
                     rows={1}
@@ -436,7 +430,9 @@ export function FeedbackItem(props: {
                     })}
                     value={attachmentText(props.reply)}
                     maxlength={2000}
-                    onInput={(event) => props.onReply(readAttachmentContent(event.currentTarget))}
+                    onValueChange={() =>
+                      replyInput && props.onReply(readAttachmentContent(replyInput))
+                    }
                   />
                 </label>
               </TextareaAttachments>

@@ -1,5 +1,10 @@
 import { and, eq } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type createDatabase,
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withAdvisoryLock,
+} from "#db/client";
 import { operation as operationTable } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
@@ -34,17 +39,7 @@ export async function withSubstrateAdvisoryLock<T>(
   lockKey: string,
   run: (sql: SubstrateDatabase["client"]) => Promise<T>,
 ): Promise<T> {
-  const sql = database.coordination();
-  try {
-    await sql`SELECT pg_advisory_lock(hashtext(${lockKey}))`;
-    return await run(sql);
-  } finally {
-    try {
-      await sql`SELECT pg_advisory_unlock(hashtext(${lockKey}))`;
-    } finally {
-      await sql.end({ timeout: 1 });
-    }
-  }
+  return withAdvisoryLock(database, lockKey, run);
 }
 
 export async function assertCurrentSubstrateDatabase(

@@ -12,7 +12,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import {
   agentTurn,
   authUser,
@@ -32,8 +32,8 @@ import { workspaceAuthorityIn } from "../access/workspace";
 import { recordWorkspaceCandidateIn, submitWorkspaceCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
-import { substrateRepositoryCloneURL } from "../runtime/endpoints";
 import type { RuntimeHub } from "../runtime/api";
+import { substrateRepositoryCloneURL } from "../runtime/endpoints";
 import type { createWorkspaceCollaboration } from "./collaboration";
 import { personalGitStatus } from "./personal-git";
 
@@ -350,9 +350,7 @@ export function createWorkspaceSubmission(
           if (previous.state === "succeeded" || previous.state === "failed") return view(previous);
         }
         const saved = await scope(userID, input.workspaceID);
-        const lock = database.coordination();
-        try {
-          await lock`SELECT pg_advisory_lock(hashtext(${`workspace-submission:${saved.changeID}`}))`;
+        return withAdvisoryLock(database, `workspace-submission:${saved.changeID}`, async () => {
           const [exists] = await database.db
             .select({ id: operation.id })
             .from(operation)
@@ -426,10 +424,7 @@ export function createWorkspaceSubmission(
           sameInput(op, userID, input);
           await submitWorkspaceCandidate(database, op, invoke, forge);
           return view(await row(input.requestID));
-        } finally {
-          await lock`SELECT pg_advisory_unlock_all()`.catch(() => {});
-          await lock.end({ timeout: 1 });
-        }
+        });
       })();
       pending.add(task);
       try {

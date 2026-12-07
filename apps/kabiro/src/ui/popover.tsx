@@ -27,6 +27,32 @@ export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverCont
   );
 }
 
+function nextFocusableButton(
+  available: readonly HTMLElement[],
+  index: number,
+  key: string,
+): HTMLElement | undefined {
+  if (key === "ArrowDown") return available[(index + 1) % available.length];
+  if (key === "ArrowUp") return available[(index - 1 + available.length) % available.length];
+  if (key === "Home") return available[0];
+  if (key === "End") return available.at(-1);
+  return undefined;
+}
+
+function handlePopoverInputArrowDown(
+  element: HTMLElement,
+  event: KeyboardEvent,
+  available: readonly HTMLElement[],
+) {
+  if (event.key !== "ArrowDown" || !(event.target instanceof HTMLInputElement)) return;
+  event.preventDefault();
+  const preferred = element.querySelector<HTMLElement>(
+    '[aria-current="true"], [aria-current="page"], [data-popover-option]:not(:disabled)',
+  );
+  const fallback = event.target.hasAttribute("data-popover-search") ? undefined : available[0];
+  (preferred ?? fallback)?.focus({ preventScroll: true });
+}
+
 /**
  * Coordinates keyboard navigation, initial focus, focus-out dismissal, and UI SDK's
  * shared layer stack (Escape + outside-press) for in-place persistent panels that stay
@@ -61,26 +87,10 @@ export function bindSurfaceLayer(
     const available = focusableButtons();
     const index = event.target instanceof HTMLElement ? available.indexOf(event.target) : -1;
     if (index < 0) {
-      if (event.key === "ArrowDown" && event.target instanceof HTMLInputElement) {
-        event.preventDefault();
-        (
-          element.querySelector<HTMLElement>(
-            '[aria-current="true"], [aria-current="page"], [data-popover-option]:not(:disabled)',
-          ) ?? (event.target.hasAttribute("data-popover-search") ? undefined : available[0])
-        )?.focus({ preventScroll: true });
-      }
+      handlePopoverInputArrowDown(element, event, available);
       return;
     }
-    const next =
-      event.key === "ArrowDown"
-        ? available[(index + 1) % available.length]
-        : event.key === "ArrowUp"
-          ? available[(index - 1 + available.length) % available.length]
-          : event.key === "Home"
-            ? available[0]
-            : event.key === "End"
-              ? available.at(-1)
-              : undefined;
+    const next = nextFocusableButton(available, index, event.key);
     if (next) {
       event.preventDefault();
       next.focus({ preventScroll: true });

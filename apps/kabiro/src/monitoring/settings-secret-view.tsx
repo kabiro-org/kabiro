@@ -1,6 +1,7 @@
 import type { Accessor } from "solid-js";
 import { t } from "../i18n/client";
 import { CopyButton } from "../ui/feedback";
+import { Input } from "../ui/input";
 import { SettingsCard } from "../ui/settings-controls";
 import type { MonitoringSettingsState } from "./settings-state";
 import type { MonitoringScreen } from "./settings-types";
@@ -58,7 +59,7 @@ export function MonitoringSecretView(props: {
           <label class="grid gap-1.5 text-xs font-medium text-ink">
             <span>{t("settingsOps.monitoringWebhookUrlLabel")}</span>
             <div class="flex flex-wrap items-center gap-2">
-              <input
+              <Input
                 type={props.secret()?.revealed ? "text" : "password"}
                 class="h-9 min-w-[240px] flex-1 rounded-sm border border-line-subtle bg-window px-3 font-mono text-xs text-ink"
                 readonly

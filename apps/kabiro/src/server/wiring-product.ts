@@ -10,7 +10,7 @@ import { createTicketDocumentController } from "../change/document";
 import { createImplementationOrders } from "../change/implementation-orders";
 import { createTicketTrashController } from "../change/trash";
 import { CommandError } from "../command-error";
-import { createBroadcastPhraser, registerBroadcastPhraser } from "../conversations/api";
+import { createBroadcastPhraser } from "../conversations/api";
 import { createDeliveryController } from "../delivery/controller";
 import { createChangeIntegration } from "../delivery/integration";
 import { reportFailure } from "../failure-log";
@@ -77,6 +77,30 @@ export async function wireProduct({
     accessRevocation,
   } = runtime;
 
+  const broadcastPhraser = createBroadcastPhraser({
+    database,
+    resolveModel: async (projectID, userID) => {
+      const model = await database.client.begin(async (sql) => {
+        const modelID = await modelSettingsController.resolve("planning", sql, {
+          projectID,
+          userID,
+        });
+        const reference = await modelConnections.reference("planning", sql);
+        return {
+          modelID,
+          connectionID: reference?.connectionID ?? null,
+          connectionVersion: reference?.version ?? null,
+        };
+      });
+      const connection =
+        model.connectionID && model.connectionVersion
+          ? await modelConnections.resolve(model.connectionID, model.connectionVersion)
+          : installationPlanningConnection();
+      if (!connection || !model.modelID) return undefined;
+      return { modelID: model.modelID, connection };
+    },
+  });
+
   const ticketDocuments = createTicketDocumentController(database, (sql, input) =>
     hooks.admitTechnical(sql, input),
   );
@@ -116,7 +140,12 @@ export async function wireProduct({
     buildBrowserController,
     changeWriters,
     (target, signal) => runtimeController.settleRetainedInputStop(target, signal),
-    { settings: modelSettingsController, connections: modelConnections },
+    {
+      settings: modelSettingsController,
+      connections: modelConnections,
+      allowedOrigins: config.modelAllowedOrigins,
+      broadcastPhraser,
+    },
   );
   hooks.registerAgent({
     stopCoding: (changeID, handoff) => agentController.stop(changeID, handoff),
@@ -145,6 +174,7 @@ export async function wireProduct({
     },
     { client: forgeClient, owner: forgeOwner },
     createChangeIntegration(database, runtimeHub, agentController, runtimeController),
+    { access: accessController, broadcastPhraser },
   );
   const ticketTrash = createTicketTrashController(
     database,
@@ -152,7 +182,10 @@ export async function wireProduct({
     agentController,
     deliveryController,
   );
-  const knowledgeController = createKnowledgeController(database, forgeClient);
+  const knowledgeController = createKnowledgeController(database, forgeClient, undefined, {
+    access: accessController,
+    forgeOrigin: { apiURL: forgeAPIURL, publicURL: forgePublicOrigin, owner: forgeOwner },
+  });
   await Promise.all([
     ticketTrash.recover(),
     deliveryController.recover(),
@@ -168,6 +201,8 @@ export async function wireProduct({
       access: accessController,
       modelSettings: modelSettingsController,
       modelConnections,
+      modelAllowedOrigins: config.modelAllowedOrigins,
+      broadcastPhraser,
       coordinator: {
         promptWorker: (changeID, text, userID, commandID) =>
           agentController.prompt(changeID, text, userID, commandID),
@@ -191,6 +226,10 @@ export async function wireProduct({
     agent: agentController,
     delivery: deliveryController,
     signingKey: runtimeSecret,
+    modelSettings: modelSettingsController,
+    modelConnections,
+    modelAllowedOrigins: config.modelAllowedOrigins,
+    broadcastPhraser,
   });
   hooks.registerMonitoringTrigger((projectID) => {
     void monitoringWorker.project(projectID).catch(reportFailure("Monitoring project run"));
@@ -203,6 +242,7 @@ export async function wireProduct({
     forgeOwner,
     promptWorker: (changeID, text, userID, commandID) =>
       agentController.prompt(changeID, text, userID, commandID),
+    broadcastPhraser,
   });
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,
@@ -221,6 +261,7 @@ export async function wireProduct({
     database,
     environments: environmentController,
     signingKey: runtimeSecret,
+    access: accessController,
     requiredVariables: async (projectID) => {
       const [project] = await database.db
         .select({ slug: projectTable.slug, configuration: projectTable.actorTemplatePath })
@@ -281,6 +322,7 @@ export async function wireProduct({
     forgeURL: forgeAPIURL,
     forgePublicURL: forgePublicOrigin,
     forgeOwner: forgeOwner,
+    access: accessController,
     model: async (projectID, userID, sql) => {
       const modelID = await modelSettingsController.resolve("planning", sql, { projectID, userID });
       const reference = await modelConnections.reference("planning", sql);
@@ -328,32 +370,6 @@ export async function wireProduct({
     await setupInspection.start(projectID, userID, projectID);
   });
 
-  registerBroadcastPhraser(
-    createBroadcastPhraser({
-      database,
-      resolveModel: async (projectID, userID) => {
-        const model = await database.client.begin(async (sql) => {
-          const modelID = await modelSettingsController.resolve("planning", sql, {
-            projectID,
-            userID,
-          });
-          const reference = await modelConnections.reference("planning", sql);
-          return {
-            modelID,
-            connectionID: reference?.connectionID ?? null,
-            connectionVersion: reference?.version ?? null,
-          };
-        });
-        const connection =
-          model.connectionID && model.connectionVersion
-            ? await modelConnections.resolve(model.connectionID, model.connectionVersion)
-            : installationPlanningConnection();
-        if (!connection || !model.modelID) return undefined;
-        return { modelID: model.modelID, connection };
-      },
-    }),
-  );
-
   const projectSetup = createProjectSetupController({
     database,
     forge: forgeClient,
@@ -362,6 +378,7 @@ export async function wireProduct({
     secrets: createImportSecrets(),
     signingKey: runtimeSecret,
     importOrigins: config.gitImportOrigins,
+    access: accessController,
     onCreated: async (projectID, userID) => {
       // Configuration confirmation owns runtime readiness. Creation itself keeps
       // planning available without starting arbitrary imported Project code.

@@ -11,6 +11,98 @@ export type LearningDecision = (
   editDigest?: string | null,
 ) => void;
 
+function targetScopeLabel(scope: LearningView["proposals"][number]["targetScope"]): string {
+  if (scope === "system") return t("knowledge.learningScopeKabiroWide");
+  if (scope === "personal") return t("knowledge.learningScopePersonal");
+  if (scope === "project") return t("knowledge.learningScopeProject");
+  return t("knowledge.learningScopeExact");
+}
+
+function comparisonNote(state: LearningView["proposals"][number]["comparisonState"]): string {
+  if (state === "not-demonstrated") return t("knowledge.learningComparisonNotDemonstrated");
+  if (state === "running") return t("knowledge.learningComparisonRunning");
+  if (state === "unconfirmed") return t("knowledge.learningComparisonUnconfirmed");
+  return t("knowledge.learningComparisonNotBenchmarked");
+}
+
+function editEffectNote(kind: string): string {
+  if (kind === "skill") return t("knowledge.learningEditEffectSkill");
+  if (kind === "knowledge") return t("knowledge.learningEditEffectKnowledge");
+  return t("knowledge.learningEditEffectInput");
+}
+
+function EditDecisionActions(props: {
+  proposal: LearningView["proposals"][number];
+  busy?: boolean | undefined;
+  canRequest: boolean;
+  needsRelease: boolean;
+  release: boolean;
+  onClose: () => void;
+  onDecide?: LearningDecision | undefined;
+}) {
+  const actionDisabled = () =>
+    props.busy || !props.proposal.editDigest || (props.needsRelease && !props.release);
+  return (
+    <>
+      <Show
+        when={props.proposal.canApply}
+        fallback={
+          <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
+            {props.proposal.applyBlockedReason ?? t("knowledge.learningApplyBlockedDefault")}
+          </p>
+        }
+      >
+        <div class="control-actions">
+          <button type="button" class="quiet-button" onClick={props.onClose}>
+            {t("common.cancel")}
+          </button>
+          <button
+            class="primary-button"
+            type="button"
+            disabled={actionDisabled()}
+            onClick={() => {
+              props.onClose();
+              props.onDecide?.(
+                props.proposal.id,
+                "apply",
+                props.release,
+                props.proposal.editDigest,
+              );
+            }}
+          >
+            {t("knowledge.learningApplyExactEdit")}
+          </button>
+        </div>
+      </Show>
+      <Show when={!props.proposal.canApply && props.canRequest}>
+        <div class="control-actions">
+          <button type="button" class="quiet-button" onClick={props.onClose}>
+            {t("common.cancel")}
+          </button>
+          <button
+            class="primary-button"
+            type="button"
+            disabled={actionDisabled()}
+            onClick={() => {
+              props.onClose();
+              props.onDecide?.(
+                props.proposal.id,
+                "create-ticket",
+                props.release,
+                props.proposal.editDigest,
+              );
+            }}
+          >
+            {props.proposal.private
+              ? t("knowledge.learningShareExactEditTicket")
+              : t("knowledge.learningRequestSettingsEditTicket")}
+          </button>
+        </div>
+      </Show>
+    </>
+  );
+}
+
 export function LearningEditPreview(props: {
   proposal: LearningView["proposals"][number];
   busy?: boolean;
@@ -39,14 +131,7 @@ export function LearningEditPreview(props: {
           >
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
               {t("knowledge.learningEditMeta", {
-                scope:
-                  props.proposal.targetScope === "system"
-                    ? t("knowledge.learningScopeKabiroWide")
-                    : props.proposal.targetScope === "personal"
-                      ? t("knowledge.learningScopePersonal")
-                      : props.proposal.targetScope === "project"
-                        ? t("knowledge.learningScopeProject")
-                        : t("knowledge.learningScopeExact"),
+                scope: targetScopeLabel(props.proposal.targetScope),
                 kind: edit().target.kind,
                 field: edit().target.field,
                 version: edit().target.version,
@@ -69,20 +154,10 @@ export function LearningEditPreview(props: {
               </section>
             </div>
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-              {props.proposal.comparisonState === "not-demonstrated"
-                ? t("knowledge.learningComparisonNotDemonstrated")
-                : props.proposal.comparisonState === "running"
-                  ? t("knowledge.learningComparisonRunning")
-                  : props.proposal.comparisonState === "unconfirmed"
-                    ? t("knowledge.learningComparisonUnconfirmed")
-                    : t("knowledge.learningComparisonNotBenchmarked")}
+              {comparisonNote(props.proposal.comparisonState)}
             </p>
             <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-              {edit().target.kind === "skill"
-                ? t("knowledge.learningEditEffectSkill")
-                : edit().target.kind === "knowledge"
-                  ? t("knowledge.learningEditEffectKnowledge")
-                  : t("knowledge.learningEditEffectInput")}
+              {editEffectNote(edit().target.kind)}
             </p>
             <Show when={needsRelease()}>
               <label class="work-edit-release my-3 flex items-start gap-2 font-sans text-sm font-normal leading-[var(--leading-body)] tracking-normal normal-case">
@@ -94,65 +169,15 @@ export function LearningEditPreview(props: {
                 {t("knowledge.learningShareExactEditCheckbox")}
               </label>
             </Show>
-            <Show
-              when={props.proposal.canApply}
-              fallback={
-                <p class="work-note m-0 max-w-[72ch] text-xs leading-[var(--leading-body)] text-ink-muted">
-                  {props.proposal.applyBlockedReason ?? t("knowledge.learningApplyBlockedDefault")}
-                </p>
-              }
-            >
-              <div class="control-actions">
-                <button type="button" class="quiet-button" onClick={() => setOpen(false)}>
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="primary-button"
-                  type="button"
-                  disabled={
-                    props.busy || !props.proposal.editDigest || (needsRelease() && !release())
-                  }
-                  onClick={() => {
-                    setOpen(false);
-                    props.onDecide?.(
-                      props.proposal.id,
-                      "apply",
-                      release(),
-                      props.proposal.editDigest,
-                    );
-                  }}
-                >
-                  {t("knowledge.learningApplyExactEdit")}
-                </button>
-              </div>
-            </Show>
-            <Show when={!props.proposal.canApply && props.canRequest}>
-              <div class="control-actions">
-                <button type="button" class="quiet-button" onClick={() => setOpen(false)}>
-                  {t("common.cancel")}
-                </button>
-                <button
-                  class="primary-button"
-                  type="button"
-                  disabled={
-                    props.busy || !props.proposal.editDigest || (needsRelease() && !release())
-                  }
-                  onClick={() => {
-                    setOpen(false);
-                    props.onDecide?.(
-                      props.proposal.id,
-                      "create-ticket",
-                      release(),
-                      props.proposal.editDigest,
-                    );
-                  }}
-                >
-                  {props.proposal.private
-                    ? t("knowledge.learningShareExactEditTicket")
-                    : t("knowledge.learningRequestSettingsEditTicket")}
-                </button>
-              </div>
-            </Show>
+            <EditDecisionActions
+              proposal={props.proposal}
+              busy={props.busy}
+              canRequest={props.canRequest}
+              needsRelease={needsRelease()}
+              release={release()}
+              onClose={() => setOpen(false)}
+              onDecide={props.onDecide}
+            />
           </SettingsDialog>
         </div>
       )}

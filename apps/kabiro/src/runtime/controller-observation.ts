@@ -156,6 +156,47 @@ type StatusExecution = {
   get(): Promise<{ state: string }>;
 };
 
+function collectHealthyApps(hub: RuntimeHub, attemptID: string) {
+  const apps = hub.appChannels(attemptID);
+  return Object.fromEntries(
+    hub
+      .processes(attemptID)
+      .filter((process) => process.state === "running" && apps.includes(process.name))
+      .map((process) => [process.name, new Date().toISOString()]),
+  );
+}
+
+function resolveObservedAttemptState(ready: boolean, failed: boolean, reconnecting: boolean) {
+  if (ready) return "ready" as const;
+  if (failed) return "failed" as const;
+  if (reconnecting) return "starting" as const;
+  return runtimeAttempt.state;
+}
+
+function classifyObservedPhase(phase: string): "ready" | "failed" | "reconnecting" | null {
+  if (phase === "ready") return "ready";
+  if (["failed", "cleanup-failed", "stopped"].includes(phase)) return "failed";
+  if (["disconnected", "reconnecting"].includes(phase)) return "reconnecting";
+  return null;
+}
+
+function buildObservedAttemptUpdate(
+  ready: boolean,
+  kind: "ready" | "failed" | "reconnecting",
+  healthy: Record<string, string>,
+  failure: string | null,
+) {
+  return {
+    state: resolveObservedAttemptState(ready, kind === "failed", kind === "reconnecting"),
+    readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
+    appReadyAt: ready
+      ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
+      : runtimeAttempt.appReadyAt,
+    failure,
+    updatedAt: query`now()`,
+  };
+}
+
 export function createStatusObserver(
   database: Database,
   hub: RuntimeHub,
@@ -186,42 +227,21 @@ export function createStatusObserver(
     // A retained Source Parent can finish its recorded pause without a Child,
     // a new Build grant, or a fresh native Resume.
     if (phase === "source-ready") return native.recover();
-    const failed = ["failed", "cleanup-failed", "stopped"].includes(phase);
-    const reconnecting = ["disconnected", "reconnecting"].includes(phase);
-    if (phase !== "ready" && !failed && !reconnecting) return;
+    const kind = classifyObservedPhase(phase);
+    if (!kind) return;
+    const reconnecting = kind === "reconnecting";
     if (reconnecting && hub.ready(attemptID)) return;
     const observed = await native.get();
     if (reconnecting && hub.ready(attemptID)) return;
     const ready =
-      phase === "ready" && observed.state === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
-    const apps = hub.appChannels(attemptID);
-    const healthy = ready
-      ? Object.fromEntries(
-          hub
-            .processes(attemptID)
-            .filter((process) => process.state === "running" && apps.includes(process.name))
-            .map((process) => [process.name, new Date().toISOString()]),
-        )
-      : {};
+      kind === "ready" && observed.state === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
+    const healthy = ready ? collectHealthyApps(hub, attemptID) : {};
+    const failure = ready
+      ? null
+      : (error ?? `Native observation: ${observed.state}; Connector ${phase}`);
     const changed = await database.db
       .update(runtimeAttempt)
-      .set({
-        state: ready
-          ? "ready"
-          : failed
-            ? "failed"
-            : reconnecting
-              ? "starting"
-              : runtimeAttempt.state,
-        readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
-        appReadyAt: ready
-          ? query`${JSON.stringify(healthy)}::jsonb || ${runtimeAttempt.appReadyAt}`
-          : runtimeAttempt.appReadyAt,
-        failure: ready
-          ? null
-          : (error ?? `Native observation: ${observed.state}; Connector ${phase}`),
-        updatedAt: query`now()`,
-      })
+      .set(buildObservedAttemptUpdate(ready, kind, healthy, failure))
       .where(
         and(
           eq(runtimeAttempt.id, attemptID),
@@ -230,13 +250,14 @@ export function createStatusObserver(
         ),
       )
       .returning({ id: runtimeAttempt.id });
-    if (changed.length === 1 && ready) {
+    if (changed.length !== 1) return;
+    if (ready) {
       clearReconnect(attemptID);
       await database.db
         .update(changeModel)
         .set({ state: "active", version: query`${changeModel.version} + 1` })
         .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")));
-    } else if (changed.length === 1 && reconnecting) observeReconnectLater(attemptID);
+    } else if (reconnecting) observeReconnectLater(attemptID);
   }
 
   hub.onAppRunning((attemptID, app) => {

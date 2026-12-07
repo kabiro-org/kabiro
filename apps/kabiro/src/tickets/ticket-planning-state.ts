@@ -4,7 +4,7 @@ import {
   technicalDesignContentInput,
 } from "#domain/requirement/technical-design";
 import type { TechnicalDesignRevision } from "../change/contracts";
-import { technicalDesignProblem } from "../proposal-problems";
+import { technicalDesignProblem } from "../conversations/client";
 
 // Private drafts may be incomplete or contain a syntax error. Only the stronger
 // domain schema can authorize a save or a render.

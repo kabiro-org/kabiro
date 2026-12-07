@@ -7,6 +7,7 @@ import {
   project as projectTable,
   usageOperation,
 } from "#db/schema";
+import { createAccessController } from "../access/api";
 import { projectAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import { reportFailure } from "../failure-log";
@@ -18,6 +19,7 @@ import { executeWikiGeneration } from "./generation-execution";
 import { createKnowledgePages } from "./page-operations";
 import {
   createKnowledgeRepository,
+  type ForgeOrigin,
   type KnowledgeDatabase,
   projectGenerationWhere,
   type RepositoryReader,
@@ -27,17 +29,25 @@ export function createKnowledgeController(
   database: KnowledgeDatabase,
   repositoryReader: RepositoryReader,
   generationAgent: (input: WikiGenerationInput) => ReturnType<typeof generateWiki> = generateWiki,
+  options?: {
+    access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment" | "canDevelop">;
+    forgeOrigin?: ForgeOrigin;
+  },
 ) {
-  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER) {
+  const apiURL = options?.forgeOrigin?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
+  const publicURL = options?.forgeOrigin?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
+  const owner = options?.forgeOrigin?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
+  if (!apiURL || !owner) {
     throw new Error("Forgejo configuration is required");
   }
-  const repository = createKnowledgeRepository(database, repositoryReader, {
-    apiURL: KABIRO_FORGEJO_API_URL,
-    publicURL: KABIRO_FORGEJO_PUBLIC_URL,
-    owner: KABIRO_FORGEJO_OWNER,
-  });
-  const pages = createKnowledgePages(database, repository);
+  const access = options?.access ?? createAccessController(database);
+  const repository = createKnowledgeRepository(
+    database,
+    repositoryReader,
+    { apiURL, publicURL, owner },
+    access,
+  );
+  const pages = createKnowledgePages(database, repository, access);
   const models = createModelSettingsController(database);
   const running = new Set<string>();
   const executions = new Set<Promise<void>>();

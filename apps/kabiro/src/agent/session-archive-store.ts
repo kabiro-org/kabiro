@@ -15,7 +15,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   agentTurn,
   change,
@@ -168,12 +168,7 @@ export function createSessionArchives(
       .onConflictDoNothing({ target: operation.idempotencyKey });
   }
   async function save() {
-    const connection = database.coordination();
-    try {
-      const [lock] = await connection<
-        { granted: boolean }[]
-      >`SELECT pg_try_advisory_lock(hashtext('kabiro-session-archive-save')) AS granted`;
-      if (!lock?.granted) return;
+    await withTryAdvisoryLock(database, "kabiro-session-archive-save", async (connection) => {
       await enqueue();
       const db = drizzleTransaction(connection);
       const pending: Pending[] = await db
@@ -253,9 +248,7 @@ export function createSessionArchives(
           });
         }
       }
-    } finally {
-      await connection.end({ timeout: 1 });
-    }
+    });
   }
   return {
     // The caller authorizes the Change or selects an exact archived context.

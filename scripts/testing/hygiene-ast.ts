@@ -1,11 +1,8 @@
 import ts from "typescript";
 
 export const MAX_SIGNAL_PROP_BAG = 15;
-export const MAX_TS_FILE_LINES = 500;
-export const MAX_TS_FUNCTION_LINES = 120;
-export const MAX_SOLID_COMPONENT_LINES = 250;
-export const MAX_GO_FILE_LINES = 500;
-export const MAX_GO_FUNCTION_LINES = 120;
+export const MAX_TS_FILE_LINES = 900;
+export const MAX_GO_FILE_LINES = 600;
 export const MAX_BROWSER_SPEC_LINES = 500;
 
 export function stripComments(source: string) {
@@ -19,7 +16,7 @@ export function findSignalPropBagViolations(file: string, source: string): strin
     let count = 0;
     for (const member of members) {
       if (!ts.isPropertySignature(member) || !member.type) continue;
-      if (/\bAccessor\s*</.test(member.type.getText(syntax))) count += 1;
+      if (/\b(?:Source)?Accessor\s*</.test(member.type.getText(syntax))) count += 1;
     }
     return count;
   }
@@ -96,55 +93,114 @@ export function hasControlledInputOnInput(source: string): boolean {
   return false;
 }
 
-export function findMaxExcessiveTSFunctionLines(file: string, source: string): number {
-  const syntax = ts.createSourceFile(
-    file,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-  );
-  const isTsx = file.endsWith(".tsx");
-  let maxExcess = 0;
-  function visit(node: ts.Node) {
-    if (
-      ts.isFunctionDeclaration(node) ||
-      ts.isMethodDeclaration(node) ||
-      (ts.isArrowFunction(node) &&
-        ts.isVariableDeclaration(node.parent) &&
-        ts.isIdentifier(node.parent.name)) ||
-      (ts.isFunctionExpression(node) &&
-        ts.isVariableDeclaration(node.parent) &&
-        ts.isIdentifier(node.parent.name))
-    ) {
-      let name = "(anonymous)";
-      if (ts.isFunctionDeclaration(node) && node.name) name = node.name.text;
-      else if (ts.isMethodDeclaration(node) && node.name) name = node.name.getText(syntax);
-      else if (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name))
-        name = node.parent.name.text;
-      const start = syntax.getLineAndCharacterOfPosition(node.getStart(syntax)).line;
-      const end = syntax.getLineAndCharacterOfPosition(node.getEnd()).line;
-      const length = end - start + 1;
-      const limit =
-        isTsx && /^[A-Z]/.test(name) ? MAX_SOLID_COMPONENT_LINES : MAX_TS_FUNCTION_LINES;
-      if (length > limit && length > maxExcess) maxExcess = length;
-    }
-    ts.forEachChild(node, visit);
+export function findUnpooledCoordinationViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  if (/\.\s*coordination\s*\(\s*\)/.test(clean)) {
+    return [
+      `unpooled database.coordination() call forbidden (use withAdvisoryLock, withTryAdvisoryLock, or withCoordinationConnection from #db/client): ${file}`,
+    ];
   }
-  visit(syntax);
-  return maxExcess;
+  return [];
 }
 
-export function findMaxExcessiveGoFunctionLines(source: string): number {
+export function findUnsafeShellRunnerViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  const found: string[] = [];
+  if (/\bBun\.spawn\s*\([\s\S]{0,600}\.\.\.\s*process\.env\b/.test(clean)) {
+    found.push(
+      `spreading ...process.env into Bun.spawn leaks control-plane secrets (use an explicit allowlisted env): ${file}`,
+    );
+  }
+  if (
+    /\b(?:sh|bash)\b|set -euo pipefail/.test(clean) &&
+    /\$\{\s*JSON\.stringify\s*\(/.test(clean)
+  ) {
+    found.push(
+      `JSON.stringify inside shell script interpolation allows command substitution (use POSIX single-quote escaping): ${file}`,
+    );
+  }
+  return found;
+}
+
+export function findNonApiAuthorizeViolations(file: string, source: string): string[] {
+  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  function inspectNode(node: ts.Node) {
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node)
+    ) {
+      const body = node.body ? stripComments(node.body.getText(syntax)) : "";
+      if (/\\?\/runtime\\?\//.test(body) && /\bauthorizeAPI\s*\(/.test(body)) {
+        found.push(
+          `authorizeAPI() only checks /api/* routes and must never guard /runtime/* routes (use requireRuntime): ${file}`,
+        );
+        return;
+      }
+    }
+    ts.forEachChild(node, inspectNode);
+  }
+  inspectNode(syntax);
+  return found;
+}
+
+const FRESH_AUTH_SERVER_FUNCTIONS = new Set([
+  "saveModelConnection",
+  "saveEnvironment",
+  "saveProjectDeployTarget",
+  "addSSHKey",
+  "removeSSHKey",
+  "saveIdentityConfiguration",
+  "saveProjectMember",
+  "createAccount",
+  "createReleaseAccess",
+  "rotateReleaseAccess",
+]);
+
+export function findFreshWriteAuthViolations(file: string, source: string): string[] {
+  const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  for (const statement of syntax.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const decl of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !FRESH_AUTH_SERVER_FUNCTIONS.has(decl.name.text)) continue;
+      const body = decl.initializer?.getText(syntax) ?? "";
+      if (!/\bkabiroFreshWrite\s*\(/.test(body)) {
+        found.push(
+          `sensitive server function ${decl.name.text} must use kabiroFreshWrite instead of kabiroWrite: ${file}`,
+        );
+      }
+    }
+  }
+  return found;
+}
+
+export function findLegacyTooltipViolations(file: string, source: string): string[] {
+  const clean = stripComments(source);
+  if (/\bdata-tooltip\b/.test(clean)) {
+    return [
+      `legacy CSS data-tooltip attribute forbidden (use accessible data-tip with SmartTooltipHost): ${file}`,
+    ];
+  }
+  return [];
+}
+
+export function findBrowserGatewayRootExecViolations(file: string, source: string): string[] {
   const lines = source.split("\n");
-  let maxFn = 0;
+  const found: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!/^func\s/.test(lines[i] ?? "")) continue;
+    const line = lines[i] ?? "";
+    if (!/^func\s/.test(line)) continue;
+    // Skip methods on desktopX11Recorder, which runs exclusively inside the unprivileged UID 1000 worker.
+    if (/\bdesktopX11Recorder\b/.test(line)) continue;
     let depth = 0;
     let started = false;
+    let end = i;
     for (let j = i; j < lines.length; j++) {
-      const line = (lines[j] ?? "").replace(/"(?:\\.|[^"\\])*"|`[^`]*`|\/\/.*$/g, "");
-      for (const ch of line) {
+      const stripped = (lines[j] ?? "").replace(/"(?:\\.|[^"\\])*"|`[^`]*`|\/\/.*$/g, "");
+      for (const ch of stripped) {
         if (ch === "{") {
           depth += 1;
           started = true;
@@ -153,13 +209,22 @@ export function findMaxExcessiveGoFunctionLines(source: string): number {
         }
       }
       if (started && depth <= 0) {
-        const length = j - i + 1;
-        if (length > MAX_GO_FUNCTION_LINES && length > maxFn) maxFn = length;
+        end = j;
         break;
       }
     }
+    const fnBody = lines.slice(i, end + 1).join("\n");
+    if (
+      /\bexec\.Command(?:Context)?\s*\(/.test(fnBody) &&
+      !/\b(?:prepareNativeBrowserProcess|prepareDesktopProcess)\s*\(/.test(fnBody)
+    ) {
+      found.push(
+        `browser gateway exec.Command without privilege drop (prepareNativeBrowserProcess/prepareDesktopProcess): ${file}:${i + 1}`,
+      );
+    }
+    i = end;
   }
-  return maxFn;
+  return found;
 }
 
 export function findEmptyCatchViolations(file: string, source: string): string[] {

@@ -63,21 +63,28 @@ export function createKabiroInboxState(dependencies: KabiroInboxStateDependencie
     return queue ? nextInboxQueueItem(queue, inbox.view()?.items ?? []) : undefined;
   };
 
-  async function openInboxItem(item: InboxItem) {
-    inboxNavigation?.abort();
-    if (dependencies.narrowViewport() && item.target !== "conversation" && item.target !== "coding")
-      dependencies.setAgentOpen(false);
-    if (dependencies.selectedProjectID() !== item.projectId) {
-      dependencies.selectProject(item.projectId, true, false);
-      const switching = new AbortController();
-      inboxNavigation = switching;
-      // Solid 2 event handlers read the pre-write snapshot until the switch settles.
-      // Otherwise the Ticket tab can be added to the previous Project's workspace.
-      await new Promise<void>((resolve) => onSettled(resolve));
-      if (switching.signal.aborted || dependencies.selectedProjectID() !== item.projectId) return;
-    }
-    const conversationTarget = item.target === "conversation" || item.target === "coding";
-    if (item.target === "inputs")
+  function inboxSourceSelector(item: InboxItem): string {
+    if (item.target === "inputs") return `#input-event-${item.targetId}`;
+    if (item.target === "coding" && item.targetId)
+      return `#coding-message-${CSS.escape(item.targetId)}`;
+    if (item.target === "conversation" && item.targetId)
+      return `#conversation-entry-${item.targetId}`;
+    return ".agent-panel";
+  }
+
+  async function ensureInboxProjectSelected(item: InboxItem): Promise<boolean> {
+    if (dependencies.selectedProjectID() === item.projectId) return true;
+    dependencies.selectProject(item.projectId, true, false);
+    const switching = new AbortController();
+    inboxNavigation = switching;
+    // Solid 2 event handlers read the pre-write snapshot until the switch settles.
+    // Otherwise the Ticket tab can be added to the previous Project's workspace.
+    await new Promise<void>((resolve) => onSettled(resolve));
+    return !switching.signal.aborted && dependencies.selectedProjectID() === item.projectId;
+  }
+
+  function openInboxTargetTab(item: InboxItem, conversationTarget: boolean) {
+    if (item.target === "inputs") {
       dependencies.openWorkspaceTab({
         id: `inbox-inputs:${item.projectId}:${item.targetId}`,
         view: "settings",
@@ -85,50 +92,62 @@ export function createKabiroInboxState(dependencies: KabiroInboxStateDependencie
         settingsProject: { id: item.projectId, name: item.projectName },
         settingsSelection: { scope: "project", category: "monitoring" },
       });
-    else if (item.ticketId && !conversationTarget)
+    } else if (item.ticketId && !conversationTarget) {
       dependencies.selectTicket(item.ticketId, true, true, true, "document");
-    else if (!item.ticketId)
+    } else if (!item.ticketId) {
       dependencies.openWorkspaceTab(
         { id: `chat:${item.projectId}`, view: "chat", label: t("desktop.chat") },
         true,
       );
+    }
+  }
+
+  function openInboxConversationPane(item: InboxItem) {
+    dependencies.setChatThreadTicketID(item.ticketId ?? undefined);
+    dependencies.setConversationSelections((previous) => ({
+      ...previous,
+      [`${item.projectId}:${item.ticketId ?? "none"}`]: item.contextId ?? "original",
+    }));
+    dependencies.setSecondaryPane("chat");
+    dependencies.setAgentOpen(true);
+  }
+
+  async function refreshAndRevealInboxSource(
+    item: InboxItem,
+    conversationTarget: boolean,
+    navigation: AbortController,
+  ) {
+    if (conversationTarget) openInboxConversationPane(item);
+    await new Promise<void>((resolve) => onSettled(resolve));
+    if (navigation.signal.aborted || dependencies.selectedProjectID() !== item.projectId) return;
+    if (conversationTarget) {
+      await dependencies.refreshConversation(item.projectId, item.ticketId ?? undefined);
+    } else if (item.target === "review") {
+      setInboxFeedbackID(item.targetId ?? undefined);
+    }
+    if (item.ticketId && item.target !== "inputs") {
+      await dependencies.refreshTicketDetail(item.ticketId);
+    }
+    if (navigation.signal.aborted) return;
+    // Inbox navigation owns focus, including sources in the Assistant.
+    // A late document mount must not steal it back into the workspace.
+    dependencies.setWorkspaceFocusTarget(undefined);
+    await new Promise<void>((resolve) => onSettled(resolve));
+    if (navigation.signal.aborted) return;
+    await revealInboxSource(inboxSourceSelector(item), navigation.signal);
+    if (item.unread) await inbox.mark(item, "read");
+  }
+
+  async function openInboxItem(item: InboxItem) {
+    inboxNavigation?.abort();
+    const conversationTarget = item.target === "conversation" || item.target === "coding";
+    if (dependencies.narrowViewport() && !conversationTarget) dependencies.setAgentOpen(false);
+    if (!(await ensureInboxProjectSelected(item))) return;
+    openInboxTargetTab(item, conversationTarget);
     const navigation = new AbortController();
     inboxNavigation = navigation;
     try {
-      if (conversationTarget) {
-        dependencies.setChatThreadTicketID(item.ticketId ?? undefined);
-        dependencies.setConversationSelections((previous) => ({
-          ...previous,
-          [`${item.projectId}:${item.ticketId ?? "none"}`]: item.contextId ?? "original",
-        }));
-        dependencies.setSecondaryPane("chat");
-        dependencies.setAgentOpen(true);
-      }
-      await new Promise<void>((resolve) => onSettled(resolve));
-      if (navigation.signal.aborted || dependencies.selectedProjectID() !== item.projectId) return;
-      if (conversationTarget) {
-        await dependencies.refreshConversation(item.projectId, item.ticketId ?? undefined);
-      } else if (item.target === "review") {
-        setInboxFeedbackID(item.targetId ?? undefined);
-      }
-      if (item.ticketId && item.target !== "inputs")
-        await dependencies.refreshTicketDetail(item.ticketId);
-      if (navigation.signal.aborted) return;
-      // Inbox navigation owns focus, including sources in the Assistant.
-      // A late document mount must not steal it back into the workspace.
-      dependencies.setWorkspaceFocusTarget(undefined);
-      await new Promise<void>((resolve) => onSettled(resolve));
-      if (navigation.signal.aborted) return;
-      const selector =
-        item.target === "inputs"
-          ? `#input-event-${item.targetId}`
-          : item.target === "coding" && item.targetId
-            ? `#coding-message-${CSS.escape(item.targetId)}`
-            : item.target === "conversation" && item.targetId
-              ? `#conversation-entry-${item.targetId}`
-              : ".agent-panel";
-      await revealInboxSource(selector, navigation.signal);
-      if (item.unread) await inbox.mark(item, "read");
+      await refreshAndRevealInboxSource(item, conversationTarget, navigation);
     } catch (cause) {
       if (!navigation.signal.aborted)
         dependencies.setError(

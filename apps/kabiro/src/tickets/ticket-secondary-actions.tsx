@@ -5,6 +5,7 @@ import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import type { Epic } from "../projects/contracts";
 import { forgejoSsoURL } from "../source-review";
+import { Input } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { localizeTicketActionLabel, type TicketHeaderAction } from "./ticket-action-bar";
 import type { TicketDependencyPickerProps } from "./ticket-dependencies";
@@ -13,6 +14,121 @@ type ActionView = "actions" | "epic" | "dependency" | "diagnostics" | "request";
 
 const menuItemClass =
   "flex w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left font-[inherit] no-underline shadow-none backdrop-blur-none hover:bg-accent hover:translate-none [&>span]:min-w-0 [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere] [&>span+svg]:-rotate-90 [&>span+svg]:text-ink-muted";
+
+function actionViewLabel(view: ActionView | undefined): string {
+  if (view === "actions") return t("tickets.ticketActions");
+  if (view === "epic") return t("tickets.assignToEpic");
+  if (view === "dependency") return t("tickets.addDependency");
+  if (view === "request") return t("tickets.requestDetails");
+  return t("tickets.diagnostics");
+}
+
+function TicketSecondaryPicker(props: {
+  view: "epic" | "dependency";
+  query: string;
+  onQuery(value: string): void;
+  epics: readonly Epic[];
+  epicID: string | null | undefined;
+  pending: boolean;
+  trashed: boolean;
+  onAssignEpic(id: string | null): void;
+  dependencies: readonly { id: string; title: string }[];
+  dependenciesAdmitted: boolean;
+  onAddDependency(id: string): Promise<boolean>;
+  onFinish(): void;
+}) {
+  return (
+    <>
+      <div class="ticket-picker-search mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle px-2 py-1 text-ink-muted focus-within:border-focus">
+        <Icon name="search" />
+        <Input
+          type="search"
+          class="min-h-0 min-w-0 rounded-none border-0 bg-transparent px-0 py-1 [font:inherit] shadow-none outline-none"
+          aria-label={
+            props.view === "epic" ? t("tickets.searchEpicsAria") : t("tickets.searchTicketsAria")
+          }
+          placeholder={
+            props.view === "epic"
+              ? t("tickets.searchEpicsPlaceholder")
+              : t("tickets.searchTicketsPlaceholder")
+          }
+          value={props.query}
+          onValueChange={props.onQuery}
+        />
+      </div>
+      <div class="ticket-picker-options max-h-[min(18rem,40vh)] overflow-y-auto overscroll-contain">
+        <Show when={props.view === "epic"}>
+          <Show when={!props.query.trim()}>
+            <button
+              type="button"
+              class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
+              data-popover-option
+              aria-pressed={!props.epicID ? "true" : "false"}
+              disabled={props.pending || props.trashed}
+              onClick={() => {
+                props.onAssignEpic(null);
+                props.onFinish();
+              }}
+            >
+              <span>{t("tickets.noEpic")}</span>
+              <Show when={!props.epicID}>
+                <Icon name="check" />
+              </Show>
+            </button>
+          </Show>
+          <For each={props.epics}>
+            {(candidate) => (
+              <button
+                type="button"
+                class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
+                data-popover-option
+                aria-pressed={props.epicID === candidate.id ? "true" : "false"}
+                disabled={props.pending || props.trashed}
+                onClick={() => {
+                  props.onAssignEpic(candidate.id);
+                  props.onFinish();
+                }}
+              >
+                <span>{candidate.title}</span>
+                <Show when={props.epicID === candidate.id}>
+                  <Icon name="check" />
+                </Show>
+              </button>
+            )}
+          </For>
+          <Show when={props.query.trim() && !props.epics.length}>
+            <p class="ticket-picker-empty m-0 p-3 text-ink-muted">{t("tickets.noMatchingEpics")}</p>
+          </Show>
+        </Show>
+        <Show when={props.view === "dependency"}>
+          <For each={props.dependencies}>
+            {(candidate) => (
+              <button
+                type="button"
+                class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
+                data-popover-option
+                disabled={props.pending || props.trashed || props.dependenciesAdmitted}
+                onClick={async () => {
+                  if (await props.onAddDependency(candidate.id)) props.onFinish();
+                }}
+              >
+                <span>{candidate.title}</span>
+              </button>
+            )}
+          </For>
+          <Show when={!props.dependencies.length}>
+            <p class="ticket-picker-empty m-0 p-3 text-ink-muted">
+              {t("tickets.noMatchingTickets")}
+            </p>
+          </Show>
+          <p class="ticket-picker-empty m-0 p-3 text-ink-muted">
+            {t("tickets.depsAlreadyDependentHint")}
+          </p>
+        </Show>
+      </div>
+    </>
+  );
+}
 
 export function TicketSecondaryActions(props: {
   epics: readonly Epic[];
@@ -85,17 +201,7 @@ export function TicketSecondaryActions(props: {
               : "w-[min(21rem,calc(100vw-var(--space-12)))]"
           }`}
           align="end"
-          aria-label={
-            view() === "actions"
-              ? t("tickets.ticketActions")
-              : view() === "epic"
-                ? t("tickets.assignToEpic")
-                : view() === "dependency"
-                  ? t("tickets.addDependency")
-                  : view() === "request"
-                    ? t("tickets.requestDetails")
-                    : t("tickets.diagnostics")
-          }
+          aria-label={actionViewLabel(view())}
         >
           <Show when={view() === "actions"}>
             <div class="ticket-menu-people-row mb-0.5 border-b border-line-subtle pb-1 empty:hidden [&:not(:has(button,p))]:hidden [&_.ticket-attention-controls]:w-full [&_.ticket-attention-controls]:justify-start [&_.ticket-people]:w-full [&_.ticket-people]:justify-start [&_.ticket-person-trigger]:w-full [&_.ticket-person-trigger]:max-w-none [&_.ticket-person-trigger]:justify-start [&_.ticket-person-trigger]:gap-2 [&_.ticket-person-trigger]:rounded-menu-item [&_.ticket-person-trigger]:px-3 [&_.ticket-person-trigger]:py-1.5 [&_.ticket-person-trigger]:text-sm [&_.ticket-person-trigger]:font-normal [&_.ticket-person-trigger]:text-ink [&_.ticket-person-trigger:hover:not(:disabled):not([aria-disabled='true'])]:bg-accent [&_.ticket-person-trigger:hover:not(:disabled):not([aria-disabled='true'])]:text-ink [&_.ticket-person-trigger[aria-expanded='true']]:bg-accent [&_.ticket-person-trigger[aria-expanded='true']]:text-ink">
@@ -301,109 +407,24 @@ export function TicketSecondaryActions(props: {
               >
                 <Icon name="chevron" />
               </button>
-              <span>
-                {view() === "epic"
-                  ? t("tickets.assignToEpic")
-                  : view() === "dependency"
-                    ? t("tickets.addDependency")
-                    : view() === "request"
-                      ? t("tickets.requestDetails")
-                      : t("tickets.diagnostics")}
-              </span>
+              <span>{actionViewLabel(view())}</span>
             </header>
             <Show when={view() === "request"}>{props.requestDetails}</Show>
             <Show when={view() === "epic" || view() === "dependency"}>
-              <div class="ticket-picker-search mx-1 mb-1 flex min-w-0 items-center gap-2 rounded-menu-item border border-line-subtle px-2 py-1 text-ink-muted focus-within:border-focus">
-                <Icon name="search" />
-                <input
-                  type="search"
-                  class="min-h-0 min-w-0 rounded-none border-0 bg-transparent px-0 py-1 [font:inherit] shadow-none outline-none"
-                  aria-label={
-                    view() === "epic"
-                      ? t("tickets.searchEpicsAria")
-                      : t("tickets.searchTicketsAria")
-                  }
-                  placeholder={
-                    view() === "epic"
-                      ? t("tickets.searchEpicsPlaceholder")
-                      : t("tickets.searchTicketsPlaceholder")
-                  }
-                  value={query()}
-                  onInput={(event) => setQuery(event.currentTarget.value)}
-                />
-              </div>
-              <div class="ticket-picker-options max-h-[min(18rem,40vh)] overflow-y-auto overscroll-contain">
-                <Show when={view() === "epic"}>
-                  <Show when={!query().trim()}>
-                    <button
-                      type="button"
-                      class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
-                      data-popover-option
-                      aria-pressed={!props.epicID ? "true" : "false"}
-                      disabled={props.pending || props.trashed}
-                      onClick={() => {
-                        props.onAssignEpic(null);
-                        finish();
-                      }}
-                    >
-                      <span>{t("tickets.noEpic")}</span>
-                      <Show when={!props.epicID}>
-                        <Icon name="check" />
-                      </Show>
-                    </button>
-                  </Show>
-                  <For each={epics()}>
-                    {(candidate) => (
-                      <button
-                        type="button"
-                        class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
-                        data-popover-option
-                        aria-pressed={props.epicID === candidate.id ? "true" : "false"}
-                        disabled={props.pending || props.trashed}
-                        onClick={() => {
-                          props.onAssignEpic(candidate.id);
-                          finish();
-                        }}
-                      >
-                        <span>{candidate.title}</span>
-                        <Show when={props.epicID === candidate.id}>
-                          <Icon name="check" />
-                        </Show>
-                      </button>
-                    )}
-                  </For>
-                  <Show when={query().trim() && !epics().length}>
-                    <p class="ticket-picker-empty m-0 p-3 text-ink-muted">
-                      {t("tickets.noMatchingEpics")}
-                    </p>
-                  </Show>
-                </Show>
-                <Show when={view() === "dependency"}>
-                  <For each={dependencies()}>
-                    {(candidate) => (
-                      <button
-                        type="button"
-                        class={`quiet-button ${menuItemClass} aria-pressed:bg-accent aria-pressed:translate-none`}
-                        data-popover-option
-                        disabled={props.pending || props.trashed || props.dependencies.admitted}
-                        onClick={async () => {
-                          if (await props.dependencies.onAdd(candidate.id)) finish();
-                        }}
-                      >
-                        <span>{candidate.title}</span>
-                      </button>
-                    )}
-                  </For>
-                  <Show when={!dependencies().length}>
-                    <p class="ticket-picker-empty m-0 p-3 text-ink-muted">
-                      {t("tickets.noMatchingTickets")}
-                    </p>
-                  </Show>
-                  <p class="ticket-picker-empty m-0 p-3 text-ink-muted">
-                    {t("tickets.depsAlreadyDependentHint")}
-                  </p>
-                </Show>
-              </div>
+              <TicketSecondaryPicker
+                view={view() === "epic" ? "epic" : "dependency"}
+                query={query()}
+                onQuery={setQuery}
+                epics={epics()}
+                epicID={props.epicID}
+                pending={props.pending}
+                trashed={props.trashed}
+                onAssignEpic={props.onAssignEpic}
+                dependencies={dependencies()}
+                dependenciesAdmitted={props.dependencies.admitted}
+                onAddDependency={props.dependencies.onAdd}
+                onFinish={finish}
+              />
             </Show>
             <Show when={view() === "diagnostics"}>
               <div class="ticket-diagnostics m-0 p-3 text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">

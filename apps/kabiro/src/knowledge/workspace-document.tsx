@@ -7,6 +7,7 @@ import { MarkdownReader } from "../editor/markdown-reader";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { SaveFeedback } from "../ui/feedback";
+import { Textarea } from "../ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../ui/menu";
 import { WorkspaceActionBar } from "../ui/workspace-actions";
 import type {
@@ -26,6 +27,113 @@ const PAGE_MENU_ITEM_CLASS =
 function sentence(text: string) {
   const value = text.trim();
   return /[.!?]$/.test(value) ? value : `${value}.`;
+}
+
+function resolveSaveFeedbackState(
+  saveState: "idle" | "saving" | "saved" | "failed",
+  saveError: string,
+  dirty: boolean,
+): "error" | "saving" | "dirty" | "saved" | "idle" {
+  if (saveState === "failed" || saveError) return "error";
+  if (saveState === "saving") return "saving";
+  if (dirty) return "dirty";
+  if (saveState === "saved") return "saved";
+  return "idle";
+}
+
+function PageSourcesSection(props: {
+  canDevelop: boolean;
+  loading: boolean;
+  sources: Array<{ path: string; commitSha: string }> | undefined;
+  error: string;
+  repositoryURL: string;
+  onLoadSources(): void;
+}) {
+  return (
+    <Show when={props.canDevelop}>
+      <MenuItem
+        value="sources"
+        class={PAGE_MENU_ITEM_CLASS}
+        closeOnSelect={false}
+        disabled={props.loading}
+        onSelect={props.onLoadSources}
+      >
+        <MenuItemIcon>
+          <Icon name="link" />
+        </MenuItemIcon>
+        {props.loading ? t("knowledge.wikiLoadingSources") : t("knowledge.wikiSources")}
+      </MenuItem>
+      <Show when={props.sources}>
+        {(items) => (
+          <fieldset
+            class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
+            aria-label={t("knowledge.wikiSources")}
+          >
+            <For each={items()}>
+              {(citation) => (
+                <a
+                  class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere] pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+                  href={repositoryLink(props.repositoryURL, citation.commitSha, citation.path)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {citation.path}
+                </a>
+              )}
+            </For>
+            <Show when={items().length === 0}>
+              <small>{t("knowledge.wikiNoLinkedSources")}</small>
+            </Show>
+          </fieldset>
+        )}
+      </Show>
+      <Show when={props.error}>
+        <fieldset
+          class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
+          aria-label={t("knowledge.wikiSources")}
+        >
+          <p role="alert">{props.error}</p>
+        </fieldset>
+      </Show>
+    </Show>
+  );
+}
+
+function ConflictCompareSection(props: {
+  draftBody: string;
+  selectedPage?: KnowledgePage | undefined;
+  onKeepDraft(): void;
+  onUseSavedPage(): void;
+}) {
+  return (
+    <section
+      class="knowledge-compare mb-2 rounded-sm border border-line-subtle p-3 text-sm"
+      aria-label={t("knowledge.wikiCompareChanges")}
+    >
+      <p class="m-0 mb-3">{t("knowledge.wikiConflictNotice")}</p>
+      <div class="grid grid-cols-2 gap-3 @max-[601px]/workspace:grid-cols-1">
+        <article>
+          <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiYourDraft")}</h3>
+          <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">{props.draftBody}</pre>
+        </article>
+        <article>
+          <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiSavedPage")}</h3>
+          <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
+            {withoutRepeatedTitle(
+              props.selectedPage?.currentBody ?? "",
+              props.selectedPage?.title ?? "",
+            )}
+          </pre>
+        </article>
+      </div>
+      <button type="button" class="quiet-button" onClick={props.onKeepDraft}>
+        {t("knowledge.wikiKeepDraft")}
+      </button>
+      <button type="button" class="quiet-button" onClick={props.onUseSavedPage}>
+        {t("knowledge.wikiUseSavedPage")}
+      </button>
+    </section>
+  );
 }
 
 export function WorkspaceDocument(props: {
@@ -150,13 +258,13 @@ export function WorkspaceDocument(props: {
               </h2>
             }
           >
-            <textarea
+            <Textarea
               class="m-0 min-h-0 w-full min-w-0 flex-1 resize-none rounded-xs border-0 bg-transparent p-0 font-display text-2xl leading-[1.15] font-normal tracking-[var(--tracking-tight)] text-ink italic shadow-none [field-sizing:content] [overflow-wrap:anywhere]"
               aria-label={t("knowledge.wikiPageTitle")}
               rows={1}
               maxlength={200}
               value={draftTitle()}
-              onInput={(event) => props.onChangeDraft("title", event.currentTarget.value)}
+              onValueChange={(value) => props.onChangeDraft("title", value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.preventDefault();
               }}
@@ -281,58 +389,14 @@ export function WorkspaceDocument(props: {
                       {t("knowledge.wikiReadPage")}
                     </MenuItem>
                   </Show>
-                  <Show when={props.canDevelop}>
-                    <MenuItem
-                      value="sources"
-                      class={PAGE_MENU_ITEM_CLASS}
-                      closeOnSelect={false}
-                      disabled={sourcesLoading()}
-                      onSelect={() => void loadSources()}
-                    >
-                      <MenuItemIcon>
-                        <Icon name="link" />
-                      </MenuItemIcon>
-                      {sourcesLoading()
-                        ? t("knowledge.wikiLoadingSources")
-                        : t("knowledge.wikiSources")}
-                    </MenuItem>
-                    <Show when={sources()}>
-                      {(items) => (
-                        <fieldset
-                          class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
-                          aria-label={t("knowledge.wikiSources")}
-                        >
-                          <For each={items()}>
-                            {(citation) => (
-                              <a
-                                class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere] pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center"
-                                href={repositoryLink(
-                                  props.repositoryURL,
-                                  citation.commitSha,
-                                  citation.path,
-                                )}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                {citation.path}
-                              </a>
-                            )}
-                          </For>
-                          <Show when={items().length === 0}>
-                            <small>{t("knowledge.wikiNoLinkedSources")}</small>
-                          </Show>
-                        </fieldset>
-                      )}
-                    </Show>
-                    <Show when={sourcesError()}>
-                      <fieldset
-                        class="knowledge-menu-sources m-0 grid max-h-64 min-w-0 gap-2 overflow-auto border-0 p-2 text-xs"
-                        aria-label={t("knowledge.wikiSources")}
-                      >
-                        <p role="alert">{sourcesError()}</p>
-                      </fieldset>
-                    </Show>
-                  </Show>
+                  <PageSourcesSection
+                    canDevelop={props.canDevelop}
+                    loading={sourcesLoading()}
+                    sources={sources()}
+                    error={sourcesError()}
+                    repositoryURL={props.repositoryURL}
+                    onLoadSources={() => void loadSources()}
+                  />
                   <MenuItem
                     value="archive"
                     class={PAGE_MENU_ITEM_CLASS}
@@ -357,17 +421,7 @@ export function WorkspaceDocument(props: {
               </span>
             </Show>
             <SaveFeedback
-              state={
-                props.saveState === "failed" || props.saveError
-                  ? "error"
-                  : props.saveState === "saving"
-                    ? "saving"
-                    : props.dirty
-                      ? "dirty"
-                      : props.saveState === "saved"
-                        ? "saved"
-                        : "idle"
-              }
+              state={resolveSaveFeedbackState(props.saveState, props.saveError, props.dirty)}
             />
           </div>
         </Show>
@@ -389,47 +443,18 @@ export function WorkspaceDocument(props: {
         </div>
       </Show>
       <Show when={compareOpen() && props.draft?.conflict}>
-        <section
-          class="knowledge-compare mb-2 rounded-sm border border-line-subtle p-3 text-sm"
-          aria-label={t("knowledge.wikiCompareChanges")}
-        >
-          <p class="m-0 mb-3">{t("knowledge.wikiConflictNotice")}</p>
-          <div class="grid grid-cols-2 gap-3 @max-[601px]/workspace:grid-cols-1">
-            <article>
-              <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiYourDraft")}</h3>
-              <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">{draftBody()}</pre>
-            </article>
-            <article>
-              <h3 class="m-0 mb-1.5 text-sm font-semibold">{t("knowledge.wikiSavedPage")}</h3>
-              <pre class="overflow-auto [font:inherit] whitespace-pre-wrap">
-                {withoutRepeatedTitle(
-                  props.selectedPage?.currentBody ?? "",
-                  props.selectedPage?.title ?? "",
-                )}
-              </pre>
-            </article>
-          </div>
-          <button
-            type="button"
-            class="quiet-button"
-            onClick={() => {
-              props.onKeepDraft();
-              setCompareOpen(false);
-            }}
-          >
-            {t("knowledge.wikiKeepDraft")}
-          </button>
-          <button
-            type="button"
-            class="quiet-button"
-            onClick={() => {
-              props.onUseSavedPage();
-              setCompareOpen(false);
-            }}
-          >
-            {t("knowledge.wikiUseSavedPage")}
-          </button>
-        </section>
+        <ConflictCompareSection
+          draftBody={draftBody()}
+          selectedPage={props.selectedPage}
+          onKeepDraft={() => {
+            props.onKeepDraft();
+            setCompareOpen(false);
+          }}
+          onUseSavedPage={() => {
+            props.onUseSavedPage();
+            setCompareOpen(false);
+          }}
+        />
       </Show>
       <Show
         when={props.editing}

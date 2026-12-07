@@ -41,6 +41,65 @@ function isCacheableAssetRequest(request: Request) {
   }
 }
 
+function matchesGrantScope(
+  grant: Grant | undefined,
+  attemptID: string,
+  channel: "app" | "ide",
+  appChannel: string,
+): grant is Grant {
+  if (!grant || grant.attemptID !== attemptID || grant.channel !== channel) return false;
+  return channel !== "app" || (grant.appChannel ?? "app") === appChannel;
+}
+
+function stripInternalAppPrefix(url: URL, attemptID: string, appChannel: string) {
+  // Transport normalizes isolated-host requests to internal runtime routes.
+  // Redemption must not send that internal prefix back to the App router.
+  const prefixes = [
+    `/runtime/${attemptID}/preview/${appChannel}`,
+    ...(appChannel === "app" ? [`/runtime/${attemptID}/app`] : []),
+  ];
+  for (const prefix of prefixes) {
+    if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
+      url.pathname = url.pathname.slice(prefix.length) || "/";
+      return;
+    }
+  }
+}
+
+function buildRedeemHeaders(
+  url: URL,
+  accessToken: string,
+  cookiePath: string,
+  grant: Grant,
+  attemptID: string,
+  channel: "app" | "ide",
+  appChannel: string,
+) {
+  const attributes =
+    grant.mode === "embedded"
+      ? "HttpOnly; SameSite=None; Secure; Partitioned"
+      : `HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
+  const headers = new Headers({
+    location: url.toString(),
+    "referrer-policy": "no-referrer",
+    "set-cookie": `kabiro_runtime_access=${accessToken}; Path=${cookiePath}; ${attributes}; Max-Age=28800`,
+  });
+  if (channel === "app" && cookiePath === "/") {
+    // A newly redeemed origin-scoped credential replaces the exact
+    // path-scoped credentials previously issued on this same App host.
+    // Otherwise a stale, more-specific cookie shadows the fresh grant.
+    for (const path of [
+      `/runtime/${attemptID}/app/`,
+      `/runtime/${attemptID}/preview/${appChannel}/`,
+    ])
+      headers.append(
+        "set-cookie",
+        `kabiro_runtime_access=; Path=${path}; ${attributes}; Max-Age=0`,
+      );
+  }
+  return headers;
+}
+
 export interface RuntimeAccessOptions {
   now?: () => number;
   validationCacheTTLMS?: number;
@@ -140,13 +199,7 @@ export function createRuntimeAccess(
         .find(([name]) => name === "kabiro_runtime_access")?.[1];
       if (!token) return undefined;
       const grant = grants.get(token);
-      if (
-        !grant ||
-        grant.attemptID !== attemptID ||
-        grant.channel !== channel ||
-        (channel === "app" && (grant.appChannel ?? "app") !== appChannel)
-      )
-        return undefined;
+      if (!matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
       if (isCacheableAssetRequest(request)) {
         const validUntil = validatedUntil.get(token);
         const currentTime = now();
@@ -170,14 +223,7 @@ export function createRuntimeAccess(
     ) {
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? grants.get(token) : undefined;
-      if (
-        !token ||
-        !grant ||
-        grant.attemptID !== attemptID ||
-        grant.channel !== channel ||
-        (channel === "app" && (grant.appChannel ?? "app") !== appChannel)
-      )
-        return undefined;
+      if (!token || !matchesGrantScope(grant, attemptID, channel, appChannel)) return undefined;
       if (!(await valid(grant)) || grants.get(token) !== grant) {
         revoke(token);
         return undefined;
@@ -188,41 +234,17 @@ export function createRuntimeAccess(
       grants.set(accessToken, grant);
       markValidated(accessToken, grant);
       url.searchParams.delete("kabiro-grant");
-      if (channel === "app" && cookiePath === "/") {
-        // Transport normalizes isolated-host requests to internal runtime routes.
-        // Redemption must not send that internal prefix back to the App router.
-        const prefixes = [
-          `/runtime/${attemptID}/preview/${appChannel}`,
-          ...(appChannel === "app" ? [`/runtime/${attemptID}/app`] : []),
-        ];
-        for (const prefix of prefixes)
-          if (url.pathname === prefix || url.pathname.startsWith(`${prefix}/`)) {
-            url.pathname = url.pathname.slice(prefix.length) || "/";
-            break;
-          }
-      }
-      const attributes =
-        grant.mode === "embedded"
-          ? "HttpOnly; SameSite=None; Secure; Partitioned"
-          : `HttpOnly; SameSite=Lax${url.protocol === "https:" ? "; Secure" : ""}`;
-      const headers = new Headers({
-        location: url.toString(),
-        "referrer-policy": "no-referrer",
-        "set-cookie": `kabiro_runtime_access=${accessToken}; Path=${cookiePath}; ${attributes}; Max-Age=28800`,
-      });
-      if (channel === "app" && cookiePath === "/") {
-        // A newly redeemed origin-scoped credential replaces the exact
-        // path-scoped credentials previously issued on this same App host.
-        // Otherwise a stale, more-specific cookie shadows the fresh grant.
-        for (const path of [
-          `/runtime/${attemptID}/app/`,
-          `/runtime/${attemptID}/preview/${appChannel}/`,
-        ])
-          headers.append(
-            "set-cookie",
-            `kabiro_runtime_access=; Path=${path}; ${attributes}; Max-Age=0`,
-          );
-      }
+      if (channel === "app" && cookiePath === "/")
+        stripInternalAppPrefix(url, attemptID, appChannel);
+      const headers = buildRedeemHeaders(
+        url,
+        accessToken,
+        cookiePath,
+        grant,
+        attemptID,
+        channel,
+        appChannel,
+      );
       return new Response(null, {
         status: 302,
         headers,

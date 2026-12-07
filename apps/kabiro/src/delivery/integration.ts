@@ -258,127 +258,280 @@ export function createChangeIntegration(
       .limit(1);
     return later;
   }
+  async function handleFailedOperation(changeID: string, op: Operation): Promise<boolean> {
+    if (op.state !== "failed") return false;
+    const later = await laterSucceededCommit(changeID, op.id);
+    if (later) return false;
+    if (op.error === "integration has conflicts") {
+      await agent.prompt(
+        changeID,
+        [
+          `Kabiro started integration of exact main commit ${op.base} into candidate ${op.parent}. Git reported conflicts.`,
+          "The existing Ticket checkout retains this exact merge. Resolve only where both approved intentions are clear.",
+          "If resolution needs a product or architecture decision, ask the human and stop. Do not silently change approved scope.",
+          "Do not start another merge, abort this merge, rebase, commit or push. Preserve MERGE_HEAD. Resolve the files and run relevant checks.",
+          "Kabiro will create the two-parent commit, fresh Verification and independent review.",
+        ].join("\n\n"),
+        op.userID,
+        op.id,
+        true,
+      );
+    }
+    return true;
+  }
+
+  async function admitIntegrationIntent(changeID: string, base: string): Promise<boolean> {
+    return database.client.begin(async (sql) => {
+      const writer = await lockChangeWriterIn(sql, changeID);
+      if (!writer.available || writer.state !== "agent") return false;
+      const db = drizzleTransaction(sql);
+      const [row] = await db
+        .select({
+          id: change.id,
+          userID: change.createdBy,
+          attemptID: change.runtimeAttemptId,
+          branch: change.branchName,
+        })
+        .from(change)
+        .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
+        .innerJoin(
+          operationTable,
+          and(
+            eq(operationTable.kind, "project.delivery_queue"),
+            eq(
+              operationTable.activeKey,
+              query<string>`'project.delivery_queue.change:' || ${change.id}::text`,
+            ),
+          ),
+        )
+        .where(
+          and(
+            eq(change.id, changeID),
+            eq(changeAgentSession.state, "committed"),
+            eq(changeAgentSession.stopPending, false),
+            notExists(
+              db
+                .select({ id: agentTurn.id })
+                .from(agentTurn)
+                .where(
+                  and(
+                    eq(agentTurn.changeId, change.id),
+                    inArray(agentTurn.state, ["pending", "dispatching", "running", "uncertain"]),
+                  ),
+                ),
+            ),
+            notExists(
+              db
+                .select({ id: changeCommitOperation.id })
+                .from(changeCommitOperation)
+                .where(
+                  and(
+                    eq(changeCommitOperation.changeId, change.id),
+                    notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
+                  ),
+                ),
+            ),
+          ),
+        );
+      if (!row?.attemptID) return false;
+      await projectAuthorityIn(sql, row.userID, writer.projectID);
+      const latestCommit = db
+        .select({ sha: changeCommitOperation.commitSha })
+        .from(changeCommitOperation)
+        .where(
+          and(
+            eq(changeCommitOperation.changeId, changeID),
+            eq(changeCommitOperation.state, "succeeded"),
+          ),
+        )
+        .orderBy(desc(changeCommitOperation.sequence))
+        .limit(1);
+      // The writer lock retains Change identity. Sequence and exact candidate
+      // are still read in the same INSERT snapshot as the durable intent.
+      await db.insert(changeCommitOperation).values({
+        id: crypto.randomUUID(),
+        changeId: row.id,
+        runtimeAttemptId: row.attemptID,
+        sequence: query`(${db
+          .select({
+            sequence: query<number>`coalesce(max(${changeCommitOperation.sequence}), 0) + 1`,
+          })
+          .from(changeCommitOperation)
+          .where(eq(changeCommitOperation.changeId, changeID))})`,
+        branchName: row.branch,
+        expectedParentSha: query`(${latestCommit})`,
+        integrationBaseSha: base,
+        isMerge: true,
+        commitMessage: "Integrate current main",
+        idempotencyKey: query`${`integration:${changeID}:${base}:`} || (${latestCommit})`,
+        state: "commit-intended",
+        createdBy: row.userID,
+        source: "integration",
+      });
+      return true;
+    });
+  }
+
+  async function retireRefusedStart(changeID: string, refused: Operation, cause: unknown) {
+    if (
+      !(cause instanceof CommandError) ||
+      cause.code !== "forbidden" ||
+      refused.state !== "commit-intended" ||
+      refused.error !== null ||
+      refused.sha !== null
+    )
+      return;
+    const failure =
+      `Integration did not start. Take over editing or start Coding again to continue. ${plainErrorMessage(cause.message)}`.slice(
+        0,
+        2000,
+      );
+    await database.client.begin(async (sql) => {
+      const writer = await lockChangeWriterIn(sql, changeID);
+      if (!writer.available) return;
+      // Only retire the exact still-undispatched current intent. Another
+      // reconciler may have recorded dispatch while startup was pending.
+      const db = drizzleTransaction(sql);
+      const history = alias(changeCommitOperation, "history");
+      const [retired] = await db
+        .update(changeCommitOperation)
+        .set({
+          state: "failed",
+          lastError: failure,
+          completedAt: query`now()`,
+          updatedAt: query`now()`,
+        })
+        .from(change)
+        .where(
+          and(
+            eq(changeCommitOperation.id, refused.id),
+            eq(changeCommitOperation.changeId, change.id),
+            eq(change.id, changeID),
+            eq(change.state, "active"),
+            eq(changeCommitOperation.source, "integration"),
+            eq(changeCommitOperation.runtimeAttemptId, refused.attemptID),
+            eq(changeCommitOperation.createdBy, refused.userID),
+            eq(changeCommitOperation.branchName, refused.branch),
+            eq(changeCommitOperation.expectedParentSha, refused.parent),
+            eq(changeCommitOperation.integrationBaseSha, refused.base),
+            eq(changeCommitOperation.isMerge, true),
+            eq(changeCommitOperation.state, "commit-intended"),
+            isNull(changeCommitOperation.lastError),
+            isNull(changeCommitOperation.commitSha),
+            isNull(changeCommitOperation.observedRemoteSha),
+            eq(
+              changeCommitOperation.sequence,
+              db
+                .select({ sequence: query<number>`max(${history.sequence})` })
+                .from(history)
+                .where(eq(history.changeId, changeID)),
+            ),
+          ),
+        )
+        .returning({ id: changeCommitOperation.id });
+      if (retired)
+        await db
+          .update(change)
+          .set({ failure })
+          .where(and(eq(change.id, changeID), eq(change.state, "active")));
+    });
+  }
+
+  async function recordIntegrationFailure(changeID: string, op: Operation, cause: unknown) {
+    const conflict =
+      cause instanceof RuntimeParentOperationError && cause.message === "integration has conflicts";
+    const rejected = cause instanceof CommandError && op.error === null;
+    const message = (cause instanceof Error ? cause.message : "Integration outcome unknown").slice(
+      0,
+      2000,
+    );
+    await database.db
+      .update(changeCommitOperation)
+      .set({
+        state: conflict || rejected ? "failed" : changeCommitOperation.state,
+        completedAt: conflict || rejected ? query`now()` : null,
+        lastError: message,
+        updatedAt: query`now()`,
+      })
+      .where(
+        and(
+          eq(changeCommitOperation.id, op.id),
+          notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
+        ),
+      );
+    await database.db
+      .update(change)
+      .set({ failure: message })
+      .where(and(eq(change.id, changeID), eq(change.state, "active")));
+  }
+
+  async function executeIntegrationGitSteps(changeID: string, op: Operation): Promise<boolean> {
+    try {
+      if (op.state === "commit-intended") {
+        const recovering = op.error !== null;
+        await database.db
+          .update(changeCommitOperation)
+          .set({
+            lastError: "Integration dispatched; exact outcome pending",
+            updatedAt: query`now()`,
+          })
+          .where(
+            and(
+              eq(changeCommitOperation.id, op.id),
+              eq(changeCommitOperation.state, "commit-intended"),
+            ),
+          );
+        const result = await send(
+          op,
+          recovering ? "git-observe-commit" : "git-prepare-integration",
+        );
+        if (!result.commitSHA) throw new Error("Integrated commit was not confirmed.");
+        op.sha = result.commitSHA;
+        await database.db
+          .update(changeCommitOperation)
+          .set({ state: "push-intended", commitSha: op.sha, updatedAt: query`now()` })
+          .where(
+            and(
+              eq(changeCommitOperation.id, op.id),
+              eq(changeCommitOperation.state, "commit-intended"),
+            ),
+          );
+      }
+      const result = await send(op, "git-push");
+      if (!op.sha || result.remoteSHA !== op.sha)
+        throw new Error("Integrated remote commit was not confirmed.");
+      await database.db
+        .update(changeCommitOperation)
+        .set({
+          state: "succeeded",
+          observedRemoteSha: op.sha,
+          lastError: null,
+          completedAt: query`now()`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(changeCommitOperation.id, op.id),
+            eq(changeCommitOperation.state, "push-intended"),
+          ),
+        );
+      await database.db
+        .update(change)
+        .set({ failure: null })
+        .where(and(eq(change.id, changeID), eq(change.state, "active"), isNotNull(change.failure)));
+      return true;
+    } catch (cause) {
+      await recordIntegrationFailure(changeID, op, cause);
+      return false;
+    }
+  }
+
   return {
     async reconcile(changeID: string, base: string) {
       let op = await operation(changeID);
-      if (op?.state === "failed" && op.error !== "integration has conflicts") {
-        const later = await laterSucceededCommit(changeID, op.id);
-        if (!later) return false;
-      }
-      if (op?.state === "failed" && op.error === "integration has conflicts") {
-        const later = await laterSucceededCommit(changeID, op.id);
-        if (!later) {
-          await agent.prompt(
-            changeID,
-            [
-              `Kabiro started integration of exact main commit ${op.base} into candidate ${op.parent}. Git reported conflicts.`,
-              "The existing Ticket checkout retains this exact merge. Resolve only where both approved intentions are clear.",
-              "If resolution needs a product or architecture decision, ask the human and stop. Do not silently change approved scope.",
-              "Do not start another merge, abort this merge, rebase, commit or push. Preserve MERGE_HEAD. Resolve the files and run relevant checks.",
-              "Kabiro will create the two-parent commit, fresh Verification and independent review.",
-            ].join("\n\n"),
-            op.userID,
-            op.id,
-            true,
-          );
-          return false;
-        }
-      }
+      if (op && (await handleFailedOperation(changeID, op))) return false;
       if (!op || ["succeeded", "failed"].includes(op.state)) {
-        const created = await database.client.begin(async (sql) => {
-          const writer = await lockChangeWriterIn(sql, changeID);
-          if (!writer.available || writer.state !== "agent") return false;
-          const db = drizzleTransaction(sql);
-          const [row] = await db
-            .select({
-              id: change.id,
-              userID: change.createdBy,
-              attemptID: change.runtimeAttemptId,
-              branch: change.branchName,
-            })
-            .from(change)
-            .innerJoin(changeAgentSession, eq(changeAgentSession.changeId, change.id))
-            .innerJoin(
-              operationTable,
-              and(
-                eq(operationTable.kind, "project.delivery_queue"),
-                eq(
-                  operationTable.activeKey,
-                  query<string>`'project.delivery_queue.change:' || ${change.id}::text`,
-                ),
-              ),
-            )
-            .where(
-              and(
-                eq(change.id, changeID),
-                eq(changeAgentSession.state, "committed"),
-                eq(changeAgentSession.stopPending, false),
-                notExists(
-                  db
-                    .select({ id: agentTurn.id })
-                    .from(agentTurn)
-                    .where(
-                      and(
-                        eq(agentTurn.changeId, change.id),
-                        inArray(agentTurn.state, [
-                          "pending",
-                          "dispatching",
-                          "running",
-                          "uncertain",
-                        ]),
-                      ),
-                    ),
-                ),
-                notExists(
-                  db
-                    .select({ id: changeCommitOperation.id })
-                    .from(changeCommitOperation)
-                    .where(
-                      and(
-                        eq(changeCommitOperation.changeId, change.id),
-                        notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-                      ),
-                    ),
-                ),
-              ),
-            );
-          if (!row?.attemptID) return false;
-          await projectAuthorityIn(sql, row.userID, writer.projectID);
-          const latestCommit = db
-            .select({ sha: changeCommitOperation.commitSha })
-            .from(changeCommitOperation)
-            .where(
-              and(
-                eq(changeCommitOperation.changeId, changeID),
-                eq(changeCommitOperation.state, "succeeded"),
-              ),
-            )
-            .orderBy(desc(changeCommitOperation.sequence))
-            .limit(1);
-          // The writer lock retains Change identity. Sequence and exact candidate
-          // are still read in the same INSERT snapshot as the durable intent.
-          await db.insert(changeCommitOperation).values({
-            id: crypto.randomUUID(),
-            changeId: row.id,
-            runtimeAttemptId: row.attemptID,
-            sequence: query`(${db
-              .select({
-                sequence: query<number>`coalesce(max(${changeCommitOperation.sequence}), 0) + 1`,
-              })
-              .from(changeCommitOperation)
-              .where(eq(changeCommitOperation.changeId, changeID))})`,
-            branchName: row.branch,
-            expectedParentSha: query`(${latestCommit})`,
-            integrationBaseSha: base,
-            isMerge: true,
-            commitMessage: "Integrate current main",
-            idempotencyKey: query`${`integration:${changeID}:${base}:`} || (${latestCommit})`,
-            state: "commit-intended",
-            createdBy: row.userID,
-            source: "integration",
-          });
-          return true;
-        });
+        const created = await admitIntegrationIntent(changeID, base);
         if (!created) return false;
         op = await operation(changeID);
       }
@@ -386,69 +539,7 @@ export function createChangeIntegration(
       try {
         await runtime.startPersisted(changeID, op.userID);
       } catch (cause) {
-        if (
-          cause instanceof CommandError &&
-          cause.code === "forbidden" &&
-          op.state === "commit-intended" &&
-          op.error === null &&
-          op.sha === null
-        ) {
-          const refused = op;
-          const failure =
-            `Integration did not start. Take over editing or start Coding again to continue. ${plainErrorMessage(cause.message)}`.slice(
-              0,
-              2000,
-            );
-          await database.client.begin(async (sql) => {
-            const writer = await lockChangeWriterIn(sql, changeID);
-            if (!writer.available) return;
-            // Only retire the exact still-undispatched current intent. Another
-            // reconciler may have recorded dispatch while startup was pending.
-            const db = drizzleTransaction(sql);
-            const history = alias(changeCommitOperation, "history");
-            const [retired] = await db
-              .update(changeCommitOperation)
-              .set({
-                state: "failed",
-                lastError: failure,
-                completedAt: query`now()`,
-                updatedAt: query`now()`,
-              })
-              .from(change)
-              .where(
-                and(
-                  eq(changeCommitOperation.id, refused.id),
-                  eq(changeCommitOperation.changeId, change.id),
-                  eq(change.id, changeID),
-                  eq(change.state, "active"),
-                  eq(changeCommitOperation.source, "integration"),
-                  eq(changeCommitOperation.runtimeAttemptId, refused.attemptID),
-                  eq(changeCommitOperation.createdBy, refused.userID),
-                  eq(changeCommitOperation.branchName, refused.branch),
-                  eq(changeCommitOperation.expectedParentSha, refused.parent),
-                  eq(changeCommitOperation.integrationBaseSha, refused.base),
-                  eq(changeCommitOperation.isMerge, true),
-                  eq(changeCommitOperation.state, "commit-intended"),
-                  isNull(changeCommitOperation.lastError),
-                  isNull(changeCommitOperation.commitSha),
-                  isNull(changeCommitOperation.observedRemoteSha),
-                  eq(
-                    changeCommitOperation.sequence,
-                    db
-                      .select({ sequence: query<number>`max(${history.sequence})` })
-                      .from(history)
-                      .where(eq(history.changeId, changeID)),
-                  ),
-                ),
-              )
-              .returning({ id: changeCommitOperation.id });
-            if (retired)
-              await db
-                .update(change)
-                .set({ failure })
-                .where(and(eq(change.id, changeID), eq(change.state, "active")));
-          });
-        }
+        await retireRefusedStart(changeID, op, cause);
         // Transient preparation and previously dispatched/unknown Git writes
         // retain their original evidence. A failed Start is never a replay grant.
         return false;
@@ -469,95 +560,7 @@ export function createChangeIntegration(
           ),
         );
       if (!ready) return false;
-      try {
-        if (op.state === "commit-intended") {
-          const recovering = op.error !== null;
-          await database.db
-            .update(changeCommitOperation)
-            .set({
-              lastError: "Integration dispatched; exact outcome pending",
-              updatedAt: query`now()`,
-            })
-            .where(
-              and(
-                eq(changeCommitOperation.id, op.id),
-                eq(changeCommitOperation.state, "commit-intended"),
-              ),
-            );
-          const result = await send(
-            op,
-            recovering ? "git-observe-commit" : "git-prepare-integration",
-          );
-          if (!result.commitSHA) throw new Error("Integrated commit was not confirmed.");
-          op.sha = result.commitSHA;
-          await database.db
-            .update(changeCommitOperation)
-            .set({ state: "push-intended", commitSha: op.sha, updatedAt: query`now()` })
-            .where(
-              and(
-                eq(changeCommitOperation.id, op.id),
-                eq(changeCommitOperation.state, "commit-intended"),
-              ),
-            );
-        }
-        const result = await send(op, "git-push");
-        if (!op.sha || result.remoteSHA !== op.sha)
-          throw new Error("Integrated remote commit was not confirmed.");
-        await database.db
-          .update(changeCommitOperation)
-          .set({
-            state: "succeeded",
-            observedRemoteSha: op.sha,
-            lastError: null,
-            completedAt: query`now()`,
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(changeCommitOperation.id, op.id),
-              eq(changeCommitOperation.state, "push-intended"),
-            ),
-          );
-        await database.db
-          .update(change)
-          .set({ failure: null })
-          .where(
-            and(eq(change.id, changeID), eq(change.state, "active"), isNotNull(change.failure)),
-          );
-        return true;
-      } catch (cause) {
-        const conflict =
-          cause instanceof RuntimeParentOperationError &&
-          cause.message === "integration has conflicts";
-        const rejected = cause instanceof CommandError && op.error === null;
-        await database.db
-          .update(changeCommitOperation)
-          .set({
-            state: conflict || rejected ? "failed" : changeCommitOperation.state,
-            completedAt: conflict || rejected ? query`now()` : null,
-            lastError: (cause instanceof Error
-              ? cause.message
-              : "Integration outcome unknown"
-            ).slice(0, 2000),
-            updatedAt: query`now()`,
-          })
-          .where(
-            and(
-              eq(changeCommitOperation.id, op.id),
-              notInArray(changeCommitOperation.state, ["succeeded", "failed"]),
-            ),
-          );
-        await database.db
-          .update(change)
-          .set({
-            failure: (cause instanceof Error ? cause.message : "Integration outcome unknown").slice(
-              0,
-              2000,
-            ),
-          })
-          .where(and(eq(change.id, changeID), eq(change.state, "active")));
-        return false;
-      }
+      return executeIntegrationGitSteps(changeID, op);
     },
   };
 }

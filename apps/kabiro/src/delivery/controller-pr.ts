@@ -1,6 +1,10 @@
 import { and, desc, eq, exists, inArray, notInArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import {
+  type DatabaseTransaction,
+  drizzleTransaction,
+  withCoordinationConnection,
+} from "#db/client";
 import { change as changeTable, deliveryApproval, operation as operationTable } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
@@ -410,9 +414,8 @@ export async function reconcileMerge(
       );
     }
     async function delegatedMerge() {
-      const coordination = database.coordination();
-      try {
-        return await coordination.begin(async (sql) => {
+      return withCoordinationConnection(database, (coordination) =>
+        coordination.begin(async (sql) => {
           // Revocation and this irreversible command serialize on the
           // same authority rows, without holding the application pool.
           await drizzleTransaction(sql)
@@ -424,10 +427,8 @@ export async function reconcileMerge(
           else if (monitoringIncidentID)
             await monitoringChangeAuthorityIn(database, sql, change.id, monitoringIncidentID);
           return performMerge();
-        });
-      } finally {
-        await coordination.end();
-      }
+        }),
+      );
     }
     const merged =
       base.headSha === operation.commitSHA

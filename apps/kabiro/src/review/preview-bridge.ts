@@ -131,68 +131,27 @@ function installPreviewBridge(
     void captureContextImage(node, selectionId, page);
   }
 
-  window.addEventListener("message", (event) => {
-    if (
-      event.isTrusted &&
-      event.source === parent &&
-      event.origin === kabiroOrigin &&
-      event.data?.type === "kabiro-runtime-use"
+  function handleNavigateMessage(data: { action?: unknown; path?: unknown }) {
+    const action = data.action;
+    if (action === "back") history.back();
+    else if (action === "forward") history.forward();
+    else if (action === "reload") location.reload();
+    else if (
+      action === "goto" &&
+      typeof data.path === "string" &&
+      data.path.startsWith("/") &&
+      !data.path.startsWith("//")
     ) {
-      reportUse();
-      reportLocation();
-      return;
+      location.assign(data.path);
     }
-    if (
-      event.isTrusted &&
-      event.source === parent &&
-      event.origin === kabiroOrigin &&
-      event.data?.type === "kabiro-preview-navigate"
-    ) {
-      const action = event.data.action;
-      if (action === "back") history.back();
-      else if (action === "forward") history.forward();
-      else if (action === "reload") location.reload();
-      else if (
-        action === "goto" &&
-        typeof event.data.path === "string" &&
-        event.data.path.startsWith("/") &&
-        !event.data.path.startsWith("//")
-      ) {
-        location.assign(event.data.path);
-      }
-      return;
-    }
-    if (
-      event.source !== parent ||
-      event.origin !== kabiroOrigin ||
-      typeof event.data?.token !== "string"
-    )
-      return;
-    if (event.data.type === "kabiro-review-focus-feedback") {
-      if (!session.matchesParent(event.data.token, event.data.documentId)) return;
-      const button = dom.findPinButton(event.data.feedbackId);
-      if (button) {
-        session.focusElement(button);
-        button.focus({ preventScroll: true });
-      }
-      return;
-    }
-    if (event.data.type === "kabiro-review-pins") {
-      if (
-        !session.matchesParent(event.data.token, event.data.documentId) ||
-        !Array.isArray(event.data.pins)
-      )
-        return;
-      session.setPins(event.data.pins);
-      drawPins();
-      return;
-    }
-    if (event.data.type !== "kabiro-review-select") return;
-    if (session.applyTheme(event.data.theme)) dom.applyTheme(session.theme());
+  }
+
+  function handleSelectMessage(data: { token: string; mode?: string; theme?: unknown }) {
+    if (session.applyTheme(data.theme)) dom.applyTheme(session.theme());
     dom.hideOutline();
     dom.ensureAttached();
-    const initial = event.data.mode === "element" ? (dom.targets()[0] ?? document.body) : null;
-    const phase = session.enterSelect(event.data.token, event.data.mode, initial);
+    const initial = data.mode === "element" ? (dom.targets()[0] ?? document.body) : null;
+    const phase = session.enterSelect(data.token, data.mode, initial);
     if (phase.kind === "waiting" && phase.selected) {
       dom.showOutline(phase.selected);
       dom.focusDecoration();
@@ -202,6 +161,48 @@ function installPreviewBridge(
     }
     drawPins();
     send({ type: "kabiro-review-ready", page: location.pathname });
+  }
+
+  function handleReviewMessage(data: {
+    type?: unknown;
+    token: string;
+    documentId?: unknown;
+    feedbackId?: unknown;
+    pins?: unknown;
+    mode?: string;
+    theme?: unknown;
+  }) {
+    if (data.type === "kabiro-review-focus-feedback") {
+      if (!session.matchesParent(data.token, data.documentId)) return;
+      const button = dom.findPinButton(data.feedbackId);
+      if (button) {
+        session.focusElement(button);
+        button.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (data.type === "kabiro-review-pins") {
+      if (!session.matchesParent(data.token, data.documentId) || !Array.isArray(data.pins)) return;
+      session.setPins(data.pins);
+      drawPins();
+      return;
+    }
+    if (data.type === "kabiro-review-select") handleSelectMessage(data);
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== parent || event.origin !== kabiroOrigin) return;
+    if (event.isTrusted && event.data?.type === "kabiro-runtime-use") {
+      reportUse();
+      reportLocation();
+      return;
+    }
+    if (event.isTrusted && event.data?.type === "kabiro-preview-navigate") {
+      handleNavigateMessage(event.data);
+      return;
+    }
+    if (typeof event.data?.token !== "string") return;
+    handleReviewMessage(event.data);
   });
 
   window.addEventListener(
@@ -231,6 +232,25 @@ function installPreviewBridge(
     );
   }
 
+  function stepFocusTarget(shiftKey: boolean) {
+    const nodes = dom.targets();
+    const current = session.selectedElement();
+    const index = current ? nodes.indexOf(current) : -1;
+    const next = nodes[(index + (shiftKey ? -1 : 1) + nodes.length) % nodes.length] ?? null;
+    session.hover(next);
+    if (!next) return;
+    next.scrollIntoView({ block: "nearest", inline: "nearest" });
+    dom.showOutline(next);
+    dom.announce(dom.label(next));
+  }
+
+  function activateSelectedElement() {
+    const current = session.selectedElement();
+    if (!current) return;
+    if (dom.isPinButton(current)) current.click();
+    else choose(current);
+  }
+
   window.addEventListener(
     "keydown",
     (event) => {
@@ -242,24 +262,11 @@ function installPreviewBridge(
         dom.hideOutline();
         drawPins();
         send({ type: "kabiro-review-cancel" });
-      } else if (session.isWaiting() && event.key === "Tab") {
-        const nodes = dom.targets();
-        const current = session.selectedElement();
-        const index = current ? nodes.indexOf(current) : -1;
-        const next =
-          nodes[(index + (event.shiftKey ? -1 : 1) + nodes.length) % nodes.length] ?? null;
-        session.hover(next);
-        if (next) {
-          next.scrollIntoView({ block: "nearest", inline: "nearest" });
-          dom.showOutline(next);
-          dom.announce(dom.label(next));
-        }
-      } else if (session.isWaiting() && (event.key === "Enter" || event.key === " ")) {
-        const current = session.selectedElement();
-        if (!current) return;
-        if (dom.isPinButton(current)) current.click();
-        else choose(current);
+        return;
       }
+      if (!session.isWaiting()) return;
+      if (event.key === "Tab") stepFocusTarget(event.shiftKey);
+      else if (event.key === "Enter" || event.key === " ") activateSelectedElement();
     },
     true,
   );

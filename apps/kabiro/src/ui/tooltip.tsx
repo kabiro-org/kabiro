@@ -1,5 +1,5 @@
 import { Portal } from "@solidjs/web";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import {
   computeTooltipPlacement,
   defaultTooltipTiming,
@@ -34,6 +34,70 @@ function tooltipTargetFrom(node: EventTarget | null): HTMLElement | null {
   return text ? match : null;
 }
 
+function removeDescribedByToken(el: HTMLElement | null, id: string) {
+  if (!el) return;
+  const tokens = (el.getAttribute("aria-describedby") ?? "")
+    .split(/\s+/)
+    .filter((token) => token && token !== id);
+  if (tokens.length > 0) el.setAttribute("aria-describedby", tokens.join(" "));
+  else el.removeAttribute("aria-describedby");
+}
+
+function addDescribedByToken(el: HTMLElement, id: string) {
+  const tokens = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+  if (!tokens.includes(id)) tokens.push(id);
+  el.setAttribute("aria-describedby", tokens.join(" "));
+}
+
+function createDescribedByManager(tooltipId: string) {
+  let describedElement: HTMLElement | null = null;
+  return {
+    clear() {
+      removeDescribedByToken(describedElement, tooltipId);
+      describedElement = null;
+    },
+    set(el: HTMLElement) {
+      if (describedElement === el) return;
+      removeDescribedByToken(describedElement, tooltipId);
+      describedElement = el;
+      addDescribedByToken(el, tooltipId);
+    },
+  };
+}
+
+function bindTooltipGlobalListeners(handlers: {
+  onPointerOver: (event: PointerEvent) => void;
+  onPointerOut: (event: PointerEvent) => void;
+  onImmediateDismiss: () => void;
+  onFocusIn: (event: FocusEvent) => void;
+  onFocusOut: () => void;
+  onKeyDown: (event: KeyboardEvent) => void;
+  onScroll: (event: Event) => void;
+  onCleanup: () => void;
+}) {
+  document.addEventListener("pointerover", handlers.onPointerOver, true);
+  document.addEventListener("pointerout", handlers.onPointerOut, true);
+  document.addEventListener("pointerdown", handlers.onImmediateDismiss, true);
+  document.addEventListener("focusin", handlers.onFocusIn, true);
+  document.addEventListener("focusout", handlers.onFocusOut, true);
+  document.addEventListener("keydown", handlers.onKeyDown, true);
+  window.addEventListener("scroll", handlers.onScroll, true);
+  window.addEventListener("resize", handlers.onImmediateDismiss);
+  window.addEventListener("blur", handlers.onImmediateDismiss);
+  return () => {
+    handlers.onCleanup();
+    document.removeEventListener("pointerover", handlers.onPointerOver, true);
+    document.removeEventListener("pointerout", handlers.onPointerOut, true);
+    document.removeEventListener("pointerdown", handlers.onImmediateDismiss, true);
+    document.removeEventListener("focusin", handlers.onFocusIn, true);
+    document.removeEventListener("focusout", handlers.onFocusOut, true);
+    document.removeEventListener("keydown", handlers.onKeyDown, true);
+    window.removeEventListener("scroll", handlers.onScroll, true);
+    window.removeEventListener("resize", handlers.onImmediateDismiss);
+    window.removeEventListener("blur", handlers.onImmediateDismiss);
+  };
+}
+
 /**
  * Global OS-grade Smart Tooltip host (Linear craft):
  * - Attach `data-tip="Label"`, optional `data-tip-kbd="⌘J"` (comma-separated chords like `G,H`),
@@ -41,6 +105,8 @@ function tooltipTargetFrom(node: EventTarget | null): HTMLElement | null {
  * - First hover waits calmly; hovering adjacent controls transfers instantaneously (0ms).
  */
 export function SmartTooltipHost() {
+  const tooltipId = `kabiro-smart-tooltip-${createUniqueId()}`;
+  const describedBy = createDescribedByManager(tooltipId);
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
   let tooltipEl: HTMLDivElement | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,6 +134,7 @@ export function SmartTooltipHost() {
   function hide(recordWarmup = true) {
     clearTimer();
     clearExitTimer();
+    describedBy.clear();
     if (warmup.active && recordWarmup) {
       warmup = { active: false, lastHiddenAt: Date.now() };
     } else if (!recordWarmup) {
@@ -111,6 +178,7 @@ export function SmartTooltipHost() {
       { width: Math.min(260, text.length * 7 + shortcuts.length * 24 + 24), height: 28 },
       { width: window.innerWidth, height: window.innerHeight },
     );
+    describedBy.set(element);
     setActive({
       element,
       text,
@@ -225,29 +293,20 @@ export function SmartTooltipHost() {
       if (event.key === "Escape") hide(false);
     };
 
-    document.addEventListener("pointerover", onPointerOver, true);
-    document.addEventListener("pointerout", onPointerOut, true);
-    document.addEventListener("pointerdown", onImmediateDismiss, true);
-    document.addEventListener("focusin", onFocusIn, true);
-    document.addEventListener("focusout", onFocusOut, true);
-    document.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("scroll", onScroll, true);
-    window.addEventListener("resize", onImmediateDismiss);
-    window.addEventListener("blur", onImmediateDismiss);
-
-    return () => {
-      clearTimer();
-      clearExitTimer();
-      document.removeEventListener("pointerover", onPointerOver, true);
-      document.removeEventListener("pointerout", onPointerOut, true);
-      document.removeEventListener("pointerdown", onImmediateDismiss, true);
-      document.removeEventListener("focusin", onFocusIn, true);
-      document.removeEventListener("focusout", onFocusOut, true);
-      document.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", onImmediateDismiss);
-      window.removeEventListener("blur", onImmediateDismiss);
-    };
+    return bindTooltipGlobalListeners({
+      onPointerOver,
+      onPointerOut,
+      onImmediateDismiss,
+      onFocusIn,
+      onFocusOut,
+      onKeyDown,
+      onScroll,
+      onCleanup: () => {
+        clearTimer();
+        clearExitTimer();
+        describedBy.clear();
+      },
+    });
   });
 
   return (
@@ -255,6 +314,7 @@ export function SmartTooltipHost() {
       {(tip) => (
         <Portal>
           <div
+            id={tooltipId}
             ref={tooltipEl}
             class="kabiro-smart-tooltip pointer-events-none fixed z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"
             role="tooltip"

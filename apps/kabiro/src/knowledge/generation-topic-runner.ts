@@ -68,6 +68,195 @@ const topicFailure = (cause: unknown) =>
   cause instanceof WikiStructuredResultError ||
   cause instanceof WikiSourceEvidenceError;
 
+function createWritingSchema(topic: Topic) {
+  // A fresh object schema: picking from the strict output page would stay strict.
+  const content = z.object(
+    wikiGenerationOutput.shape.pages.element.pick({ body: true, sources: true }).shape,
+  );
+  // An existing page keeps its Kabiro-owned identity, so any extra key is refused. A new
+  // topic's identity comes from the plan, so a stray title or slug is dropped, not fatal.
+  return topic.pageIDs.length
+    ? z
+        .object({
+          pages: z
+            .array(
+              content
+                .extend({
+                  id: z.enum(topic.pageIDs as [string, ...string[]]),
+                  title: wikiGenerationOutput.shape.pages.element.shape.title,
+                })
+                .strict(),
+            )
+            .max(2),
+        })
+        .strict()
+    : z.object({ pages: z.array(content).length(1) });
+}
+
+function buildWriterOutput(
+  draftPages: readonly ({ body: string; sources: string[] } & { id?: unknown; title?: unknown })[],
+  topic: Topic,
+  pages: readonly WikiPageSnapshot[],
+): WikiGenerationOutput {
+  // Only published pages can be linked: a guide planned for later or a mistyped slug
+  // becomes plain text, and a stray footer is Kabiro's to supply.
+  const published = new Set(
+    pages.filter((page) => page.state === "active").map((page) => page.slug),
+  );
+  const tidy = (body: string) => unlinkUnavailableGuides(stripSourcesFooter(body), published);
+  return {
+    pages: draftPages.map((page) => {
+      if ("id" in page && "title" in page) {
+        if (typeof page.id !== "string" || typeof page.title !== "string")
+          throw new Error("Writer returned an invalid existing page");
+        const current = pages.find((candidate) => candidate.id === page.id);
+        if (!current || !topic.pageIDs.includes(current.id))
+          throw new Error("Writer referenced an unavailable topic page");
+        return {
+          id: page.id,
+          title: page.title,
+          body: tidy(page.body),
+          sources: page.sources,
+          slug: current.slug,
+          parentSlug: null,
+        };
+      }
+      return {
+        ...page,
+        body: tidy(page.body),
+        id: null,
+        slug: topic.slug,
+        title: topic.title,
+        parentSlug: topic.parentSlug,
+      };
+    }),
+  };
+}
+
+function writerEscapedTopic(output: WikiGenerationOutput, topic: Topic): boolean {
+  if (output.pages.length > 2) return true;
+  return output.pages.some((page) =>
+    page.id
+      ? !topic.pageIDs.includes(page.id)
+      : page.slug !== topic.slug || page.parentSlug !== topic.parentSlug,
+  );
+}
+
+function collectPublicationIssues(params: {
+  output: WikiGenerationOutput;
+  publication: WikiGenerationOutput;
+  topic: Topic;
+  pages: readonly WikiPageSnapshot[];
+  readPaths: ReadonlySet<string>;
+  emptyWiki: boolean;
+  plannedTopics: readonly Topic[];
+}): string[] {
+  const { output, publication, topic, pages, readPaths, emptyWiki, plannedTopics } = params;
+  const issues: string[] = [];
+  if (!topic.pageIDs.length && !output.pages.length)
+    issues.push("A planned new topic must publish a useful checked page");
+  try {
+    validateWikiGeneration(publication, pages, readPaths);
+  } catch (cause) {
+    issues.push(cause instanceof Error ? cause.message : "Invalid Wiki output");
+  }
+  if (writerEscapedTopic(output, topic)) issues.push("Writer escaped planned topic package");
+  const isInitialRoot = emptyWiki && topic.slug === plannedTopics[0]?.slug;
+  for (const page of publication.pages) {
+    if (
+      !page.id &&
+      page.parentSlug === null &&
+      isInitialRoot &&
+      page.body.length > overviewHardLimit
+    )
+      issues.push(
+        `Shorten the new root overview from ${page.body.length} to at most 2400 characters; put interfaces/tests in child guides`,
+      );
+    if (/^(?:#{1,6}\s+)?sources\s*:?\s*$/im.test(page.body))
+      issues.push("Source footer belongs in Kabiro");
+    issues.push(...wikiLinkIssues(page.body, pages));
+  }
+  return issues;
+}
+
+function logPreCheckRejections(params: {
+  topicSlug: string;
+  round: number;
+  issues: readonly string[];
+  output: WikiGenerationOutput;
+  known: ReadonlySet<string>;
+  readSources: ReadonlyMap<string, SourceFile>;
+}) {
+  const { topicSlug, round, issues, output, known, readSources } = params;
+  // Count occurrences, including duplicates across pages. The writing schema bounds
+  // these at two empty lists and 128 citations; never include the rejected strings.
+  const sourceRejections = {
+    emptySourceLists: 0,
+    knownUnreadCitations: 0,
+    unknownCitationPaths: 0,
+  };
+  for (const page of output.pages) {
+    if (!page.sources.length) sourceRejections.emptySourceLists++;
+    for (const path of page.sources) {
+      if (!known.has(path)) sourceRejections.unknownCitationPaths++;
+      else if (!readSources.has(path)) sourceRejections.knownUnreadCitations++;
+    }
+  }
+  // Kabiro-authored messages only; a checker's issues are model prose and stay out.
+  console.error(
+    `[kabiro] Wiki topic ${topicSlug} round ${round} rejected before the check: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
+  );
+}
+
+function isWordingOnlyPublication(params: {
+  topic: Topic;
+  publication: WikiGenerationOutput;
+  pages: readonly WikiPageSnapshot[];
+  changedPaths: readonly string[];
+}): boolean {
+  const { topic, publication, pages, changedPaths } = params;
+  if (!topic.pageIDs.length || publication.pages.length === 0) return false;
+  return publication.pages.every((page) => {
+    const current = pages.find((candidate) => candidate.id === page.id);
+    return (
+      current &&
+      wordingOnlyChange({
+        current: current.body,
+        draft: page.body,
+        cited: page.sources,
+        changedPaths,
+      })
+    );
+  });
+}
+
+function formatPreviousDraft(
+  inputData: z.output<typeof loopSchema>,
+  topic: Topic,
+): { previousDraft: { pages: Record<string, unknown>[] } } | Record<string, never> {
+  if (!inputData.round) return {};
+  return {
+    previousDraft: {
+      pages: (inputData.publication ?? inputData.output).pages.map((page) =>
+        topic.pageIDs.length
+          ? { id: page.id, title: page.title, body: page.body, sources: page.sources }
+          : { body: page.body, sources: page.sources },
+      ),
+    },
+  };
+}
+
+function parentWaiter(parent: ReturnType<typeof deferred> | undefined) {
+  if (!parent) return undefined;
+  return async () => {
+    try {
+      await parent.promise;
+    } catch (cause) {
+      throw new ParentUnpublished(cause);
+    }
+  };
+}
+
 export type TopicRunnerContext = {
   input: WikiGenerationInput;
   publish: NonNullable<WikiGenerationInput["publish"]>;
@@ -187,28 +376,7 @@ async function runTopic(
     outputSchema: loopSchema,
     execute: async ({ inputData }) =>
       recordFailure(async () => {
-        // A fresh object schema: picking from the strict output page would stay strict.
-        const content = z.object(
-          wikiGenerationOutput.shape.pages.element.pick({ body: true, sources: true }).shape,
-        );
-        // An existing page keeps its Kabiro-owned identity, so any extra key is refused. A new
-        // topic's identity comes from the plan, so a stray title or slug is dropped, not fatal.
-        const writingSchema = topic.pageIDs.length
-          ? z
-              .object({
-                pages: z
-                  .array(
-                    content
-                      .extend({
-                        id: z.enum(topic.pageIDs as [string, ...string[]]),
-                        title: wikiGenerationOutput.shape.pages.element.shape.title,
-                      })
-                      .strict(),
-                  )
-                  .max(2),
-              })
-              .strict()
-          : z.object({ pages: z.array(content).length(1) });
+        const writingSchema = createWritingSchema(topic);
         // The writer needs the evidence behind its findings, not every file the research read.
         rounds = inputData.round + 1;
         // A merged run has no findings and may have read more files than the seeds.
@@ -233,22 +401,7 @@ async function runTopic(
               sources: promptSources(evidence, writerSources),
               readPaths: [...sources.read.keys()],
               // An empty first draft in the prompt invites an empty answer, so only a repair has one.
-              ...(inputData.round
-                ? {
-                    previousDraft: {
-                      pages: (inputData.publication ?? inputData.output).pages.map((page) =>
-                        topic.pageIDs.length
-                          ? {
-                              id: page.id,
-                              title: page.title,
-                              body: page.body,
-                              sources: page.sources,
-                            }
-                          : { body: page.body, sources: page.sources },
-                      ),
-                    },
-                  }
-                : {}),
+              ...formatPreviousDraft(inputData, topic),
               issues: inputData.issues,
               ...(inputData.advisory?.length ? { advisory: inputData.advisory } : {}),
             },
@@ -259,111 +412,38 @@ async function runTopic(
           ),
         );
         const pages = getPages();
-        // Only published pages can be linked: a guide planned for later or a mistyped slug
-        // becomes plain text, and a stray footer is Kabiro's to supply.
-        const published = new Set(
-          pages.filter((page) => page.state === "active").map((page) => page.slug),
-        );
-        const tidy = (body: string) => unlinkUnavailableGuides(stripSourcesFooter(body), published);
-        const output: WikiGenerationOutput = {
-          pages: draft.pages.map((page) => {
-            if ("id" in page && "title" in page) {
-              if (typeof page.id !== "string" || typeof page.title !== "string")
-                throw new Error("Writer returned an invalid existing page");
-              const current = pages.find((candidate) => candidate.id === page.id);
-              if (!current || !topic.pageIDs.includes(current.id))
-                throw new Error("Writer referenced an unavailable topic page");
-              return {
-                id: page.id,
-                title: page.title,
-                body: tidy(page.body),
-                sources: page.sources,
-                slug: current.slug,
-                parentSlug: null,
-              };
-            }
-            return {
-              ...page,
-              body: tidy(page.body),
-              id: null,
-              slug: topic.slug,
-              title: topic.title,
-              parentSlug: topic.parentSlug,
-            };
-          }),
-        };
+        const output = buildWriterOutput(draft.pages, topic, pages);
         // Check the exact human-preserving publication body. Keep the generated input separate:
         // publication must derive its baseline from it, not merge the human edit twice.
         const publication = input.preparePublication?.(output) ?? output;
-        const issues: string[] = [];
-        if (!topic.pageIDs.length && !output.pages.length)
-          issues.push("A planned new topic must publish a useful checked page");
-        try {
-          validateWikiGeneration(publication, pages, new Set(sources.read.keys()));
-        } catch (cause) {
-          issues.push(cause instanceof Error ? cause.message : "Invalid Wiki output");
-        }
-        if (
-          output.pages.length > 2 ||
-          output.pages.some((page) =>
-            page.id
-              ? !topic.pageIDs.includes(page.id)
-              : page.slug !== topic.slug || page.parentSlug !== topic.parentSlug,
-          )
-        )
-          issues.push("Writer escaped planned topic package");
-        for (const page of publication.pages) {
-          if (
-            !page.id &&
-            page.parentSlug === null &&
-            emptyWiki &&
-            topic.slug === plannedTopics[0]?.slug &&
-            page.body.length > overviewHardLimit
-          )
-            issues.push(
-              `Shorten the new root overview from ${page.body.length} to at most 2400 characters; put interfaces/tests in child guides`,
-            );
-          if (/^(?:#{1,6}\s+)?sources\s*:?\s*$/im.test(page.body))
-            issues.push("Source footer belongs in Kabiro");
-          issues.push(...wikiLinkIssues(page.body, pages));
-        }
+        const issues = collectPublicationIssues({
+          output,
+          publication,
+          topic,
+          pages,
+          readPaths: new Set(sources.read.keys()),
+          emptyWiki,
+          plannedTopics,
+        });
         if (issues.length) {
-          // Count occurrences, including duplicates across pages. The writing schema bounds
-          // these at two empty lists and 128 citations; never include the rejected strings.
-          const sourceRejections = {
-            emptySourceLists: 0,
-            knownUnreadCitations: 0,
-            unknownCitationPaths: 0,
-          };
-          for (const page of output.pages) {
-            if (!page.sources.length) sourceRejections.emptySourceLists++;
-            for (const path of page.sources) {
-              if (!known.has(path)) sourceRejections.unknownCitationPaths++;
-              else if (!sources.read.has(path)) sourceRejections.knownUnreadCitations++;
-            }
-          }
-          // Kabiro-authored messages only; a checker's issues are model prose and stay out.
-          console.error(
-            `[kabiro] Wiki topic ${topic.slug} round ${inputData.round + 1} rejected before the check: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${sourceRejections.emptySourceLists} knownUnreadCitations=${sourceRejections.knownUnreadCitations} unknownCitationPaths=${sourceRejections.unknownCitationPaths}`,
-          );
+          logPreCheckRejections({
+            topicSlug: topic.slug,
+            round: inputData.round + 1,
+            issues,
+            output,
+            known,
+            readSources: sources.read,
+          });
           return { round: inputData.round + 1, issues, output, publication };
         }
         // Only rewording of checked pages whose cited files are unchanged:
         // the independent check is for new facts, so a wording pass does not pay two more calls.
         if (
-          topic.pageIDs.length &&
-          publication.pages.length > 0 &&
-          publication.pages.every((page) => {
-            const current = pages.find((candidate) => candidate.id === page.id);
-            return (
-              current &&
-              wordingOnlyChange({
-                current: current.body,
-                draft: page.body,
-                cited: page.sources,
-                changedPaths: input.changedPaths,
-              })
-            );
+          isWordingOnlyPublication({
+            topic,
+            publication,
+            pages,
+            changedPaths: input.changedPaths,
           })
         ) {
           checksSkipped++;
@@ -512,20 +592,7 @@ export function createPackagesStep(context: TopicRunnerContext) {
         report({ currentTopic: activeTopics[0]?.title ?? null });
         const parent = topic.parentSlug ? outcomes.get(topic.parentSlug) : undefined;
         try {
-          await runTopic(
-            context,
-            publishPackage,
-            topic,
-            topics,
-            parent &&
-              (async () => {
-                try {
-                  await parent.promise;
-                } catch (cause) {
-                  throw new ParentUnpublished(cause);
-                }
-              }),
-          );
+          await runTopic(context, publishPackage, topic, topics, parentWaiter(parent));
           outcome.resolve();
         } catch (cause) {
           const origin = cause instanceof ParentUnpublished ? cause.origin : cause;

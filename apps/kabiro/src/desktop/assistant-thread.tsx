@@ -3,21 +3,21 @@ import { z } from "zod";
 import { requirementContentInput } from "#domain/requirement/content";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "../agent-view-state";
 import { followConversation } from "../assistant-interaction";
+import type { SpecProposalSnapshot } from "../conversations/client";
 import {
   ChangeAgentActivityGroup,
   ChangeAgentMessage,
   ConversationEntryCard,
   MARKDOWN_BODY_CLASS,
-} from "../conversation-components";
-import type { SpecProposalSnapshot } from "../conversation-proposal-diff";
+} from "../conversations/conversation-components";
 import { markdownHTML } from "../editor/client";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { repositoryLink } from "../knowledge/source-link";
 import type { ConversationView } from "../project-agent/contracts";
 import { ticketReference } from "../projects/ticket-content";
-import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { resolveTimelineItemChapter, type TicketNarrativeStage } from "./desktop-space-state";
+import type { AssistantPanelModel, InterviewReplyTarget } from "./kabiro-view-models";
 import { OrchestratorActionCards } from "./orchestrator-chrome";
 import {
   extractReferencedTickets,
@@ -143,6 +143,179 @@ function replyProgressLabel(model: AssistantPanelModel) {
   return progress.completedLookups
     ? t("desktop.progressWithLookups", { label, count: progress.completedLookups })
     : label;
+}
+
+interface WorkerBroadcastPayload {
+  ticketId: string;
+  gate: "needs-reply" | "ready-for-review" | "blocked" | "delivered";
+  summary: string;
+}
+
+interface WorkerBroadcastStatus {
+  tone: string;
+  dot: string;
+  tag: string;
+  cta: string;
+  resolved: boolean;
+  onClick: () => void;
+}
+
+function parseWorkerBroadcast(
+  entry: ConversationView["entries"][number],
+): WorkerBroadcastPayload | undefined {
+  const raw = entry.payload?.["workerBroadcast"] as
+    | { ticketId?: unknown; gate?: unknown; summary?: unknown }
+    | undefined;
+  if (!raw || typeof raw.ticketId !== "string" || typeof raw.gate !== "string") {
+    return undefined;
+  }
+  return {
+    ticketId: raw.ticketId,
+    gate: raw.gate as WorkerBroadcastPayload["gate"],
+    summary: typeof raw.summary === "string" ? raw.summary : entry.body,
+  };
+}
+
+function resolveWorkerBroadcastStatus(
+  payload: WorkerBroadcastPayload,
+  model: AssistantPanelModel,
+): WorkerBroadcastStatus {
+  const ticket = model.ticketList().find((candidate) => candidate.id === payload.ticketId);
+  const pendingInbox = model.needsYouItems().find((item) => item.ticketId === payload.ticketId);
+  if (payload.gate === "delivered" || ticket?.state === "done") {
+    return {
+      tone: "is-done",
+      dot: "is-ready",
+      tag: t("desktop.statusDelivered"),
+      cta: t("desktop.ctaOpenExternal"),
+      resolved: true,
+      onClick: () => model.selectTicket(payload.ticketId),
+    };
+  }
+  if (payload.gate === "ready-for-review") {
+    const active = pendingInbox?.target === "review";
+    return {
+      tone: active ? "is-ready" : "is-done",
+      dot: "is-ready",
+      tag: active ? t("desktop.statusReadyForReview") : t("desktop.statusReviewed"),
+      cta: active ? t("desktop.ctaReview") : t("desktop.ctaOpenExternal"),
+      resolved: !active,
+      onClick: () => {
+        if (pendingInbox && pendingInbox.target === "review") {
+          void model.openInboxItem(pendingInbox, false);
+          return;
+        }
+        model.selectTicket(payload.ticketId);
+      },
+    };
+  }
+  if (payload.gate === "blocked") {
+    const active = Boolean(pendingInbox);
+    return {
+      tone: active ? "is-attention" : "is-done",
+      dot: active ? "is-amber" : "is-ready",
+      tag: active ? t("desktop.statusNeedsAttention") : t("desktop.statusResolved"),
+      cta: active ? t("desktop.ctaCheckBuild") : t("desktop.ctaOpenThread"),
+      resolved: !active,
+      onClick: () => model.openTicketThread(payload.ticketId),
+    };
+  }
+  const stillWaiting = Boolean(pendingInbox && pendingInbox.target !== "review");
+  return {
+    tone: stillWaiting ? "is-attention" : "is-done",
+    dot: stillWaiting ? "is-amber" : "is-ready",
+    tag: stillWaiting ? t("desktop.statusNeedsYourReply") : t("desktop.statusAnswered"),
+    cta: stillWaiting ? t("desktop.ctaReply") : t("desktop.ctaThread"),
+    resolved: !stillWaiting,
+    onClick: () => model.openTicketThread(payload.ticketId),
+  };
+}
+
+function broadcastBorderClass(tone: string): string {
+  if (tone === "is-attention") {
+    return "border-[color-mix(in_srgb,var(--color-warning)_28%,var(--line-subtle))]";
+  }
+  if (tone === "is-ready") {
+    return "border-[color-mix(in_srgb,var(--color-success)_28%,var(--line-subtle))]";
+  }
+  return "border-glass-border";
+}
+
+function broadcastDotClass(dot: string): string {
+  if (dot === "is-amber") return "bg-warning";
+  if (dot === "is-ready") return "bg-success";
+  return "bg-ink-faint";
+}
+
+function WorkerBroadcastBubble(props: {
+  entryId: string;
+  body: string;
+  payload: WorkerBroadcastPayload;
+  status: WorkerBroadcastStatus;
+}) {
+  return (
+    <button
+      type="button"
+      id={`conversation-entry-${props.entryId}`}
+      class={`agent-message assistant orchestrator-broadcast-bubble ${props.status.tone}${props.status.resolved ? " is-resolved opacity-[0.78]" : ""} relative min-w-0 shrink-0 grid gap-1 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2.5 px-3.5 border ${broadcastBorderClass(props.status.tone)} rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none`}
+      onClick={props.status.onClick}
+    >
+      <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
+        <span
+          class={`chat-thread-dot ${props.status.dot} flex-none size-[7px] rounded-full ${broadcastDotClass(props.status.dot)}`}
+          aria-hidden="true"
+        />
+        <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
+          {ticketReference(props.payload.ticketId)}
+        </span>
+        <span class="orchestrator-broadcast-state text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
+          {props.status.tag}
+        </span>
+      </span>
+      <span class="orchestrator-broadcast-body text-ink font-sans text-sm font-medium leading-[1.42] [overflow-wrap:anywhere]">
+        {props.body.trim() || props.payload.summary}
+      </span>
+      <span
+        class={`orchestrator-broadcast-cta font-sans text-xs font-semibold leading-[1.2] ${
+          props.status.resolved ? "text-ink-faint" : "text-river-deep"
+        }`}
+      >
+        {props.status.cta}
+      </span>
+    </button>
+  );
+}
+
+function isThreadWorking(model: AssistantPanelModel): boolean {
+  if (model.assistantPending() && !model.streamedAnswer()) return true;
+  const change = model.assistantTicketID() ? model.threadChange() : undefined;
+  if (!change) return false;
+  return (
+    change.buildTurnState === "running" ||
+    change.buildTurnState === "queued" ||
+    change.state === "working" ||
+    change.state === "verifying" ||
+    change.state === "delivering"
+  );
+}
+
+function workingBubbleLabel(model: AssistantPanelModel): string {
+  if (model.assistantPending()) return replyProgressLabel(model);
+  const state = model.threadChange()?.state;
+  if (state === "verifying") return t("desktop.verifyingBranch");
+  if (state === "delivering") return t("desktop.deliveringChanges");
+  return t("desktop.codingAgentWorking");
+}
+
+function emptyThreadMessage(model: AssistantPanelModel): string {
+  if (model.assistantContextLoading()) return t("desktop.loadingConversation");
+  if (model.conversationMode() === "build") {
+    if (model.preparingImplementation()) return t("desktop.chooseReasoningFirstBuild");
+    if (!model.agentViewLoaded()) return t("desktop.loadingImplementation");
+    if (model.threadChange()) return buildAgentEmptyMessage(model.agent());
+    return t("desktop.approveRequirementsToBuild");
+  }
+  return model.assistantTicketID() ? t("desktop.emptyTicketChat") : t("desktop.emptyProjectChat");
 }
 
 export function AssistantThread(props: {
@@ -301,91 +474,10 @@ export function AssistantThread(props: {
                       props.model.ticketList(),
                       props.model.assistantTicketID(),
                     );
-                  const broadcastPayload = () => {
-                    const raw = entry().payload?.["workerBroadcast"] as
-                      | { ticketId?: unknown; gate?: unknown; summary?: unknown }
-                      | undefined;
-                    if (!raw || typeof raw.ticketId !== "string" || typeof raw.gate !== "string") {
-                      return undefined;
-                    }
-                    return {
-                      ticketId: raw.ticketId,
-                      gate: raw.gate as
-                        | "needs-reply"
-                        | "ready-for-review"
-                        | "blocked"
-                        | "delivered",
-                      summary: typeof raw.summary === "string" ? raw.summary : entry().body,
-                    };
-                  };
-                  const broadcastStatus = () => {
-                    const payload = broadcastPayload();
-                    if (!payload) return undefined;
-                    const ticket = props.model
-                      .ticketList()
-                      .find((candidate) => candidate.id === payload.ticketId);
-                    const pendingInbox = props.model
-                      .needsYouItems()
-                      .find((item) => item.ticketId === payload.ticketId);
-                    if (payload.gate === "delivered" || ticket?.state === "done") {
-                      return {
-                        tone: "is-done",
-                        dot: "is-ready",
-                        tag: t("desktop.statusDelivered"),
-                        cta: t("desktop.ctaOpenExternal"),
-                        resolved: true,
-                        onClick: () => props.model.selectTicket(payload.ticketId),
-                      };
-                    }
-                    if (payload.gate === "ready-for-review") {
-                      const active = pendingInbox?.target === "review";
-                      return {
-                        tone: active ? "is-ready" : "is-done",
-                        dot: "is-ready",
-                        tag: active
-                          ? t("desktop.statusReadyForReview")
-                          : t("desktop.statusReviewed"),
-                        cta: active ? t("desktop.ctaReview") : t("desktop.ctaOpenExternal"),
-                        resolved: !active,
-                        onClick: () => {
-                          if (pendingInbox && pendingInbox.target === "review") {
-                            void props.model.openInboxItem(pendingInbox, false);
-                            return;
-                          }
-                          props.model.selectTicket(payload.ticketId);
-                        },
-                      };
-                    }
-                    if (payload.gate === "blocked") {
-                      const active = Boolean(pendingInbox);
-                      return {
-                        tone: active ? "is-attention" : "is-done",
-                        dot: active ? "is-amber" : "is-ready",
-                        tag: active
-                          ? t("desktop.statusNeedsAttention")
-                          : t("desktop.statusResolved"),
-                        cta: active ? t("desktop.ctaCheckBuild") : t("desktop.ctaOpenThread"),
-                        resolved: !active,
-                        onClick: () => props.model.openTicketThread(payload.ticketId),
-                      };
-                    }
-                    // needs-reply
-                    const stillWaiting = Boolean(pendingInbox && pendingInbox.target !== "review");
-                    return {
-                      tone: stillWaiting ? "is-attention" : "is-done",
-                      dot: stillWaiting ? "is-amber" : "is-ready",
-                      tag: stillWaiting
-                        ? t("desktop.statusNeedsYourReply")
-                        : t("desktop.statusAnswered"),
-                      cta: stillWaiting ? t("desktop.ctaReply") : t("desktop.ctaThread"),
-                      resolved: !stillWaiting,
-                      onClick: () => props.model.openTicketThread(payload.ticketId),
-                    };
-                  };
                   const broadcastData = () => {
-                    const payload = broadcastPayload();
-                    const status = broadcastStatus();
-                    return payload && status ? { payload, status } : undefined;
+                    const payload = parseWorkerBroadcast(entry());
+                    if (!payload) return undefined;
+                    return { payload, status: resolveWorkerBroadcastStatus(payload, props.model) };
                   };
                   return (
                     <Show
@@ -477,47 +569,12 @@ export function AssistantThread(props: {
                         }
                       >
                         {(data) => (
-                          <button
-                            type="button"
-                            id={`conversation-entry-${entry().id}`}
-                            class={`agent-message assistant orchestrator-broadcast-bubble ${data().status.tone}${data().status.resolved ? " is-resolved opacity-[0.78]" : ""} relative min-w-0 shrink-0 grid gap-1 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2.5 px-3.5 border ${
-                              data().status.tone === "is-attention"
-                                ? "border-[color-mix(in_srgb,var(--color-warning)_28%,var(--line-subtle))]"
-                                : data().status.tone === "is-ready"
-                                  ? "border-[color-mix(in_srgb,var(--color-success)_28%,var(--line-subtle))]"
-                                  : "border-glass-border"
-                            } rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink shadow-control text-left cursor-pointer transition-[border-color,background-color] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none`}
-                            onClick={data().status.onClick}
-                          >
-                            <span class="orchestrator-broadcast-eyebrow flex items-center gap-1.5 min-w-0">
-                              <span
-                                class={`chat-thread-dot ${data().status.dot} flex-none size-[7px] rounded-full ${
-                                  data().status.dot === "is-amber"
-                                    ? "bg-warning"
-                                    : data().status.dot === "is-ready"
-                                      ? "bg-success"
-                                      : "bg-ink-faint"
-                                }`}
-                                aria-hidden="true"
-                              />
-                              <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
-                                {ticketReference(data().payload.ticketId)}
-                              </span>
-                              <span class="orchestrator-broadcast-state text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
-                                {data().status.tag}
-                              </span>
-                            </span>
-                            <span class="orchestrator-broadcast-body text-ink font-sans text-sm font-medium leading-[1.42] [overflow-wrap:anywhere]">
-                              {entry().body.trim() || data().payload.summary}
-                            </span>
-                            <span
-                              class={`orchestrator-broadcast-cta font-sans text-xs font-semibold leading-[1.2] ${
-                                data().status.resolved ? "text-ink-faint" : "text-river-deep"
-                              }`}
-                            >
-                              {data().status.cta}
-                            </span>
-                          </button>
+                          <WorkerBroadcastBubble
+                            entryId={entry().id}
+                            body={entry().body}
+                            payload={data().payload}
+                            status={data().status}
+                          />
                         )}
                       </Show>
                     </Show>
@@ -571,20 +628,7 @@ export function AssistantThread(props: {
           />
         </article>
       </Show>
-      <Show
-        when={
-          (props.model.assistantPending() && !props.model.streamedAnswer()) ||
-          Boolean(
-            props.model.assistantTicketID() &&
-              props.model.threadChange() &&
-              (props.model.threadChange()?.buildTurnState === "running" ||
-                props.model.threadChange()?.buildTurnState === "queued" ||
-                props.model.threadChange()?.state === "working" ||
-                props.model.threadChange()?.state === "verifying" ||
-                props.model.threadChange()?.state === "delivering"),
-          )
-        }
-      >
+      <Show when={isThreadWorking(props.model)}>
         <article
           class="agent-message assistant is-working-bubble relative min-w-0 shrink-0 inline-flex items-center gap-2 box-border w-fit max-w-[84%] self-start mt-2 first:mt-0 py-2 px-3 border border-glass-border rounded-[var(--radius-lg)_var(--radius-lg)_var(--radius-lg)_var(--radius-xs)] bg-card [background-image:var(--glass-sheen)] text-ink-muted text-xs shadow-control animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
           role="status"
@@ -597,13 +641,7 @@ export function AssistantThread(props: {
             <span class="size-[5px] rounded-full bg-river-deep animate-[activity-pulse_1.2s_ease-in-out_infinite] [animation-delay:0.32s] motion-reduce:animate-none" />
           </span>
           <span class="chat-working-label text-ink-muted font-medium">
-            {props.model.assistantPending()
-              ? replyProgressLabel(props.model)
-              : props.model.threadChange()?.state === "verifying"
-                ? t("desktop.verifyingBranch")
-                : props.model.threadChange()?.state === "delivering"
-                  ? t("desktop.deliveringChanges")
-                  : t("desktop.codingAgentWorking")}
+            {workingBubbleLabel(props.model)}
           </span>
         </article>
       </Show>
@@ -626,21 +664,7 @@ export function AssistantThread(props: {
           fallback={
             <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-3 py-5 px-4 text-center [&>svg]:size-10! [&>svg]:p-2.5 [&>svg]:rounded-pill [&>svg]:bg-accent [&>svg]:text-river-deep! [&>p]:max-w-[34ch]! [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[1.5]!">
               <Icon name="agent" />
-              <p>
-                {props.model.assistantContextLoading()
-                  ? t("desktop.loadingConversation")
-                  : props.model.conversationMode() === "build"
-                    ? props.model.preparingImplementation()
-                      ? t("desktop.chooseReasoningFirstBuild")
-                      : !props.model.agentViewLoaded()
-                        ? t("desktop.loadingImplementation")
-                        : props.model.threadChange()
-                          ? buildAgentEmptyMessage(props.model.agent())
-                          : t("desktop.approveRequirementsToBuild")
-                    : props.model.assistantTicketID()
-                      ? t("desktop.emptyTicketChat")
-                      : t("desktop.emptyProjectChat")}
-              </p>
+              <p>{emptyThreadMessage(props.model)}</p>
             </div>
           }
         >

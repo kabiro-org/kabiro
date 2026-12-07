@@ -46,6 +46,29 @@ export function KabiroReadProvider(props: ParentProps) {
   const connection = useZeroConnection();
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const retries = new Set<() => void>();
+  const wakeListeners = new Set<() => void>();
+  createEffect(
+    () => true,
+    () => {
+      if (typeof window === "undefined" || typeof document === "undefined") return;
+      let lastWakeAt = 0;
+      const wake = (event: Event) => {
+        if (document.hidden) return;
+        // Focus and visibilitychange often fire back-to-back on tab return; coalesce within 500ms.
+        const now = Date.now();
+        if (now - lastWakeAt < 500) return;
+        lastWakeAt = now;
+        invalidateSharedReads(event);
+        for (const listener of wakeListeners) listener();
+      };
+      window.addEventListener("focus", wake);
+      document.addEventListener("visibilitychange", wake);
+      return () => {
+        window.removeEventListener("focus", wake);
+        document.removeEventListener("visibilitychange", wake);
+      };
+    },
+  );
   const observe: ReadObserver = (source, read, onError) => {
     const versions = useZeroQuery(
       () => {
@@ -80,16 +103,6 @@ export function KabiroReadProvider(props: ParentProps) {
         retryTimer = undefined;
       }
     };
-    onCleanup(() => {
-      clearRetryTimer();
-      retries.delete(retry);
-      setErrors((previous) => {
-        const next = { ...previous };
-        delete next[`${id}:query`];
-        delete next[`${id}:read`];
-        return next;
-      });
-    });
     const refresh = createInvalidatedRead({
       read: async (signal) => {
         // The version/source memo owns invalidation. The read captures current
@@ -122,7 +135,23 @@ export function KabiroReadProvider(props: ParentProps) {
       versions.retry();
       void refresh.refresh();
     };
+    const onWake = () => {
+      void refresh.refresh();
+    };
+    wakeListeners.add(onWake);
     retries.add(retry);
+    onCleanup(() => {
+      clearRetryTimer();
+      retries.delete(retry);
+      wakeListeners.delete(onWake);
+      refresh.stop();
+      setErrors((previous) => {
+        const next = { ...previous };
+        delete next[`${id}:query`];
+        delete next[`${id}:read`];
+        return next;
+      });
+    });
     createEffect(
       () => JSON.stringify(source()),
       () => {
@@ -158,28 +187,6 @@ export function KabiroReadProvider(props: ParentProps) {
         void refresh.refresh();
       }
     });
-    createEffect(
-      () => true,
-      () => {
-        let lastWakeAt = 0;
-        const wake = (event: Event) => {
-          if (document.hidden) return;
-          // Focus and visibilitychange often fire back-to-back on tab return; coalesce within 500ms.
-          const now = Date.now();
-          if (now - lastWakeAt < 500) return;
-          lastWakeAt = now;
-          invalidateSharedReads(event);
-          void refresh.refresh();
-        };
-        window.addEventListener("focus", wake);
-        document.addEventListener("visibilitychange", wake);
-        return () => {
-          refresh.stop();
-          window.removeEventListener("focus", wake);
-          document.removeEventListener("visibilitychange", wake);
-        };
-      },
-    );
   };
   return KabiroReads({
     value: {

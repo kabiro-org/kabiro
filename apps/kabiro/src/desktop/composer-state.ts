@@ -46,37 +46,43 @@ export function createComposerState(input: {
       element.removeEventListener("input", retain);
       element.form?.removeEventListener("reset", reset);
     });
+    function clearAcknowledgedRestoredDraft(key: string) {
+      if (!restoredCommand || input.commands.latest(key)?.commandId === restoredCommand.commandId) {
+        return;
+      }
+      if (readAttachmentContent(element) === restoredCommand.draft) {
+        restoreAttachmentContent(element, "");
+        retain();
+        resizeComposer(element);
+      }
+      restoredCommand = undefined;
+      setRestoredMessageScope(undefined);
+    }
+
+    function syncDraftForScope(key: string) {
+      if (previousScope === key) {
+        clearAcknowledgedRestoredDraft(key);
+        return;
+      }
+      if (previousScope) retain();
+      previousScope = key;
+      restoredCommand = input.commands.latest(key);
+      restoreAttachmentContent(
+        element,
+        messageDrafts.get(key) ??
+          sessionStorage.getItem(`chat-draft:${input.userID}:${key}`) ??
+          restoredCommand?.draft ??
+          "",
+      );
+      queueMicrotask(() => resizeComposer(element));
+      setRestoredMessageScope(restoredCommand?.draft ? key : undefined);
+    }
+
     createEffect(
       () => [scope(), input.acknowledgements()] as const,
       ([key]) => {
         try {
-          if (previousScope === key) {
-            if (
-              restoredCommand &&
-              input.commands.latest(key)?.commandId !== restoredCommand.commandId
-            ) {
-              if (readAttachmentContent(element) === restoredCommand.draft) {
-                restoreAttachmentContent(element, "");
-                retain();
-                resizeComposer(element);
-              }
-              restoredCommand = undefined;
-              setRestoredMessageScope(undefined);
-            }
-            return;
-          }
-          if (previousScope) retain();
-          previousScope = key;
-          restoredCommand = input.commands.latest(key);
-          restoreAttachmentContent(
-            element,
-            messageDrafts.get(key) ??
-              sessionStorage.getItem(`chat-draft:${input.userID}:${key}`) ??
-              restoredCommand?.draft ??
-              "",
-          );
-          queueMicrotask(() => resizeComposer(element));
-          setRestoredMessageScope(restoredCommand?.draft ? key : undefined);
+          syncDraftForScope(key);
         } catch (cause) {
           input.onError(
             cause instanceof Error

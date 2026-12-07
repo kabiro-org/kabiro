@@ -144,6 +144,161 @@ export function createDeveloperIDERuntime(
     }
     return scoped.token;
   }
+  async function handleGitRoute(
+    workspaceID: string,
+    action: string,
+    request: Request,
+    userID: string,
+  ): Promise<Response> {
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    await workspace(workspaceID, userID);
+    if (action === "status") return json(await git.read(workspaceID, userID));
+    if (action === "diff") {
+      const input = z
+        .strictObject({
+          path: z.string().min(1).max(4096),
+          scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
+        })
+        .parse(await request.json());
+      return json(await git.diff(workspaceID, userID, input.path, input.scope));
+    }
+    if (action === "show") {
+      const input = z
+        .strictObject({
+          path: z.string().min(1).max(4096),
+          ref: z.string().min(1).max(128).optional(),
+        })
+        .parse(await request.json());
+      return json(await git.show(workspaceID, userID, input.path, input.ref));
+    }
+    return json(await git.mutate(workspaceID, userID, action, await request.json()));
+  }
+
+  function parseTakeoverInput(input: unknown) {
+    if (
+      !input ||
+      typeof input !== "object" ||
+      !("commandID" in input) ||
+      !("epoch" in input) ||
+      typeof input.epoch !== "number" ||
+      !Number.isSafeInteger(input.epoch) ||
+      input.epoch <= 0 ||
+      typeof input.commandID !== "string" ||
+      !/^[0-9a-f-]{36}$/.test(input.commandID)
+    )
+      throw new CommandError("conflict", "Editing takeover identity is invalid");
+    return { commandID: input.commandID, epoch: input.epoch };
+  }
+
+  async function handleWriterRoute(
+    workspaceID: string,
+    subAction: string | undefined,
+    request: Request,
+    userID: string,
+  ): Promise<Response> {
+    const source = await workspace(workspaceID, userID);
+    if (!source.changeID)
+      return json({
+        state: "human",
+        canWrite: source.permission === "collaborate",
+        yours: true,
+        epoch: 1,
+      });
+    if (!writers) throw new CommandError("unavailable", "Editing authority is unavailable");
+    if (subAction && subAction !== "activity") {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      return json(
+        await executeEditingCommand(
+          writers,
+          subAction,
+          source.changeID,
+          userID,
+          await request.json(),
+        ),
+      );
+    }
+    if (subAction) {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const input = z
+        .strictObject({
+          epoch: z.number().int().positive(),
+          kind: z.enum(["edit", "heartbeat"]),
+        })
+        .parse(await request.json());
+      await writers.activity(source.changeID, userID, input.epoch, input.kind);
+      return new Response(null, { status: 204 });
+    }
+    if (request.method === "GET") return json(await writers.view(source.changeID, userID));
+    if (request.method === "POST") {
+      const { commandID, epoch } = parseTakeoverInput(await request.json());
+      return json(
+        await writers.takeOver(source.changeID, userID, commandID, undefined, undefined, epoch),
+      );
+    }
+    return new Response(null, { status: 405 });
+  }
+
+  async function handleRuntimeSelectionRoute(
+    workspaceID: string,
+    subAction: string | undefined,
+    request: Request,
+    userID: string,
+  ): Promise<Response> {
+    if (!subAction) {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      return json(await context(workspaceID, userID));
+    }
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const source = await workspace(workspaceID, userID);
+    if (!source.available)
+      throw new CommandError("conflict", "This implementation is no longer active");
+    if (subAction === "pause") {
+      const input = z.strictObject({ requestID: z.uuid() }).parse(await request.json());
+      return json(await lifecycle.pause(userID, { workspaceID, ...input }), 202);
+    }
+    await database.client.begin((sql) => workspaceWriteAuthorityIn(sql, workspaceID, userID));
+    if (subAction === "activity") {
+      const current = await context(workspaceID, userID);
+      if (!current.attemptID || current.state !== "ready" || !hub.use(current.attemptID))
+        throw new CommandError("conflict", "Workspace compute is not running");
+      return new Response(null, { status: 204 });
+    }
+    if (source.changeID) await runtimes.startPersisted(source.changeID, userID);
+    else await runtimes.start(source.projectID, userID, workspaceID);
+    return json(await context(workspaceID, userID), 202);
+  }
+
+  async function handleRuntimeOperationRoute(
+    operation: RegExpMatchArray,
+    request: Request,
+    authorized: EditorAuthorization,
+  ): Promise<Response> {
+    const [, workspaceID, attemptID, resource, process, action, terminalID] = operation;
+    if (!workspaceID || !attemptID) return new Response(null, { status: 404 });
+    await exactAttempt(workspaceID, attemptID, authorized.grant.userID);
+    if (resource === "processes/events" && request.method === "GET")
+      return hub.processEvents.subscribe(
+        attemptID,
+        await executionToken(authorized, attemptID),
+        request.signal,
+      );
+    if (resource === "processes" && request.method === "GET")
+      return json(await runtimes.processOutput(attemptID));
+    if (process && action && request.method === "POST")
+      return database.client.begin(async (sql) => {
+        await workspaceWriteAuthorityIn(sql, workspaceID, authorized.grant.userID);
+        return json(
+          await runtimes.processAction(attemptID, process, action as "start" | "stop" | "restart"),
+        );
+      });
+    if (terminalID && request.method === "DELETE")
+      return database.client.begin(async (sql) => {
+        await workspaceWriteAuthorityIn(sql, workspaceID, authorized.grant.userID);
+        return json(await runtimes.closeTerminal(attemptID, terminalID));
+      });
+    return new Response(null, { status: 405 });
+  }
+
   return {
     async route(
       suffix: string,
@@ -154,164 +309,30 @@ export function createDeveloperIDERuntime(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/git\/(status|diff|show|stage|unstage|discard|commit|fetch|pull|push|branch-create|branch-switch|stash-push|stash-pop)$/,
       );
       if (gitRoute?.[1] && gitRoute[2]) {
-        if (request.method !== "POST") return new Response(null, { status: 405 });
-        const action = gitRoute[2];
-        await workspace(gitRoute[1], authorized.grant.userID);
-        if (action === "status") return json(await git.read(gitRoute[1], authorized.grant.userID));
-        if (action === "diff") {
-          const input = z
-            .strictObject({
-              path: z.string().min(1).max(4096),
-              scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
-            })
-            .parse(await request.json());
-          return json(
-            await git.diff(gitRoute[1], authorized.grant.userID, input.path, input.scope),
-          );
-        }
-        if (action === "show") {
-          const input = z
-            .strictObject({
-              path: z.string().min(1).max(4096),
-              ref: z.string().min(1).max(128).optional(),
-            })
-            .parse(await request.json());
-          return json(await git.show(gitRoute[1], authorized.grant.userID, input.path, input.ref));
-        }
-        return json(
-          await git.mutate(gitRoute[1], authorized.grant.userID, action, await request.json()),
-        );
+        return handleGitRoute(gitRoute[1], gitRoute[2], request, authorized.grant.userID);
       }
       const writer = suffix.match(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/writer(?:\/(activity|request|approve|release|idle-takeover))?$/,
       );
       if (writer?.[1]) {
-        const source = await workspace(writer[1], authorized.grant.userID);
-        if (!source.changeID)
-          return json({
-            state: "human",
-            canWrite: source.permission === "collaborate",
-            yours: true,
-            epoch: 1,
-          });
-        if (!writers) throw new CommandError("unavailable", "Editing authority is unavailable");
-        if (writer[2] && writer[2] !== "activity") {
-          if (request.method !== "POST") return new Response(null, { status: 405 });
-          return json(
-            await executeEditingCommand(
-              writers,
-              writer[2],
-              source.changeID,
-              authorized.grant.userID,
-              await request.json(),
-            ),
-          );
-        }
-        if (writer[2]) {
-          if (request.method !== "POST") return new Response(null, { status: 405 });
-          const input = z
-            .strictObject({
-              epoch: z.number().int().positive(),
-              kind: z.enum(["edit", "heartbeat"]),
-            })
-            .parse(await request.json());
-          await writers.activity(source.changeID, authorized.grant.userID, input.epoch, input.kind);
-          return new Response(null, { status: 204 });
-        }
-        if (request.method === "GET")
-          return json(await writers.view(source.changeID, authorized.grant.userID));
-        if (request.method === "POST") {
-          const input: unknown = await request.json();
-          if (
-            !input ||
-            typeof input !== "object" ||
-            !("commandID" in input) ||
-            !("epoch" in input) ||
-            typeof input.epoch !== "number" ||
-            !Number.isSafeInteger(input.epoch) ||
-            input.epoch <= 0 ||
-            typeof input.commandID !== "string" ||
-            !/^[0-9a-f-]{36}$/.test(input.commandID)
-          )
-            throw new CommandError("conflict", "Editing takeover identity is invalid");
-          return json(
-            await writers.takeOver(
-              source.changeID,
-              authorized.grant.userID,
-              input.commandID,
-              undefined,
-              undefined,
-              input.epoch,
-            ),
-          );
-        }
-        return new Response(null, { status: 405 });
+        return handleWriterRoute(writer[1], writer[2], request, authorized.grant.userID);
       }
       const selection = suffix.match(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime(?:\/(ensure|activity|pause))?$/,
       );
       if (selection?.[1]) {
-        const workspaceID = selection[1];
-        if (!selection[2]) {
-          if (request.method !== "GET") return new Response(null, { status: 405 });
-          return json(await context(workspaceID, authorized.grant.userID));
-        }
-        if (request.method !== "POST") return new Response(null, { status: 405 });
-        const source = await workspace(workspaceID, authorized.grant.userID);
-        if (!source.available)
-          throw new CommandError("conflict", "This implementation is no longer active");
-        if (selection[2] === "pause") {
-          const input = z.strictObject({ requestID: z.uuid() }).parse(await request.json());
-          return json(
-            await lifecycle.pause(authorized.grant.userID, { workspaceID, ...input }),
-            202,
-          );
-        }
-        await database.client.begin((sql) =>
-          workspaceWriteAuthorityIn(sql, workspaceID, authorized.grant.userID),
+        return handleRuntimeSelectionRoute(
+          selection[1],
+          selection[2],
+          request,
+          authorized.grant.userID,
         );
-        if (selection[2] === "activity") {
-          const current = await context(workspaceID, authorized.grant.userID);
-          if (!current.attemptID || current.state !== "ready" || !hub.use(current.attemptID))
-            throw new CommandError("conflict", "Workspace compute is not running");
-          return new Response(null, { status: 204 });
-        }
-        if (source.changeID)
-          await runtimes.startPersisted(source.changeID, authorized.grant.userID);
-        else await runtimes.start(source.projectID, authorized.grant.userID, workspaceID);
-        return json(await context(workspaceID, authorized.grant.userID), 202);
       }
       const operation = suffix.match(
         /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/runtime\/([0-9a-f-]{36})\/(processes(?:\/events|\/(app(?:-[a-z][a-z0-9-]{0,26})?)\/(start|stop|restart))?|terminals\/([a-zA-Z0-9_-]{1,64}))$/,
       );
       if (!operation?.[1] || !operation[2]) return undefined;
-      const [, workspaceID, attemptID, resource, process, action, terminalID] = operation;
-      await exactAttempt(workspaceID, attemptID, authorized.grant.userID);
-      if (resource === "processes/events" && request.method === "GET")
-        return hub.processEvents.subscribe(
-          attemptID,
-          await executionToken(authorized, attemptID),
-          request.signal,
-        );
-      if (resource === "processes" && request.method === "GET")
-        return json(await runtimes.processOutput(attemptID));
-      if (process && action && request.method === "POST")
-        return database.client.begin(async (sql) => {
-          await workspaceWriteAuthorityIn(sql, workspaceID, authorized.grant.userID);
-          return json(
-            await runtimes.processAction(
-              attemptID,
-              process,
-              action as "start" | "stop" | "restart",
-            ),
-          );
-        });
-      if (terminalID && request.method === "DELETE")
-        return database.client.begin(async (sql) => {
-          await workspaceWriteAuthorityIn(sql, workspaceID, authorized.grant.userID);
-          return json(await runtimes.closeTerminal(attemptID, terminalID));
-        });
-      return new Response(null, { status: 405 });
+      return handleRuntimeOperationRoute(operation, request, authorized);
     },
     async socketData(
       suffix: string,

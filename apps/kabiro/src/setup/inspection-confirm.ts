@@ -61,6 +61,44 @@ export async function validateAndSupersedeParentIn(
   await transitionInspectionToSuperseded(tx, parent.id, ["proposal"], false);
 }
 
+async function mergeSetupPullRequest(
+  forge: ReturnType<typeof createForgejoClient>,
+  params: {
+    current: InspectionProject;
+    branchName: string;
+    sourceCommit: string;
+    commit: string;
+    hasVerificationWorkflow: boolean;
+  },
+): Promise<void> {
+  const pull = await forge.ensurePullRequest({
+    repository: params.current.repository,
+    baseBranch: params.current.branch,
+    headBranch: params.branchName,
+    expectedHeadSha: params.commit,
+    title: "Configure Project for Kabiro",
+    body: "Exact human-confirmed Project setup. No application code changes.",
+  });
+  if (pull.baseSha !== params.sourceCommit)
+    throw new CommandError("conflict", "Main branch changed before setup merge");
+  if (params.hasVerificationWorkflow) {
+    await forge.mergeInitialSetupWorkflow(
+      params.current.repository,
+      pull.number,
+      params.commit,
+      params.current.branch,
+      params.sourceCommit,
+    );
+    return;
+  }
+  await forge.mergeFastForward(
+    params.current.repository,
+    pull.number,
+    params.commit,
+    params.current.branch,
+  );
+}
+
 export function createSetupInspectionConfirmer(deps: {
   database: Database;
   forge: ReturnType<typeof createForgejoClient>;
@@ -125,35 +163,15 @@ export function createSetupInspectionConfirmer(deps: {
           );
         }
         if (observed.headSha !== commit) {
-          const pull = await deps.forge.ensurePullRequest({
-            repository: current.repository,
-            baseBranch: current.branch,
-            headBranch: branchName,
-            expectedHeadSha: commit,
-            title: "Configure Project for Kabiro",
-            body: "Exact human-confirmed Project setup. No application code changes.",
+          await mergeSetupPullRequest(deps.forge, {
+            current,
+            branchName,
+            sourceCommit: value.sourceCommit,
+            commit,
+            hasVerificationWorkflow: output.files.some(
+              (file) => file.path === ".forgejo/workflows/kabiro-verification.yml",
+            ),
           });
-          if (pull.baseSha !== value.sourceCommit)
-            throw new CommandError("conflict", "Main branch changed before setup merge");
-          const merge = output.files.some(
-            (file) => file.path === ".forgejo/workflows/kabiro-verification.yml",
-          )
-            ? () =>
-                deps.forge.mergeInitialSetupWorkflow(
-                  current.repository,
-                  pull.number,
-                  commit,
-                  current.branch,
-                  value.sourceCommit,
-                )
-            : () =>
-                deps.forge.mergeFastForward(
-                  current.repository,
-                  pull.number,
-                  commit,
-                  current.branch,
-                );
-          await merge();
         }
         await deps.forge.protectSetupWorkflow(current.repository, current.branch);
         await transitionInspectionToConfirmed(db, id);

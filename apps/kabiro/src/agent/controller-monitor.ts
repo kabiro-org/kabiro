@@ -328,11 +328,252 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     await candidates.reconcile(turnID);
   }
 
+  async function verifyMonitorSession(
+    changeID: string,
+    turnID: string,
+    ownerToken: string,
+    lastObservedAt: number,
+  ): Promise<
+    | { status: "stop" }
+    | { status: "wait" }
+    | { status: "observe"; session: AgentRow; sessionID: string }
+  > {
+    const session = await readAgentRow(database, changeID);
+    if (!session?.sessionID || session.activeTurnID !== turnID) return { status: "stop" };
+    if (session.state === "stopped") {
+      activity.run(reconcileStop(changeID));
+      return { status: "stop" };
+    }
+    if (session.state !== "working") return { status: "stop" };
+    if (!(await renewExecution(turnID, ownerToken))) {
+      await handleOwnershipRefusal(changeID, turnID, ownerToken);
+      return { status: "stop" };
+    }
+    const latestSession = await readAgentRow(database, changeID);
+    if (latestSession?.state !== "working" || latestSession.activeTurnID !== turnID)
+      return { status: "stop" };
+    if (["failed", "stopped", "cleanup-failed"].includes(session.runtimeState)) {
+      throw new Error("The Ticket Workspace stopped during implementation");
+    }
+    // Ownership renewal is not evidence that the admitted execution is
+    // observable. Keep this deadline outside the transport retry catch.
+    if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
+      throw new Error(
+        "OpenCode execution could not be observed within the recovery window; its outcome is uncertain",
+      );
+    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready")
+      return { status: "wait" };
+    return { status: "observe", session, sessionID: session.sessionID };
+  }
+
+  async function settleObservedOutcome(params: {
+    outcome: TurnOutcome;
+    changeID: string;
+    userID: string;
+    turnID: string;
+    ownerToken: string;
+    session: AgentRow;
+    sessionID: string;
+    intent: AgentIntent;
+    client: OpenCodeClient;
+  }): Promise<boolean> {
+    const { outcome, changeID, userID, turnID, ownerToken, session, sessionID, intent, client } =
+      params;
+    // History can observe a terminal outcome after the earlier log watermark.
+    // Drain again before settlement so the last paid step cannot be missed.
+    if (outcome.state === "failed" || outcome.state === "succeeded")
+      await usageJournal.drain(turnID, client, sessionID);
+    if (outcome.state === "failed") {
+      await settleFailedTurn(changeID, turnID, ownerToken, session.activeInboxID, outcome.error);
+      return true;
+    }
+    if (outcome.state === "succeeded") {
+      await settleSucceededTurn({
+        changeID,
+        userID,
+        turnID,
+        ownerToken,
+        session,
+        sessionID,
+        intent,
+        client,
+        summaryText: undefined,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async function observeSessionStep(params: {
+    client: OpenCodeClient;
+    intent: AgentIntent;
+    changeID: string;
+    userID: string;
+    turnID: string;
+    ownerToken: string;
+    session: AgentRow;
+    sessionID: string;
+    state: { inactiveObservations: number; lastObservedAt: number };
+  }): Promise<"continue" | "return" | "sleep"> {
+    const { client, intent, changeID, userID, turnID, ownerToken, session, sessionID, state } =
+      params;
+    // Sample before native work/history. Relay dispatch advances this
+    // epoch under the same Turn lock used to persist the checkpoint.
+    const terminalObservation = await admission.terminalObservation(intent);
+    const work = await observeOpenCodeWork(client, sessionID);
+    const [, messages] = await Promise.all([
+      usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
+      readOpenCodeInputMessages(
+        client,
+        sessionID,
+        intent.promptID,
+        AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
+      ),
+    ]);
+    // Successful long-running inference needs no new tokens or terminal
+    // answer: a complete work/history observation renews this window.
+    state.lastObservedAt = performance.now();
+    await recordNativeSkillLoads(
+      database,
+      turns,
+      turnID,
+      ownerToken,
+      session.activeInboxID,
+      messages.data,
+    );
+    const checkpoint = terminalObservation.terminal;
+    if (!checkpoint) {
+      const captured = captureTerminalOutcome(
+        intent,
+        messages.data,
+        work,
+        terminalObservation.epoch,
+      );
+      if (captured) {
+        // Persist before any interrupt/removal. A concurrent inference
+        // admission makes the observation stale and requires a new read.
+        await admission.checkpointTerminal(intent, ownerToken, captured);
+        return "continue";
+      }
+    }
+    let outcome: TurnOutcome = { state: "pending" };
+    if (checkpoint) {
+      const verified = await verifyTerminalCheckpoint({
+        client,
+        intent,
+        checkpoint,
+        work,
+        messagesData: messages.data,
+        sessionID,
+        turnID,
+        ownerToken,
+      });
+      if (verified.status === "continue") return "continue";
+      if (verified.status === "return") return "return";
+      outcome = verified.outcome;
+    }
+    if (activity.isClosed()) return "return";
+    if (
+      await settleObservedOutcome({
+        outcome,
+        changeID,
+        userID,
+        turnID,
+        ownerToken,
+        session,
+        sessionID,
+        intent,
+        client,
+      })
+    )
+      return "return";
+    // A single active/history pair can straddle upstream promotion or
+    // completion. A second inactive observation, one interval later,
+    // cannot justify renewing a stranded turn indefinitely. Keep the
+    // result uncertain and require explicit recovery, never paid replay.
+    state.inactiveObservations = work.running ? 0 : state.inactiveObservations + 1;
+    if (state.inactiveObservations >= 2)
+      throw new Error(
+        "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
+      );
+    return "sleep";
+  }
+
+  function isRecoverableObservationError(attemptID: string, cause: unknown) {
+    const error = cause instanceof Error ? cause.message : "OpenCode status failed";
+    return (
+      !hub.connected(attemptID) ||
+      isOpenCodeObservationTransportError(cause) ||
+      error.includes("timed out")
+    );
+  }
+
+  async function runMonitorLoop(params: {
+    client: OpenCodeClient;
+    intent: AgentIntent;
+    initialAttemptID: string;
+    changeID: string;
+    userID: string;
+    turnID: string;
+    ownerToken: string;
+    wake: ReturnType<typeof createActivityWake>;
+  }) {
+    const { client, intent, initialAttemptID, changeID, userID, turnID, ownerToken, wake } = params;
+    const state = { inactiveObservations: 0, lastObservedAt: performance.now() };
+    while (!activity.isClosed()) {
+      const revision = wake.revision();
+      const check = await verifyMonitorSession(changeID, turnID, ownerToken, state.lastObservedAt);
+      if (check.status === "stop") return;
+      if (check.status === "wait") {
+        await Bun.sleep(1_000);
+        continue;
+      }
+      const { session, sessionID } = check;
+      if (session.runtimeAttemptID !== initialAttemptID) return;
+      const step = await observeSessionStepSafely({
+        client,
+        intent,
+        changeID,
+        userID,
+        turnID,
+        ownerToken,
+        session,
+        sessionID,
+        state,
+      });
+      if (step === "continue") continue;
+      if (step === "return") return;
+      if (state.inactiveObservations) await Bun.sleep(1_000);
+      else await wake.wait(revision, 15_000);
+      if (!activity.isClosed()) await Bun.sleep(100);
+    }
+  }
+
+  async function observeSessionStepSafely(params: {
+    client: OpenCodeClient;
+    intent: AgentIntent;
+    changeID: string;
+    userID: string;
+    turnID: string;
+    ownerToken: string;
+    session: AgentRow;
+    sessionID: string;
+    state: { inactiveObservations: number; lastObservedAt: number };
+  }): Promise<"continue" | "return" | "sleep"> {
+    try {
+      return await observeSessionStep(params);
+    } catch (cause) {
+      // These are read-only observations of the recorded execution. Losing
+      // one response is not a lost prompt receipt and must not fence a live
+      // turn. Renewal and Stop checks still run before the next observation.
+      if (!isRecoverableObservationError(params.session.runtimeAttemptID, cause)) throw cause;
+      return "sleep";
+    }
+  }
+
   async function monitor(changeID: string, userID: string, turnID: string, ownerToken: string) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);
-    let inactiveObservations = 0;
-    let lastObservedAt = performance.now();
     const wake = createActivityWake(activity.signal);
     let detach: (() => void) | undefined;
     try {
@@ -346,146 +587,16 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         // Token deltas update the panel, not durable usage/settlement reads.
         if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
       });
-      while (!activity.isClosed()) {
-        const revision = wake.revision();
-        const session = await readAgentRow(database, changeID);
-        if (!session?.sessionID || session.activeTurnID !== turnID) return;
-        const sessionID = session.sessionID;
-        if (session.state === "stopped") {
-          activity.run(reconcileStop(changeID));
-          return;
-        }
-        if (session.state !== "working") return;
-        if (!(await renewExecution(turnID, ownerToken))) {
-          await handleOwnershipRefusal(changeID, turnID, ownerToken);
-          return;
-        }
-        const latestSession = await readAgentRow(database, changeID);
-        if (latestSession?.state !== "working" || latestSession.activeTurnID !== turnID) return;
-        if (["failed", "stopped", "cleanup-failed"].includes(session.runtimeState)) {
-          throw new Error("The Ticket Workspace stopped during implementation");
-        }
-        // Ownership renewal is not evidence that the admitted execution is
-        // observable. Keep this deadline outside the transport retry catch.
-        if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
-          throw new Error(
-            "OpenCode execution could not be observed within the recovery window; its outcome is uncertain",
-          );
-        if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready") {
-          await Bun.sleep(1_000);
-          continue;
-        }
-        try {
-          if (session.runtimeAttemptID !== initial.runtimeAttemptID) return;
-          // Sample before native work/history. Relay dispatch advances this
-          // epoch under the same Turn lock used to persist the checkpoint.
-          const terminalObservation = await admission.terminalObservation(intent);
-          const work = await observeOpenCodeWork(client, sessionID);
-          const [, messages] = await Promise.all([
-            usageJournal.drain(turnID, client, sessionID, work.sessionIDs),
-            readOpenCodeInputMessages(
-              client,
-              sessionID,
-              intent.promptID,
-              AbortSignal.any([activity.signal, AbortSignal.timeout(5_000)]),
-            ),
-          ]);
-          // Successful long-running inference needs no new tokens or terminal
-          // answer: a complete work/history observation renews this window.
-          lastObservedAt = performance.now();
-          await recordNativeSkillLoads(
-            database,
-            turns,
-            turnID,
-            ownerToken,
-            session.activeInboxID,
-            messages.data,
-          );
-          const checkpoint = terminalObservation.terminal;
-          if (!checkpoint) {
-            const captured = captureTerminalOutcome(
-              intent,
-              messages.data,
-              work,
-              terminalObservation.epoch,
-            );
-            if (captured) {
-              // Persist before any interrupt/removal. A concurrent inference
-              // admission makes the observation stale and requires a new read.
-              await admission.checkpointTerminal(intent, ownerToken, captured);
-              continue;
-            }
-          }
-          let outcome: TurnOutcome = { state: "pending" };
-          if (checkpoint) {
-            const verified = await verifyTerminalCheckpoint({
-              client,
-              intent,
-              checkpoint,
-              work,
-              messagesData: messages.data,
-              sessionID,
-              turnID,
-              ownerToken,
-            });
-            if (verified.status === "continue") continue;
-            if (verified.status === "return") return;
-            outcome = verified.outcome;
-          }
-          if (activity.isClosed()) return;
-          // History can observe a terminal outcome after the earlier log watermark.
-          // Drain again before settlement so the last paid step cannot be missed.
-          if (outcome.state === "failed" || outcome.state === "succeeded")
-            await usageJournal.drain(turnID, client, sessionID);
-          if (outcome.state === "failed") {
-            await settleFailedTurn(
-              changeID,
-              turnID,
-              ownerToken,
-              session.activeInboxID,
-              outcome.error,
-            );
-            return;
-          }
-          if (outcome.state === "succeeded") {
-            await settleSucceededTurn({
-              changeID,
-              userID,
-              turnID,
-              ownerToken,
-              session,
-              sessionID,
-              intent,
-              client,
-              summaryText: undefined,
-            });
-            return;
-          }
-          // A single active/history pair can straddle upstream promotion or
-          // completion. A second inactive observation, one interval later,
-          // cannot justify renewing a stranded turn indefinitely. Keep the
-          // result uncertain and require explicit recovery, never paid replay.
-          inactiveObservations = work.running ? 0 : inactiveObservations + 1;
-          if (inactiveObservations >= 2)
-            throw new Error(
-              "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
-            );
-        } catch (cause) {
-          const error = cause instanceof Error ? cause.message : "OpenCode status failed";
-          // These are read-only observations of the recorded execution. Losing
-          // one response is not a lost prompt receipt and must not fence a live
-          // turn. Renewal and Stop checks still run before the next observation.
-          if (
-            hub.connected(session.runtimeAttemptID) &&
-            !isOpenCodeObservationTransportError(cause) &&
-            !error.includes("timed out")
-          )
-            throw cause;
-        }
-        if (inactiveObservations) await Bun.sleep(1_000);
-        else await wake.wait(revision, 15_000);
-        if (!activity.isClosed()) await Bun.sleep(100);
-      }
+      await runMonitorLoop({
+        client,
+        intent,
+        initialAttemptID: initial.runtimeAttemptID,
+        changeID,
+        userID,
+        turnID,
+        ownerToken,
+        wake,
+      });
     } finally {
       detach?.();
       wake.dispose();

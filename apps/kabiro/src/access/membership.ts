@@ -1,18 +1,58 @@
 import { and, eq, sql as expression, isNull, ne } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { accountAccess, authUser, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project/access";
 import { CommandError } from "../command-error";
 import { projectAuthorityIn, requireActiveAccountIn } from "./authority";
 
 type Database = ReturnType<typeof createDatabase>;
+type TransactionDB = ReturnType<typeof drizzleTransaction>;
 type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
+type MembershipSetting = { email: string; role: ProjectRole; manageProject: boolean };
+
+async function ensureAnotherProjectManagerIn(
+  db: TransactionDB,
+  projectID: string,
+  excludeUserID: string,
+) {
+  const [other] = await db
+    .select({ userId: projectMembership.userId })
+    .from(projectMembership)
+    .leftJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
+    .where(
+      and(
+        eq(projectMembership.projectId, projectID),
+        ne(projectMembership.userId, excludeUserID),
+        eq(projectMembership.manageProject, true),
+        isNull(accountAccess.disabledAt),
+        isNull(accountAccess.directoryDisabledAt),
+      ),
+    )
+    .limit(1);
+  if (!other)
+    throw new CommandError(
+      "conflict",
+      "Assign another Project Manager before removing the last one",
+    );
+}
+
+async function validateMembershipSettingIn(
+  sql: DatabaseTransaction,
+  actorID: string,
+  targetID: string,
+  previous: Membership | undefined,
+  setting: MembershipSetting,
+) {
+  await requireActiveAccountIn(sql, targetID);
+  if (targetID === actorID && setting.role === "developer" && previous?.role !== "developer")
+    throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
+}
 
 export function createMembershipCommands(database: Database) {
   async function change(input: {
     projectID: string;
     actorID: string;
-    target: { email: string; role: ProjectRole; manageProject: boolean } | { userID: string };
+    target: MembershipSetting | { userID: string };
   }): Promise<Membership | null> {
     return database.client.begin(async (sql) => {
       await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-account-policy',0))`;
@@ -44,39 +84,10 @@ export function createMembershipCommands(database: Database) {
         .where(targetMembership)
         .for("update");
       const setting = "email" in input.target ? input.target : null;
-      if (setting) {
-        await requireActiveAccountIn(sql, target.id);
-        if (
-          target.id === input.actorID &&
-          setting.role === "developer" &&
-          previous?.role !== "developer"
-        )
-          throw new CommandError(
-            "forbidden",
-            "Another Project Manager must grant Developer access",
-          );
-      }
-      if (previous?.manageProject && !setting?.manageProject) {
-        const [other] = await db
-          .select({ userId: projectMembership.userId })
-          .from(projectMembership)
-          .leftJoin(accountAccess, eq(accountAccess.userId, projectMembership.userId))
-          .where(
-            and(
-              eq(projectMembership.projectId, input.projectID),
-              ne(projectMembership.userId, target.id),
-              eq(projectMembership.manageProject, true),
-              isNull(accountAccess.disabledAt),
-              isNull(accountAccess.directoryDisabledAt),
-            ),
-          )
-          .limit(1);
-        if (!other)
-          throw new CommandError(
-            "conflict",
-            "Assign another Project Manager before removing the last one",
-          );
-      }
+      if (setting)
+        await validateMembershipSettingIn(sql, input.actorID, target.id, previous, setting);
+      if (previous?.manageProject && !setting?.manageProject)
+        await ensureAnotherProjectManagerIn(db, input.projectID, target.id);
       if (!setting) {
         await db.delete(projectMembership).where(targetMembership);
         return null;

@@ -39,6 +39,25 @@ export function composeRequirementMarkdown(
   return parts.join("\n\n");
 }
 
+function classifyRequirementHeading(
+  trimmed: string,
+  current: "summary" | "acceptance" | "non-goals",
+): "acceptance" | "non-goals" | "reset-summary" | null {
+  if (ACCEPTANCE_HEADING.test(trimmed)) return "acceptance";
+  if (NON_GOAL_HEADING.test(trimmed)) return "non-goals";
+  if (current !== "summary" && ANY_SECTION_HEADING.test(trimmed)) return "reset-summary";
+  return null;
+}
+
+function extractStandaloneCheckboxes(summaryLines: readonly string[]): string[] {
+  const items: string[] = [];
+  for (const line of summaryLines) {
+    const match = CHECKBOX_ITEM.exec(line.trim());
+    if (match?.[1]?.trim()) items.push(match[1].trim());
+  }
+  return items;
+}
+
 /**
  * Parses a single continuous Markdown Ticket document back into structured
  * `summary`, `acceptanceCriteria`, and `nonGoals` fields for the Coding Agent and QA.
@@ -60,46 +79,38 @@ export function parseRequirementMarkdown(markdown: string): RequirementContent {
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
-    if (ACCEPTANCE_HEADING.test(trimmed)) {
+    const heading = classifyRequirementHeading(trimmed, section);
+    if (heading === "acceptance") {
       section = "acceptance";
       sawAcceptanceHeading = true;
       continue;
     }
-    if (NON_GOAL_HEADING.test(trimmed)) {
+    if (heading === "non-goals") {
       section = "non-goals";
       continue;
     }
-    if (section !== "summary" && ANY_SECTION_HEADING.test(trimmed)) {
+    if (heading === "reset-summary") {
       section = "summary";
       summaryLines.push(rawLine);
       continue;
     }
-
-    if (section === "acceptance") {
-      if (!trimmed) continue;
-      const item = normalizeLineItem(rawLine);
-      if (item) acceptanceCriteria.push(item);
+    if (section === "summary") {
+      summaryLines.push(rawLine);
       continue;
     }
-    if (section === "non-goals") {
-      if (!trimmed) continue;
-      const item = normalizeLineItem(rawLine);
-      if (item) nonGoals.push(item);
-      continue;
-    }
-    summaryLines.push(rawLine);
+    if (!trimmed) continue;
+    const item = normalizeLineItem(rawLine);
+    if (!item) continue;
+    if (section === "acceptance") acceptanceCriteria.push(item);
+    else nonGoals.push(item);
   }
 
   if (!sawAcceptanceHeading) {
-    for (const line of summaryLines) {
-      const match = CHECKBOX_ITEM.exec(line.trim());
-      if (match?.[1]?.trim()) acceptanceCriteria.push(match[1].trim());
-    }
+    acceptanceCriteria.push(...extractStandaloneCheckboxes(summaryLines));
   }
 
-  const summary = summaryLines.join("\n").trim();
   return {
-    summary,
+    summary: summaryLines.join("\n").trim(),
     acceptanceCriteria,
     nonGoals,
   };

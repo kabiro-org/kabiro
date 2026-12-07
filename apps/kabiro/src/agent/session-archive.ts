@@ -171,11 +171,25 @@ export async function importNativeSessionArchive(client: Client, native: Session
   );
 }
 
+type ToolSummaryEntry = { name: string; completed: number; failed: number; elapsedMS: number };
+
+function recordToolSummaryPart(
+  tools: Map<string, ToolSummaryEntry>,
+  part: Extract<SessionTransferData["messages"][number], { type: "assistant" }>["content"][number],
+) {
+  if (part.type !== "tool") return;
+  const name = part.name.slice(0, 200);
+  const key = tools.has(name) || tools.size < 32 ? name : "other";
+  const entry = tools.get(key) ?? { name: key, completed: 0, failed: 0, elapsedMS: 0 };
+  if (part.state.status === "completed") entry.completed++;
+  if (part.state.status === "error") entry.failed++;
+  if (part.time.completed !== undefined)
+    entry.elapsedMS += Math.max(0, part.time.completed - part.time.created);
+  tools.set(key, entry);
+}
+
 function summarizeNativeSession(messages: SessionTransferData["messages"]) {
-  const tools = new Map<
-    string,
-    { name: string; completed: number; failed: number; elapsedMS: number }
-  >();
+  const tools = new Map<string, ToolSummaryEntry>();
   let retries = 0;
   let cost = 0;
   const tokens = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
@@ -189,17 +203,7 @@ function summarizeNativeSession(messages: SessionTransferData["messages"]) {
       tokens.cacheRead += message.tokens.cache.read;
       tokens.cacheWrite += message.tokens.cache.write;
     }
-    for (const part of message.content) {
-      if (part.type !== "tool") continue;
-      const name = part.name.slice(0, 200);
-      const key = tools.has(name) || tools.size < 32 ? name : "other";
-      const entry = tools.get(key) ?? { name: key, completed: 0, failed: 0, elapsedMS: 0 };
-      if (part.state.status === "completed") entry.completed++;
-      if (part.state.status === "error") entry.failed++;
-      if (part.time.completed !== undefined)
-        entry.elapsedMS += Math.max(0, part.time.completed - part.time.created);
-      tools.set(key, entry);
-    }
+    for (const part of message.content) recordToolSummaryPart(tools, part);
     retries += message.retry?.attempt ?? 0;
   }
   return { messages: messages.length, tools: [...tools.values()], retries, cost, tokens };

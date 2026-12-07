@@ -112,6 +112,41 @@ export function parseWorkspaceStepStdout(stdout: string): WorkspaceStepExecution
   return { executed: false };
 }
 
+async function pollWorkspaceStepCompletion(params: {
+  workspaceCommands: ReturnType<typeof createWorkspaceCommands>;
+  userID: string;
+  commandID: string;
+  deadline: number;
+}): Promise<WorkspaceStepExecutionResult | null> {
+  const { workspaceCommands, userID, commandID, deadline } = params;
+  let stdout = "";
+  let stdoutOffset = 0;
+  let stderrOffset = 0;
+
+  while (Date.now() < deadline) {
+    const page = await workspaceCommands
+      .read(userID, {
+        commandID,
+        stdout: stdoutOffset,
+        stderr: stderrOffset,
+      })
+      .catch(() => null);
+    if (!page) return null;
+    if (page.stdout) stdout += page.stdout;
+    if ("stdoutNext" in page && typeof page.stdoutNext === "number") {
+      stdoutOffset = page.stdoutNext;
+    }
+    if ("stderrNext" in page && typeof page.stderrNext === "number") {
+      stderrOffset = page.stderrNext;
+    }
+    if (TERMINAL_STATES.has(page.state)) {
+      return parseWorkspaceStepStdout(stdout);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 180));
+  }
+  return null;
+}
+
 /**
  * Dispatches custom TypeScript workflow steps into an ALREADY-AWAKE project Workspace.
  * Never wakes paused compute or spins up a new Workspace (preserves Kabiro lifecycle invariants).
@@ -166,32 +201,13 @@ export function createWorkspaceStepExecutor(dependencies: {
       return { executed: false };
     }
 
-    const deadline = Date.now() + STEP_TIMEOUT_MS;
-    let stdout = "";
-    let stdoutOffset = 0;
-    let stderrOffset = 0;
-
-    while (Date.now() < deadline) {
-      const page = await workspaceCommands
-        .read(input.userID, {
-          commandID,
-          stdout: stdoutOffset,
-          stderr: stderrOffset,
-        })
-        .catch(() => null);
-      if (!page) break;
-      if (page.stdout) stdout += page.stdout;
-      if ("stdoutNext" in page && typeof page.stdoutNext === "number") {
-        stdoutOffset = page.stdoutNext;
-      }
-      if ("stderrNext" in page && typeof page.stderrNext === "number") {
-        stderrOffset = page.stderrNext;
-      }
-      if (TERMINAL_STATES.has(page.state)) {
-        return parseWorkspaceStepStdout(stdout);
-      }
-      await new Promise((resolve) => setTimeout(resolve, 180));
-    }
+    const completed = await pollWorkspaceStepCompletion({
+      workspaceCommands,
+      userID: input.userID,
+      commandID,
+      deadline: Date.now() + STEP_TIMEOUT_MS,
+    });
+    if (completed) return completed;
 
     await workspaceCommands.cancel(input.userID, commandID, "shell").catch(() => undefined);
     return {

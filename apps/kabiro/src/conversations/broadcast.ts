@@ -26,6 +26,54 @@ function looksGerman(text: string): boolean {
   );
 }
 
+type BroadcastTemplateSet = {
+  de(ref: string, title: string, detail?: string): string;
+  en(ref: string, title: string, detail?: string): string;
+};
+
+const broadcastTemplates: Record<WorkerGateKind, BroadcastTemplateSet> = {
+  "needs-reply": {
+    de: (ref, title, detail) =>
+      detail
+        ? `Kurze Rückfrage zu ${title} (${ref}): ${detail} — magst du kurz antworten?`
+        : `Ich brauche kurz deine Entscheidung zu ${title} (${ref}), bevor ich weitergehe.`,
+    en: (ref, title, detail) =>
+      detail
+        ? `Quick question on ${title} (${ref}): ${detail} — mind weighing in?`
+        : `Quick question on ${title} (${ref}) before we lock the spec — mind taking a look?`,
+  },
+  "ready-for-review": {
+    de: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) steht zur Prüfung bereit — ${detail}. Schau gern kurz drüber.`
+        : `${title} (${ref}) ist durchgebaut und die Checks sind grün — magst du kurz drüberschauen?`,
+    en: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) is ready for your eye — ${detail}.`
+        : `${title} (${ref}) is built and checks are green — want to take a quick look?`,
+  },
+  blocked: {
+    de: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) hängt gerade: ${detail}. Soll ich es anders angehen?`
+        : `${title} (${ref}) braucht kurz deine Aufmerksamkeit, bevor es weitergeht.`,
+    en: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) hit a snag: ${detail}. Want to take a quick look?`
+        : `${title} (${ref}) hit a blocker and needs your input before continuing.`,
+  },
+  delivered: {
+    de: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) ist live — ${detail}.`
+        : `${title} (${ref}) ist gemerged und live.`,
+    en: (ref, title, detail) =>
+      detail
+        ? `${title} (${ref}) is shipped — ${detail}.`
+        : `${title} (${ref}) is merged and live.`,
+  },
+};
+
 /**
  * Composes a lively, concise Chief-of-Staff message (1-2 short sentences, zero
  * robotic status stamps) in the Ticket's language so the Orchestrator stream
@@ -43,45 +91,8 @@ function composeChiefOfStaffBroadcast(
     detail && detail.toLowerCase() !== title.toLowerCase() && detail.length <= 160
       ? detail.replace(/[.!?]+$/, "")
       : undefined;
-
-  if (gate === "needs-reply") {
-    if (german) {
-      return cleanDetail
-        ? `Kurze Rückfrage zu ${title} (${ref}): ${cleanDetail} — magst du kurz antworten?`
-        : `Ich brauche kurz deine Entscheidung zu ${title} (${ref}), bevor ich weitergehe.`;
-    }
-    return cleanDetail
-      ? `Quick question on ${title} (${ref}): ${cleanDetail} — mind weighing in?`
-      : `Quick question on ${title} (${ref}) before we lock the spec — mind taking a look?`;
-  }
-  if (gate === "ready-for-review") {
-    if (german) {
-      return cleanDetail
-        ? `${title} (${ref}) steht zur Prüfung bereit — ${cleanDetail}. Schau gern kurz drüber.`
-        : `${title} (${ref}) ist durchgebaut und die Checks sind grün — magst du kurz drüberschauen?`;
-    }
-    return cleanDetail
-      ? `${title} (${ref}) is ready for your eye — ${cleanDetail}.`
-      : `${title} (${ref}) is built and checks are green — want to take a quick look?`;
-  }
-  if (gate === "blocked") {
-    if (german) {
-      return cleanDetail
-        ? `${title} (${ref}) hängt gerade: ${cleanDetail}. Soll ich es anders angehen?`
-        : `${title} (${ref}) braucht kurz deine Aufmerksamkeit, bevor es weitergeht.`;
-    }
-    return cleanDetail
-      ? `${title} (${ref}) hit a snag: ${cleanDetail}. Want to take a quick look?`
-      : `${title} (${ref}) hit a blocker and needs your input before continuing.`;
-  }
-  if (german) {
-    return cleanDetail
-      ? `${title} (${ref}) ist live — ${cleanDetail}.`
-      : `${title} (${ref}) ist gemerged und live.`;
-  }
-  return cleanDetail
-    ? `${title} (${ref}) is shipped — ${cleanDetail}.`
-    : `${title} (${ref}) is merged and live.`;
+  const formatter = german ? broadcastTemplates[gate].de : broadcastTemplates[gate].en;
+  return formatter(ref, title, cleanDetail);
 }
 
 export type BroadcastPhraser = (input: {
@@ -94,12 +105,6 @@ export type BroadcastPhraser = (input: {
   summary?: string | undefined;
   entryIds: readonly string[];
 }) => void;
-
-let activePhraser: BroadcastPhraser | undefined;
-
-export function registerBroadcastPhraser(phraser: BroadcastPhraser | undefined): void {
-  activePhraser = phraser;
-}
 
 /**
  * Persists an idempotent real Orchestrator broadcast message into the project's
@@ -116,6 +121,7 @@ export async function broadcastWorkerGateIn(
     summary?: string | undefined;
     userId?: string | undefined;
   },
+  phraser?: BroadcastPhraser,
 ): Promise<void> {
   const db = drizzleTransaction(transaction);
   const [ticketRow] = await db
@@ -183,8 +189,7 @@ export async function broadcastWorkerGateIn(
   }
 
   const phraserUserId = input.userId ?? conversations[0]?.createdBy;
-  if (createdEntryIds.length > 0 && activePhraser && phraserUserId) {
-    const phraser = activePhraser;
+  if (createdEntryIds.length > 0 && phraser && phraserUserId) {
     queueMicrotask(() => {
       try {
         phraser({
@@ -212,6 +217,7 @@ export async function broadcastWorkerGateForChangeIn(
     gateKey: string;
     summary?: string | undefined;
   },
+  phraser?: BroadcastPhraser,
 ): Promise<void> {
   const db = drizzleTransaction(transaction);
   const [row] = await db
@@ -220,11 +226,15 @@ export async function broadcastWorkerGateForChangeIn(
     .where(eq(change.id, input.changeId))
     .limit(1);
   if (!row) return;
-  await broadcastWorkerGateIn(transaction, {
-    projectId: row.projectId,
-    ticketId: row.ticketId,
-    gate: input.gate,
-    gateKey: input.gateKey,
-    summary: input.summary,
-  });
+  await broadcastWorkerGateIn(
+    transaction,
+    {
+      projectId: row.projectId,
+      ticketId: row.ticketId,
+      gate: input.gate,
+      gateKey: input.gateKey,
+      summary: input.summary,
+    },
+    phraser,
+  );
 }

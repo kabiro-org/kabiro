@@ -26,6 +26,54 @@ const repositoryEnvelope = z.object({
   repository: z.object({ full_name: z.string().max(300) }),
 });
 
+async function readBoundedBody(request: Request, limit: number): Promise<Buffer | Response> {
+  if (Number(request.headers.get("content-length")) > limit)
+    return new Response(null, { status: 413 });
+  const reader = request.body?.getReader();
+  if (!reader) return new Response(null, { status: 400 });
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const value = await reader.read();
+      if (value.done) break;
+      size += value.value.byteLength;
+      if (size > limit) {
+        await reader.cancel();
+        return new Response(null, { status: 413 });
+      }
+      chunks.push(value.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
+function isValidWebhookSignature(
+  request: Request,
+  body: Buffer,
+  signingKey: string,
+  projectID: string,
+): boolean {
+  const signature =
+    request.headers.get("x-forgejo-signature") ?? request.headers.get("x-gitea-signature") ?? "";
+  const expected = createHmac("sha256", wikiHookSecret(signingKey, projectID))
+    .update(body)
+    .digest();
+  return (
+    /^[a-f0-9]{64}$/i.test(signature) && timingSafeEqual(Buffer.from(signature, "hex"), expected)
+  );
+}
+
+function parseWebhookJson(body: Buffer): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(body.toString("utf8")) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export function wikiHookSecret(key: string, projectID: string) {
   return createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
 }
@@ -178,67 +226,27 @@ export function createWikiSourceUpdates(options: {
         );
     }
   }
-  async function receive(request: Request, projectID: string): Promise<Response> {
-    if (request.method !== "POST") return new Response(null, { status: 405 });
-    const limit = 1024 * 1024;
-    if (Number(request.headers.get("content-length")) > limit)
-      return new Response(null, { status: 413 });
-    const reader = request.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    if (!reader) return new Response(null, { status: 400 });
-    try {
-      for (;;) {
-        const value = await reader.read();
-        if (value.done) break;
-        size += value.value.byteLength;
-        if (size > limit) {
-          await reader.cancel();
-          return new Response(null, { status: 413 });
-        }
-        chunks.push(value.value);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    const body = Buffer.concat(chunks);
-    const signature =
-      request.headers.get("x-forgejo-signature") ?? request.headers.get("x-gitea-signature") ?? "";
-    const expected = createHmac("sha256", wikiHookSecret(options.signingKey, projectID))
-      .update(body)
-      .digest();
-    if (
-      !/^[a-f0-9]{64}$/i.test(signature) ||
-      !timingSafeEqual(Buffer.from(signature, "hex"), expected)
-    )
+  async function handleRepositoryEvent(
+    projectID: string,
+    event: string,
+    deliveryID: string,
+    value: unknown,
+  ): Promise<Response> {
+    if (!options.onRepositoryEvent) return new Response(null, { status: 400 });
+    const env = repositoryEnvelope.safeParse(value);
+    if (!env.success) return new Response(null, { status: 400 });
+    const current = await project(projectID);
+    if (env.data.repository.full_name !== `${current.repository.owner}/${current.repository.name}`)
       return new Response(null, { status: 403 });
-    const event =
-      request.headers.get("x-forgejo-event") ?? request.headers.get("x-gitea-event") ?? "";
-    const deliveryID =
-      request.headers.get("x-forgejo-delivery") ?? request.headers.get("x-gitea-delivery") ?? "";
-    let value: unknown;
-    try {
-      value = JSON.parse(body.toString("utf8"));
-    } catch {
-      return new Response(null, { status: 400 });
-    }
-    if (event !== "push") {
-      if (!options.onRepositoryEvent) return new Response(null, { status: 400 });
-      const env = repositoryEnvelope.safeParse(value);
-      if (!env.success) return new Response(null, { status: 400 });
-      const current = await project(projectID);
-      if (
-        env.data.repository.full_name !== `${current.repository.owner}/${current.repository.name}`
-      )
-        return new Response(null, { status: 403 });
-      const outcome = await options.onRepositoryEvent({
-        projectID,
-        event,
-        deliveryID,
-        payload: value,
-      });
-      return new Response(null, { status: outcome.disposition === "ignored" ? 204 : 202 });
-    }
+    const outcome = await options.onRepositoryEvent({
+      projectID,
+      event,
+      deliveryID,
+      payload: value,
+    });
+    return new Response(null, { status: outcome.disposition === "ignored" ? 204 : 202 });
+  }
+  async function handlePushEvent(projectID: string, value: unknown): Promise<Response> {
     const parsed = push.safeParse(value);
     if (!parsed.success) return new Response(null, { status: 400 });
     const current = await project(projectID);
@@ -273,6 +281,22 @@ export function createWikiSourceUpdates(options: {
     // This wake-up is expendable. Persisted versions recover after restart and before acknowledgement.
     void drain().catch(reportFailure("Wiki event reconciliation needs retry"));
     return new Response(null, { status: 202 });
+  }
+  async function receive(request: Request, projectID: string): Promise<Response> {
+    if (request.method !== "POST") return new Response(null, { status: 405 });
+    const bodyOrError = await readBoundedBody(request, 1024 * 1024);
+    if (bodyOrError instanceof Response) return bodyOrError;
+    if (!isValidWebhookSignature(request, bodyOrError, options.signingKey, projectID))
+      return new Response(null, { status: 403 });
+    const event =
+      request.headers.get("x-forgejo-event") ?? request.headers.get("x-gitea-event") ?? "";
+    const deliveryID =
+      request.headers.get("x-forgejo-delivery") ?? request.headers.get("x-gitea-delivery") ?? "";
+    const parsedBody = parseWebhookJson(bodyOrError);
+    if (!parsedBody.ok) return new Response(null, { status: 400 });
+    if (event !== "push")
+      return handleRepositoryEvent(projectID, event, deliveryID, parsedBody.value);
+    return handlePushEvent(projectID, parsedBody.value);
   }
   async function drain() {
     if (draining) return draining;

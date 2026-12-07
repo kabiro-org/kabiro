@@ -8,6 +8,45 @@ import type { ProjectAgentDatabase, ProjectKnowledgeTools } from "./turn-types";
 const markdownCodeOrCitation =
   /(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|([ \t]*)\[\^(\d+)\]([ \t]*)/g;
 
+function nextCharAfterUnsupportedCitations(
+  source: string,
+  startIndex: number,
+  supported: ReadonlySet<number>,
+): string {
+  let lookahead = source.slice(startIndex);
+  for (;;) {
+    const next = /^\[\^(\d+)\]/.exec(lookahead);
+    if (!next || supported.has(Number(next[1]))) break;
+    lookahead = lookahead.slice(next[0].length);
+  }
+  return lookahead[0] ?? "";
+}
+
+function replaceUnsupportedCitation(params: {
+  match: string;
+  fence: string | undefined;
+  ticks: string | undefined;
+  before: string | undefined;
+  ref: string | undefined;
+  after: string | undefined;
+  offset: number;
+  source: string;
+  supported: ReadonlySet<number>;
+}): string {
+  const { match, fence, ticks, before, ref, after, offset, source, supported } = params;
+  if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
+  if (supported.has(Number(ref))) return match;
+  const lead = before ?? "";
+  const trail = after ?? "";
+  if (lead && trail) return " ";
+  if (lead) {
+    const nextChar = nextCharAfterUnsupportedCitations(source, offset + match.length, supported);
+    return nextChar && !/[\n.,;:!?)\]}]/.test(nextChar) ? lead : "";
+  }
+  if (trail && (offset === 0 || source[offset - 1] === "\n")) return "";
+  return trail;
+}
+
 /**
  * Removes inline [^N] footnote markers outside code blocks/spans when N has no
  * matching validated citation, so valid answers are never discarded because a
@@ -33,26 +72,18 @@ export function stripUnsupportedCitationReferences(
       after: string | undefined,
       offset: number,
       source: string,
-    ) => {
-      if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
-      if (supported.has(Number(ref))) return match;
-      const lead = before ?? "";
-      const trail = after ?? "";
-      if (lead && trail) return " ";
-      if (lead) {
-        let lookahead = source.slice(offset + match.length);
-        for (;;) {
-          const next = /^\[\^(\d+)\]/.exec(lookahead);
-          if (!next || supported.has(Number(next[1]))) break;
-          lookahead = lookahead.slice(next[0].length);
-        }
-        const nextChar = lookahead[0] ?? "";
-        if (nextChar && !/[\n.,;:!?)\]}]/.test(nextChar)) return lead;
-        return "";
-      }
-      if (trail && (offset === 0 || source[offset - 1] === "\n")) return "";
-      return trail;
-    },
+    ) =>
+      replaceUnsupportedCitation({
+        match,
+        fence,
+        ticks,
+        before,
+        ref,
+        after,
+        offset,
+        source,
+        supported,
+      }),
   );
 }
 

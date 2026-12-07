@@ -56,15 +56,24 @@ export type ServerConfig = {
   readonly helmRelease?: string;
 };
 
-/**
- * Parses and validates Kabiro's server startup environment once at boot.
- * Preserves exact startup invariants (loopback auth guard, required Forgejo settings).
- */
-export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const kabiroHost = env["KABIRO_HOST"] ?? "127.0.0.1";
-  const kabiroPort = env["KABIRO_PORT"] ?? "3000";
-  const kabiroOrigin = urlOriginSchema.parse(env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000");
+function readVoiceTranscriptionConfig(env: NodeJS.ProcessEnv): ServerConfig["voiceTranscription"] {
+  const rawVoiceURL = env["KABIRO_VOICE_TRANSCRIPTION_URL"]?.trim();
+  if (!rawVoiceURL) return undefined;
+  const rawVoiceRealtimeURL = env["KABIRO_VOICE_REALTIME_URL"]?.trim();
+  const apiKey = env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"]?.trim();
+  return {
+    url: new URL(rawVoiceURL).toString(),
+    ...(rawVoiceRealtimeURL ? { realtimeURL: new URL(rawVoiceRealtimeURL).toString() } : {}),
+    model: env["KABIRO_VOICE_TRANSCRIPTION_MODEL"]?.trim() || "Systran/faster-whisper-base",
+    ...(apiKey ? { apiKey } : {}),
+    mode:
+      env["KABIRO_VOICE_TRANSCRIPTION_MODE"] === "external"
+        ? ("external" as const)
+        : ("cluster" as const),
+  };
+}
 
+function readForgeConfig(env: NodeJS.ProcessEnv, kabiroOrigin: string): ServerConfig["forge"] {
   const forgeAPIURL = env["KABIRO_FORGEJO_API_URL"];
   if (!forgeAPIURL) {
     throw new Error("Configure Kabiro Forgejo API before starting the server");
@@ -75,8 +84,28 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
     throw new Error("Configure Kabiro Forgejo owner and token before starting the server");
   }
   const forgeAdminToken = env["KABIRO_FORGEJO_ADMIN_TOKEN"];
-  const forgeTransportOrigin = urlOriginSchema.parse(forgeAPIURL);
-  const forgePublicOrigin = urlOriginSchema.parse(env["KABIRO_FORGEJO_PUBLIC_URL"] ?? forgeAPIURL);
+  return {
+    apiURL: forgeAPIURL,
+    owner: forgeOwner,
+    token: forgeToken,
+    ...(forgeAdminToken ? { adminToken: forgeAdminToken } : {}),
+    transportOrigin: urlOriginSchema.parse(forgeAPIURL),
+    publicOrigin: urlOriginSchema.parse(env["KABIRO_FORGEJO_PUBLIC_URL"] ?? forgeAPIURL),
+    discoveryURL:
+      env["KABIRO_FORGE_DISCOVERY_URL"] ??
+      `${kabiroOrigin}/api/auth/.well-known/openid-configuration`,
+  };
+}
+
+/**
+ * Parses and validates Kabiro's server startup environment once at boot.
+ * Preserves exact startup invariants (loopback auth guard, required Forgejo settings).
+ */
+export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const kabiroHost = env["KABIRO_HOST"] ?? "127.0.0.1";
+  const kabiroPort = env["KABIRO_PORT"] ?? "3000";
+  const kabiroOrigin = urlOriginSchema.parse(env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000");
+  const forge = readForgeConfig(env, kabiroOrigin);
 
   if (
     !LOOPBACK_HOSTS.has(kabiroHost) &&
@@ -93,39 +122,14 @@ export function readServerConfig(env: NodeJS.ProcessEnv = process.env): ServerCo
   const planningCacheEpoch = env["KABIRO_PLANNING_CACHE_EPOCH"];
   const webhookSecret = env["KABIRO_WIKI_WEBHOOK_SECRET"];
   const helmRelease = env["KABIRO_HELM_RELEASE"];
-  const rawVoiceURL = env["KABIRO_VOICE_TRANSCRIPTION_URL"]?.trim();
-  const rawVoiceRealtimeURL = env["KABIRO_VOICE_REALTIME_URL"]?.trim();
-  const voiceTranscription = rawVoiceURL
-    ? {
-        url: new URL(rawVoiceURL).toString(),
-        ...(rawVoiceRealtimeURL ? { realtimeURL: new URL(rawVoiceRealtimeURL).toString() } : {}),
-        model: env["KABIRO_VOICE_TRANSCRIPTION_MODEL"]?.trim() || "Systran/faster-whisper-base",
-        ...(env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"]?.trim()
-          ? { apiKey: env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"].trim() }
-          : {}),
-        mode:
-          env["KABIRO_VOICE_TRANSCRIPTION_MODE"] === "external"
-            ? ("external" as const)
-            : ("cluster" as const),
-      }
-    : undefined;
+  const voiceTranscription = readVoiceTranscriptionConfig(env);
 
   return {
     kabiroHost,
     kabiroPort,
     kabiroOrigin,
     startupID,
-    forge: {
-      apiURL: forgeAPIURL,
-      owner: forgeOwner,
-      token: forgeToken,
-      ...(forgeAdminToken ? { adminToken: forgeAdminToken } : {}),
-      transportOrigin: forgeTransportOrigin,
-      publicOrigin: forgePublicOrigin,
-      discoveryURL:
-        env["KABIRO_FORGE_DISCOVERY_URL"] ??
-        `${kabiroOrigin}/api/auth/.well-known/openid-configuration`,
-    },
+    forge,
     identityAllowedOrigins: [
       ...DEFAULT_IDENTITY_ALLOWED_ORIGINS,
       ...parseCommaList(env["KABIRO_IDENTITY_ALLOWED_ORIGINS"]),

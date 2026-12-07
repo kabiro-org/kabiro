@@ -2,6 +2,7 @@ import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project/release";
 import { plainErrorMessage } from "../command-error";
 import { t, tRich } from "../i18n/client";
+import { Input, Textarea } from "../ui/input";
 import { SettingsDialog } from "../ui/settings-dialog";
 import { EndAttemptConfirmation, PublishConfirmation, ReleaseReference } from "./settings-dialogs";
 import type { ReleaseSettingsState } from "./settings-state";
@@ -177,11 +178,11 @@ export function ReleasePublishPanel(props: {
                   <div class="release-version-choice grid grid-cols-[minmax(8rem,12rem)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
                     <label class="grid gap-2 min-w-0">
                       {t("settingsOps.releaseVersionLabel")}
-                      <input
+                      <Input
                         ref={versionInput}
                         class="w-full placeholder:italic"
                         value={props.state.version()}
-                        onInput={(event) => props.state.setVersion(event.currentTarget.value)}
+                        onValueChange={(value) => props.state.setVersion(value)}
                         placeholder={props.data().suggestions.patch}
                         required
                         autocomplete="off"
@@ -240,12 +241,12 @@ export function ReleasePublishPanel(props: {
                         {t("common.optional")}
                       </span>
                     </span>
-                    <textarea
+                    <Textarea
                       class="w-full"
                       value={props.state.notes()}
                       maxlength={10_000}
                       rows={3}
-                      onInput={(event) => props.state.setNotes(event.currentTarget.value)}
+                      onValueChange={(value) => props.state.setNotes(value)}
                     />
                   </label>
                   <Show when={props.state.activePublication()}>

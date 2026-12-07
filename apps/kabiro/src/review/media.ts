@@ -70,6 +70,111 @@ export function jpegDimensions(data: Uint8Array) {
   return null;
 }
 
+type StillInput = z.output<typeof stillContextInput>;
+type MediaDrizzle = ReturnType<typeof drizzleTransaction>;
+
+function assertMatchingPreviousStill(params: {
+  previous: {
+    changeID: string;
+    author: string | null;
+    kind: string;
+    context: Record<string, unknown>;
+    sha: string | null;
+    state: string;
+  };
+  changeID: string;
+  userID: string;
+  sha: string;
+  input: StillInput;
+}): string | undefined {
+  const { previous, changeID, userID, sha, input } = params;
+  if (
+    previous.changeID !== changeID ||
+    previous.author !== userID ||
+    previous.kind !== "still" ||
+    previous.sha !== sha ||
+    Object.entries(input).some(([key, value]) => previous.context?.[key] !== value)
+  )
+    throw new CommandError("conflict", "Frame upload identity changed input");
+  if (!["intended", "complete"].includes(previous.state))
+    throw new CommandError("conflict", "This unused frame expired. Capture a frame again.");
+  return typeof previous.context["page"] === "string" ? previous.context["page"] : undefined;
+}
+
+function findObservedRecordingPage(
+  evidence: readonly unknown[],
+  session: string | null,
+  timestampMs: number,
+): string | undefined {
+  const observed = evidence
+    .flatMap((item) => {
+      if (
+        !item ||
+        typeof item !== "object" ||
+        !("context" in item) ||
+        !item.context ||
+        typeof item.context !== "object"
+      )
+        return [];
+      const ctx = item.context as Record<string, unknown>;
+      return ctx["sessionId"] === session &&
+        typeof ctx["page"] === "string" &&
+        typeof ctx["recordingTimeMs"] === "number" &&
+        ctx["recordingTimeMs"] <= timestampMs
+        ? [ctx]
+        : [];
+    })
+    .at(-1);
+  return observed
+    ? `Last observed page: ${String(observed["app"])}${String(observed["page"])}`
+    : undefined;
+}
+
+async function resolveStillOrigin(
+  db: MediaDrizzle,
+  changeID: string,
+  input: StillInput,
+): Promise<{ commitSHA: string | undefined; attemptID: string | null; page: string | undefined }> {
+  if (input.source === "preview") {
+    const [attempt] = await db
+      .select({ commitSHA: runtimeAttempt.revision })
+      .from(runtimeAttempt)
+      .where(and(eq(runtimeAttempt.id, input.attemptId), eq(runtimeAttempt.changeId, changeID)));
+    return { commitSHA: attempt?.commitSHA, attemptID: input.attemptId, page: undefined };
+  }
+  const media = alias(reviewMedia, "media");
+  const [recording] = await db
+    .select({
+      commitSHA: media.commitSha,
+      attemptID: media.runtimeAttemptId,
+      duration: expression<number>`${media.durationMs}`,
+      session: media.browserSessionId,
+      evidence: expression<unknown[]>`${candidateReview.evidence}`,
+    })
+    .from(media)
+    .innerJoin(candidateReview, eq(candidateReview.id, media.reviewId))
+    .where(
+      and(
+        eq(media.id, input.recordingId),
+        eq(media.changeId, changeID),
+        eq(media.kind, "recording"),
+        inArray(media.state, ["complete", "deleted"]),
+        isNotNull(media.sha256),
+      ),
+    )
+    .for("share", { of: media });
+  if (recording && input.timestampMs > recording.duration + 100)
+    throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
+  const page = recording
+    ? findObservedRecordingPage(recording.evidence, recording.session, input.timestampMs)
+    : undefined;
+  return {
+    commitSHA: recording?.commitSHA,
+    attemptID: recording?.attemptID ?? null,
+    page,
+  };
+}
+
 export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
@@ -203,80 +308,13 @@ export function createReviewMedia(
           .from(reviewMedia)
           .where(eq(reviewMedia.id, id));
         if (previous) {
-          if (
-            previous.changeID !== changeID ||
-            previous.author !== userID ||
-            previous.kind !== "still" ||
-            previous.sha !== sha ||
-            Object.entries(input).some(([key, value]) => previous.context?.[key] !== value)
-          )
-            throw new CommandError("conflict", "Frame upload identity changed input");
-          if (!["intended", "complete"].includes(previous.state))
-            throw new CommandError("conflict", "This unused frame expired. Capture a frame again.");
-          if (typeof previous.context["page"] === "string") page = previous.context["page"];
+          page = assertMatchingPreviousStill({ previous, changeID, userID, sha, input });
           return;
         }
-        let commitSHA: string | undefined;
-        let attemptID: string | null = null;
-        if (input.source === "recording") {
-          const media = alias(reviewMedia, "media");
-          const [recording] = await db
-            .select({
-              commitSHA: media.commitSha,
-              attemptID: media.runtimeAttemptId,
-              duration: expression<number>`${media.durationMs}`,
-              session: media.browserSessionId,
-              evidence: expression<unknown[]>`${candidateReview.evidence}`,
-            })
-            .from(media)
-            .innerJoin(candidateReview, eq(candidateReview.id, media.reviewId))
-            .where(
-              and(
-                eq(media.id, input.recordingId),
-                eq(media.changeId, changeID),
-                eq(media.kind, "recording"),
-                inArray(media.state, ["complete", "deleted"]),
-                isNotNull(media.sha256),
-              ),
-            )
-            .for("share", { of: media });
-          commitSHA = recording?.commitSHA;
-          attemptID = recording?.attemptID ?? null;
-          if (recording && input.timestampMs > recording.duration + 100)
-            throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-          const observed = recording?.evidence
-            .flatMap((item) => {
-              if (
-                !item ||
-                typeof item !== "object" ||
-                !("context" in item) ||
-                !item.context ||
-                typeof item.context !== "object"
-              )
-                return [];
-              const context = item.context as Record<string, unknown>;
-              return context["sessionId"] === recording.session &&
-                typeof context["page"] === "string" &&
-                typeof context["recordingTimeMs"] === "number" &&
-                context["recordingTimeMs"] <= input.timestampMs
-                ? [context]
-                : [];
-            })
-            .at(-1);
-          if (observed)
-            page = `Last observed page: ${String(observed["app"])}${String(observed["page"])}`;
-        } else {
-          const [attempt] = await db
-            .select({ commitSHA: runtimeAttempt.revision })
-            .from(runtimeAttempt)
-            .where(
-              and(eq(runtimeAttempt.id, input.attemptId), eq(runtimeAttempt.changeId, changeID)),
-            );
-          commitSHA = attempt?.commitSHA;
-          attemptID = input.attemptId;
-        }
-        if (!commitSHA)
+        const origin = await resolveStillOrigin(db, changeID, input);
+        if (!origin.commitSHA)
           throw new CommandError("conflict", "Original review context is no longer available");
+        page = origin.page;
         const sourceContext = {
           ...input,
           ...(page ? { page } : {}),
@@ -292,8 +330,8 @@ export function createReviewMedia(
           changeId: changeID,
           createdBy: userID,
           kind: "still",
-          commitSha: commitSHA,
-          runtimeAttemptId: attemptID,
+          commitSha: origin.commitSHA,
+          runtimeAttemptId: origin.attemptID,
           sourceContext,
           sha256: sha,
           byteLength: data.byteLength,

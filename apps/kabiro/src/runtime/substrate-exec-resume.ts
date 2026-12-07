@@ -157,6 +157,266 @@ async function requireCapacityWorkspaceResumeIn(
   }
 }
 
+async function reconcileUnfinishedPauseBeforeResume(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  saved: Binding,
+  before: NativeActor,
+): Promise<{ saved: Binding; before: NativeActor }> {
+  if (before.status.state !== "ACTOR_STATE_SUSPENDED") return { saved, before };
+  const actual =
+    saved.checkpoint || before.status.lastAssignedGeneration
+      ? requireDurableROOTFS(before, saved)
+      : null;
+  if (!actual || actual.uuid === actorRPCOrigin(saved.checkpoint)) return { saved, before };
+  const pausing = await actorRPCIn(sql, ctx.attemptID, "suspend", actorRPCOrigin(saved.checkpoint));
+  if (!pausing?.attempted)
+    throw new CommandError(
+      "unavailable",
+      "Native checkpoint has no recorded Pause; no Resume was dispatched",
+    );
+  // Reconcile the original durable pause before this deliberate Resume.
+  // No checkpoint RPC or Source transfer is repeated.
+  await suspendIn(ctx, sql);
+  const nextSaved = await binding(ctx, sql);
+  return { saved: nextSaved, before: await observe(ctx, sql, nextSaved) };
+}
+
+async function requireCurrentStartAttemptIn(ctx: SubstrateExecContext, sql: Database["client"]) {
+  const db = drizzleTransaction(sql);
+  const newer = alias(runtimeAttempt, "newer");
+  const [current] = await db
+    .select({ id: runtimeAttempt.id })
+    .from(runtimeAttempt)
+    .where(
+      and(
+        eq(runtimeAttempt.id, ctx.attemptID),
+        eq(runtimeAttempt.state, "starting"),
+        isNull(runtimeAttempt.stopIntendedAt),
+        notExists(
+          db
+            .select({ id: newer.id })
+            .from(newer)
+            .where(
+              and(
+                eq(newer.workspaceId, runtimeAttempt.workspaceId),
+                gt(newer.generation, runtimeAttempt.generation),
+              ),
+            ),
+        ),
+      ),
+    );
+  if (!current) throw new CommandError("conflict", "Original native startup is no longer current");
+}
+
+async function resumeAlreadyActiveOrResumingActor(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  saved: Binding,
+  before: NativeActor,
+  userID: string | null,
+  stopID: string | undefined,
+  signal: AbortSignal | undefined,
+  sourceOnly: boolean,
+): Promise<NativeActor> {
+  const origin = actorRPCOrigin(saved.checkpoint);
+  if (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
+    throw new CommandError(
+      "unavailable",
+      "Recorded native Pause remains unconfirmed; its RPC was not repeated",
+    );
+  const recorded = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
+  if (!recorded?.attempted)
+    throw new CommandError(
+      "unavailable",
+      "Native allocation has no recorded Resume; no operation was repeated",
+    );
+  if (before.status.state === "ACTOR_STATE_RESUMING" && userID && !stopID) {
+    requireResumeContinuity(before, saved, recorded);
+    if (recorded.stopID)
+      throw new CommandError("conflict", "A Stop-only Resume cannot authorize ordinary execution");
+    await requireCurrentStartAttemptIn(ctx, sql);
+    await currentGrant(ctx, sql, userID, true, sourceOnly);
+    await egress(ctx);
+    if (signal?.aborted) return before;
+    await currentGrant(ctx, sql, userID, true, sourceOnly);
+    await requireCurrentStartAttemptIn(ctx, sql);
+    // The pinned official workflow re-enters under its native Actor lease.
+    // Keep the original dispatch/checkpoint/Source facts; do not transfer
+    // Source again or issue a Create, hook or inference request here.
+    allow(ctx, before.metadata.uid);
+    await ctx.call("ResumeActor", { actor: ctx.ref });
+    return observe(ctx, sql, await binding(ctx, sql));
+  }
+  if (saved.actorUID) allow(ctx, saved.actorUID);
+  return before;
+}
+
+async function recordInputStopResumeIn(
+  ctx: SubstrateExecContext,
+  tx: DatabaseTransaction,
+  before: NativeActor,
+  stopID: string,
+) {
+  const stopped = await nativeInputStopIn(tx, ctx.attemptID, stopID);
+  const [source] = await drizzleTransaction(tx)
+    .select({
+      id: expression<string>`${substrateSource.checkpoint}->>'id'`,
+      epoch: substrateSource.writerEpoch,
+    })
+    .from(substrateSource)
+    .where(
+      and(
+        eq(substrateSource.workspaceId, ctx.workspaceID ?? expression`NULL`),
+        eq(substrateSource.actorUid, before.metadata.uid),
+        eq(substrateSource.owner, "service"),
+        eq(substrateSource.writable, false),
+        isNotNull(substrateSource.checkpoint),
+      ),
+    );
+  if (!stopped || !source) throw new Error("Native Stop Source transfer is unconfirmed");
+  await drizzleTransaction(tx)
+    .update(operationTable)
+    .set({
+      state: "resumed",
+      payload: expression`${operationTable.payload} || jsonb_build_object(
+        'sourceCheckpointId', ${source.id}::text,
+        'sourceWriterEpoch', ${source.epoch + 1}::bigint,
+        'resumeAttemptedAt', now()
+      )`,
+      updatedAt: expression`now()`,
+    })
+    .where(
+      and(
+        eq(operationTable.id, stopID),
+        eq(operationTable.kind, "runtime.input_stop"),
+        expression`(${operationTable.payload}->>'resumeAttemptedAt') IS NULL`,
+      ),
+    );
+}
+
+async function recordResumeDispatchIn(
+  ctx: SubstrateExecContext,
+  tx: DatabaseTransaction,
+  saved: Binding,
+  before: NativeActor,
+  operation: ActorRPC,
+  userID: string | null,
+  stopID: string | undefined,
+  sourceOnly: boolean,
+) {
+  if (stopID) await recordInputStopResumeIn(ctx, tx, before, stopID);
+  if (operation.attempted) {
+    if (!userID)
+      throw new CommandError("conflict", "Current native execution authority is required");
+    // The official workflow can reject worker assignment without advancing
+    // the Actor. Continue only the unchanged allocation under current
+    // authority, keeping the first dispatch and Source transfer facts.
+    if (ctx.workspaceID) {
+      await requireCapacityWorkspaceResumeIn(
+        ctx,
+        tx,
+        saved,
+        before,
+        operation,
+        userID,
+        true,
+        sourceOnly,
+      );
+      // A confirmed refusal permits one continuation, not retries after an
+      // unknown later reply. Only another confirmed capacity rejection
+      // below may publish a new wait for this same dispatch.
+      await drizzleTransaction(tx)
+        .delete(operationTable)
+        .where(
+          and(
+            eq(operationTable.kind, "runtime.compute_wait"),
+            eq(operationTable.scopeType, "runtime_attempt"),
+            eq(operationTable.scopeId, ctx.attemptID),
+            eq(operationTable.idempotencyKey, `runtime.compute_wait:${ctx.attemptID}`),
+            expression`${operationTable.payload}->>'reason' = 'compute-capacity'`,
+          ),
+        );
+    } else await requireInitialVerificationResumeIn(ctx, tx, saved, before, operation, userID);
+  } else await dispatchActorRPCIn(tx, ctx.attemptID, operation);
+  await drizzleTransaction(tx)
+    .update(runtimeAttempt)
+    .set({ state: "starting", failure: null, updatedAt: expression`now()` })
+    .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
+}
+
+async function recordCapacityWaitOnExhausted(
+  ctx: SubstrateExecContext,
+  sql: Database["client"],
+  userID: string,
+  sourceOnly: boolean,
+) {
+  let waiting = false;
+  try {
+    const currentBinding = await binding(ctx, sql);
+    const actor = await observe(ctx, sql, currentBinding);
+    await sql.begin(async (tx) => {
+      const dispatched = await actorRPCIn(
+        tx,
+        ctx.attemptID,
+        "resume",
+        actorRPCOrigin(currentBinding.checkpoint),
+      );
+      if (!dispatched) return;
+      if (ctx.workspaceID)
+        await requireCapacityWorkspaceResumeIn(
+          ctx,
+          tx,
+          currentBinding,
+          actor,
+          dispatched,
+          userID,
+          false,
+          sourceOnly,
+        );
+      else
+        await requireInitialVerificationResumeIn(
+          ctx,
+          tx,
+          currentBinding,
+          actor,
+          dispatched,
+          userID,
+        );
+      const db = drizzleTransaction(tx);
+      const waitKey = `runtime.compute_wait:${ctx.attemptID}`;
+      await db
+        .insert(operationTable)
+        .values({
+          id: crypto.randomUUID(),
+          kind: "runtime.compute_wait",
+          scopeType: "runtime_attempt",
+          scopeId: ctx.attemptID,
+          idempotencyKey: waitKey,
+          state: "waiting",
+          payload: { reason: "compute-capacity" },
+        })
+        .onConflictDoNothing({ target: operationTable.idempotencyKey });
+      const [hold] = await db
+        .select({ reason: expression<string>`${operationTable.payload}->>'reason'` })
+        .from(operationTable)
+        .where(
+          and(
+            eq(operationTable.idempotencyKey, waitKey),
+            eq(operationTable.kind, "runtime.compute_wait"),
+            eq(operationTable.scopeType, "runtime_attempt"),
+            eq(operationTable.scopeId, ctx.attemptID),
+          ),
+        );
+      waiting = hold?.reason === "compute-capacity";
+    });
+  } catch {
+    // A lost observation, newer candidate, callback or Stop cannot turn
+    // the rejected call into success or overwrite its original failure.
+  }
+  return waiting;
+}
+
 export async function resumeActorIn(
   ctx: SubstrateExecContext,
   sql: Database["client"],
@@ -167,98 +427,28 @@ export async function resumeActorIn(
   signal?: AbortSignal,
   sourceOnly = false,
 ) {
-  let saved = initialSaved;
-  let before = initialBefore;
   // The original Actor remains the sole Source owner. Native MEMORY resumes
   // its existing processes; ROOTFS cold entry revalidates the retained tree.
   // Neither path transfers files or renews a second canonical checkout.
-  const finish = async (actor: NativeActor) => actor;
-  if (before.status.state === "ACTOR_STATE_SUSPENDED") {
-    const actual =
-      saved.checkpoint || before.status.lastAssignedGeneration
-        ? requireDurableROOTFS(before, saved)
-        : null;
-    if (actual && actual.uuid !== actorRPCOrigin(saved.checkpoint)) {
-      const pausing = await actorRPCIn(
-        sql,
-        ctx.attemptID,
-        "suspend",
-        actorRPCOrigin(saved.checkpoint),
-      );
-      if (!pausing?.attempted)
-        throw new CommandError(
-          "unavailable",
-          "Native checkpoint has no recorded Pause; no Resume was dispatched",
-        );
-      // Reconcile the original durable pause before this deliberate Resume.
-      // No checkpoint RPC or Source transfer is repeated.
-      await suspendIn(ctx, sql);
-      saved = await binding(ctx, sql);
-      before = await observe(ctx, sql, saved);
-    }
-  }
-  const origin = actorRPCOrigin(saved.checkpoint);
+  const reconciled = await reconcileUnfinishedPauseBeforeResume(
+    ctx,
+    sql,
+    initialSaved,
+    initialBefore,
+  );
+  const saved = reconciled.saved;
+  let before = reconciled.before;
   if (["ACTOR_STATE_RUNNING", "ACTOR_STATE_RESUMING"].includes(before.status.state)) {
-    if (await actorRPCIn(sql, ctx.attemptID, "suspend", origin))
-      throw new CommandError(
-        "unavailable",
-        "Recorded native Pause remains unconfirmed; its RPC was not repeated",
-      );
-    const recorded = await actorRPCIn(sql, ctx.attemptID, "resume", origin);
-    if (!recorded?.attempted)
-      throw new CommandError(
-        "unavailable",
-        "Native allocation has no recorded Resume; no operation was repeated",
-      );
-    if (before.status.state === "ACTOR_STATE_RESUMING" && userID && !stopID) {
-      requireResumeContinuity(before, saved, recorded);
-      if (recorded.stopID)
-        throw new CommandError(
-          "conflict",
-          "A Stop-only Resume cannot authorize ordinary execution",
-        );
-      const requireCurrentStart = async () => {
-        const db = drizzleTransaction(sql);
-        const newer = alias(runtimeAttempt, "newer");
-        const [current] = await db
-          .select({ id: runtimeAttempt.id })
-          .from(runtimeAttempt)
-          .where(
-            and(
-              eq(runtimeAttempt.id, ctx.attemptID),
-              eq(runtimeAttempt.state, "starting"),
-              isNull(runtimeAttempt.stopIntendedAt),
-              notExists(
-                db
-                  .select({ id: newer.id })
-                  .from(newer)
-                  .where(
-                    and(
-                      eq(newer.workspaceId, runtimeAttempt.workspaceId),
-                      gt(newer.generation, runtimeAttempt.generation),
-                    ),
-                  ),
-              ),
-            ),
-          );
-        if (!current)
-          throw new CommandError("conflict", "Original native startup is no longer current");
-      };
-      await requireCurrentStart();
-      await currentGrant(ctx, sql, userID, true, sourceOnly);
-      await egress(ctx);
-      if (signal?.aborted) return before;
-      await currentGrant(ctx, sql, userID, true, sourceOnly);
-      await requireCurrentStart();
-      // The pinned official workflow re-enters under its native Actor lease.
-      // Keep the original dispatch/checkpoint/Source facts; do not transfer
-      // Source again or issue a Create, hook or inference request here.
-      allow(ctx, before.metadata.uid);
-      await ctx.call("ResumeActor", { actor: ctx.ref });
-      return finish(await observe(ctx, sql, await binding(ctx, sql)));
-    }
-    if (saved.actorUID) allow(ctx, saved.actorUID);
-    return finish(before);
+    return resumeAlreadyActiveOrResumingActor(
+      ctx,
+      sql,
+      saved,
+      before,
+      userID,
+      stopID,
+      signal,
+      sourceOnly,
+    );
   }
   if (before.status.state === "ACTOR_STATE_CRASHED" && saved.checkpoint && !stopID) {
     // Automatically revert a crashed Actor (e.g. OOM) back to its last confirmed
@@ -303,82 +493,9 @@ export async function resumeActorIn(
   await egress(ctx);
   if (signal?.aborted) return before;
   if (userID) await currentGrant(ctx, sql, userID, true, sourceOnly);
-  await sql.begin(async (tx) => {
-    if (stopID) {
-      const stopped = await nativeInputStopIn(tx, ctx.attemptID, stopID);
-      const [source] = await drizzleTransaction(tx)
-        .select({
-          id: expression<string>`${substrateSource.checkpoint}->>'id'`,
-          epoch: substrateSource.writerEpoch,
-        })
-        .from(substrateSource)
-        .where(
-          and(
-            eq(substrateSource.workspaceId, ctx.workspaceID ?? expression`NULL`),
-            eq(substrateSource.actorUid, before.metadata.uid),
-            eq(substrateSource.owner, "service"),
-            eq(substrateSource.writable, false),
-            isNotNull(substrateSource.checkpoint),
-          ),
-        );
-      if (!stopped || !source) throw new Error("Native Stop Source transfer is unconfirmed");
-      await drizzleTransaction(tx)
-        .update(operationTable)
-        .set({
-          state: "resumed",
-          payload: expression`${operationTable.payload} || jsonb_build_object(
-            'sourceCheckpointId', ${source.id}::text,
-            'sourceWriterEpoch', ${source.epoch + 1}::bigint,
-            'resumeAttemptedAt', now()
-          )`,
-          updatedAt: expression`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, stopID),
-            eq(operationTable.kind, "runtime.input_stop"),
-            expression`(${operationTable.payload}->>'resumeAttemptedAt') IS NULL`,
-          ),
-        );
-    }
-    if (operation.attempted) {
-      if (!userID)
-        throw new CommandError("conflict", "Current native execution authority is required");
-      // The official workflow can reject worker assignment without advancing
-      // the Actor. Continue only the unchanged allocation under current
-      // authority, keeping the first dispatch and Source transfer facts.
-      if (ctx.workspaceID) {
-        await requireCapacityWorkspaceResumeIn(
-          ctx,
-          tx,
-          saved,
-          before,
-          operation,
-          userID,
-          true,
-          sourceOnly,
-        );
-        // A confirmed refusal permits one continuation, not retries after an
-        // unknown later reply. Only another confirmed capacity rejection
-        // below may publish a new wait for this same dispatch.
-        await drizzleTransaction(tx)
-          .delete(operationTable)
-          .where(
-            and(
-              eq(operationTable.kind, "runtime.compute_wait"),
-              eq(operationTable.scopeType, "runtime_attempt"),
-              eq(operationTable.scopeId, ctx.attemptID),
-              eq(operationTable.idempotencyKey, `runtime.compute_wait:${ctx.attemptID}`),
-              expression`${operationTable.payload}->>'reason' = 'compute-capacity'`,
-            ),
-          );
-      } else await requireInitialVerificationResumeIn(ctx, tx, saved, before, operation, userID);
-    } else await dispatchActorRPCIn(tx, ctx.attemptID, operation);
-    await drizzleTransaction(tx)
-      .update(runtimeAttempt)
-      .set({ state: "starting", failure: null, updatedAt: expression`now()` })
-      .where(and(eq(runtimeAttempt.id, ctx.attemptID), isNull(runtimeAttempt.stopIntendedAt)));
-  });
+  await sql.begin((tx) =>
+    recordResumeDispatchIn(ctx, tx, saved, before, operation, userID, stopID, sourceOnly),
+  );
   allow(ctx, before.metadata.uid);
   try {
     await ctx.call("ResumeActor", { actor: ctx.ref });
@@ -390,69 +507,7 @@ export async function resumeActorIn(
       cause instanceof SubstrateRPCError &&
       cause.code === "ResourceExhausted"
     ) {
-      let waiting = false;
-      try {
-        const currentBinding = await binding(ctx, sql);
-        const actor = await observe(ctx, sql, currentBinding);
-        await sql.begin(async (tx) => {
-          const dispatched = await actorRPCIn(
-            tx,
-            ctx.attemptID,
-            "resume",
-            actorRPCOrigin(currentBinding.checkpoint),
-          );
-          if (!dispatched) return;
-          if (ctx.workspaceID)
-            await requireCapacityWorkspaceResumeIn(
-              ctx,
-              tx,
-              currentBinding,
-              actor,
-              dispatched,
-              userID,
-              false,
-              sourceOnly,
-            );
-          else
-            await requireInitialVerificationResumeIn(
-              ctx,
-              tx,
-              currentBinding,
-              actor,
-              dispatched,
-              userID,
-            );
-          const db = drizzleTransaction(tx);
-          const waitKey = `runtime.compute_wait:${ctx.attemptID}`;
-          await db
-            .insert(operationTable)
-            .values({
-              id: crypto.randomUUID(),
-              kind: "runtime.compute_wait",
-              scopeType: "runtime_attempt",
-              scopeId: ctx.attemptID,
-              idempotencyKey: waitKey,
-              state: "waiting",
-              payload: { reason: "compute-capacity" },
-            })
-            .onConflictDoNothing({ target: operationTable.idempotencyKey });
-          const [hold] = await db
-            .select({ reason: expression<string>`${operationTable.payload}->>'reason'` })
-            .from(operationTable)
-            .where(
-              and(
-                eq(operationTable.idempotencyKey, waitKey),
-                eq(operationTable.kind, "runtime.compute_wait"),
-                eq(operationTable.scopeType, "runtime_attempt"),
-                eq(operationTable.scopeId, ctx.attemptID),
-              ),
-            );
-          waiting = hold?.reason === "compute-capacity";
-        });
-      } catch {
-        // A lost observation, newer candidate, callback or Stop cannot turn
-        // the rejected call into success or overwrite its original failure.
-      }
+      const waiting = await recordCapacityWaitOnExhausted(ctx, sql, userID, sourceOnly);
       if (waiting && ctx.workspaceID)
         throw new CommandError(
           "unavailable",
@@ -461,5 +516,5 @@ export async function resumeActorIn(
     }
     throw cause;
   }
-  return finish(await observe(ctx, sql, await binding(ctx, sql)));
+  return observe(ctx, sql, await binding(ctx, sql));
 }

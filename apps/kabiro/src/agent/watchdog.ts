@@ -1,7 +1,7 @@
 import { and, eq, isNotNull, isNull, lte } from "drizzle-orm";
 import { z } from "zod";
 import { agentTurn, change, ticket } from "#db/schema";
-import { broadcastWorkerGateIn } from "../conversations/api";
+import { type BroadcastPhraser, broadcastWorkerGateIn } from "../conversations/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import type { Database } from "./controller-types";
@@ -105,11 +105,97 @@ export function createWorkerWatchdog(deps: {
   stallThresholdMs?: number;
   cooldownMs?: number;
   evaluate?: typeof evaluateWorkerProgress;
+  broadcastPhraser?: BroadcastPhraser;
 }) {
   const stallThresholdMs = deps.stallThresholdMs ?? 8 * 60_000;
   const cooldownMs = deps.cooldownMs ?? 10 * 60_000;
   const evaluate = deps.evaluate ?? evaluateWorkerProgress;
   const checkedAt = new Map<string, number>();
+
+  async function resolveWatchdogModel(
+    projectID: string,
+    userID: string,
+  ): Promise<{ modelId: string; connection: ResolvedModelConnection } | null> {
+    // Background work never inherits personal user model configuration.
+    try {
+      const resolved = await deps.database.client.begin(async (sql) => {
+        const id = await deps.modelSettings.resolve("planning", sql, {
+          projectID,
+          userID,
+          personal: false,
+        });
+        const reference = await deps.modelConnections.reference("planning", sql);
+        return { id, reference };
+      });
+      if (resolved.reference) {
+        const connection = await deps.modelConnections.resolve(
+          resolved.reference.connectionID,
+          resolved.reference.version,
+        );
+        return { modelId: resolved.id, connection };
+      }
+      const { installationPlanningConnection } = await import("../models/resolver");
+      return { modelId: resolved.id, connection: installationPlanningConnection() };
+    } catch {
+      return null;
+    }
+  }
+
+  async function inspectStalledCandidate(
+    row: {
+      turnId: string;
+      projectId: string;
+      ticketId: string;
+      conversationId: string | null;
+      createdBy: string;
+      createdAt: Date;
+      outcomeSummary: string | null;
+      ticketTitle: string;
+      ticketDescription: string;
+    },
+    now: number,
+  ): Promise<{ checked: boolean; escalated: boolean }> {
+    const model = await resolveWatchdogModel(row.projectId, row.createdBy);
+    if (!model) return { checked: false, escalated: false };
+    const retained = row.conversationId
+      ? await deps.retainedMessages(row.conversationId).catch(() => undefined)
+      : undefined;
+    const recentActivity = retained?.messages.length
+      ? summarizeRecentMessages(retained.messages)
+      : (row.outcomeSummary ?? "");
+    const elapsedMinutes = Math.max(
+      1,
+      Math.round((now - new Date(row.createdAt).getTime()) / 60_000),
+    );
+    const verdict = await evaluate({
+      ticketTitle: row.ticketTitle,
+      ticketDescription: row.ticketDescription,
+      elapsedMinutes,
+      recentActivity,
+      modelId: model.modelId,
+      connection: model.connection,
+      signal: deps.signal,
+    });
+    if (!verdict || verdict.verdict === "progressing") return { checked: true, escalated: false };
+    await deps.database.client.begin(async (tx) => {
+      // Re-verify the turn is still running before escalating.
+      const [stillRunning] = await tx<{ id: string }[]>`
+        SELECT id FROM kabiro.agent_turn WHERE id = ${row.turnId} AND state = 'running' LIMIT 1`;
+      if (!stillRunning) return;
+      await broadcastWorkerGateIn(
+        tx,
+        {
+          projectId: row.projectId,
+          ticketId: row.ticketId,
+          gate: "blocked",
+          gateKey: `watchdog:${row.turnId}:${verdict.verdict}`,
+          summary: verdict.reason,
+        },
+        deps.broadcastPhraser,
+      );
+    });
+    return { checked: true, escalated: true };
+  }
 
   return {
     async sweep(): Promise<{ checked: number; escalated: number }> {
@@ -157,72 +243,9 @@ export function createWorkerWatchdog(deps: {
         const lastCheck = checkedAt.get(row.turnId);
         if (lastCheck !== undefined && now - lastCheck < cooldownMs) continue;
         checkedAt.set(row.turnId, now);
-
-        // Background work never inherits personal user model configuration.
-        let modelId: string;
-        let connection: ResolvedModelConnection;
-        try {
-          const resolved = await deps.database.client.begin(async (sql) => {
-            const id = await deps.modelSettings.resolve("planning", sql, {
-              projectID: row.projectId,
-              userID: row.createdBy,
-              personal: false,
-            });
-            const reference = await deps.modelConnections.reference("planning", sql);
-            return { id, reference };
-          });
-          modelId = resolved.id;
-          if (resolved.reference) {
-            connection = await deps.modelConnections.resolve(
-              resolved.reference.connectionID,
-              resolved.reference.version,
-            );
-          } else {
-            const { installationPlanningConnection } = await import("../models/resolver");
-            connection = installationPlanningConnection();
-          }
-        } catch {
-          continue;
-        }
-
-        const retained = row.conversationId
-          ? await deps.retainedMessages(row.conversationId).catch(() => undefined)
-          : undefined;
-        const recentActivity = retained?.messages.length
-          ? summarizeRecentMessages(retained.messages)
-          : (row.outcomeSummary ?? "");
-        const elapsedMinutes = Math.max(
-          1,
-          Math.round((now - new Date(row.createdAt).getTime()) / 60_000),
-        );
-
-        checked++;
-        const verdict = await evaluate({
-          ticketTitle: row.ticketTitle,
-          ticketDescription: row.ticketDescription,
-          elapsedMinutes,
-          recentActivity,
-          modelId,
-          connection,
-          signal: deps.signal,
-        });
-        if (!verdict || verdict.verdict === "progressing") continue;
-
-        const targetTicketId = row.ticketId;
-        await deps.database.client.begin(async (tx) => {
-          // Re-verify the turn is still running before escalating.
-          const [stillRunning] = await tx<{ id: string }[]>`
-            SELECT id FROM kabiro.agent_turn WHERE id = ${row.turnId} AND state = 'running' LIMIT 1`;
-          if (!stillRunning) return;
-          await broadcastWorkerGateIn(tx, {
-            projectId: row.projectId,
-            ticketId: targetTicketId,
-            gate: "blocked",
-            gateKey: `watchdog:${row.turnId}:${verdict.verdict}`,
-            summary: verdict.reason,
-          });
-        });
-        escalated++;
+        const result = await inspectStalledCandidate({ ...row, ticketId: row.ticketId }, now);
+        if (result.checked) checked++;
+        if (result.escalated) escalated++;
       }
 
       return { checked, escalated };

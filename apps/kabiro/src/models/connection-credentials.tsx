@@ -5,6 +5,7 @@ import {
   modelProvider,
 } from "#domain/conversation/model-connection";
 import { t } from "../i18n/client";
+import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import { SettingsCard } from "../ui/settings-controls";
 import {
@@ -140,7 +141,7 @@ export function ModelConnectionCredentials(props: {
                 <label for="connection-key" class="grid gap-1 text-xs font-medium text-ink-muted">
                   {t("settingsCore.modelsApiKeyLabel")}
                 </label>
-                <input
+                <Input
                   id="connection-key"
                   class="w-full"
                   type="password"
@@ -153,7 +154,7 @@ export function ModelConnectionCredentials(props: {
                       ? t("settingsCore.modelsReplacementKeyPlaceholder")
                       : t("settingsCore.modelsApiKeyPlaceholder")
                   }
-                  onInput={(event) => props.onKeyChange(event.currentTarget.value)}
+                  onValueChange={props.onKeyChange}
                 />
               </div>
             </div>
@@ -164,14 +165,14 @@ export function ModelConnectionCredentials(props: {
               >
                 {t("settingsCore.modelsEndpointLabel")}
               </label>
-              <input
+              <Input
                 id="connection-endpoint"
                 class="w-full"
                 type="url"
                 value={form().endpoint}
                 disabled={locked()}
                 placeholder={t("settingsCore.modelsEndpointPlaceholder")}
-                onInput={(event) => props.onEndpointChange(event.currentTarget.value)}
+                onValueChange={props.onEndpointChange}
               />
               <small class="text-xs text-ink-muted">{t("settingsCore.modelsEndpointHint")}</small>
             </div>

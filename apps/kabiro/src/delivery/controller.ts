@@ -1,6 +1,6 @@
 import { and, desc, eq, exists, ne, notInArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction } from "#db/client";
+import { drizzleTransaction, withTryAdvisoryLock } from "#db/client";
 import {
   candidateReview,
   change as changeTable,
@@ -8,10 +8,13 @@ import {
   verification as verificationTable,
 } from "#db/schema";
 import type { deliveryDelegationInput } from "#domain/change/delivery";
+import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { createAccessController } from "../access/api";
 import { publishWorkspaceCandidate } from "../agent/api";
 import { CommandError } from "../command-error";
+import type { BroadcastPhraser } from "../conversations/api";
 import { approveDelivery } from "./controller-approval";
 import { ensurePullRequest, reconcileMerge, recoverDeliveryOperations } from "./controller-pr";
 import {
@@ -40,6 +43,8 @@ import { retryPromotion } from "./promotion-retry";
 import { createDeliveryVerification } from "./verification";
 import { retryVerificationBootstrap } from "./verification-retry";
 
+type DeliveryChange = NonNullable<Awaited<ReturnType<typeof readDeliveryChange>>>;
+
 export function createDeliveryController(
   database: Database,
   runtime: RuntimeController,
@@ -47,10 +52,21 @@ export function createDeliveryController(
   retireBranch: (changeID: string) => Promise<void>,
   forgeBinding: { client: ReturnType<typeof createForgejoClient>; owner: string },
   integration?: DeliveryIntegration,
+  options?: {
+    access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">;
+    broadcastPhraser?: BroadcastPhraser;
+  },
 ) {
   const db = drizzleTransaction(database.client);
+  const access = options?.access ?? createAccessController(database);
   const { client: forge, owner: allowedOwner } = forgeBinding;
-  const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
+  const reconcilePromotion = createDeliveryPromotion(
+    database,
+    runtime,
+    forge,
+    retireBranch,
+    options?.broadcastPhraser,
+  );
   const running = new Set<string>();
   const dirty = new Set<string>();
   const pending = new Set<Promise<void>>();
@@ -65,9 +81,10 @@ export function createDeliveryController(
     forge,
     agent,
     failedCorrections,
+    options?.broadcastPhraser,
   );
   const changeRow = (changeID: string) => readDeliveryChange(db, changeID);
-  const ensureReview = (change: NonNullable<Awaited<ReturnType<typeof changeRow>>>) =>
+  const ensureReview = (change: DeliveryChange) =>
     ensureCandidateReview(db, agent, verificationChecks, failedCorrections, change);
 
   function reconcile(changeID: string): Promise<void> {
@@ -97,119 +114,105 @@ export function createDeliveryController(
     }
   }
 
-  async function reconcilePass(changeID: string) {
-    let projectLock: ReturnType<Database["coordination"]> | undefined;
-    let projectLockID: string | undefined;
-    try {
-      let change = await changeRow(changeID);
-      if (!change) return;
-      if (integration) {
-        projectLock = database.coordination();
-        const key = `delivery-project:${change.projectID}`;
-        const [claim] = await projectLock<{ held: boolean }[]>`
-          SELECT pg_try_advisory_lock(hashtextextended(${key},0)) AS held`;
-        if (!claim?.held) return;
-        projectLockID = key;
-        // The snapshot used to find the immutable Project is not authority for
-        // source or merge work after another process finished reconciliation.
-        change = await changeRow(changeID);
-        if (!change) return;
-      }
-      if (change.trashed || ["cancelling", "cancelled"].includes(change.state)) {
-        if (integration) await coordination.release(change.id);
-        await verificationChecks.cancel(change.id, forgeRepositoryFromURL(change.repositoryURL));
-        return;
-      }
-      if (!change.commitSHA || change.state === "failed") {
-        if (integration) await coordination.release(change.id);
-        return;
-      }
-      await publishWorkspaceCandidate(database, change.id);
-      await verificationChecks.cancel(
-        change.id,
-        forgeRepositoryFromURL(change.repositoryURL),
-        change.commitSHA,
+  async function settleInactiveOrDeliveredChange(change: DeliveryChange): Promise<boolean> {
+    if (change.trashed || ["cancelling", "cancelled"].includes(change.state)) {
+      if (integration) await coordination.release(change.id);
+      await verificationChecks.cancel(change.id, forgeRepositoryFromURL(change.repositoryURL));
+      return true;
+    }
+    if (!change.commitSHA || change.state === "failed") {
+      if (integration) await coordination.release(change.id);
+      return true;
+    }
+    await publishWorkspaceCandidate(database, change.id);
+    await verificationChecks.cancel(
+      change.id,
+      forgeRepositoryFromURL(change.repositoryURL),
+      change.commitSHA,
+    );
+    if (change.state === "delivered") {
+      await reconcilePromotion(change, forgeRepositoryFromURL(change.repositoryURL));
+      if (integration) await coordination.release(change.id);
+      return true;
+    }
+    return false;
+  }
+
+  async function resolveDeliveryWait(change: DeliveryChange): Promise<boolean> {
+    if (
+      !change.commitSHA ||
+      change.state !== "active" ||
+      change.deliveryWaitingSHA !== change.commitSHA
+    ) {
+      return true;
+    }
+    const policy = await coordination.activePolicy(change.projectID);
+    if ((policy?.id ?? null) === change.deliveryWaitingPolicyID) {
+      await coordination.release(change.id);
+      return false;
+    }
+    await db
+      .update(changeTable)
+      .set({ deliveryWaitingSha: null, deliveryWaitingPolicyId: null })
+      .where(
+        and(eq(changeTable.id, change.id), eq(changeTable.deliveryWaitingSha, change.commitSHA)),
       );
-      if (change.state === "delivered") {
-        await reconcilePromotion(change, forgeRepositoryFromURL(change.repositoryURL));
-        if (integration) await coordination.release(change.id);
-        return;
+    return true;
+  }
+
+  async function refreshOpenReviewCandidate(change: DeliveryChange): Promise<void> {
+    // A human needs exact-candidate checks and QA to recheck a correction.
+    // Do not integrate or hold the Project Delivery slot while they decide.
+    await coordination.release(change.id);
+    const pull = await ensurePullRequest(db, forge, allowedOwner, change);
+    if (!pull) return;
+    await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
+    if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged) {
+      await ensureReview(change);
+    }
+  }
+
+  async function syncActiveBaseBranch(
+    change: DeliveryChange,
+    activeIntegration: DeliveryIntegration,
+  ): Promise<DeliveryChange | null> {
+    if (change.state !== "active") return change;
+    const currentBase = await forge.getDefaultBranch(forgeRepositoryFromURL(change.repositoryURL));
+    if (currentBase.headSha === change.baseSHA) return change;
+    if (!(await activeIntegration.reconcile(change.id, currentBase.headSha))) {
+      await coordination.release(change.id);
+      return null;
+    }
+    const updatedChange = await changeRow(change.id);
+    if (!updatedChange || updatedChange.baseSHA !== currentBase.headSha) return null;
+    return updatedChange;
+  }
+
+  async function claimIntegrationSlot(
+    change: DeliveryChange,
+    activeIntegration: DeliveryIntegration,
+  ): Promise<DeliveryChange | null> {
+    if (!(await resolveDeliveryWait(change))) return null;
+    if (change.commitSHA) {
+      const blocked = await isChangeBlockedForDelivery(database, change.id, change.commitSHA);
+      if (blocked && change.state !== "delivering") {
+        await coordination.release(change.id);
+        return null;
       }
-      if (integration) {
-        if (change.state === "active" && change.deliveryWaitingSHA === change.commitSHA) {
-          const policy = await coordination.activePolicy(change.projectID);
-          if ((policy?.id ?? null) === change.deliveryWaitingPolicyID) {
-            await coordination.release(changeID);
-            return;
-          }
-          await db
-            .update(changeTable)
-            .set({ deliveryWaitingSha: null, deliveryWaitingPolicyId: null })
-            .where(
-              and(
-                eq(changeTable.id, changeID),
-                eq(changeTable.deliveryWaitingSha, change.commitSHA),
-              ),
-            );
-        }
-        const blocked = await isChangeBlockedForDelivery(database, changeID, change.commitSHA);
-        if (blocked && change.state !== "delivering") {
-          await coordination.release(changeID);
-          return;
-        }
-        if ((await hasOpenReviewThread(db, changeID)) && change.state !== "delivering") {
-          // A human needs exact-candidate checks and QA to recheck a correction.
-          // Do not integrate or hold the Project Delivery slot while they decide.
-          await coordination.release(changeID);
-          const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-          if (pull) {
-            await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
-            if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged)
-              await ensureReview(change);
-          }
-          return;
-        }
-        if (!(await coordination.claim(change.projectID, change.id))) return;
-        if (change.state === "active") {
-          const currentBase = await forge.getDefaultBranch(
-            forgeRepositoryFromURL(change.repositoryURL),
-          );
-          if (currentBase.headSha !== change.baseSHA) {
-            if (!(await integration.reconcile(changeID, currentBase.headSha))) {
-              await coordination.release(changeID);
-              return;
-            }
-            change = await changeRow(changeID);
-            if (!change) return;
-            if (change.baseSHA !== currentBase.headSha) return;
-          }
-        }
-      }
-      const pull = await ensurePullRequest(db, forge, allowedOwner, change);
-      if (!pull) return;
-      const merge = await db
-        .select({
-          exists: exists(
-            db
-              .select({ id: operationTable.id })
-              .from(operationTable)
-              .where(
-                and(
-                  eq(operationTable.kind, "delivery.merge"),
-                  eq(operationTable.scopeType, "change"),
-                  eq(operationTable.scopeId, change.id),
-                  ne(operationTable.state, "failed"),
-                ),
-              ),
-          ),
-        })
-        .from(changeTable)
-        .where(eq(changeTable.id, change.id));
-      if (merge[0]?.exists) {
-        await reconcileMerge(database, db, forge, change, pull.repository);
-        await reconcilePromotion(change, pull.repository);
-        if (integration) {
-          const [terminal] = await db
+    }
+    if ((await hasOpenReviewThread(db, change.id)) && change.state !== "delivering") {
+      await refreshOpenReviewCandidate(change);
+      return null;
+    }
+    if (!(await coordination.claim(change.projectID, change.id))) return null;
+    return syncActiveBaseBranch(change, activeIntegration);
+  }
+
+  async function hasPendingOrActiveMerge(changeID: string): Promise<boolean> {
+    const merge = await db
+      .select({
+        exists: exists(
+          db
             .select({ id: operationTable.id })
             .from(operationTable)
             .where(
@@ -217,68 +220,140 @@ export function createDeliveryController(
                 eq(operationTable.kind, "delivery.merge"),
                 eq(operationTable.scopeType, "change"),
                 eq(operationTable.scopeId, changeID),
-                eq(operationTable.state, "failed"),
+                ne(operationTable.state, "failed"),
               ),
-            );
-          if (terminal) await coordination.release(changeID);
-        }
-        return;
-      }
-      await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
-      if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged)
-        await ensureReview(change);
-      if (integration) {
-        const [review] = await db
-          .select({ state: candidateReview.state })
-          .from(candidateReview)
-          .innerJoin(verificationTable, eq(verificationTable.id, candidateReview.verificationId))
-          .where(
-            and(
-              eq(candidateReview.changeId, changeID),
-              eq(candidateReview.commitSha, query`${change.commitSHA}`),
-              eq(candidateReview.baseSha, change.baseSHA),
-              eq(verificationTable.state, "succeeded"),
             ),
-          )
-          .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
-          .limit(1);
-        if (review?.state === "passed") {
-          const policy = await coordination.activePolicy(change.projectID);
-          if (policy) {
-            try {
-              await api.approve(changeID, policy.userID, undefined, policy.id);
-              return;
-            } catch (cause) {
-              if (!(cause instanceof CommandError)) throw cause;
-              await db
-                .update(changeTable)
-                .set({ failure: cause.message.slice(0, 2000) })
-                .where(
-                  and(
-                    eq(changeTable.id, changeID),
-                    eq(changeTable.state, "active"),
-                    query`${changeTable.failure} IS DISTINCT FROM ${cause.message.slice(0, 2000)}`,
-                  ),
-                );
-            }
-          }
-          await db
-            .update(changeTable)
-            .set({
-              deliveryWaitingSha: change.commitSHA,
-              deliveryWaitingPolicyId: policy?.id ?? null,
-            })
-            .where(
-              and(
-                eq(changeTable.id, changeID),
-                eq(changeTable.state, "active"),
-                query`ROW(${changeTable.deliveryWaitingSha},${changeTable.deliveryWaitingPolicyId}) IS DISTINCT FROM ROW(${change.commitSHA}::text,${policy?.id ?? null}::uuid)`,
-              ),
-            );
-          await coordination.release(changeID);
-        } else if (review && !["pending", "running"].includes(review.state)) {
-          await coordination.release(changeID);
-        }
+        ),
+      })
+      .from(changeTable)
+      .where(eq(changeTable.id, changeID));
+    return Boolean(merge[0]?.exists);
+  }
+
+  async function reconcileExistingMerge(
+    change: DeliveryChange,
+    repository: ForgeRepository,
+  ): Promise<void> {
+    await reconcileMerge(database, db, forge, change, repository);
+    await reconcilePromotion(change, repository);
+    if (!integration) return;
+    const [terminal] = await db
+      .select({ id: operationTable.id })
+      .from(operationTable)
+      .where(
+        and(
+          eq(operationTable.kind, "delivery.merge"),
+          eq(operationTable.scopeType, "change"),
+          eq(operationTable.scopeId, change.id),
+          eq(operationTable.state, "failed"),
+        ),
+      );
+    if (terminal) await coordination.release(change.id);
+  }
+
+  async function tryDelegatedApproval(
+    changeID: string,
+    policy: { id: string; userID: string },
+  ): Promise<boolean> {
+    try {
+      await api.approve(changeID, policy.userID, undefined, policy.id);
+      return true;
+    } catch (cause) {
+      if (!(cause instanceof CommandError)) throw cause;
+      const truncatedFailure = cause.message.slice(0, 2000);
+      await db
+        .update(changeTable)
+        .set({ failure: truncatedFailure })
+        .where(
+          and(
+            eq(changeTable.id, changeID),
+            eq(changeTable.state, "active"),
+            query`${changeTable.failure} IS DISTINCT FROM ${truncatedFailure}`,
+          ),
+        );
+      return false;
+    }
+  }
+
+  async function settleIntegratedReviewOutcome(change: DeliveryChange): Promise<void> {
+    const [review] = await db
+      .select({ state: candidateReview.state })
+      .from(candidateReview)
+      .innerJoin(verificationTable, eq(verificationTable.id, candidateReview.verificationId))
+      .where(
+        and(
+          eq(candidateReview.changeId, change.id),
+          eq(candidateReview.commitSha, query`${change.commitSHA}`),
+          eq(candidateReview.baseSha, change.baseSHA),
+          eq(verificationTable.state, "succeeded"),
+        ),
+      )
+      .orderBy(desc(candidateReview.createdAt), desc(candidateReview.ordinal))
+      .limit(1);
+    if (review?.state === "passed") {
+      const policy = await coordination.activePolicy(change.projectID);
+      if (policy && (await tryDelegatedApproval(change.id, policy))) return;
+      await db
+        .update(changeTable)
+        .set({
+          deliveryWaitingSha: change.commitSHA,
+          deliveryWaitingPolicyId: policy?.id ?? null,
+        })
+        .where(
+          and(
+            eq(changeTable.id, change.id),
+            eq(changeTable.state, "active"),
+            query`ROW(${changeTable.deliveryWaitingSha},${changeTable.deliveryWaitingPolicyId}) IS DISTINCT FROM ROW(${change.commitSHA}::text,${policy?.id ?? null}::uuid)`,
+          ),
+        );
+      await coordination.release(change.id);
+    } else if (review && !["pending", "running"].includes(review.state)) {
+      await coordination.release(change.id);
+    }
+  }
+
+  async function runReconcile(initial: DeliveryChange): Promise<void> {
+    let change = initial;
+    if (await settleInactiveOrDeliveredChange(change)) return;
+    if (integration) {
+      const claimed = await claimIntegrationSlot(change, integration);
+      if (!claimed) return;
+      change = claimed;
+    }
+    const pull = await ensurePullRequest(db, forge, allowedOwner, change);
+    if (!pull) return;
+    if (await hasPendingOrActiveMerge(change.id)) {
+      await reconcileExistingMerge(change, pull.repository);
+      return;
+    }
+    await verificationChecks.ensure(change, pull.repository, pull.pullRequest);
+    if (pull.pullRequest.headSha === change.commitSHA && !pull.pullRequest.merged) {
+      await ensureReview(change);
+    }
+    if (integration) {
+      await settleIntegratedReviewOutcome(change);
+    }
+  }
+
+  async function reconcilePass(changeID: string) {
+    try {
+      const initialChange = await changeRow(changeID);
+      if (!initialChange) return;
+      if (integration) {
+        await withTryAdvisoryLock(
+          database,
+          `delivery-project:${initialChange.projectID}`,
+          async () => {
+            // The snapshot used to find the immutable Project is not authority for
+            // source or merge work after another process finished reconciliation.
+            const refreshed = await changeRow(changeID);
+            if (!refreshed) return;
+            await runReconcile(refreshed);
+          },
+          { hash: "64" },
+        );
+      } else {
+        await runReconcile(initialChange);
       }
     } catch (cause) {
       if (integration) await coordination.release(changeID);
@@ -293,15 +368,6 @@ export function createDeliveryController(
             query`${changeTable.failure} IS DISTINCT FROM ${message}`,
           ),
         );
-    } finally {
-      if (projectLock) {
-        try {
-          if (projectLockID)
-            await projectLock`SELECT pg_advisory_unlock(hashtextextended(${projectLockID},0))`;
-        } finally {
-          await projectLock.end();
-        }
-      }
     }
   }
 
@@ -348,7 +414,7 @@ export function createDeliveryController(
       deliveryPolicyID?: string,
     ) {
       await approveDelivery(
-        { database, db, forge, coordination, integration, reconcile },
+        { database, db, forge, coordination, integration, reconcile, access },
         changeID,
         userID,
         monitoringIncidentID,

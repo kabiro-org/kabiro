@@ -3,7 +3,7 @@ import type { ProjectAgentEvalView } from "#domain/project/agents";
 import { formatPlural, t } from "../i18n/client";
 import { Icon } from "../icon";
 import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Input, Textarea } from "../ui/input";
 import { type ParsedEvalCase, parseEvalImportText } from "./format";
 
 export function AgentStudioEvalsPane(props: {
@@ -272,14 +272,14 @@ export function AgentStudioEvalsPane(props: {
                 </div>
               </div>
 
-              <textarea
+              <Textarea
                 rows={5}
                 class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 font-mono text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
                 placeholder={t("desktop.agentsEvalsImportPlaceholder")}
                 value={importText()}
                 disabled={importing()}
-                onInput={(e) => {
-                  setImportText(e.currentTarget.value);
+                onValueChange={(value) => {
+                  setImportText(value);
                   setImportError("");
                 }}
               />

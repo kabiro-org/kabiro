@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
@@ -29,9 +30,20 @@ export function validRuntimeSourceCapability(attemptID: string, candidate: strin
   );
 }
 
-export async function resolveRepositoryRevision(repositoryURL: string, branch: string) {
+export type RuntimeForgeConfig = {
+  apiURL: string;
+  token: string;
+  owner: string;
+  publicURL?: string;
+};
+
+export async function resolveRepositoryRevision(
+  repositoryURL: string,
+  branch: string,
+  forgeConfig?: RuntimeForgeConfig,
+) {
   if (!repositoryURL.startsWith("file://")) {
-    const repository = configuredRepository(repositoryURL);
+    const repository = configuredRepository(repositoryURL, forgeConfig);
     const forge = createForgejoClient({ apiURL: repository.apiURL, token: repository.token });
     const current = await forge.getBranch(
       { owner: repository.owner, name: repository.name },
@@ -87,10 +99,11 @@ export async function prepareRuntimeRepository(
   attemptID: string,
   repositoryURL: string,
   revision: string,
+  forgeConfig?: RuntimeForgeConfig,
 ) {
   const source = new URL(repositoryURL);
   if (source.protocol !== "file:") {
-    configuredRepository(repositoryURL);
+    configuredRepository(repositoryURL, forgeConfig);
     return repositoryURL;
   }
   const destination = runtimeSourcePath(attemptID);
@@ -118,90 +131,56 @@ export async function prepareRuntimeRepository(
   return `file://${destination}`;
 }
 
-export async function serveRuntimeRepository(
+function matchesGitServiceRequest(
+  method: string,
+  suffix: string,
+  search: string,
+  service: "git-upload-pack" | "git-receive-pack",
+) {
+  if (suffix === "/info/refs") return method === "GET" && search === `?service=${service}`;
+  if (suffix === `/${service}`) return method === "POST" && search === "";
+  return false;
+}
+
+async function proxyForgeGitRepository(
   request: Request,
   repositoryURL: string,
-  prefix: string,
-  options?: { allowPush?: boolean },
+  requestedSuffix: string,
+  search: string,
+  forgeConfig?: RuntimeForgeConfig,
 ) {
-  const repository = new URL(repositoryURL);
-  const requestURL = new URL(request.url);
-  const requestedSuffix = requestURL.pathname.slice(prefix.length);
-  const isUploadPack =
-    (requestedSuffix === "/info/refs" &&
-      request.method === "GET" &&
-      requestURL.search === "?service=git-upload-pack") ||
-    (requestedSuffix === "/git-upload-pack" &&
-      request.method === "POST" &&
-      requestURL.search === "");
-  const isReceivePack =
-    Boolean(options?.allowPush) &&
-    ((requestedSuffix === "/info/refs" &&
-      request.method === "GET" &&
-      requestURL.search === "?service=git-receive-pack") ||
-      (requestedSuffix === "/git-receive-pack" &&
-        request.method === "POST" &&
-        requestURL.search === ""));
-  if (!isUploadPack && !isReceivePack) return new Response(null, { status: 403 });
-  if (repository.protocol !== "file:") {
-    const configured = configuredRepository(repositoryURL);
-    const target = new URL(
-      `/${encodeURIComponent(configured.owner)}/${encodeURIComponent(configured.name)}.git`,
-      new URL(configured.apiURL).origin,
-    );
-    target.pathname += requestedSuffix;
-    target.search = requestURL.search;
-    const contentEncoding = request.headers.get("content-encoding");
-    const gitProtocol = request.headers.get("git-protocol");
-    const response = await fetch(target, {
-      method: request.method,
-      headers: {
-        authorization: `Basic ${Buffer.from(`kabiro:${configured.token}`).toString("base64")}`,
-        "content-type":
-          request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
-        ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
-        ...(gitProtocol !== null ? { "git-protocol": gitProtocol } : {}),
-      },
-      ...(request.method === "POST" ? { body: request.body } : {}),
-      redirect: "manual",
-      signal: AbortSignal.timeout(60_000),
-    });
-    if (!response.ok) return new Response(null, { status: 503 });
-    return new Response(response.body, {
-      headers: {
-        "content-type": response.headers.get("content-type") ?? "application/octet-stream",
-        "cache-control": "no-store",
-      },
-    });
-  }
-  const repositoryPath = decodeURIComponent(repository.pathname);
-  const url = new URL(request.url);
-  const suffix = url.pathname.slice(prefix.length) || "/";
-  const body = request.method === "GET" ? undefined : await request.arrayBuffer();
-  const { HOME, PATH } = process.env;
-  const child = Bun.spawn(["git", "http-backend"], {
-    env: {
-      PATH,
-      HOME,
-      GIT_PROJECT_ROOT: dirname(repositoryPath),
-      GIT_HTTP_EXPORT_ALL: "1",
-      PATH_INFO: `/${repositoryPath.split("/").at(-1)}${suffix}`,
-      QUERY_STRING: url.search.slice(1),
-      REQUEST_METHOD: request.method,
-      CONTENT_TYPE: request.headers.get("content-type") ?? "",
-      CONTENT_LENGTH: body ? String(body.byteLength) : "0",
-      REMOTE_USER: "kabiro-runtime",
+  const configured = configuredRepository(repositoryURL, forgeConfig);
+  const target = new URL(
+    `/${encodeURIComponent(configured.owner)}/${encodeURIComponent(configured.name)}.git`,
+    new URL(configured.apiURL).origin,
+  );
+  target.pathname += requestedSuffix;
+  target.search = search;
+  const contentEncoding = request.headers.get("content-encoding");
+  const gitProtocol = request.headers.get("git-protocol");
+  const response = await fetch(target, {
+    method: request.method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`kabiro:${configured.token}`).toString("base64")}`,
+      "content-type":
+        request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
+      ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
+      ...(gitProtocol !== null ? { "git-protocol": gitProtocol } : {}),
     },
-    stdin: body ? new Uint8Array(body) : "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+    ...(request.method === "POST" ? { body: request.body } : {}),
+    redirect: "manual",
+    signal: AbortSignal.timeout(60_000),
   });
-  const [output, error, exitCode] = await Promise.all([
-    new Response(child.stdout).arrayBuffer(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  if (exitCode !== 0) throw new Error(`Git HTTP backend failed: ${error}`);
+  if (!response.ok) return new Response(null, { status: 503 });
+  return new Response(response.body, {
+    headers: {
+      "content-type": response.headers.get("content-type") ?? "application/octet-stream",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function parseGitCgiResponse(output: ArrayBuffer) {
   const bytes = new Uint8Array(output);
   const divider = Buffer.from(bytes).indexOf("\r\n\r\n");
   if (divider < 0) throw new Error("Git HTTP backend returned no CGI headers");
@@ -218,19 +197,83 @@ export async function serveRuntimeRepository(
   }
   return new Response(bytes.subarray(divider + 4), { status, headers });
 }
-function configuredRepository(repositoryURL: string) {
-  const apiURL = process.env["KABIRO_FORGEJO_API_URL"];
-  const token = process.env["KABIRO_FORGEJO_TOKEN"];
-  const owner = process.env["KABIRO_FORGEJO_OWNER"];
+
+export async function serveRuntimeRepository(
+  request: Request,
+  repositoryURL: string,
+  prefix: string,
+  options?: { allowPush?: boolean; forgeConfig?: RuntimeForgeConfig },
+) {
+  const repository = new URL(repositoryURL);
+  const requestURL = new URL(request.url);
+  const requestedSuffix = requestURL.pathname.slice(prefix.length);
+  const isUploadPack = matchesGitServiceRequest(
+    request.method,
+    requestedSuffix,
+    requestURL.search,
+    "git-upload-pack",
+  );
+  const isReceivePack =
+    Boolean(options?.allowPush) &&
+    matchesGitServiceRequest(
+      request.method,
+      requestedSuffix,
+      requestURL.search,
+      "git-receive-pack",
+    );
+  if (!isUploadPack && !isReceivePack) return new Response(null, { status: 403 });
+  if (repository.protocol !== "file:") {
+    return proxyForgeGitRepository(
+      request,
+      repositoryURL,
+      requestedSuffix,
+      requestURL.search,
+      options?.forgeConfig,
+    );
+  }
+  const repositoryPath = decodeURIComponent(repository.pathname);
+  const suffix = requestedSuffix || "/";
+  const body = request.method === "GET" ? undefined : await request.arrayBuffer();
+  const { HOME, PATH } = process.env;
+  const child = Bun.spawn(["git", "http-backend"], {
+    env: {
+      PATH,
+      HOME,
+      GIT_PROJECT_ROOT: dirname(repositoryPath),
+      GIT_HTTP_EXPORT_ALL: "1",
+      PATH_INFO: `/${repositoryPath.split("/").at(-1)}${suffix}`,
+      QUERY_STRING: requestURL.search.slice(1),
+      REQUEST_METHOD: request.method,
+      CONTENT_TYPE: request.headers.get("content-type") ?? "",
+      CONTENT_LENGTH: body ? String(body.byteLength) : "0",
+      REMOTE_USER: "kabiro-runtime",
+    },
+    stdin: body ? new Uint8Array(body) : "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [output, error, exitCode] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (exitCode !== 0) throw new Error(`Git HTTP backend failed: ${error}`);
+  return parseGitCgiResponse(output);
+}
+function configuredRepository(repositoryURL: string, forgeConfig?: RuntimeForgeConfig) {
+  const apiURL = forgeConfig?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
+  const token = forgeConfig?.token ?? process.env["KABIRO_FORGEJO_TOKEN"];
+  const owner = forgeConfig?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
+  const publicURL = forgeConfig?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
   if (!apiURL || !token || !owner)
     throw new Error("Project repository is outside the configured forge");
   try {
     const repository = boundForgeRepositoryFromURL(repositoryURL, {
       apiURL,
       owner,
-      publicURL: process.env["KABIRO_FORGEJO_PUBLIC_URL"],
+      publicURL,
     });
-    return { apiURL, token, ...repository };
+    return { apiURL, token, publicURL, ...repository };
   } catch {
     throw new Error("Project repository is outside the configured forge");
   }
@@ -248,14 +291,15 @@ export async function initializeSourceCheckout(
     revision: string;
     branch: string;
   },
+  forgeConfig?: RuntimeForgeConfig,
 ) {
   const repository = source.repositoryURL.startsWith("file://")
     ? undefined
-    : configuredRepository(source.repositoryURL);
+    : configuredRepository(source.repositoryURL, forgeConfig);
   const path = repository ? `/${repository.owner}/${repository.name}.git` : "";
   const repositoryURL = repository ? new URL(path, repository.apiURL).href : source.repositoryURL;
   const originURL = repository
-    ? new URL(path, process.env["KABIRO_FORGEJO_PUBLIC_URL"] ?? repository.apiURL).href
+    ? new URL(path, repository.publicURL ?? repository.apiURL).href
     : source.repositoryURL;
   const result = await runEnvironmentCommand(
     [binary, "source-initialize"],
@@ -283,5 +327,3 @@ export async function initializeSourceCheckout(
       "Initial Source checkout failed; its original initialization intent was retained",
     );
 }
-
-import { createHmac, timingSafeEqual } from "node:crypto";

@@ -4,6 +4,7 @@ import { plainErrorMessage } from "../command-error";
 import { t } from "../i18n/client";
 import { getAuthenticationState } from "../server-functions/access";
 import { type ServerValue, serverCall } from "../server-functions/result";
+import { Input } from "../ui/input";
 
 export function FreshAuthentication(props: {
   active?: boolean | undefined;
@@ -110,7 +111,7 @@ export function FreshAuthentication(props: {
             >
               <label class="control-field">
                 {t("settingsCore.reauthPasswordLabel")}
-                <input
+                <Input
                   name="password"
                   type="password"
                   autocomplete="current-password"

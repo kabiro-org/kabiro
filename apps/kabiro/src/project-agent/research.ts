@@ -1,7 +1,6 @@
 import { and, asc, desc, eq, exists, gt, isNull, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { attachmentIDs } from "#domain/conversation/attachments";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import {
   administrator,
@@ -13,6 +12,7 @@ import {
   ticketDependency,
   ticketDocumentRevision,
 } from "#db/schema";
+import { attachmentIDs } from "#domain/conversation/attachments";
 import { createAccessController } from "../access/api";
 import { CommandError } from "../command-error";
 
@@ -51,6 +51,18 @@ export const researchDocument = researchHit.extend({
 });
 type Database = ReturnType<typeof createDatabase>;
 type Source = z.infer<typeof researchSource>;
+type ResearchAccess = Pick<ReturnType<typeof createAccessController>, "requireProject">;
+
+const fallbackResearchAccess = new WeakMap<Database["db"], ResearchAccess>();
+
+function defaultResearchAccess(database: Database): ResearchAccess {
+  let controller = fallbackResearchAccess.get(database.db);
+  if (!controller) {
+    controller = createAccessController(database);
+    fallbackResearchAccess.set(database.db, controller);
+  }
+  return controller;
+}
 
 export function researchQuery(value: string) {
   return value.normalize("NFKC").trim().slice(0, 500);
@@ -62,8 +74,9 @@ export async function searchResearch(
   userID: string,
   query: string,
   source?: Source,
+  access?: ResearchAccess,
 ) {
-  await createAccessController(database).requireProject(userID, projectID);
+  await (access ?? defaultResearchAccess(database)).requireProject(userID, projectID);
   const text = researchQuery(query);
   if (!/[\p{L}\p{N}]/u.test(text)) return [];
   // Each branch keeps its indexed predicate. No generic search engine or code copy.

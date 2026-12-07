@@ -20,6 +20,7 @@ import { RichDocumentSurface } from "../editor/rich-document-surface";
 import { t } from "../i18n/client";
 import { retainAttachmentDraft } from "../server-functions/attachments";
 import { serverCall } from "../server-functions/result";
+import { Textarea } from "../ui/input";
 import { TicketActionBar } from "./ticket-action-bar";
 
 export function TicketDraftWorkspace(props: {
@@ -208,7 +209,7 @@ export function TicketDraftWorkspace(props: {
       >
         <div class="ticket-document relative mx-auto w-[min(var(--document-width),100%)] px-[var(--document-padding-inline)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4">
           <header class="ticket-document-heading workspace-heading mb-3 border-b border-line-subtle pb-4 [&>.ticket-document-notice]:mt-2">
-            <textarea
+            <Textarea
               class="ticket-draft-title workspace-heading-title m-0 block min-h-[var(--control-height)] w-auto resize-none overflow-hidden rounded-xs border-0 bg-transparent px-0 py-1 font-sans text-xl font-medium leading-[var(--leading-label)] text-ink shadow-none [field-sizing:content] [overflow-wrap:anywhere] max-[520px]:basis-full"
               aria-label={t("tickets.ticketTitleLabel")}
               placeholder={t("tickets.draftTitlePlaceholder")}
@@ -218,9 +219,8 @@ export function TicketDraftWorkspace(props: {
               onKeyDown={(event) => {
                 if (event.key === "Enter") event.preventDefault();
               }}
-              onInput={(event) => {
-                const flat = event.currentTarget.value.replace(/\s*\n+\s*/g, " ");
-                if (flat !== event.currentTarget.value) event.currentTarget.value = flat;
+              onValueChange={(next) => {
+                const flat = next.replace(/\s*\n+\s*/g, " ");
                 retain({ title: flat });
               }}
             />

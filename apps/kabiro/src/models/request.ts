@@ -23,6 +23,25 @@ type Frame = {
   update?: Update;
 };
 
+function nextContainerFrame(parent: Frame | undefined, isObject: boolean): Frame {
+  let scope: Scope = "other";
+  let update = parent?.update;
+  if (!parent) {
+    scope = isObject ? "root" : "other";
+  } else if (parent.scope === "root" && parent.key === "reasoning" && isObject) {
+    scope = "reasoning";
+  } else if (parent.scope === "root" && parent.key === "input" && !isObject) {
+    scope = "input";
+  } else if (parent.scope === "input" && isObject) {
+    scope = "item";
+    update = { reasoning: false };
+  } else if (parent.scope === "item" && parent.key === "reasoning" && isObject) {
+    scope = "item-reasoning";
+    if (update) update.reasoning = true;
+  }
+  return { scope, key: "", seen: new Set(), ...(update ? { update } : {}) };
+}
+
 // Inspect only execution-control fields. Screenshots, tool results and message
 // strings pass through unchanged, without constructing their object tree.
 function envelope(expectedReasoning: string | null) {
@@ -43,80 +62,86 @@ function envelope(expectedReasoning: string | null) {
       : frame.scope === "item"
         ? ["type", "reasoning"].includes(frame.key)
         : ["reasoning", "item-reasoning"].includes(frame.scope) && frame.key === "effort";
+
+  function handleStartContainer(parent: Frame | undefined, isObject: boolean) {
+    if (stack.length >= 256) invalid();
+    if (!parent) rootObject = isObject;
+    stack.push(nextContainerFrame(parent, isObject));
+  }
+
+  function handleEndContainer() {
+    const frame = stack.pop();
+    if (frame?.scope === "item" && frame.update?.type === "configuration_update")
+      changedReasoning ||= !frame.update.reasoning || frame.update.effort !== expectedReasoning;
+  }
+
+  function handleEndKey(parent: Frame | undefined) {
+    if (!parent) return invalid();
+    parent.key = text;
+    if (controlled(parent)) {
+      if (parent.seen.has(text)) invalid();
+      parent.seen.add(text);
+    }
+    key = false;
+  }
+
+  function handleStringChunk(value: string) {
+    if (key) {
+      if (text.length + value.length > 65_536) invalid();
+      text += value;
+      return;
+    }
+    if (!capture) return;
+    // Admitted model IDs and reasoning/type names are small. Discard
+    // oversized control values, never a message or image.
+    if (text.length + value.length > 256) {
+      text = "";
+      capture = false;
+    } else {
+      text += value;
+    }
+  }
+
+  function handleEndString(parent: Frame | undefined) {
+    if (capture && parent) {
+      if (parent.scope === "root" && parent.key === "model") model = text;
+      if (parent.scope === "reasoning" && parent.key === "effort") effort = text;
+      if (parent.scope === "item" && parent.key === "type" && parent.update)
+        parent.update.type = text;
+      if (parent.scope === "item-reasoning" && parent.key === "effort" && parent.update)
+        parent.update.effort = text;
+    }
+    capture = false;
+  }
+
   return {
     token(token: Token) {
       const parent = stack.at(-1);
       switch (token.name) {
         case "startObject":
-        case "startArray": {
-          if (stack.length >= 256) invalid();
-          const object = token.name === "startObject";
-          let scope: Scope = "other";
-          let update = parent?.update;
-          if (!parent) {
-            rootObject = object;
-            scope = object ? "root" : "other";
-          } else if (parent.scope === "root" && parent.key === "reasoning" && object)
-            scope = "reasoning";
-          else if (parent.scope === "root" && parent.key === "input" && !object) scope = "input";
-          else if (parent.scope === "input" && object) {
-            scope = "item";
-            update = { reasoning: false };
-          } else if (parent.scope === "item" && parent.key === "reasoning" && object) {
-            scope = "item-reasoning";
-            if (update) update.reasoning = true;
-          }
-          stack.push({ scope, key: "", seen: new Set(), ...(update ? { update } : {}) });
+        case "startArray":
+          handleStartContainer(parent, token.name === "startObject");
           break;
-        }
         case "endObject":
-        case "endArray": {
-          const frame = stack.pop();
-          if (frame?.scope === "item" && frame.update?.type === "configuration_update")
-            changedReasoning ||=
-              !frame.update.reasoning || frame.update.effort !== expectedReasoning;
+        case "endArray":
+          handleEndContainer();
           break;
-        }
         case "startKey":
           key = true;
           text = "";
           break;
         case "endKey":
-          if (!parent) return invalid();
-          parent.key = text;
-          if (controlled(parent)) {
-            if (parent.seen.has(text)) invalid();
-            parent.seen.add(text);
-          }
-          key = false;
+          handleEndKey(parent);
           break;
         case "startString":
           text = "";
           capture = !!parent && controlled(parent);
           break;
         case "stringChunk":
-          if (key) {
-            if (text.length + token.value.length > 65_536) invalid();
-            text += token.value;
-          } else if (capture) {
-            // Admitted model IDs and reasoning/type names are small. Discard
-            // oversized control values, never a message or image.
-            if (text.length + token.value.length > 256) {
-              text = "";
-              capture = false;
-            } else text += token.value;
-          }
+          handleStringChunk(token.value);
           break;
         case "endString":
-          if (capture && parent) {
-            if (parent.scope === "root" && parent.key === "model") model = text;
-            if (parent.scope === "reasoning" && parent.key === "effort") effort = text;
-            if (parent.scope === "item" && parent.key === "type" && parent.update)
-              parent.update.type = text;
-            if (parent.scope === "item-reasoning" && parent.key === "effort" && parent.update)
-              parent.update.effort = text;
-          }
-          capture = false;
+          handleEndString(parent);
           break;
       }
     },

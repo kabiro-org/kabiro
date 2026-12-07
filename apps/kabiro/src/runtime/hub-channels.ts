@@ -225,6 +225,183 @@ export class RuntimeChannelState {
     return current.get(socket.data.attemptID) === socket;
   }
 
+  #recordTerminalStatus(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    message: ConnectorMessage,
+    checkBrowserApps: (attemptID: string) => void,
+  ) {
+    if (socket.data.kind !== "connector") return;
+    if (
+      message.type !== "status" ||
+      !["stopped", "failed", "cleanup-failed"].includes(message.phase ?? "")
+    )
+      return;
+    this.terminalSockets.add(socket);
+    checkBrowserApps(socket.data.attemptID);
+    if (
+      socket.data.role === "parent" &&
+      message.phase === "failed" &&
+      this.sourceParents.has(socket)
+    )
+      this.failedSourceParents.add(socket);
+    else this.failedSourceParents.delete(socket);
+  }
+
+  #recordValidCommandCount(attemptID: string, count: unknown) {
+    if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0 && count <= 8)
+      this.commandCounts.set(attemptID, count);
+  }
+
+  #clearDisconnectTimer(attemptID: string, role: "parent" | "child") {
+    const key = `${attemptID}:${role}`;
+    const timer = this.disconnectTimers.get(key);
+    if (timer) clearTimeout(timer);
+    this.disconnectTimers.delete(key);
+  }
+
+  #handleChildHello(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    attemptID: string,
+    message: ConnectorMessage,
+    checkBrowserApps: (attemptID: string) => void,
+  ) {
+    this.readyChildren.add(socket);
+    const activity = this.#activity.get(attemptID);
+    if (activity) {
+      activity.terminals = null;
+      activity.busyTerminals = null;
+      activity.revision = -1;
+    }
+    this.observeTerminals(attemptID, message);
+    this.commandCounts.set(attemptID, message.commandCount ?? 0);
+    this.#clearDisconnectTimer(attemptID, "child");
+    const setup = this.#processes.get(attemptID)?.get("setup");
+    this.#processes.delete(attemptID);
+    if (setup) this.#processes.set(attemptID, new Map([["setup", setup]]));
+    this.processEvents.changed(attemptID);
+    const channels = new Set<string>();
+    const targets = new Map<string, string>();
+    for (const channel of message.channels ?? []) {
+      if (channel.kind === "app" && isAppProcessName(channel.name)) {
+        channels.add(channel.name);
+        if (typeof channel.target === "string") targets.set(channel.name, channel.target);
+      }
+    }
+    this.#appChannels.set(attemptID, channels);
+    this.appTargets.set(attemptID, targets);
+    checkBrowserApps(attemptID);
+    if (this.ready(attemptID)) {
+      this.#notifyWaiters(attemptID);
+      this.observeStatus(socket, "ready");
+    }
+  }
+
+  #handleChildMessage(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    attemptID: string,
+    message: ConnectorMessage,
+    checkBrowserApps: (attemptID: string) => void,
+  ): boolean {
+    if (message.type === "hello" && message.role === "child") {
+      this.#handleChildHello(socket, attemptID, message, checkBrowserApps);
+      return true;
+    }
+    if (message.type === "terminal-state") {
+      this.observeTerminals(attemptID, message);
+      this.#recordValidCommandCount(attemptID, message.commandCount);
+      return true;
+    }
+    if (message.type === "command-state") {
+      this.#recordValidCommandCount(attemptID, message.commandCount);
+      if (message.data && message.data.length <= 16_384)
+        for (const listener of this.commandListeners) listener(attemptID, message.data);
+      return true;
+    }
+    if (message.type === "status" && message.phase) {
+      this.observeStatus(socket, message.phase, message.error);
+      return true;
+    }
+    return false;
+  }
+
+  #handleProcessState(
+    attemptID: string,
+    role: "parent" | "child",
+    processName: string,
+    message: ConnectorMessage,
+  ): boolean {
+    if (
+      message.type !== "process-state" ||
+      (message.processState !== "starting" &&
+        message.processState !== "running" &&
+        message.processState !== "stopping" &&
+        message.processState !== "stopped" &&
+        message.processState !== "failed")
+    )
+      return false;
+    const process = this.#process(attemptID, processName);
+    if (!process) return true;
+    const wasRunning = process.state === "running";
+    process.state = message.processState;
+    if (role === "child" && message.processState === "running" && !wasRunning)
+      for (const listener of this.#appRunning) listener(attemptID, processName);
+    if (processName === "setup") {
+      process.label = "Project setup";
+    } else if (message.processLabel?.trim() && message.processLabel.length <= 64) {
+      process.label = message.processLabel;
+    }
+    if (message.startedAt && !Number.isNaN(Date.parse(message.startedAt))) {
+      process.startedAt = message.startedAt;
+    } else {
+      delete process.startedAt;
+    }
+    if (typeof message.exitCode === "number" && Number.isSafeInteger(message.exitCode)) {
+      process.exitCode = message.exitCode;
+    } else delete process.exitCode;
+    this.processEvents.changed(attemptID);
+    return true;
+  }
+
+  #handleProcessOutput(attemptID: string, processName: string, data: string) {
+    const process = this.#process(attemptID, processName);
+    if (!process) return;
+    const output = Buffer.from(data, "base64").toString("utf8");
+    const combined = `${process.output}${output}`;
+    const tail = combined.slice(-(32 << 10));
+    process.output =
+      processName === "setup" && combined.length > tail.length
+        ? tail.replace(/^[^\n]*\n?/, "")
+        : tail;
+    this.processEvents.changed(attemptID);
+  }
+
+  #handleParentHello(
+    socket: ServerWebSocket<RuntimeSocketData>,
+    attemptID: string,
+    message: ConnectorMessage,
+  ) {
+    if (
+      message.channels?.some((channel) => channel.name === "source" && channel.kind === "source")
+    ) {
+      this.sourceParents.add(socket);
+      const epoch = message["sourceEpoch"];
+      if (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch > 0)
+        this.sourceEpochs.set(socket, epoch);
+      else this.sourceEpochs.delete(socket);
+    } else {
+      this.sourceParents.delete(socket);
+      this.sourceEpochs.delete(socket);
+    }
+    this.#clearDisconnectTimer(attemptID, "parent");
+    if (this.ready(attemptID)) {
+      this.#notifyWaiters(attemptID);
+      this.observeStatus(socket, "ready");
+    } else if (this.sourceParents.has(socket)) {
+      this.observeStatus(socket, "source-ready");
+    }
+    this.#notifyWaiters(attemptID);
+  }
+
   /**
    * Handles connector lifecycle, terminal, command, process, and hello/status
    * messages. Returns true if the message was fully consumed.
@@ -235,167 +412,34 @@ export class RuntimeChannelState {
     checkBrowserApps: (attemptID: string) => void,
   ): boolean {
     if (socket.data.kind !== "connector") return false;
-    if (
-      message.type === "status" &&
-      ["stopped", "failed", "cleanup-failed"].includes(message.phase ?? "")
-    ) {
-      this.terminalSockets.add(socket);
-      checkBrowserApps(socket.data.attemptID);
-      if (
-        socket.data.role === "parent" &&
-        message.phase === "failed" &&
-        this.sourceParents.has(socket)
-      )
-        this.failedSourceParents.add(socket);
-      else this.failedSourceParents.delete(socket);
-    }
-    if (socket.data.role === "child" && message.type === "hello" && message.role === "child") {
-      this.readyChildren.add(socket);
-      const activity = this.#activity.get(socket.data.attemptID);
-      if (activity) {
-        activity.terminals = null;
-        activity.busyTerminals = null;
-        activity.revision = -1;
-      }
-      this.observeTerminals(socket.data.attemptID, message);
-      this.commandCounts.set(socket.data.attemptID, message.commandCount ?? 0);
-      const timer = this.disconnectTimers.get(`${socket.data.attemptID}:child`);
-      if (timer) clearTimeout(timer);
-      this.disconnectTimers.delete(`${socket.data.attemptID}:child`);
-      const setup = this.#processes.get(socket.data.attemptID)?.get("setup");
-      this.#processes.delete(socket.data.attemptID);
-      if (setup) this.#processes.set(socket.data.attemptID, new Map([["setup", setup]]));
-      this.processEvents.changed(socket.data.attemptID);
-      const channels = new Set<string>();
-      const targets = new Map<string, string>();
-      for (const channel of message.channels ?? []) {
-        if (channel.kind === "app" && isAppProcessName(channel.name)) {
-          channels.add(channel.name);
-          if (typeof channel.target === "string") targets.set(channel.name, channel.target);
-        }
-      }
-      this.#appChannels.set(socket.data.attemptID, channels);
-      this.appTargets.set(socket.data.attemptID, targets);
-      checkBrowserApps(socket.data.attemptID);
-      if (this.ready(socket.data.attemptID)) {
-        this.#notifyWaiters(socket.data.attemptID);
-        this.observeStatus(socket, "ready");
-      }
+    const { attemptID, role } = socket.data;
+    this.#recordTerminalStatus(socket, message, checkBrowserApps);
+    if (role === "child" && this.#handleChildMessage(socket, attemptID, message, checkBrowserApps))
       return true;
-    }
-    if (socket.data.role === "child" && message.type === "terminal-state") {
-      this.observeTerminals(socket.data.attemptID, message);
-      if (
-        typeof message.commandCount === "number" &&
-        Number.isSafeInteger(message.commandCount) &&
-        message.commandCount >= 0 &&
-        message.commandCount <= 8
-      )
-        this.commandCounts.set(socket.data.attemptID, message.commandCount);
-      return true;
-    }
-    if (socket.data.role === "child" && message.type === "command-state") {
-      if (
-        typeof message.commandCount === "number" &&
-        Number.isSafeInteger(message.commandCount) &&
-        message.commandCount >= 0 &&
-        message.commandCount <= 8
-      )
-        this.commandCounts.set(socket.data.attemptID, message.commandCount);
-      if (message.data && message.data.length <= 16_384)
-        for (const listener of this.commandListeners) listener(socket.data.attemptID, message.data);
-      return true;
-    }
-    if (socket.data.role === "child" && message.type === "status" && message.phase) {
-      this.observeStatus(socket, message.phase, message.error);
-      return true;
-    }
     const processName = (
-      socket.data.role === "parent"
+      role === "parent"
         ? message.process === "setup"
         : isAppProcessName(message.process)
     )
       ? message.process
       : undefined;
-    if (
-      processName &&
-      message.type === "process-state" &&
-      (message.processState === "starting" ||
-        message.processState === "running" ||
-        message.processState === "stopping" ||
-        message.processState === "stopped" ||
-        message.processState === "failed")
-    ) {
-      const process = this.#process(socket.data.attemptID, processName);
-      if (!process) return true;
-      const wasRunning = process.state === "running";
-      process.state = message.processState;
-      if (socket.data.role === "child" && message.processState === "running" && !wasRunning)
-        for (const listener of this.#appRunning) listener(socket.data.attemptID, processName);
-      if (processName === "setup") {
-        process.label = "Project setup";
-      } else if (message.processLabel?.trim() && message.processLabel.length <= 64) {
-        process.label = message.processLabel;
-      }
-      if (message.startedAt && !Number.isNaN(Date.parse(message.startedAt))) {
-        process.startedAt = message.startedAt;
-      } else {
-        delete process.startedAt;
-      }
-      if (typeof message.exitCode === "number" && Number.isSafeInteger(message.exitCode)) {
-        process.exitCode = message.exitCode;
-      } else delete process.exitCode;
-      this.processEvents.changed(socket.data.attemptID);
-      return true;
-    }
+    if (processName && this.#handleProcessState(attemptID, role, processName, message)) return true;
     if (
       processName &&
       message.type === "process-output" &&
       message.data &&
       message.data.length <= 48 << 10
     ) {
-      const process = this.#process(socket.data.attemptID, processName);
-      if (!process) return true;
-      const output = Buffer.from(message.data, "base64").toString("utf8");
-      const combined = `${process.output}${output}`;
-      const tail = combined.slice(-(32 << 10));
-      process.output =
-        processName === "setup" && combined.length > tail.length
-          ? tail.replace(/^[^\n]*\n?/, "")
-          : tail;
-      this.processEvents.changed(socket.data.attemptID);
+      this.#handleProcessOutput(attemptID, processName, message.data);
       return true;
     }
-    if (socket.data.role === "parent" && message.type === "status" && message.phase) {
-      const timer = this.disconnectTimers.get(`${socket.data.attemptID}:parent`);
-      if (timer) clearTimeout(timer);
-      this.disconnectTimers.delete(`${socket.data.attemptID}:parent`);
+    if (role === "parent" && message.type === "status" && message.phase) {
+      this.#clearDisconnectTimer(attemptID, "parent");
       this.observeStatus(socket, message.phase, message.error);
       return true;
     }
-    if (socket.data.role === "parent" && message.type === "hello" && message.role === "parent") {
-      if (
-        message.channels?.some((channel) => channel.name === "source" && channel.kind === "source")
-      ) {
-        this.sourceParents.add(socket);
-        const epoch = message["sourceEpoch"];
-        if (typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch > 0)
-          this.sourceEpochs.set(socket, epoch);
-        else this.sourceEpochs.delete(socket);
-      } else {
-        this.sourceParents.delete(socket);
-        this.sourceEpochs.delete(socket);
-      }
-      const timer = this.disconnectTimers.get(`${socket.data.attemptID}:parent`);
-      if (timer) clearTimeout(timer);
-      this.disconnectTimers.delete(`${socket.data.attemptID}:parent`);
-      if (this.ready(socket.data.attemptID)) {
-        this.#notifyWaiters(socket.data.attemptID);
-        this.observeStatus(socket, "ready");
-      } else if (this.sourceParents.has(socket)) {
-        this.observeStatus(socket, "source-ready");
-      }
-      this.#notifyWaiters(socket.data.attemptID);
+    if (role === "parent" && message.type === "hello" && message.role === "parent") {
+      this.#handleParentHello(socket, attemptID, message);
       return true;
     }
     return false;

@@ -179,6 +179,46 @@ export function createIdentityConfiguration(
         ),
       );
   }
+  async function extractSetupCommandID(request: Request) {
+    const body: unknown = await request
+      .clone()
+      .json()
+      .catch(() => null);
+    if (
+      body &&
+      typeof body === "object" &&
+      "setupCommandID" in body &&
+      typeof body.setupCommandID === "string"
+    )
+      return body.setupCommandID;
+    return null;
+  }
+  async function handleCandidateSSOSignIn(request: Request, setupCommandID: string) {
+    const session = await active.session(request);
+    if (!session?.systemManager)
+      return Response.json({ error: "System Manager access required" }, { status: 403 });
+    await active.requireFresh(request);
+    const row = await setup(z.uuid().parse(setupCommandID));
+    if (row.state !== "saved" || row.createdBy !== session.user.id)
+      throw new CommandError("conflict", "This sign-in check is no longer available");
+    await resume(row);
+    const candidate = candidates.get(row.id);
+    if (!candidate) throw new CommandError("unavailable", "Sign-in check is unavailable");
+    return candidate.auth.handler(request);
+  }
+  async function handleSSOCallback(request: Request) {
+    // Native state is bound to the candidate cookie. Never choose a candidate from callback body/query.
+    if (await active.matchesOAuthState(request)) return active.auth.handler(request);
+    const selected = [];
+    for (const entry of candidates)
+      if (await entry[1].matchesOAuthState(request)) selected.push(entry);
+    if (selected.length === 1 && selected[0]) {
+      const row = await setup(selected[0][0]);
+      if (row.state !== "saved") throw new CommandError("conflict", "Sign-in setup changed");
+      return selected[0][1].auth.handler(request);
+    }
+    return active.auth.handler(request);
+  }
   return {
     async bootstrap() {
       await active.bootstrap();
@@ -212,41 +252,10 @@ export function createIdentityConfiguration(
       await refresh();
       const path = new URL(request.url).pathname;
       if (path === "/api/auth/sign-in/sso" && request.method === "POST") {
-        const body: unknown = await request
-          .clone()
-          .json()
-          .catch(() => null);
-        if (
-          body &&
-          typeof body === "object" &&
-          "setupCommandID" in body &&
-          typeof body.setupCommandID === "string"
-        ) {
-          const session = await active.session(request);
-          if (!session?.systemManager)
-            return Response.json({ error: "System Manager access required" }, { status: 403 });
-          await active.requireFresh(request);
-          const row = await setup(z.uuid().parse(body.setupCommandID));
-          if (row.state !== "saved" || row.createdBy !== session.user.id)
-            throw new CommandError("conflict", "This sign-in check is no longer available");
-          await resume(row);
-          const candidate = candidates.get(row.id);
-          if (!candidate) throw new CommandError("unavailable", "Sign-in check is unavailable");
-          return candidate.auth.handler(request);
-        }
+        const setupCommandID = await extractSetupCommandID(request);
+        if (setupCommandID) return handleCandidateSSOSignIn(request, setupCommandID);
       }
-      // Native state is bound to the candidate cookie. Never choose a candidate from callback body/query.
-      if (path.startsWith("/api/auth/sso/callback/")) {
-        if (await active.matchesOAuthState(request)) return active.auth.handler(request);
-        const selected = [];
-        for (const entry of candidates)
-          if (await entry[1].matchesOAuthState(request)) selected.push(entry);
-        if (selected.length === 1 && selected[0]) {
-          const row = await setup(selected[0][0]);
-          if (row.state !== "saved") throw new CommandError("conflict", "Sign-in setup changed");
-          return selected[0][1].auth.handler(request);
-        }
-      }
+      if (path.startsWith("/api/auth/sso/callback/")) return handleSSOCallback(request);
       return active.auth.handler(request);
     },
     async session(request: Request) {

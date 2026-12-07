@@ -31,6 +31,37 @@ import {
   updateResponsibilityIn,
 } from "./ticket-attention";
 
+function defaultSourceTitle(source: AttentionSource): string {
+  if (source.target === "inputs") return "Project inputs";
+  if (source.conversationSpace === "system") return "System Studio thread";
+  if (source.conversationSpace === "agents") return "Agents Studio thread";
+  return "Personal Project chat";
+}
+
+function sourceIsVisibleToViewer(params: {
+  source: AttentionSource;
+  scope: ProjectScope;
+  foundTicket: { state: string; responsibleId: string | null } | undefined;
+  needsAction: boolean;
+  userID: string;
+  responsibleByScope: Map<string, { id: string; develop: boolean; manage: boolean }>;
+}): boolean {
+  const { source, scope, foundTicket, needsAction, userID, responsibleByScope } = params;
+  if (needsAction && foundTicket && ["done", "cancelled"].includes(foundTicket.state)) return false;
+  if (source.capability === "develop" && !scope.develop && source.authorID !== userID) return false;
+  if (source.capability === "manage" && !scope.manage) return false;
+  if (!needsAction) return true;
+  return receivesAttention({
+    viewer: { id: userID, develop: scope.develop, manage: scope.manage },
+    responsible: foundTicket?.responsibleId
+      ? responsibleByScope.get(`${scope.id}:${foundTicket.responsibleId}`)
+      : undefined,
+    capability: source.capability,
+    addressedTo: source.addressedTo,
+    authorID: source.authorID,
+  });
+}
+
 // The Inbox projects retained source records. It cannot approve, retry, dispatch,
 // or invent work. Resolved/superseded source state removes an obligation for all
 // recipients, independently of their personal read receipts.
@@ -113,19 +144,14 @@ async function listIn(transaction: DatabaseTransaction, userID: string): Promise
     const scope = scopes.get(source.projectId);
     const foundTicket = source.ticketId ? tickets.get(source.ticketId) : undefined;
     if (!scope || (source.ticketId && !foundTicket)) return;
-    if (needsAction && foundTicket && ["done", "cancelled"].includes(foundTicket.state)) return;
-    if (source.capability === "develop" && !scope.develop && source.authorID !== userID) return;
-    if (source.capability === "manage" && !scope.manage) return;
     if (
-      needsAction &&
-      !receivesAttention({
-        viewer: { id: userID, develop: scope.develop, manage: scope.manage },
-        responsible: foundTicket?.responsibleId
-          ? responsibleByScope.get(`${scope.id}:${foundTicket.responsibleId}`)
-          : undefined,
-        capability: source.capability,
-        addressedTo: source.addressedTo,
-        authorID: source.authorID,
+      !sourceIsVisibleToViewer({
+        source,
+        scope,
+        foundTicket,
+        needsAction,
+        userID,
+        responsibleByScope,
       })
     )
       return;
@@ -137,15 +163,7 @@ async function listIn(transaction: DatabaseTransaction, userID: string): Promise
       projectId: scope.id,
       projectName: scope.name,
       ticketId: source.ticketId,
-      ticketTitle:
-        foundTicket?.title ??
-        (source.target === "inputs"
-          ? "Project inputs"
-          : source.conversationSpace === "system"
-            ? "System Studio thread"
-            : source.conversationSpace === "agents"
-              ? "Agents Studio thread"
-              : "Personal Project chat"),
+      ticketTitle: foundTicket?.title ?? defaultSourceTitle(source),
       title: source.title,
       preview: source.preview,
       createdAt: (source.createdAt instanceof Date

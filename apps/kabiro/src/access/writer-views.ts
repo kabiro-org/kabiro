@@ -23,6 +23,50 @@ import {
   type WriterView,
 } from "./writer-decisions";
 
+function readPendingEditingRequestsIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  changeID: string,
+  writerEpoch: string,
+  userID: string,
+) {
+  return db
+    .select({
+      id: operation.id,
+      userID: authUser.id,
+      name: query<string>`left(${authUser.name},160)`,
+      epoch: query<number>`(${operation.payload}->>'writerEpoch')::bigint::float8`,
+    })
+    .from(operation)
+    .innerJoin(authUser, eq(authUser.id, operation.createdBy))
+    .where(
+      and(
+        eq(operation.kind, CHANGE_EDITING_REQUEST_KIND),
+        eq(operation.scopeType, "change"),
+        eq(operation.scopeId, changeID),
+        eq(query<string>`${operation.payload}->>'writerEpoch'`, writerEpoch),
+        eq(operation.state, "requested"),
+        or(
+          eq(query<string>`${operation.payload}->>'ownerId'`, userID),
+          eq(operation.createdBy, userID),
+        ),
+      ),
+    )
+    .orderBy(operation.createdAt, operation.id);
+}
+
+function buildWriterActorView(
+  writerState: WriterView["state"],
+  actor: { id: string; name: string; delegated: boolean; workState: string | null } | undefined,
+): WriterView["actor"] {
+  if (!["human", "agent", "agent-preparing"].includes(writerState)) return null;
+  return {
+    kind: writerState === "human" ? "human" : "agent",
+    user: actor ? { id: actor.id, name: actor.name } : null,
+    delegated: actor?.delegated ?? false,
+    workState: actor?.workState ?? null,
+  };
+}
+
 export async function readWriterView(
   database: WriterDatabase,
   activity: WriterActivity,
@@ -62,29 +106,7 @@ export async function readWriterView(
     if (writer.state !== "human") activity.clear(changeID);
     const requests =
       writer.state === "human"
-        ? await db
-            .select({
-              id: operation.id,
-              userID: authUser.id,
-              name: query<string>`left(${authUser.name},160)`,
-              epoch: query<number>`(${operation.payload}->>'writerEpoch')::bigint::float8`,
-            })
-            .from(operation)
-            .innerJoin(authUser, eq(authUser.id, operation.createdBy))
-            .where(
-              and(
-                eq(operation.kind, CHANGE_EDITING_REQUEST_KIND),
-                eq(operation.scopeType, "change"),
-                eq(operation.scopeId, changeID),
-                eq(query<string>`${operation.payload}->>'writerEpoch'`, writer.epoch),
-                eq(operation.state, "requested"),
-                or(
-                  eq(query<string>`${operation.payload}->>'ownerId'`, userID),
-                  eq(operation.createdBy, userID),
-                ),
-              ),
-            )
-            .orderBy(operation.createdAt, operation.id)
+        ? await readPendingEditingRequestsIn(db, changeID, writer.epoch, userID)
         : [];
     return {
       state: writer.state,
@@ -97,14 +119,7 @@ export async function readWriterView(
       stopPending,
       yours: writer.userID === userID || writer.requestedBy === userID,
       commandID: writer.requestedBy === userID ? writer.requestID : null,
-      actor: ["human", "agent", "agent-preparing"].includes(writer.state)
-        ? {
-            kind: writer.state === "human" ? "human" : "agent",
-            user: actor ? { id: actor.id, name: actor.name } : null,
-            delegated: actor?.delegated ?? false,
-            workState: actor?.workState ?? null,
-          }
-        : null,
+      actor: buildWriterActorView(writer.state, actor),
       requester: requester ?? null,
       presence,
       handoffKind: writer.handoffKind,

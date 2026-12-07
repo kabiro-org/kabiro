@@ -5,7 +5,7 @@ import type { AgentView } from "../agent/contracts";
 import { observeAgentActivity } from "../agent-activity-stream";
 import type { Change } from "../change/contracts";
 import { plainErrorMessage } from "../command-error";
-import { observeConversationStream } from "../conversation-stream";
+import { observeConversationStream } from "../conversations/client";
 import type { DeliveryView } from "../delivery/contracts";
 import { t } from "../i18n/client";
 import type { createKnowledgeState } from "../knowledge/state";
@@ -80,15 +80,20 @@ interface DesktopReadsDependencies {
 }
 
 export function createDesktopReads(dependencies: DesktopReadsDependencies) {
-  async function readLifecycleState(signal: AbortSignal) {
-    const projectID = dependencies.selectedProjectID();
-    if (!projectID) return;
-    const [changeResult, attemptResult, previewResult] = await Promise.allSettled([
-      serverCall(getChanges({ ...{ signal }, data: [projectID] })),
-      serverCall(getRuntimeAttempts({ ...{ signal }, data: [projectID] })),
-      serverCall(getProjectPreviews({ ...{ signal }, data: [projectID] })),
-    ]);
-    if (dependencies.selectedProjectID() !== projectID) return;
+  function observedLifecycleChangeID(): string | undefined {
+    return (
+      (dependencies.agentOpen() && dependencies.assistantTicketID()
+        ? dependencies.threadChange?.()?.id
+        : undefined) ?? dependencies.selectedChange()?.id
+    );
+  }
+
+  function applyCoreLifecycleResults(
+    projectID: string,
+    changeResult: PromiseSettledResult<{ changes: Change[] }>,
+    attemptResult: PromiseSettledResult<{ attempts: RuntimeAttempt[] }>,
+    previewResult: PromiseSettledResult<{ previews: AppPreview[] }>,
+  ): unknown {
     let firstFailure: unknown;
     if (changeResult.status === "fulfilled") {
       dependencies.setChanges(changeResult.value.changes);
@@ -120,6 +125,69 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
     ) {
       dependencies.setLifecycleProjectID(projectID);
     }
+    return firstFailure;
+  }
+
+  async function readLifecycleAgentAndDelivery(signal: AbortSignal): Promise<unknown> {
+    const deliveryChangeID = dependencies.selectedChange()?.id;
+    const observedAgentChangeID = observedLifecycleChangeID();
+    if (!observedAgentChangeID && !deliveryChangeID) {
+      dependencies.resetAgentView();
+      dependencies.setDelivery(undefined);
+      return undefined;
+    }
+    const observeStatus = Boolean(observedAgentChangeID) && !dependencies.agentOpen();
+    const read = observeStatus ? dependencies.agentReadFence.beginRead() : undefined;
+    const [agentResult, deliveryResult] = await Promise.allSettled([
+      observeStatus && observedAgentChangeID
+        ? serverCall(getAgentView({ ...{ signal }, data: [observedAgentChangeID, false] }))
+        : Promise.resolve(undefined),
+      deliveryChangeID
+        ? serverCall(getDelivery({ ...{ signal }, data: [deliveryChangeID] }))
+        : Promise.resolve(undefined),
+    ]);
+    let firstFailure: unknown;
+    if (agentResult.status === "fulfilled") {
+      const agentView = agentResult.value;
+      if (
+        agentView &&
+        observedAgentChangeID &&
+        observedLifecycleChangeID() === observedAgentChangeID &&
+        read &&
+        dependencies.agentReadFence.current(read)
+      ) {
+        dependencies.publishAgentView(observedAgentChangeID, agentView, read, false);
+      }
+    } else {
+      firstFailure ??= agentResult.reason;
+    }
+    if (deliveryResult.status === "fulfilled") {
+      if (deliveryChangeID && dependencies.selectedChange()?.id === deliveryChangeID) {
+        dependencies.setDelivery(deliveryResult.value);
+      } else if (!deliveryChangeID) {
+        dependencies.setDelivery(undefined);
+      }
+    } else {
+      firstFailure ??= deliveryResult.reason;
+    }
+    return firstFailure;
+  }
+
+  async function readLifecycleState(signal: AbortSignal) {
+    const projectID = dependencies.selectedProjectID();
+    if (!projectID) return;
+    const [changeResult, attemptResult, previewResult] = await Promise.allSettled([
+      serverCall(getChanges({ ...{ signal }, data: [projectID] })),
+      serverCall(getRuntimeAttempts({ ...{ signal }, data: [projectID] })),
+      serverCall(getProjectPreviews({ ...{ signal }, data: [projectID] })),
+    ]);
+    if (dependencies.selectedProjectID() !== projectID) return;
+    let firstFailure = applyCoreLifecycleResults(
+      projectID,
+      changeResult,
+      attemptResult,
+      previewResult,
+    );
     if (
       dependencies.detail()?.ticket.trashedAt &&
       dependencies.detail()?.ticket.id === dependencies.selectedTicketID()
@@ -128,53 +196,8 @@ export function createDesktopReads(dependencies: DesktopReadsDependencies) {
         firstFailure ??= cause;
       });
     }
-    const deliveryChangeID = dependencies.selectedChange()?.id;
-    const observedAgentChangeID =
-      (dependencies.agentOpen() && dependencies.assistantTicketID()
-        ? dependencies.threadChange?.()?.id
-        : undefined) ?? deliveryChangeID;
-    if (observedAgentChangeID || deliveryChangeID) {
-      const observeStatus = Boolean(observedAgentChangeID) && !dependencies.agentOpen();
-      const read = observeStatus ? dependencies.agentReadFence.beginRead() : undefined;
-      const [agentResult, deliveryResult] = await Promise.allSettled([
-        observeStatus && observedAgentChangeID
-          ? serverCall(getAgentView({ ...{ signal }, data: [observedAgentChangeID, false] }))
-          : Promise.resolve(undefined),
-        deliveryChangeID
-          ? serverCall(getDelivery({ ...{ signal }, data: [deliveryChangeID] }))
-          : Promise.resolve(undefined),
-      ]);
-      const currentObservedChangeID =
-        (dependencies.agentOpen() && dependencies.assistantTicketID()
-          ? dependencies.threadChange?.()?.id
-          : undefined) ?? dependencies.selectedChange()?.id;
-      if (agentResult.status === "fulfilled") {
-        const agentView = agentResult.value;
-        if (
-          agentView &&
-          observedAgentChangeID &&
-          currentObservedChangeID === observedAgentChangeID &&
-          read &&
-          dependencies.agentReadFence.current(read)
-        ) {
-          dependencies.publishAgentView(observedAgentChangeID, agentView, read, false);
-        }
-      } else {
-        firstFailure ??= agentResult.reason;
-      }
-      if (deliveryResult.status === "fulfilled") {
-        if (deliveryChangeID && dependencies.selectedChange()?.id === deliveryChangeID) {
-          dependencies.setDelivery(deliveryResult.value);
-        } else if (!deliveryChangeID) {
-          dependencies.setDelivery(undefined);
-        }
-      } else {
-        firstFailure ??= deliveryResult.reason;
-      }
-    } else {
-      dependencies.resetAgentView();
-      dependencies.setDelivery(undefined);
-    }
+    const agentDeliveryFailure = await readLifecycleAgentAndDelivery(signal);
+    firstFailure ??= agentDeliveryFailure;
     if (firstFailure !== undefined) throw firstFailure;
   }
 

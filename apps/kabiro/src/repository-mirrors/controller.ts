@@ -1,12 +1,8 @@
 import { createHmac } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { administrator, operation as operationTable, project as projectTable } from "#db/schema";
-import type { ForgeRepository } from "#forge/contracts";
-import type { createForgejoClient } from "#forge/forge";
-import { ForgeMirrorWriteError } from "#forge/mirrors";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
 import {
   type RepositoryMirror,
   type RepositoryMirrorProject,
@@ -15,6 +11,10 @@ import {
   repositoryMirrorRemove,
 } from "#domain/project/repository-mirror";
 import { projectImportURL } from "#domain/project/setup";
+import type { ForgeRepository } from "#forge/contracts";
+import type { createForgejoClient } from "#forge/forge";
+import { ForgeMirrorWriteError } from "#forge/mirrors";
+import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { createAccessController } from "../access/api";
 import { requireActiveAccountIn } from "../access/authority";
 import { CommandError } from "../command-error";
@@ -44,6 +44,40 @@ type Command = {
   before: RepositoryMirror[];
 };
 
+function assertMirrorCommandAdmissible(
+  action: Command["action"],
+  before: RepositoryMirrorView,
+  value: { targetURL?: string; remoteName?: string },
+) {
+  if (before.pending)
+    throw new CommandError(
+      "conflict",
+      "A mirror operation is unconfirmed. Check Forgejo and reload before another change.",
+    );
+  if (action === "create" && before.mirrors.some((item) => item.targetURL === value.targetURL))
+    throw new CommandError("conflict", "This repository already has a mirror for that target.");
+  if (
+    action === "remove" &&
+    !before.mirrors.some(
+      (item) => item.remoteName === value.remoteName && item.targetURL === value.targetURL,
+    )
+  )
+    throw new CommandError("conflict", "Mirror identity changed. Reload before removing it.");
+  if (action === "sync" && before.mirrors.length === 0)
+    throw new CommandError("conflict", "Configure a mirror before synchronizing.");
+}
+
+function assertExistingMirrorCommand(
+  previous: { createdBy: string | null; payload: Record<string, unknown>; state: string },
+  actor: string,
+  fingerprint: string,
+) {
+  if (previous.createdBy !== actor || previous.payload["fingerprint"] !== fingerprint)
+    throw new CommandError("conflict", "This mirror command belongs to different input.");
+  if (previous.state === "failed" || previous.state === "acknowledged")
+    throw new CommandError("conflict", "This operation failed. Submit a new explicit command.");
+}
+
 export function createRepositoryMirrorController(options: {
   database: Database;
   forge: Pick<ReturnType<typeof createForgejoClient>, "pushMirrors">;
@@ -52,9 +86,10 @@ export function createRepositoryMirrorController(options: {
   owner: string;
   signingKey: string;
   allowedOrigins: readonly string[];
+  access?: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
 }) {
   const { database, forge } = options;
-  const access = createAccessController(database);
+  const access = options.access ?? createAccessController(database);
   async function manager(sql: Parameters<typeof requireActiveAccountIn>[0], actor: string) {
     await requireActiveAccountIn(sql, actor);
     const [row] = await drizzleTransaction(sql)
@@ -183,95 +218,89 @@ export function createRepositoryMirrorController(options: {
       .update(JSON.stringify({ projectID, action, ...value }))
       .digest("hex");
     // One existing owner serializes native configuration commands, not a sync loop.
-    const sql = database.coordination();
-    try {
-      // Configure this pool's JSON/date codecs before binding its transactions.
-      const db = drizzleTransaction(sql);
-      await sql`SELECT pg_advisory_lock(hashtextextended(${`repository-mirror:${projectID}`},0))`;
-      const before = await get(actor, projectID);
-      const admitted = await sql.begin(async (tx) => {
-        await manager(tx, actor);
-        const db = drizzleTransaction(tx);
-        const [previous] = await db
-          .select({
-            id: operationTable.id,
-            createdBy: operationTable.createdBy,
-            payload: operationTable.payload,
-            state: operationTable.state,
-          })
-          .from(operationTable)
-          .where(
-            and(
-              eq(operationTable.id, commandID),
-              eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
-            ),
-          );
-        if (previous) {
-          if (previous.createdBy !== actor || previous.payload["fingerprint"] !== fingerprint)
-            throw new CommandError("conflict", "This mirror command belongs to different input.");
-          if (previous.state === "failed" || previous.state === "acknowledged")
-            throw new CommandError(
-              "conflict",
-              "This operation failed. Submit a new explicit command.",
+    return withAdvisoryLock(
+      database,
+      `repository-mirror:${projectID}`,
+      async (sql) => {
+        const db = drizzleTransaction(sql);
+        const before = await get(actor, projectID);
+        const admitted = await sql.begin(async (tx) => {
+          await manager(tx, actor);
+          const db = drizzleTransaction(tx);
+          const [previous] = await db
+            .select({
+              id: operationTable.id,
+              createdBy: operationTable.createdBy,
+              payload: operationTable.payload,
+              state: operationTable.state,
+            })
+            .from(operationTable)
+            .where(
+              and(
+                eq(operationTable.id, commandID),
+                eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
+              ),
             );
-          return false;
-        }
-        if (before.pending)
-          throw new CommandError(
-            "conflict",
-            "A mirror operation is unconfirmed. Check Forgejo and reload before another change.",
-          );
-        if (
-          action === "create" &&
-          before.mirrors.some((item) => item.targetURL === value.targetURL)
-        )
-          throw new CommandError(
-            "conflict",
-            "This repository already has a mirror for that target.",
-          );
-        if (
-          action === "remove" &&
-          !before.mirrors.some(
-            (item) => item.remoteName === value.remoteName && item.targetURL === value.targetURL,
-          )
-        )
-          throw new CommandError("conflict", "Mirror identity changed. Reload before removing it.");
-        if (action === "sync" && before.mirrors.length === 0)
-          throw new CommandError("conflict", "Configure a mirror before synchronizing.");
-        await db.insert(operationTable).values({
-          id: commandID,
-          kind: REPOSITORY_MIRROR_COMMAND_KIND,
-          scopeType: REPOSITORY_MIRROR_SCOPE_TYPE,
-          scopeId: projectID,
-          idempotencyKey: repositoryMirrorCommandIdempotencyKey(commandID),
-          activeKey: null,
-          state: "executing",
-          payload: {
-            action,
-            targetURL: value.targetURL ?? null,
-            remoteName: value.remoteName ?? null,
-            fingerprint,
-            beforeState: before.mirrors,
-          },
-          result: null,
-          error: null,
-          createdBy: actor,
-          completedAt: null,
+          if (previous) {
+            assertExistingMirrorCommand(previous, actor, fingerprint);
+            return false;
+          }
+          assertMirrorCommandAdmissible(action, before, value);
+          await db.insert(operationTable).values({
+            id: commandID,
+            kind: REPOSITORY_MIRROR_COMMAND_KIND,
+            scopeType: REPOSITORY_MIRROR_SCOPE_TYPE,
+            scopeId: projectID,
+            idempotencyKey: repositoryMirrorCommandIdempotencyKey(commandID),
+            activeKey: null,
+            state: "executing",
+            payload: {
+              action,
+              targetURL: value.targetURL ?? null,
+              remoteName: value.remoteName ?? null,
+              fingerprint,
+              beforeState: before.mirrors,
+            },
+            result: null,
+            error: null,
+            createdBy: actor,
+            completedAt: null,
+          });
+          return true;
         });
-        return true;
-      });
-      if (!admitted) return get(actor, projectID);
-      try {
-        await access.requireSystemManager(actor);
-        await effect(repo);
-      } catch (cause) {
-        const uncertain = !(cause instanceof ForgeMirrorWriteError) || cause.unconfirmed;
+        if (!admitted) return get(actor, projectID);
+        try {
+          await access.requireSystemManager(actor);
+          await effect(repo);
+        } catch (cause) {
+          const uncertain = !(cause instanceof ForgeMirrorWriteError) || cause.unconfirmed;
+          await db
+            .update(operationTable)
+            .set({
+              state: uncertain ? "uncertain" : "failed",
+              updatedAt: expression`now()`,
+              completedAt: uncertain ? null : new Date(),
+            })
+            .where(
+              and(
+                eq(operationTable.id, commandID),
+                eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
+                eq(operationTable.state, "executing"),
+              ),
+            );
+          throw new CommandError(
+            "unavailable",
+            uncertain
+              ? "Mirror operation is unconfirmed. Reload to observe it; it was not automatically repeated."
+              : "Forgejo refused the mirror operation. Check the target URL, allowed host and access token.",
+          );
+        }
         await db
           .update(operationTable)
           .set({
-            state: uncertain ? "uncertain" : "failed",
+            state: "completed",
             updatedAt: expression`now()`,
-            completedAt: uncertain ? null : new Date(),
+            completedAt: expression`now()`,
           })
           .where(
             and(
@@ -280,31 +309,10 @@ export function createRepositoryMirrorController(options: {
               eq(operationTable.state, "executing"),
             ),
           );
-        throw new CommandError(
-          "unavailable",
-          uncertain
-            ? "Mirror operation is unconfirmed. Reload to observe it; it was not automatically repeated."
-            : "Forgejo refused the mirror operation. Check the target URL, allowed host and access token.",
-        );
-      }
-      await db
-        .update(operationTable)
-        .set({
-          state: "completed",
-          updatedAt: expression`now()`,
-          completedAt: expression`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, commandID),
-            eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
-            eq(operationTable.state, "executing"),
-          ),
-        );
-      return get(actor, projectID);
-    } finally {
-      await sql.end({ timeout: 1 });
-    }
+        return get(actor, projectID);
+      },
+      { hash: "64" },
+    );
   }
   return {
     get,
@@ -351,33 +359,33 @@ export function createRepositoryMirrorController(options: {
     },
     async acknowledge(actor: string, projectID: string, commandID: string) {
       await access.requireSystemManager(actor);
-      const sql = database.coordination();
-      try {
-        drizzleTransaction(sql);
-        await sql`SELECT pg_advisory_lock(hashtextextended(${`repository-mirror:${projectID}`},0))`;
-        await sql.begin(async (tx) => {
-          await manager(tx, actor);
-          await drizzleTransaction(tx)
-            .update(operationTable)
-            .set({
-              state: "acknowledged",
-              updatedAt: expression`now()`,
-              completedAt: expression`now()`,
-            })
-            .where(
-              and(
-                eq(operationTable.id, commandID),
-                eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
-                eq(operationTable.scopeType, REPOSITORY_MIRROR_SCOPE_TYPE),
-                eq(operationTable.scopeId, projectID),
-                inArray(operationTable.state, ["executing", "uncertain"]),
-              ),
-            );
-        });
-        return await get(actor, projectID);
-      } finally {
-        await sql.end({ timeout: 1 });
-      }
+      return withAdvisoryLock(
+        database,
+        `repository-mirror:${projectID}`,
+        async (sql) => {
+          await sql.begin(async (tx) => {
+            await manager(tx, actor);
+            await drizzleTransaction(tx)
+              .update(operationTable)
+              .set({
+                state: "acknowledged",
+                updatedAt: expression`now()`,
+                completedAt: expression`now()`,
+              })
+              .where(
+                and(
+                  eq(operationTable.id, commandID),
+                  eq(operationTable.kind, REPOSITORY_MIRROR_COMMAND_KIND),
+                  eq(operationTable.scopeType, REPOSITORY_MIRROR_SCOPE_TYPE),
+                  eq(operationTable.scopeId, projectID),
+                  inArray(operationTable.state, ["executing", "uncertain"]),
+                ),
+              );
+          });
+          return await get(actor, projectID);
+        },
+        { hash: "64" },
+      );
     },
   };
 }

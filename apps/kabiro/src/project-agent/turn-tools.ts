@@ -4,14 +4,12 @@ import { auditEvent, operation } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation/attachments";
 import type { technicalPlanningBaseInput } from "#domain/requirement/technical-design";
 import type { AgentTurnRecord } from "../agent/turn-record";
-import { attachmentContextIn } from "../attachments/api";
-import { createAttachmentTools } from "../attachments/api";
+import { attachmentContextIn, createAttachmentTools } from "../attachments/api";
 import { CommandError } from "../command-error";
 import type { ConversationEntry } from "../conversations/api";
 import { codeReadInput } from "../knowledge/contracts";
 import type { LearningSourceArtifact } from "../learning/api";
-import { connectKabiroMCP, mcpSourceTools } from "../mcp/api";
-import { mcpDigest } from "../mcp/api";
+import { connectKabiroMCP, mcpDigest, mcpSourceTools } from "../mcp/api";
 import { readResearch, searchResearch } from "./research";
 import { projectStudioTools } from "./studio-tools";
 import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-types";
@@ -188,7 +186,7 @@ export async function assembleTurnTools(
   const attachmentTools = createAttachmentTools(database);
 
   const observedSearch = (query: string, source?: "knowledge" | "ticket" | "epic") =>
-    searchResearch(database, command.projectId, command.createdBy, query, source);
+    searchResearch(database, command.projectId, command.createdBy, query, source, access);
 
   const observedRead = async (
     source: "knowledge" | "ticket" | "epic",

@@ -45,37 +45,43 @@ export function appProcessCause(process: AppPreview["process"]) {
   return undefined;
 }
 
-// Names only what Kabiro recorded. A page the App itself serves, including its
-// own 5xx page, is the App's answer and never a Kabiro failure.
-export function previewStatus(input: PreviewStatusInput): PreviewStatus {
-  const delayedAfter = input.delayedAfter ?? 30_000;
+function failedPreviewCause(input: PreviewStatusInput, processCause: string | undefined): string {
+  if (processCause) return processCause;
   const { attempt, app } = input;
-  const processCause = appProcessCause(app?.process);
-  if (input.phase === "failed") {
-    const cause =
-      processCause ??
-      (attempt?.failure
-        ? boundedCause(attempt.failure)
-        : attempt && starting.includes(attempt.state)
-          ? t("workspace.previewStillStarting")
-          : input.unreachable
-            ? t("workspace.previewNoAnswer", { app: appName(app) })
-            : t("workspace.previewRefused"));
-    // An unknown restore outcome stays untouched: reloading cannot settle it.
-    if (attempt?.state === "resuming" && attempt.failure)
-      return {
-        headline: t("workspace.previewCouldNotOpen"),
-        cause,
-        detail: t("workspace.previewRestoreUnknownDetail"),
-      };
+  if (attempt?.failure) return boundedCause(attempt.failure);
+  if (attempt && starting.includes(attempt.state)) return t("workspace.previewStillStarting");
+  if (input.unreachable) return t("workspace.previewNoAnswer", { app: appName(app) });
+  return t("workspace.previewRefused");
+}
+
+function failedPreviewStatus(
+  input: PreviewStatusInput,
+  processCause: string | undefined,
+): PreviewStatus {
+  const { attempt } = input;
+  const cause = failedPreviewCause(input, processCause);
+  // An unknown restore outcome stays untouched: reloading cannot settle it.
+  if (attempt?.state === "resuming" && attempt.failure)
     return {
       headline: t("workspace.previewCouldNotOpen"),
       cause,
-      detail: processCause
-        ? t("workspace.previewReloadCrashDetail")
-        : t("workspace.previewReloadRetryDetail"),
+      detail: t("workspace.previewRestoreUnknownDetail"),
     };
-  }
+  return {
+    headline: t("workspace.previewCouldNotOpen"),
+    cause,
+    detail: processCause
+      ? t("workspace.previewReloadCrashDetail")
+      : t("workspace.previewReloadRetryDetail"),
+  };
+}
+
+function loadingPreviewStatus(
+  input: PreviewStatusInput,
+  processCause: string | undefined,
+  delayedAfter: number,
+): PreviewStatus {
+  const { attempt, app } = input;
   if (attempt?.computeWait)
     return {
       headline: t("workspace.runtimeWaitingForWorkspace"),
@@ -110,6 +116,15 @@ export function previewStatus(input: PreviewStatusInput): PreviewStatus {
     headline: t("workspace.previewWaitingPort", { port: app.port }),
     detail: t("workspace.previewEnvRunningWaiting"),
   };
+}
+
+// Names only what Kabiro recorded. A page the App itself serves, including its
+// own 5xx page, is the App's answer and never a Kabiro failure.
+export function previewStatus(input: PreviewStatusInput): PreviewStatus {
+  const delayedAfter = input.delayedAfter ?? 30_000;
+  const processCause = appProcessCause(input.app?.process);
+  if (input.phase === "failed") return failedPreviewStatus(input, processCause);
+  return loadingPreviewStatus(input, processCause, delayedAfter);
 }
 
 export function appResponseNotice(status: number | undefined, app: PreviewStatusInput["app"]) {

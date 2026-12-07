@@ -3,7 +3,7 @@ import type { WriterView } from "../agent/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../icon";
 import { ticketReference } from "../projects/ticket-content";
-import { ChangeWriterStatus } from "../writer-status";
+import { ChangeWriterStatus } from "../workspace/writer-status";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import { activeIDEContext } from "./ide-coding-bridge";

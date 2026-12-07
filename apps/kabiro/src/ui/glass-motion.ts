@@ -106,6 +106,39 @@ function clearPointerState(element: HTMLElement) {
 
 const installedDocuments = new WeakSet<Document>();
 
+function shouldSkipGlassMotion(
+  event: PointerEvent,
+  reducedMotionQuery: MediaQueryList | undefined,
+  finePointerQuery: MediaQueryList | undefined,
+): boolean {
+  return (
+    event.pointerType === "touch" ||
+    Boolean(reducedMotionQuery?.matches) ||
+    Boolean(finePointerQuery && !finePointerQuery.matches)
+  );
+}
+
+function resolveInteractiveTarget(
+  target: Element | null,
+  selector: string,
+  exclude?: HTMLElement | null,
+): HTMLElement | null {
+  const candidate = target?.closest<HTMLElement>(selector) ?? null;
+  if (!candidate || candidate === exclude || isDisabledElement(candidate)) return null;
+  return candidate;
+}
+
+function updateGlassPointer(element: HTMLElement | null, event: PointerEvent, isLift: boolean) {
+  if (!element) return;
+  const state = computeGlassPointerState(
+    element.getBoundingClientRect(),
+    event.clientX,
+    event.clientY,
+    isLift ? "lift" : "sheen",
+  );
+  applyPointerState(element, state, isLift);
+}
+
 /**
  * Installs a single passive, RAF-throttled Liquid Glass pointer-motion listener on `doc`.
  * Tracks pointer-local specular highlights (`--glass-px`, `--glass-py`) and gentle magnetic
@@ -143,52 +176,23 @@ export function installGlassMotion(doc: Document = document): () => void {
     pendingEvent = null;
     if (!event) return;
 
-    if (
-      event.pointerType === "touch" ||
-      reducedMotionQuery?.matches ||
-      (finePointerQuery && !finePointerQuery.matches)
-    ) {
+    if (shouldSkipGlassMotion(event, reducedMotionQuery, finePointerQuery)) {
       clearAll();
       return;
     }
 
     const target = event.target instanceof Element ? event.target : null;
-    const rawLift = target?.closest<HTMLElement>(GLASS_LIFT_SELECTOR) ?? null;
-    const nextLift = rawLift && !isDisabledElement(rawLift) ? rawLift : null;
+    const nextLift = resolveInteractiveTarget(target, GLASS_LIFT_SELECTOR);
+    const nextSurface = resolveInteractiveTarget(target, GLASS_SURFACE_SELECTOR, nextLift);
 
-    const rawSurface = target?.closest<HTMLElement>(GLASS_SURFACE_SELECTOR) ?? null;
-    const nextSurface =
-      rawSurface && rawSurface !== nextLift && !isDisabledElement(rawSurface) ? rawSurface : null;
-
-    if (activeLift && activeLift !== nextLift) {
-      clearPointerState(activeLift);
-    }
-    if (activeSurface && activeSurface !== nextSurface) {
-      clearPointerState(activeSurface);
-    }
+    if (activeLift && activeLift !== nextLift) clearPointerState(activeLift);
+    if (activeSurface && activeSurface !== nextSurface) clearPointerState(activeSurface);
 
     activeLift = nextLift;
     activeSurface = nextSurface;
 
-    if (activeLift) {
-      const state = computeGlassPointerState(
-        activeLift.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-        "lift",
-      );
-      applyPointerState(activeLift, state, true);
-    }
-
-    if (activeSurface) {
-      const state = computeGlassPointerState(
-        activeSurface.getBoundingClientRect(),
-        event.clientX,
-        event.clientY,
-        "sheen",
-      );
-      applyPointerState(activeSurface, state, false);
-    }
+    updateGlassPointer(activeLift, event, true);
+    updateGlassPointer(activeSurface, event, false);
   };
 
   const onPointerMove = (event: PointerEvent) => {

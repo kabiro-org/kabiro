@@ -106,8 +106,8 @@ export async function wirePlatform({ config, database, runtimeSecret }: Platform
     mcpConnections.recover().catch(reportFailure("MCP credential recovery is unavailable")),
   ]);
 
-  const usageService = createUsageService(database);
-  const learningService = createLearningService(database);
+  const usageService = createUsageService(database, accessController);
+  const learningService = createLearningService(database, accessController);
   const learningWorker = createLearningWorker(database, { signingKey: runtimeSecret });
 
   async function requireSession(request: Request) {

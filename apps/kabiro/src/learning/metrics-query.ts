@@ -19,6 +19,113 @@ import { learningCase as caseRecord, learningReview, usageEntry, usageOperation 
 import { type LearningDatabase, type LearningRights, ownerPredicate } from "./command-ledger";
 import { pendingReviewRequests } from "./requests";
 
+type MetricsDrizzle = ReturnType<typeof drizzleTransaction>;
+
+function resolveCalibrationState(
+  latestCalibration: {
+    state: string;
+    calibrated: boolean | null;
+  },
+  attempts: number,
+): "running" | "unconfirmed" | "passed" | "closed" | "retrying" {
+  if (latestCalibration.state === "running") return "running";
+  if (latestCalibration.state !== "completed") return "unconfirmed";
+  if (latestCalibration.calibrated) return "passed";
+  return attempts >= maxCalibrationGrades ? "closed" : "retrying";
+}
+
+async function loadCalibrationStatus(db: MetricsDrizzle, projectId: string | null) {
+  if (!projectId) return { state: "none" as const, attempts: 0, modelId: null };
+  // Calibration is shared by every Project that uses the same judge, so describe the latest
+  // judge without exposing its cases. A model change starts a new judge with its own record.
+  const [latestCalibration] = await db
+    .select({
+      judgeKey: learningReview.judgeKey,
+      state: learningReview.state,
+      calibrated: learningReview.calibrated,
+      modelId: learningReview.modelId,
+    })
+    .from(learningReview)
+    .where(eq(learningReview.kind, "calibration"))
+    .orderBy(desc(learningReview.createdAt))
+    .limit(1);
+  if (!latestCalibration) return { state: "none" as const, attempts: 0, modelId: null };
+  const [wrongGrades] = await db
+    .select({ count: count() })
+    .from(learningReview)
+    .where(
+      and(
+        eq(learningReview.kind, "calibration"),
+        eq(learningReview.judgeKey, latestCalibration.judgeKey),
+        eq(learningReview.state, "completed"),
+        eq(learningReview.calibrated, false),
+      ),
+    );
+  const attempts = wrongGrades?.count ?? 0;
+  return {
+    state: resolveCalibrationState(latestCalibration, attempts),
+    attempts,
+    modelId: latestCalibration.modelId,
+  };
+}
+
+async function loadProjectQueueStatus(
+  db: MetricsDrizzle,
+  database: LearningDatabase,
+  params: {
+    projectId: string | null;
+    ownerId: string | null;
+    permitted: LearningRights;
+    caseVisible: SQL | undefined;
+  },
+) {
+  const { projectId, ownerId, permitted, caseVisible } = params;
+  if (!projectId) {
+    return {
+      waiting: 0,
+      waitingSince: null,
+      waitingDeveloperOnly: false,
+      reviewRunning: false,
+      reviewRequestedAt: null,
+    };
+  }
+  // Cases batch within one visibility group, so report the group closest to starting.
+  const [waiting] = await db
+    .select({
+      count: count(),
+      since: typedSQL`min(${caseRecord.settledAt})`.mapWith(caseRecord.settledAt),
+      developerOnly: caseRecord.developerOnly,
+    })
+    .from(caseRecord)
+    .where(and(caseVisible, eq(caseRecord.selected, true), isNull(caseRecord.batchId)))
+    .groupBy(caseRecord.developerOnly)
+    .orderBy(desc(count()), typedSQL`min(${caseRecord.settledAt})`)
+    .limit(1);
+  const [running] = await db
+    .select({ id: learningReview.id })
+    .from(learningReview)
+    .where(
+      and(
+        eq(learningReview.projectId, projectId),
+        ownerPredicate(learningReview.ownerId, ownerId),
+        eq(learningReview.state, "running"),
+        eq(learningReview.kind, "work"),
+        permitted.developer ? undefined : eq(learningReview.developerOnly, false),
+      ),
+    )
+    .limit(1);
+  const [requested] = (await pendingReviewRequests(database.client, { projectId, ownerId })).filter(
+    (item) => !item.developerOnly || permitted.developer,
+  );
+  return {
+    waiting: waiting?.count ?? 0,
+    waitingSince: waiting ? new Date(waiting.since).toISOString() : null,
+    waitingDeveloperOnly: waiting?.developerOnly ?? false,
+    reviewRunning: Boolean(running),
+    reviewRequestedAt: requested ? new Date(requested.requestedAt).toISOString() : null,
+  };
+}
+
 export async function loadLearningMetrics(
   database: LearningDatabase,
   params: {
@@ -171,91 +278,16 @@ export async function loadLearningMetrics(
     .leftJoin(costs, typedSQL`${costs}.${costs.day} = ${dates}.${dates.day}`)
     .leftJoin(covered, typedSQL`${covered}.${covered.day} = ${dates}.${dates.day}`)
     .orderBy(asc(typedSQL`${dates}.${dates.day}`));
-  // Cases batch within one visibility group, so report the group closest to starting.
-  const [waiting] = projectId
-    ? await db
-        .select({
-          count: count(),
-          since: typedSQL`min(${caseRecord.settledAt})`.mapWith(caseRecord.settledAt),
-          developerOnly: caseRecord.developerOnly,
-        })
-        .from(caseRecord)
-        .where(and(caseVisible, eq(caseRecord.selected, true), isNull(caseRecord.batchId)))
-        .groupBy(caseRecord.developerOnly)
-        .orderBy(desc(count()), typedSQL`min(${caseRecord.settledAt})`)
-        .limit(1)
-    : [];
-  const [running] = projectId
-    ? await db
-        .select({ id: learningReview.id })
-        .from(learningReview)
-        .where(
-          and(
-            eq(learningReview.projectId, projectId),
-            ownerPredicate(learningReview.ownerId, ownerId),
-            eq(learningReview.state, "running"),
-            eq(learningReview.kind, "work"),
-            permitted.developer ? undefined : eq(learningReview.developerOnly, false),
-          ),
-        )
-        .limit(1)
-    : [];
-  const [requested] = projectId
-    ? (await pendingReviewRequests(database.client, { projectId, ownerId })).filter(
-        (item) => !item.developerOnly || permitted.developer,
-      )
-    : [];
-  // Calibration is shared by every Project that uses the same judge, so describe the latest
-  // judge without exposing its cases. A model change starts a new judge with its own record.
-  const [latestCalibration] = projectId
-    ? await db
-        .select({
-          judgeKey: learningReview.judgeKey,
-          state: learningReview.state,
-          calibrated: learningReview.calibrated,
-          modelId: learningReview.modelId,
-        })
-        .from(learningReview)
-        .where(eq(learningReview.kind, "calibration"))
-        .orderBy(desc(learningReview.createdAt))
-        .limit(1)
-    : [];
-  const [wrongGrades] = latestCalibration
-    ? await db
-        .select({ count: count() })
-        .from(learningReview)
-        .where(
-          and(
-            eq(learningReview.kind, "calibration"),
-            eq(learningReview.judgeKey, latestCalibration.judgeKey),
-            eq(learningReview.state, "completed"),
-            eq(learningReview.calibrated, false),
-          ),
-        )
-    : [];
-  const calibration = !latestCalibration
-    ? { state: "none" as const, attempts: 0, modelId: null }
-    : {
-        state:
-          latestCalibration.state === "running"
-            ? ("running" as const)
-            : latestCalibration.state !== "completed"
-              ? ("unconfirmed" as const)
-              : latestCalibration.calibrated
-                ? ("passed" as const)
-                : (wrongGrades?.count ?? 0) >= maxCalibrationGrades
-                  ? ("closed" as const)
-                  : ("retrying" as const),
-        attempts: wrongGrades?.count ?? 0,
-        modelId: latestCalibration.modelId,
-      };
+  const queue = await loadProjectQueueStatus(db, database, {
+    projectId,
+    ownerId,
+    permitted,
+    caseVisible,
+  });
+  const calibration = await loadCalibrationStatus(db, projectId);
   return {
     days: [...days],
-    waiting: waiting?.count ?? 0,
-    waitingSince: waiting ? new Date(waiting.since).toISOString() : null,
-    waitingDeveloperOnly: waiting?.developerOnly ?? false,
-    reviewRunning: Boolean(running),
-    reviewRequestedAt: requested ? new Date(requested.requestedAt).toISOString() : null,
+    ...queue,
     calibration,
   };
 }

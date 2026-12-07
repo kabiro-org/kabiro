@@ -177,6 +177,24 @@ async function createProposalTicket(
   return ticketId;
 }
 
+function validateCreateTicketDecision(
+  proposal: { ownerId: string | null },
+  content: ProposalContent,
+  input: DecisionInput,
+) {
+  if (input.decision !== "create-ticket") return;
+  if (proposal.ownerId && !input.releasePrivate)
+    throw new CommandError(
+      "forbidden",
+      "Explicitly share the displayed private proposal before creating a shared Ticket",
+    );
+  if (content.edit && input.editDigest !== learningEditDigest(content.edit))
+    throw new CommandError(
+      "conflict",
+      "Confirm the exact proposed edit before sharing it as a Ticket.",
+    );
+}
+
 export async function decideLearningProposal(
   database: LearningDatabase,
   targets: LearningTargets,
@@ -202,20 +220,7 @@ export async function decideLearningProposal(
     if (existing) return existing.result;
     if (proposal.state !== "proposed")
       throw new CommandError("conflict", "This improvement already has a decision");
-    if (proposal.ownerId && input.decision === "create-ticket" && !input.releasePrivate)
-      throw new CommandError(
-        "forbidden",
-        "Explicitly share the displayed private proposal before creating a shared Ticket",
-      );
-    if (
-      input.decision === "create-ticket" &&
-      content.edit &&
-      input.editDigest !== learningEditDigest(content.edit)
-    )
-      throw new CommandError(
-        "conflict",
-        "Confirm the exact proposed edit before sharing it as a Ticket.",
-      );
+    validateCreateTicketDecision(proposal, content, input);
     if (input.decision === "apply")
       return applyProposalEdit(sql, db, targets, proposal, content, scope, input, userId);
     const ticketId =

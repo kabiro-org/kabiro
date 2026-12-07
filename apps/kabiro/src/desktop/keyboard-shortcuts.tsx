@@ -20,6 +20,7 @@ export function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: (
         { label: t("desktop.shortcutToggleOrchestrator"), keys: [formatShortcut("mod+j")] },
         { label: t("desktop.shortcutGoHome"), keys: ["G", "H"] },
         { label: t("desktop.shortcutGoAgents"), keys: ["G", "A"] },
+        { label: t("desktop.shortcutGoSystem"), keys: ["G", "S"] },
         { label: t("desktop.shortcutGoWiki"), keys: ["G", "W"] },
         { label: t("desktop.shortcutGoIde"), keys: ["G", "I"] },
         { label: t("desktop.shortcutGoPreview"), keys: ["G", "P"] },

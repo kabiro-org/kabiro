@@ -1,6 +1,6 @@
 import { and, desc, eq, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import { type createDatabase, drizzleTransaction, withAdvisoryLock } from "#db/client";
 import { operation as operationTable, projectRelease, project as projectTable } from "#db/schema";
 import {
   externalAccessInput,
@@ -36,6 +36,10 @@ export type ReleaseControllerOptions = {
   apiURL: string;
   publicURL: string;
   owner: string;
+  access?: Pick<
+    ReturnType<typeof createAccessController>,
+    "requireProject" | "requireDevelopment" | "canDevelop"
+  >;
 };
 
 export type ReleaseRow = {
@@ -76,7 +80,7 @@ function nullableString(value: unknown): string | null {
 
 export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   const { database, forge, publication, secrets, runtime } = options;
-  const access = createAccessController(database);
+  const access = options.access ?? createAccessController(database);
 
   function repository(url: string): ForgeRepository {
     return boundForgeRepositoryFromURL(
@@ -97,17 +101,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function lock<T>(key: string, execute: (sql: ReleaseSQL) => Promise<T>): Promise<T> {
-    const sql = database.coordination();
-    try {
-      await sql`SELECT pg_advisory_lock(hashtextextended(${`release:${key}`},0))`;
-      return await execute(sql);
-    } finally {
-      try {
-        await sql`SELECT pg_advisory_unlock(hashtextextended(${`release:${key}`},0))`;
-      } finally {
-        await sql.end({ timeout: 1 });
-      }
-    }
+    return withAdvisoryLock(database, `release:${key}`, execute, { hash: "64" });
   }
 
   async function authorize(sql: ReleaseSQL, userID: string, projectID: string, manage = false) {

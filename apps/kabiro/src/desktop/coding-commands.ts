@@ -150,6 +150,69 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     });
   }
 
+  function promptTargetStillActive(changeID: string, targetKey: string) {
+    return (
+      dependencies.selectedChange()?.id === changeID && dependencies.assistantKey() === targetKey
+    );
+  }
+
+  function resetSubmittedMessage(form: HTMLFormElement, text: string) {
+    // Pending disables the composer, so FormData omits its submitted value.
+    const input = form.elements.namedItem("message") as HTMLTextAreaElement | null;
+    if (input && readAttachmentContent(input).trim() === text) form.reset();
+  }
+
+  async function executePromptMutation(
+    change: Change,
+    form: HTMLFormElement,
+    text: string,
+    scope: string,
+    contextId: string | undefined,
+    targetKey: string,
+  ) {
+    if (!buildTargetCurrent(change.id, targetKey)) return;
+    const publishProvisionalUser =
+      dependencies.publishProvisionalUserMessage ?? publishActiveProvisionalUserMessage;
+    const markProvisionalUserFailed =
+      dependencies.markProvisionalUserMessageFailed ?? markActiveProvisionalUserMessageFailed;
+    const clearProvisionalUser =
+      dependencies.clearProvisionalUserMessage ?? clearActiveProvisionalUserMessage;
+    const commandId = dependencies.agentCommandIds.forInput(
+      scope,
+      JSON.stringify({ changeID: change.id, text }),
+      text,
+    );
+    publishProvisionalUser(targetKey, {
+      commandId,
+      text,
+      createdAt: new Date().toISOString(),
+      state: "sending",
+    });
+    const send =
+      dependencies.correctionTarget() === change.id ? requestCodingChanges : sendCodingPrompt;
+    let value: AgentView;
+    try {
+      value = await serverCall(
+        send({
+          data: [change.id, { commandId, text, ...(contextId ? { contextId } : {}) }],
+        }),
+      );
+    } catch (cause) {
+      if (promptTargetStillActive(change.id, targetKey)) {
+        markProvisionalUserFailed(targetKey, commandId);
+      } else {
+        clearProvisionalUser(targetKey, commandId);
+      }
+      throw cause;
+    }
+    dependencies.acknowledgeCommand(scope, commandId);
+    clearProvisionalUser(targetKey, commandId);
+    if (promptTargetStillActive(change.id, targetKey)) {
+      dependencies.publishAgentView(change.id, value);
+      resetSubmittedMessage(form, text);
+    }
+  }
+
   async function promptAgent(event: SubmitEvent) {
     event.preventDefault();
     if (dependencies.assistantContextLoading()) return;
@@ -166,63 +229,9 @@ export function createCodingCommands(dependencies: CodingCommandsDependencies) {
     const scope = dependencies.agentCommandScope("change-prompt", change.id);
     const contextId = dependencies.conversation()?.contextId ?? undefined;
     const targetKey = dependencies.assistantKey();
-    const publishProvisionalUser =
-      dependencies.publishProvisionalUserMessage ?? publishActiveProvisionalUserMessage;
-    const markProvisionalUserFailed =
-      dependencies.markProvisionalUserMessageFailed ?? markActiveProvisionalUserMessageFailed;
-    const clearProvisionalUser =
-      dependencies.clearProvisionalUserMessage ?? clearActiveProvisionalUserMessage;
-    await dependencies.mutate(async () => {
-      if (!buildTargetCurrent(change.id, targetKey)) return;
-      const commandId = dependencies.agentCommandIds.forInput(
-        scope,
-        JSON.stringify({ changeID: change.id, text }),
-        text,
-      );
-      publishProvisionalUser(targetKey, {
-        commandId,
-        text,
-        createdAt: new Date().toISOString(),
-        state: "sending",
-      });
-      const action = dependencies.correctionTarget() === change.id ? "request-changes" : "prompt";
-      let value: AgentView;
-      try {
-        value = await serverCall(
-          (action === "request-changes" ? requestCodingChanges : sendCodingPrompt)({
-            data: [
-              change.id,
-              {
-                commandId,
-                text,
-                ...(contextId ? { contextId } : {}),
-              },
-            ],
-          }),
-        );
-      } catch (cause) {
-        if (
-          dependencies.selectedChange()?.id === change.id &&
-          dependencies.assistantKey() === targetKey
-        ) {
-          markProvisionalUserFailed(targetKey, commandId);
-        } else {
-          clearProvisionalUser(targetKey, commandId);
-        }
-        throw cause;
-      }
-      dependencies.acknowledgeCommand(scope, commandId);
-      clearProvisionalUser(targetKey, commandId);
-      if (
-        dependencies.selectedChange()?.id === change.id &&
-        dependencies.assistantKey() === targetKey
-      ) {
-        dependencies.publishAgentView(change.id, value);
-        // Pending disables the composer, so FormData omits its submitted value.
-        const input = form.elements.namedItem("message") as HTMLTextAreaElement | null;
-        if (input && readAttachmentContent(input).trim() === text) form.reset();
-      }
-    });
+    await dependencies.mutate(() =>
+      executePromptMutation(change, form, text, scope, contextId, targetKey),
+    );
   }
 
   return {

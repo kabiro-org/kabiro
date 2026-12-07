@@ -4,8 +4,8 @@ import type { Change } from "../change/contracts";
 import { plainErrorMessage, untilReachable } from "../command-error";
 import { t } from "../i18n/client";
 import type { ActivityNavigationRequest } from "../ide-messages";
+import { retryableMainPreview } from "../runtime/client";
 import type { RuntimeAttempt, RuntimeDockTarget } from "../runtime/contracts";
-import { retryableMainPreview } from "../runtime-workspace-state";
 import { serverCall } from "../server-functions/result";
 import { ensureStaging } from "../server-functions/runtime";
 import {

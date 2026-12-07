@@ -183,6 +183,55 @@ export class HTTPStreamManager {
     return promise;
   }
 
+  #handleHttpResponse(streamID: string, entry: HTTPStreamEntry, message: ConnectorMessage) {
+    const current = entry.state;
+    if (current.phase !== "awaiting-headers") return;
+    try {
+      const status = message.status ?? 502;
+      const response = new Response(
+        current.head || [204, 205, 304].includes(status) ? null : current.body,
+        { status, headers: runtimeResponseHeaders(message) },
+      );
+      current.resolve(
+        current.appPath
+          ? scopeAppCookies(response, current.appPath, current.originScopedCookies)
+          : response,
+      );
+      entry.state = {
+        phase: "streaming-body",
+        attemptID: current.attemptID,
+        connector: current.connector,
+        ...(current.accessToken ? { accessToken: current.accessToken } : {}),
+        controller: current.controller,
+        head: current.head,
+        keepsAwake: current.keepsAwake,
+        timer: current.timer,
+        detach: current.detach,
+      };
+    } catch {
+      this.#fail(streamID, entry, "Invalid runtime response");
+    }
+  }
+
+  #handleStreamData(streamID: string, entry: HTTPStreamEntry, data: string) {
+    const current = entry.state;
+    const chunk = Buffer.from(data, "base64");
+    if (
+      current.phase !== "streaming-body" ||
+      chunk.byteLength > 64 << 10 ||
+      chunk.byteLength > (current.controller.desiredSize ?? 0)
+    ) {
+      this.#fail(streamID, entry, "Runtime response consumer is too slow");
+      return;
+    }
+    if (!current.head) current.controller.enqueue(chunk);
+    clearTimeout(current.timer);
+    current.timer = setTimeout(
+      () => this.#fail(streamID, entry, "Runtime response timed out"),
+      60_000,
+    );
+  }
+
   handleMessage(
     socket: ServerWebSocket<RuntimeSocketData>,
     streamID: string,
@@ -200,50 +249,9 @@ export class HTTPStreamManager {
     )
       return true;
     if (message.type === "http-response") {
-      const current = entry.state;
-      if (current.phase !== "awaiting-headers") return true;
-      try {
-        const status = message.status ?? 502;
-        const response = new Response(
-          current.head || [204, 205, 304].includes(status) ? null : current.body,
-          { status, headers: runtimeResponseHeaders(message) },
-        );
-        current.resolve(
-          current.appPath
-            ? scopeAppCookies(response, current.appPath, current.originScopedCookies)
-            : response,
-        );
-        entry.state = {
-          phase: "streaming-body",
-          attemptID: current.attemptID,
-          connector: current.connector,
-          ...(current.accessToken ? { accessToken: current.accessToken } : {}),
-          controller: current.controller,
-          head: current.head,
-          keepsAwake: current.keepsAwake,
-          timer: current.timer,
-          detach: current.detach,
-        };
-      } catch {
-        this.#fail(streamID, entry, "Invalid runtime response");
-      }
+      this.#handleHttpResponse(streamID, entry, message);
     } else if (message.type === "stream-data" && message.data) {
-      const current = entry.state;
-      const chunk = Buffer.from(message.data, "base64");
-      if (
-        current.phase !== "streaming-body" ||
-        chunk.byteLength > 64 << 10 ||
-        chunk.byteLength > (current.controller.desiredSize ?? 0)
-      ) {
-        this.#fail(streamID, entry, "Runtime response consumer is too slow");
-        return true;
-      }
-      if (!current.head) current.controller.enqueue(chunk);
-      clearTimeout(current.timer);
-      current.timer = setTimeout(
-        () => this.#fail(streamID, entry, "Runtime response timed out"),
-        60_000,
-      );
+      this.#handleStreamData(streamID, entry, message.data);
     } else if (message.type === "stream-end") {
       this.#finish(streamID, entry);
     } else if (message.type === "stream-error") {

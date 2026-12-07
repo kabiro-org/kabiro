@@ -17,6 +17,7 @@ import {
 } from "../editor/document-editor-popovers";
 import { RichDocumentSurface } from "../editor/rich-document-surface";
 import { t } from "../i18n/client";
+import { Textarea } from "../ui/input";
 import { VoiceInputButton } from "../ui/voice-input";
 import type {
   SelectionToolbar,
@@ -27,20 +28,13 @@ import type {
 
 export function RichTextSurface(props: TextSurfaceProps) {
   const [editor, setEditor] = createSignal<HTMLElement>();
+  let sourceTextarea: HTMLTextAreaElement | undefined;
   const sourceMode = () => !props.plain && !supportsDocumentMarkdown(props.value);
-
-  function writeValue(element: HTMLElement, value: string) {
-    element.textContent = value;
-  }
-
-  function readValue(element: HTMLElement) {
-    return element.textContent ?? "";
-  }
 
   createEffect(
     () => ({ element: editor(), value: props.value }),
     ({ element, value }) => {
-      if (element && document.activeElement !== element) writeValue(element, value);
+      if (element && document.activeElement !== element) element.textContent = value;
     },
   );
   createEffect(
@@ -74,7 +68,9 @@ export function RichTextSurface(props: TextSurfaceProps) {
             data-placeholder={props.placeholder}
             spellcheck="true"
             onFocus={(event) => props.onFocus?.(event.currentTarget)}
-            onInput={(event) => props.onInput(readValue(event.currentTarget), event.currentTarget)}
+            onInput={(event) =>
+              props.onInput(event.currentTarget.textContent ?? "", event.currentTarget)
+            }
             onKeyDown={(event) => props.onKeyDown(event, event.currentTarget)}
             onKeyUp={(event) => {
               if (!["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) {
@@ -90,7 +86,8 @@ export function RichTextSurface(props: TextSurfaceProps) {
         <p class="inline-source-notice m-0 mb-2 text-xs text-ink-muted">
           {t("tickets.editorAdvancedMarkdownNotice")}
         </p>
-        <textarea
+        <Textarea
+          ref={sourceTextarea}
           class="inline-markdown-source block min-h-12 w-full resize-y rounded-xs border border-line-default bg-input p-3 font-mono text-sm leading-[var(--leading-body)] text-ink"
           aria-label={props.label}
           data-field={props.field}
@@ -98,7 +95,9 @@ export function RichTextSurface(props: TextSurfaceProps) {
           value={props.value}
           readonly={!props.editable}
           onFocus={(event) => props.editable && props.onFocus?.(event.currentTarget)}
-          onInput={(event) => props.onInput(event.currentTarget.value, event.currentTarget)}
+          onValueChange={(next) => {
+            if (sourceTextarea) props.onInput(next, sourceTextarea);
+          }}
           onKeyDown={(event) => props.onKeyDown(event, event.currentTarget)}
         />
       </div>

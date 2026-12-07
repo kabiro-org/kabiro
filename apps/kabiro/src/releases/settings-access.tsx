@@ -2,6 +2,7 @@ import { type Accessor, createEffect, createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project/release";
 import { FreshAuthentication } from "../access/fresh-authentication";
 import { type TranslationKey, t } from "../i18n/client";
+import { Input } from "../ui/input";
 import { ChoiceSelect } from "../ui/select";
 import {
   CredentialCard,
@@ -214,10 +215,10 @@ export function ReleaseAccessPanel(props: {
             <div class="release-access-fields grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
               <label class="grid gap-2 min-w-0">
                 {t("settingsOps.releaseAccessNameLabel")}
-                <input
+                <Input
                   class="w-full placeholder:italic"
                   value={props.state.name()}
-                  onInput={(event) => props.state.setName(event.currentTarget.value)}
+                  onValueChange={(value) => props.state.setName(value)}
                   maxlength={100}
                   required
                   placeholder={t("settingsOps.releaseAccessNamePlaceholder")}

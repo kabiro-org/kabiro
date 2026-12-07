@@ -1,6 +1,7 @@
 import { type Accessor, createEffect, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { CopyButton } from "../ui/feedback";
+import { Input } from "../ui/input";
 import type { ReleaseDialog } from "./settings-types";
 
 export function ReleaseReference(props: { value: string; label: string }) {
@@ -156,7 +157,7 @@ export function CredentialCard(props: {
       <div class="release-credential-field grid grid-cols-[minmax(0,1fr)_auto] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
         <label class="grid gap-3 min-w-0">
           {t("settingsOps.releaseUsernameLabel")}
-          <input
+          <Input
             class="w-full font-mono text-sm placeholder:italic"
             readonly
             value={props.credential().username}
@@ -179,7 +180,7 @@ export function CredentialCard(props: {
           <div class="release-credential-field grid grid-cols-[minmax(0,1fr)_auto] items-end gap-y-3 gap-x-4 max-[760px]:grid-cols-[minmax(0,1fr)]">
             <label class="grid gap-3 min-w-0">
               {t("settingsOps.releaseAccessTokenLabel")}
-              <input
+              <Input
                 class="w-full font-mono text-sm placeholder:italic"
                 readonly
                 type={props.credential().revealed ? "text" : "password"}

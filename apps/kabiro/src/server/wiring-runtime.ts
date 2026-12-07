@@ -203,6 +203,11 @@ export async function wireRuntime({
     },
     sources: nativeSources,
     forge: forgeClient,
+    forgeConfig: {
+      apiURL: forgeAPIURL,
+      publicURL: forgePublicOrigin,
+      owner: forgeOwner,
+    },
     access: accessController,
     ...(nativeCapacity ? { capacity: nativeCapacity } : {}),
   });
@@ -278,6 +283,7 @@ export async function wireRuntime({
     apiURL: forgeAPIURL,
     publicURL: forgePublicOrigin,
     owner: forgeOwner,
+    access: accessController,
   });
 
   const sourceProtocol = createWorkspaceSourceProtocol(workspaceSources);

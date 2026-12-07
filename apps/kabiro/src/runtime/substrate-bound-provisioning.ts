@@ -153,9 +153,7 @@ export function boundNativeProvisioningChecks(
   });
 }
 
-// The purpose owner holds its existing lock and supplies its durable writes and
-// live authority. Only the mechanical sequence for these three resources is shared.
-export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(input: {
+type ProvisionBoundInput<T extends BoundNativeProvisioningFacts> = {
   label: string;
   checks: ReturnType<typeof boundNativeProvisioningChecks>;
   editor: SubstrateCall;
@@ -166,7 +164,78 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
   dispatch(kind: Kind): Promise<unknown>;
   reject(kind: Kind): Promise<unknown>;
   remember(kind: Kind, value: Resource): Promise<unknown>;
-}): Promise<T> {
+};
+
+async function provisionSharedAtespaceResource<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+  kind: Kind,
+  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
+  currentRow: T,
+): Promise<T> {
+  let row = currentRow;
+  // Shared installation Atespace and its Editor policy are bootstrapped once at pod startup.
+  if (!row[`${kind}AttemptedAt`]) {
+    await input.authorize();
+    await input.dispatch(kind);
+    row = await input.read();
+  }
+  const actual = boundNativeProvisioningResource.parse(
+    await input.editor(check.getMethod, check.getRequest),
+  );
+  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
+  if (!row[kind]) {
+    await input.remember(kind, actual);
+    row = await input.read();
+  }
+  return row;
+}
+
+async function provisionOwnedBoundResource<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+  kind: Kind,
+  check: ReturnType<ReturnType<typeof boundNativeProvisioningChecks>>,
+  currentRow: T,
+): Promise<T> {
+  let row = currentRow;
+  const call = kind === "template" ? input.editor : input.owner;
+  const rememberValue = (value: Resource) =>
+    kind === "template" ? { metadata: value.metadata } : value;
+  if (!row[`${kind}AttemptedAt`]) {
+    if (await absentBoundNativeResource(call, check.getMethod, check.getRequest))
+      throw new Error(`Preexisting native ${input.label} resource was not adopted`);
+    await input.authorize();
+    await input.dispatch(kind);
+    row = await input.read();
+    try {
+      const created = boundNativeProvisioningResource.parse(
+        await call(check.createMethod, check.createRequest),
+      );
+      check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
+      await input.remember(kind, rememberValue(created));
+    } catch (error) {
+      if (boundNativeCreateRejected(error)) await input.reject(kind);
+      throw error;
+    }
+    row = await input.read();
+  }
+  // Once the grant is confirmed, even Atespace observations use the Editor.
+  const observer = kind === "template" || row.policy ? input.editor : input.owner;
+  const actual = boundNativeProvisioningResource.parse(
+    await observer(check.getMethod, check.getRequest),
+  );
+  check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
+  if (!row[kind]) {
+    await input.remember(kind, rememberValue(actual));
+    row = await input.read();
+  }
+  return row;
+}
+
+// The purpose owner holds its existing lock and supplies its durable writes and
+// live authority. Only the mechanical sequence for these three resources is shared.
+export async function provisionBoundNativeResources<T extends BoundNativeProvisioningFacts>(
+  input: ProvisionBoundInput<T>,
+): Promise<T> {
   let row = await input.read();
   for (const kind of boundNativeProvisioningKinds) {
     if (row[`${kind}Rejected`])
@@ -174,52 +243,10 @@ export async function provisionBoundNativeResources<T extends BoundNativeProvisi
         `Native ${input.label} Create was rejected; foreign resources are never adopted`,
       );
     const check = input.checks(kind);
-    if (input.sharedAtespace && kind !== "template") {
-      // Shared installation Atespace and its Editor policy are bootstrapped once at pod startup.
-      if (!row[`${kind}AttemptedAt`]) {
-        await input.authorize();
-        await input.dispatch(kind);
-        row = await input.read();
-      }
-      const actual = boundNativeProvisioningResource.parse(
-        await input.editor(check.getMethod, check.getRequest),
-      );
-      check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
-      if (!row[kind]) {
-        await input.remember(kind, actual);
-        row = await input.read();
-      }
-      continue;
-    }
-    const call = kind === "template" ? input.editor : input.owner;
-    if (!row[`${kind}AttemptedAt`]) {
-      if (await absentBoundNativeResource(call, check.getMethod, check.getRequest))
-        throw new Error(`Preexisting native ${input.label} resource was not adopted`);
-      await input.authorize();
-      await input.dispatch(kind);
-      row = await input.read();
-      try {
-        const created = boundNativeProvisioningResource.parse(
-          await call(check.createMethod, check.createRequest),
-        );
-        check.requireOriginal(created, row[kind], row[`${kind}AttemptedAt`]);
-        await input.remember(kind, kind === "template" ? { metadata: created.metadata } : created);
-      } catch (error) {
-        if (boundNativeCreateRejected(error)) await input.reject(kind);
-        throw error;
-      }
-      row = await input.read();
-    }
-    // Once the grant is confirmed, even Atespace observations use the Editor.
-    const observer = kind === "template" || row.policy ? input.editor : input.owner;
-    const actual = boundNativeProvisioningResource.parse(
-      await observer(check.getMethod, check.getRequest),
-    );
-    check.requireOriginal(actual, row[kind], row[`${kind}AttemptedAt`]);
-    if (!row[kind]) {
-      await input.remember(kind, kind === "template" ? { metadata: actual.metadata } : actual);
-      row = await input.read();
-    }
+    row =
+      input.sharedAtespace && kind !== "template"
+        ? await provisionSharedAtespaceResource(input, kind, check, row)
+        : await provisionOwnedBoundResource(input, kind, check, row);
   }
   return row;
 }
