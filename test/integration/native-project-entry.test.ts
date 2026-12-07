@@ -194,10 +194,9 @@ async function isolatedEntryFixture(
     await f.database.client.begin(async (sql) => {
       const envName = kind === "staging" ? "main-preview" : "development";
       const [scope] = await sql<{ database: string; version: number; secretKey: string | null }[]>`
-        SELECT current_database() AS database,(payload->>'version')::float8 AS version,payload->>'secretKey' AS "secretKey"
-        FROM kabiro.operation WHERE kind='environments.environment' AND scope_type='project'
-          AND scope_id=${f.projectID}
-          AND idempotency_key=${`environments.environment:${f.projectID}:${envName}`}`;
+        SELECT current_database() AS database,version,secret_key AS "secretKey"
+        FROM kabiro.project_environment
+        WHERE project_id=${f.projectID} AND environment=${envName}`;
       if (!scope) throw new Error("Owned isolated environment is missing");
       const environment = {
         environment: kind === "staging" ? "main-preview" : "development",

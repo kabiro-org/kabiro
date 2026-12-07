@@ -28,9 +28,9 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.monitoring_incident DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','review.scenario','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
-CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','review.scenario','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+CREATE CONSTRAINT TRIGGER read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('delivery.merge','delivery.pull_request','delivery.promotion','access.change_editing_request','project.delivery_queue','delivery.staging_preview','knowledge.generation','tickets.implementation_order','usage.coding_pause','runtime.compute_wait')) EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
@@ -45,6 +45,8 @@ CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabir
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_media DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_message DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
+
+CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.review_scenario DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
 CREATE CONSTRAINT TRIGGER read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.inbox_receipt DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_kabiro_reads();
 
@@ -76,9 +78,9 @@ CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.deploy_promotion DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.access','releases.attempt','system.otel_topology','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_write AFTER INSERT OR UPDATE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
-CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.access','releases.attempt','system.otel_topology','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
+CREATE CONSTRAINT TRIGGER settings_read_version_delete AFTER DELETE ON kabiro.operation DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (OLD.kind IN ('releases.access','releases.attempt','project.setup_inspection','projects.setup_readiness','mcp.choice')) EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 
 CREATE CONSTRAINT TRIGGER settings_read_version AFTER INSERT OR DELETE OR UPDATE ON kabiro.project_membership DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION kabiro.invalidate_settings_reads();
 

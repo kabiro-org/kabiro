@@ -6,7 +6,7 @@ import {
   deployTarget,
   monitoringHook,
   monitoringIncident,
-  operation,
+  project,
   projectAgent,
   projectAgentRun,
   projectRelease,
@@ -61,74 +61,73 @@ export function projectStudioTools(
       run: async (args) => {
         const input = inspectSystemInput.parse(args ?? {});
         return guarded(async () => {
-          const [hooks, incidents, releases, targets, promotions, [otelRow]] = await Promise.all([
-            database.db
-              .select({ id: monitoringHook.id, name: monitoringHook.name })
-              .from(monitoringHook)
-              .where(
-                and(
-                  eq(monitoringHook.projectId, scope.projectID),
-                  eq(monitoringHook.enabled, true),
-                ),
-              )
-              .limit(5),
-            database.db
-              .select({
-                id: monitoringIncident.id,
-                title: monitoringIncident.title,
-                state: monitoringIncident.state,
-                ticketId: monitoringIncident.ticketId,
-                lastSeenAt: monitoringIncident.lastSeenAt,
-              })
-              .from(monitoringIncident)
-              .where(eq(monitoringIncident.projectId, scope.projectID))
-              .orderBy(desc(monitoringIncident.lastSeenAt))
-              .limit(10),
-            database.db
-              .select({
-                version: projectRelease.version,
-                commitSha: projectRelease.commitSha,
-                publishedAt: projectRelease.publishedAt,
-              })
-              .from(projectRelease)
-              .where(
-                and(
-                  eq(projectRelease.projectId, scope.projectID),
-                  eq(projectRelease.state, "published"),
-                ),
-              )
-              .orderBy(desc(projectRelease.publishedAt))
-              .limit(5),
-            database.db
-              .select()
-              .from(deployTarget)
-              .where(
-                and(eq(deployTarget.projectId, scope.projectID), eq(deployTarget.state, "active")),
-              )
-              .orderBy(desc(deployTarget.updatedAt))
-              .limit(10),
-            database.db
-              .select()
-              .from(deployPromotion)
-              .where(eq(deployPromotion.projectId, scope.projectID))
-              .orderBy(desc(deployPromotion.createdAt))
-              .limit(6),
-            database.db
-              .select({ payload: operation.payload })
-              .from(operation)
-              .where(
-                and(
-                  eq(operation.kind, "system.otel_topology"),
-                  eq(operation.scopeType, "project"),
-                  eq(operation.scopeId, scope.projectID),
-                ),
-              )
-              .limit(1),
-          ]);
+          const [hooks, incidents, releases, targets, promotions, [projectRow]] = await Promise.all(
+            [
+              database.db
+                .select({ id: monitoringHook.id, name: monitoringHook.name })
+                .from(monitoringHook)
+                .where(
+                  and(
+                    eq(monitoringHook.projectId, scope.projectID),
+                    eq(monitoringHook.enabled, true),
+                  ),
+                )
+                .limit(5),
+              database.db
+                .select({
+                  id: monitoringIncident.id,
+                  title: monitoringIncident.title,
+                  state: monitoringIncident.state,
+                  ticketId: monitoringIncident.ticketId,
+                  lastSeenAt: monitoringIncident.lastSeenAt,
+                })
+                .from(monitoringIncident)
+                .where(eq(monitoringIncident.projectId, scope.projectID))
+                .orderBy(desc(monitoringIncident.lastSeenAt))
+                .limit(10),
+              database.db
+                .select({
+                  version: projectRelease.version,
+                  commitSha: projectRelease.commitSha,
+                  publishedAt: projectRelease.publishedAt,
+                })
+                .from(projectRelease)
+                .where(
+                  and(
+                    eq(projectRelease.projectId, scope.projectID),
+                    eq(projectRelease.state, "published"),
+                  ),
+                )
+                .orderBy(desc(projectRelease.publishedAt))
+                .limit(5),
+              database.db
+                .select()
+                .from(deployTarget)
+                .where(
+                  and(
+                    eq(deployTarget.projectId, scope.projectID),
+                    eq(deployTarget.state, "active"),
+                  ),
+                )
+                .orderBy(desc(deployTarget.updatedAt))
+                .limit(10),
+              database.db
+                .select()
+                .from(deployPromotion)
+                .where(eq(deployPromotion.projectId, scope.projectID))
+                .orderBy(desc(deployPromotion.createdAt))
+                .limit(6),
+              database.db
+                .select({ otelTopology: project.otelTopology })
+                .from(project)
+                .where(eq(project.id, scope.projectID))
+                .limit(1),
+            ],
+          );
 
           return {
             hasMonitoringHook: hooks.length > 0,
-            observedOtel: otelRow?.payload ?? { services: [], edges: [] },
+            observedOtel: projectRow?.otelTopology ?? { services: [], edges: [] },
             releases: releases.map((r) => ({
               version: r.version,
               commitSha: r.commitSha.slice(0, 7),

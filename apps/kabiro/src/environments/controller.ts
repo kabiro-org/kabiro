@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { and, asc, eq, sql as expression } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation as operationTable } from "#db/schema";
+import { operation as operationTable, projectEnvironment } from "#db/schema";
 import {
   type EnvironmentBundle,
   type EnvironmentManifest,
@@ -17,10 +17,6 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/aut
 import { CommandError } from "../command-error";
 import { type EnvironmentSecrets, emptyEnvironment, type StoredEnvironment } from "./openbao";
 
-const ENVIRONMENT_KIND = "environments.environment";
-const ENVIRONMENT_SCOPE_TYPE = "project";
-const environmentIdempotencyKey = (projectID: string, environment: ProjectEnvironment) =>
-  `${ENVIRONMENT_KIND}:${projectID}:${environment}`;
 const ENVIRONMENT_WRITE_KIND = "environments.write";
 const ENVIRONMENT_WRITE_SCOPE_TYPE = "project_environment";
 const environmentWriteScopeId = (projectID: string, environment: ProjectEnvironment) =>
@@ -73,21 +69,23 @@ export function createEnvironmentController(
     environment: ProjectEnvironment,
   ): Promise<SettingsRow> {
     const [row] = await drizzleTransaction(sql)
-      .select({ payload: operationTable.payload })
-      .from(operationTable)
+      .select({
+        version: projectEnvironment.version,
+        manifest: projectEnvironment.manifest,
+        secretKey: projectEnvironment.secretKey,
+      })
+      .from(projectEnvironment)
       .where(
         and(
-          eq(operationTable.kind, ENVIRONMENT_KIND),
-          eq(operationTable.scopeType, ENVIRONMENT_SCOPE_TYPE),
-          eq(operationTable.scopeId, projectID),
-          eq(operationTable.idempotencyKey, environmentIdempotencyKey(projectID, environment)),
+          eq(projectEnvironment.projectId, projectID),
+          eq(projectEnvironment.environment, environment),
         ),
       );
     if (!row) return { version: 0, manifest: { variables: [] }, secretKey: null };
     return {
-      version: Number(row.payload["version"] ?? 0),
-      manifest: environmentManifest.parse(row.payload["manifest"] ?? { variables: [] }),
-      secretKey: typeof row.payload["secretKey"] === "string" ? row.payload["secretKey"] : null,
+      version: Number(row.version),
+      manifest: environmentManifest.parse(row.manifest),
+      secretKey: row.secretKey ?? null,
     };
   }
   async function writeRow(
@@ -161,31 +159,24 @@ export function createEnvironmentController(
       const active = await current(sql, row.projectID, row.environment);
       if (active.version !== row.baseVersion) throw conflict();
       const db = drizzleTransaction(sql);
-      const nextPayload = {
-        projectId: row.projectID,
-        environment: row.environment,
-        version: row.baseVersion + 1,
-        manifest: row.manifest,
-        secretKey: row.secretKey,
-      };
+      const nextVersion = row.baseVersion + 1;
       await db
-        .insert(operationTable)
+        .insert(projectEnvironment)
         .values({
-          id: crypto.randomUUID(),
-          kind: ENVIRONMENT_KIND,
-          scopeType: ENVIRONMENT_SCOPE_TYPE,
-          scopeId: row.projectID,
-          idempotencyKey: environmentIdempotencyKey(row.projectID, row.environment),
-          activeKey: null,
-          state: "saved",
-          payload: nextPayload,
-          createdBy: intent.createdBy,
+          projectId: row.projectID,
+          environment: row.environment,
+          version: nextVersion,
+          manifest: row.manifest,
+          secretKey: row.secretKey,
+          updatedBy: intent.createdBy,
         })
         .onConflictDoUpdate({
-          target: operationTable.idempotencyKey,
+          target: [projectEnvironment.projectId, projectEnvironment.environment],
           set: {
-            state: "saved",
-            payload: nextPayload,
+            version: nextVersion,
+            manifest: row.manifest,
+            secretKey: row.secretKey,
+            updatedBy: intent.createdBy,
             updatedAt: expression`now()`,
           },
         });

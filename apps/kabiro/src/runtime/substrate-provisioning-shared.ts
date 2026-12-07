@@ -5,7 +5,7 @@ import {
   drizzleTransaction,
   withAdvisoryLock,
 } from "#db/client";
-import { operation as operationTable } from "#db/schema";
+import { projectEnvironment } from "#db/schema";
 import { runtimeConnectorTokens, runtimeProjectEntryToken } from "#domain/runtime/identity";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
@@ -57,23 +57,21 @@ export async function readProjectEnvironmentIn(
   environmentName: "development" | "main-preview",
 ) {
   const [row] = await drizzleTransaction(sql)
-    .select({ payload: operationTable.payload })
-    .from(operationTable)
+    .select({
+      version: projectEnvironment.version,
+      secretKey: projectEnvironment.secretKey,
+    })
+    .from(projectEnvironment)
     .where(
       and(
-        eq(operationTable.kind, "environments.environment"),
-        eq(operationTable.scopeType, "project"),
-        eq(operationTable.scopeId, projectID),
-        eq(
-          operationTable.idempotencyKey,
-          `environments.environment:${projectID}:${environmentName}`,
-        ),
+        eq(projectEnvironment.projectId, projectID),
+        eq(projectEnvironment.environment, environmentName),
       ),
     );
   return row
     ? {
-        version: Number(row.payload["version"] ?? 0),
-        secretKey: typeof row.payload["secretKey"] === "string" ? row.payload["secretKey"] : null,
+        version: Number(row.version),
+        secretKey: row.secretKey ?? null,
       }
     : undefined;
 }

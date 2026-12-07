@@ -46,7 +46,6 @@ CREATE FUNCTION kabiro.guard_operation() RETURNS trigger
 DECLARE
   op_kind text := CASE WHEN TG_OP = 'INSERT' THEN NEW.kind ELSE OLD.kind END;
   paused boolean;
-  review kabiro.candidate_review;
 BEGIN
   IF TG_OP = 'INSERT' AND NEW.kind IN ('project.setup_inspection', 'knowledge.generation') THEN
     SELECT (state = 'enabled') INTO paused FROM kabiro.operation
@@ -193,21 +192,6 @@ BEGIN
           OR (OLD.payload->>'runnerId' IS NOT NULL AND (NEW.payload->>'runnerId',NEW.payload->>'runnerUuid') IS DISTINCT FROM (OLD.payload->>'runnerId',OLD.payload->>'runnerUuid')) THEN
           RAISE EXCEPTION 'Publication attempt identity is immutable' USING ERRCODE='23514';
         END IF;
-      END IF;
-
-    WHEN 'review.scenario' THEN
-      IF TG_OP IN ('INSERT', 'UPDATE') THEN
-        SELECT * INTO review FROM kabiro.candidate_review WHERE id=(NEW.scope_id)::uuid FOR UPDATE;
-        IF review.result IS NOT NULL OR review.state NOT IN ('pending','running')
-          OR (TG_OP='UPDATE' AND (
-            OLD.payload->>'endedAt' IS NOT NULL OR
-            ROW(NEW.scope_id,NEW.payload->>'id',NEW.payload->>'title',NEW.payload->>'category',
-                NEW.payload->>'criterion',NEW.payload->>'expected',NEW.payload->>'startedAt',
-                NEW.payload->>'observationKind')
-            IS DISTINCT FROM ROW(OLD.scope_id,OLD.payload->>'id',OLD.payload->>'title',OLD.payload->>'category',
-                OLD.payload->>'criterion',OLD.payload->>'expected',OLD.payload->>'startedAt',
-                OLD.payload->>'observationKind')))
-        THEN RAISE EXCEPTION 'Review scenario intent and completed outcome are immutable'; END IF;
       END IF;
 
     ELSE

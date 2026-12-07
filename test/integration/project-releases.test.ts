@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import type { createForgejoClient } from "#forge/forge";
-import type { createForgejoReleases } from "#forge/releases";
 import { releaseContract, releasePackageOwner } from "#domain/project/release";
 import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime/identity";
+import type { createForgejoClient } from "#forge/forge";
+import type { createForgejoReleases } from "#forge/releases";
 import { freezeRuntimeEnvironment } from "../../apps/kabiro/src/environments/runtime";
 import { createReleaseController } from "../../apps/kabiro/src/releases/controller";
 import type { ReleaseCredential } from "../../apps/kabiro/src/releases/secrets";
@@ -173,16 +173,8 @@ test("release recovery retains immutable intent, never depends on a consumer and
     const contract = releaseContract.parse({ schemaVersion: 1, images: ["web"] });
     await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,workflow,contract,notes,state,created_by)
       VALUES(${publicationID},${projectID},${publicationID},'1.2.4',${sha},'.forgejo/workflows/kabiro-release.yml',${JSON.stringify(contract)}::text::jsonb,'admitted fixture','running',${userID})`;
-    await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'environments.environment','project',${projectID},
-        ${`environments.environment:${projectID}:development`},'saved',
-        ${JSON.stringify({
-          projectId: projectID,
-          environment: "development",
-          version: 1,
-          manifest: { variables: [] },
-          secretKey: "synthetic-development-secrets",
-        })}::jsonb,${userID})`;
+    await database.client`INSERT INTO kabiro.project_environment(project_id,environment,version,manifest,secret_key,updated_by)
+      VALUES(${projectID},'development',1,${JSON.stringify({ variables: [] })}::jsonb,'synthetic-development-secrets',${userID})`;
     await database.client`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_by)
       VALUES(${publicationID},'releases.attempt','project_release',${publicationID},
         ${`releases.attempt:${publicationID}`},${`releases.attempt.ordinal:${publicationID}:1`},'running',

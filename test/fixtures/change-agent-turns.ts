@@ -570,11 +570,13 @@ export async function fixture(
             WHERE kind='usage.policy_command' AND scope_type='execution_policy'
               AND scope_id=${`checks-resume:${changeID}`} AND actor_id=${userID}`;
           await sql`DELETE FROM kabiro.operation
-            WHERE (kind IN ('project.delivery_queue','project.delivery_policy','delivery.staging_preview','environments.environment') AND scope_type='project' AND scope_id=${projectID})
+            WHERE (kind IN ('project.delivery_queue','delivery.staging_preview') AND scope_type='project' AND scope_id=${projectID})
                OR (kind='tickets.implementation_order' AND payload->>'projectId'=${projectID})
-               OR (kind='access.change_editing_request' AND scope_type='change' AND scope_id=${changeID})
-               OR (kind='review.scenario' AND scope_type='candidate_review' AND scope_id IN
-                    (SELECT id::text FROM kabiro.candidate_review WHERE change_id=${changeID}))`;
+               OR (kind='access.change_editing_request' AND scope_type='change' AND scope_id=${changeID})`;
+          await sql`DELETE FROM kabiro.delivery_policy WHERE project_id=${projectID}`;
+          await sql`DELETE FROM kabiro.project_environment WHERE project_id=${projectID}`;
+          await sql`DELETE FROM kabiro.review_scenario
+            WHERE review_id IN (SELECT id FROM kabiro.candidate_review WHERE change_id=${changeID})`;
           await sql`DELETE FROM kabiro.audit_event
             WHERE kind='access.change_editing_decision' AND scope_type='change' AND scope_id=${changeID}`;
           await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;

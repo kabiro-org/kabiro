@@ -13,7 +13,6 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { deliveryDelegationInput } from "#domain/change/delivery";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurn,
@@ -21,19 +20,53 @@ import {
   changeAgentSession,
   changeCommitOperation,
   changeWriter,
+  deliveryPolicy,
   operation as operationTable,
   reviewFeedback,
   ticket,
 } from "#db/schema";
+import { deliveryDelegationInput } from "#domain/change/delivery";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 
-const DELIVERY_POLICY_KIND = "project.delivery_policy";
 const DELIVERY_QUEUE_KIND = "project.delivery_queue";
-const deliveryPolicyKey = (id: string) => `${DELIVERY_POLICY_KIND}:${id}`;
-const deliveryPolicyActiveKey = (projectID: string) => `${DELIVERY_POLICY_KIND}:${projectID}`;
 const deliveryQueueKey = (projectID: string) => `${DELIVERY_QUEUE_KIND}:${projectID}`;
 const deliveryQueueChangeKey = (changeID: string) => `${DELIVERY_QUEUE_KIND}.change:${changeID}`;
+
+async function isRevocationReplay(
+  db: ReturnType<typeof drizzleTransaction>,
+  projectID: string,
+  userID: string,
+  expectedPolicyId: string,
+  commandId: string,
+) {
+  const [replay] = await db
+    .select({ id: deliveryPolicy.id })
+    .from(deliveryPolicy)
+    .where(
+      and(
+        eq(deliveryPolicy.id, expectedPolicyId),
+        eq(deliveryPolicy.projectId, projectID),
+        eq(deliveryPolicy.active, false),
+        query`${deliveryPolicy.payload}->>'revokedCommandId' = ${commandId}`,
+        query`${deliveryPolicy.payload}->>'revokedBy' = ${userID}`,
+      ),
+    );
+  return Boolean(replay);
+}
+
+async function nextDeliveryPolicyVersion(
+  db: ReturnType<typeof drizzleTransaction>,
+  projectID: string,
+) {
+  const [latest] = await db
+    .select({ version: deliveryPolicy.version })
+    .from(deliveryPolicy)
+    .where(eq(deliveryPolicy.projectId, projectID))
+    .orderBy(desc(deliveryPolicy.version))
+    .limit(1);
+  return (latest?.version ?? 0) + 1;
+}
 
 export async function deliveryDelegationIn(
   sql: DatabaseTransaction,
@@ -41,16 +74,13 @@ export async function deliveryDelegationIn(
   policyID: string,
 ) {
   const [policy] = await drizzleTransaction(sql)
-    .select({ userID: query<string>`${operationTable.payload}->>'delegatedBy'` })
-    .from(operationTable)
+    .select({ userID: deliveryPolicy.delegatedBy })
+    .from(deliveryPolicy)
     .where(
       and(
-        eq(operationTable.id, policyID),
-        eq(operationTable.kind, DELIVERY_POLICY_KIND),
-        eq(operationTable.scopeType, "project"),
-        eq(operationTable.scopeId, projectID),
-        eq(operationTable.activeKey, deliveryPolicyActiveKey(projectID)),
-        eq(operationTable.state, "active"),
+        eq(deliveryPolicy.id, policyID),
+        eq(deliveryPolicy.projectId, projectID),
+        eq(deliveryPolicy.active, true),
       ),
     )
     .for("share");
@@ -237,19 +267,11 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
     async activePolicy(projectID: string) {
       const [policy] = await database.db
         .select({
-          id: operationTable.id,
-          userID: query<string>`${operationTable.payload}->>'delegatedBy'`,
+          id: deliveryPolicy.id,
+          userID: deliveryPolicy.delegatedBy,
         })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, DELIVERY_POLICY_KIND),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, projectID),
-            eq(operationTable.activeKey, deliveryPolicyActiveKey(projectID)),
-            eq(operationTable.state, "active"),
-          ),
-        );
+        .from(deliveryPolicy)
+        .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)));
       if (!policy?.userID) return null;
       try {
         await database.client.begin((sql) => deliveryDelegationIn(sql, projectID, policy.id));
@@ -272,19 +294,11 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
       }
       const [policy] = await database.db
         .select({
-          id: operationTable.id,
-          delegatedBy: query<string | null>`${operationTable.payload}->>'delegatedBy'`,
+          id: deliveryPolicy.id,
+          delegatedBy: deliveryPolicy.delegatedBy,
         })
-        .from(operationTable)
-        .where(
-          and(
-            eq(operationTable.kind, DELIVERY_POLICY_KIND),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, projectID),
-            eq(operationTable.activeKey, deliveryPolicyActiveKey(projectID)),
-            eq(operationTable.state, "active"),
-          ),
-        );
+        .from(deliveryPolicy)
+        .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)));
       const active = await this.activePolicy(projectID);
       return {
         policyId: policy?.id ?? null,
@@ -306,36 +320,18 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
         await projectAuthorityIn(sql, userID, projectID, true);
         if (input.enabled) await projectDevelopmentAuthorityIn(sql, userID, projectID);
         const [current] = await db
-          .select({ id: operationTable.id })
-          .from(operationTable)
-          .where(
-            and(
-              eq(operationTable.kind, DELIVERY_POLICY_KIND),
-              eq(operationTable.scopeType, "project"),
-              eq(operationTable.scopeId, projectID),
-              eq(operationTable.activeKey, deliveryPolicyActiveKey(projectID)),
-              eq(operationTable.state, "active"),
-            ),
-          )
+          .select({ id: deliveryPolicy.id })
+          .from(deliveryPolicy)
+          .where(and(eq(deliveryPolicy.projectId, projectID), eq(deliveryPolicy.active, true)))
           .for("update");
         if (input.enabled && current?.id === input.commandId) return;
-        if (!input.enabled && !current && input.expectedPolicyId) {
-          const [replay] = await db
-            .select({ id: operationTable.id })
-            .from(operationTable)
-            .where(
-              and(
-                eq(operationTable.id, input.expectedPolicyId),
-                eq(operationTable.kind, DELIVERY_POLICY_KIND),
-                eq(operationTable.scopeType, "project"),
-                eq(operationTable.scopeId, projectID),
-                eq(operationTable.state, "revoked"),
-                query`${operationTable.payload}->>'revokedCommandId' = ${input.commandId}`,
-                query`${operationTable.payload}->>'revokedBy' = ${userID}`,
-              ),
-            );
-          if (replay) return;
-        }
+        if (
+          !input.enabled &&
+          !current &&
+          input.expectedPolicyId &&
+          (await isRevocationReplay(db, projectID, userID, input.expectedPolicyId, input.commandId))
+        )
+          return;
         if ((current?.id ?? null) !== input.expectedPolicyId)
           throw new CommandError(
             "conflict",
@@ -343,11 +339,10 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
           );
         if (current)
           await db
-            .update(operationTable)
+            .update(deliveryPolicy)
             .set({
-              activeKey: null,
-              state: "revoked",
-              payload: query`${operationTable.payload} || jsonb_build_object(
+              active: false,
+              payload: query`${deliveryPolicy.payload} || jsonb_build_object(
                 'revokedAt', to_jsonb(now()),
                 'revokedCommandId', ${input.commandId}::text,
                 'revokedBy', ${userID}::text
@@ -355,18 +350,14 @@ export function createDeliveryCoordination(database: ReturnType<typeof createDat
               completedAt: query`now()`,
               updatedAt: query`now()`,
             })
-            .where(
-              and(eq(operationTable.id, current.id), eq(operationTable.kind, DELIVERY_POLICY_KIND)),
-            );
+            .where(eq(deliveryPolicy.id, current.id));
         if (input.enabled)
-          await db.insert(operationTable).values({
+          await db.insert(deliveryPolicy).values({
             id: input.commandId,
-            kind: DELIVERY_POLICY_KIND,
-            scopeType: "project",
-            scopeId: projectID,
-            idempotencyKey: deliveryPolicyKey(input.commandId),
-            activeKey: deliveryPolicyActiveKey(projectID),
-            state: "active",
+            projectId: projectID,
+            version: await nextDeliveryPolicyVersion(db, projectID),
+            active: true,
+            delegatedBy: userID,
             payload: {
               projectId: projectID,
               delegatedBy: userID,

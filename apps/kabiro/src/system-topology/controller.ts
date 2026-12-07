@@ -3,7 +3,6 @@ import type { createDatabase } from "#db/client";
 import {
   monitoringHook,
   monitoringIncident,
-  operation,
   project,
   projectAgent,
   projectAgentRun,
@@ -24,8 +23,6 @@ import type { createMCPConnections } from "../mcp/api";
 import type { RuntimeHub } from "../runtime/api";
 import { readPersonalWorkspaceOverlay } from "../workspace/api";
 
-const LAYOUT_KIND = "system.layout";
-const OTEL_TOPOLOGY_KIND = "system.otel_topology";
 const MAX_REPO_SCAN_CACHE = 32;
 
 function repositoryNameFromURL(rawUrl: string): string | null {
@@ -174,100 +171,80 @@ export function createSystemTopologyController(dependencies: {
     async snapshot(userID: string, projectID: string): Promise<SystemTopologySnapshot> {
       const access = await requireSystemAuthority(userID, projectID);
 
-      const [[proj], hooks, agents, prodRuns, incidents, releases, [layoutRow], [otelTopoRow]] =
-        await Promise.all([
-          database.db
-            .select({ id: project.id, name: project.name, repositoryUrl: project.repositoryUrl })
-            .from(project)
-            .where(eq(project.id, projectID))
-            .limit(1),
-          database.db
-            .select({ id: monitoringHook.id })
-            .from(monitoringHook)
-            .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
-            .limit(1),
-          database.db
-            .select({
-              id: projectAgent.id,
-              slug: projectAgent.slug,
-              name: projectAgent.name,
-              description: projectAgent.description,
-              mcpConnectionIds: projectAgent.mcpConnectionIds,
-              subAgentIds: projectAgent.subAgentIds,
-            })
-            .from(projectAgent)
-            .where(eq(projectAgent.projectId, projectID)),
-          database.db
-            .select({
-              id: projectAgentRun.id,
-              agentId: projectAgentRun.agentId,
-              entityName: projectAgentRun.entityName,
-              kind: projectAgentRun.kind,
-              status: projectAgentRun.status,
-              environment: projectAgentRun.environment,
-              promptVersion: projectAgentRun.promptVersion,
-              durationMs: projectAgentRun.durationMs,
-              feedbackScore: projectAgentRun.feedbackScore,
-            })
-            .from(projectAgentRun)
-            .where(
-              and(
-                eq(projectAgentRun.projectId, projectID),
-                eq(projectAgentRun.source, "production"),
-              ),
-            )
-            .orderBy(desc(projectAgentRun.createdAt))
-            .limit(200),
-          database.db
-            .select({
-              id: monitoringIncident.id,
-              title: monitoringIncident.title,
-              status: monitoringIncident.state,
-              context: monitoringIncident.context,
-              ticketId: monitoringIncident.ticketId,
-              createdAt: monitoringIncident.lastSeenAt,
-            })
-            .from(monitoringIncident)
-            .where(eq(monitoringIncident.projectId, projectID))
-            .orderBy(desc(monitoringIncident.lastSeenAt))
-            .limit(60),
-          database.db
-            .select({
-              id: projectRelease.id,
-              version: projectRelease.version,
-              commitSha: projectRelease.commitSha,
-              publishedAt: projectRelease.publishedAt,
-              artifacts: projectRelease.artifacts,
-            })
-            .from(projectRelease)
-            .where(
-              and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
-            )
-            .orderBy(desc(projectRelease.publishedAt))
-            .limit(12),
-          database.db
-            .select({ payload: operation.payload })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, LAYOUT_KIND),
-                eq(operation.scopeType, "project"),
-                eq(operation.scopeId, projectID),
-              ),
-            )
-            .limit(1),
-          database.db
-            .select({ payload: operation.payload })
-            .from(operation)
-            .where(
-              and(
-                eq(operation.kind, OTEL_TOPOLOGY_KIND),
-                eq(operation.scopeType, "project"),
-                eq(operation.scopeId, projectID),
-              ),
-            )
-            .limit(1),
-        ]);
+      const [[proj], hooks, agents, prodRuns, incidents, releases] = await Promise.all([
+        database.db
+          .select({
+            id: project.id,
+            name: project.name,
+            repositoryUrl: project.repositoryUrl,
+            systemLayout: project.systemLayout,
+            otelTopology: project.otelTopology,
+          })
+          .from(project)
+          .where(eq(project.id, projectID))
+          .limit(1),
+        database.db
+          .select({ id: monitoringHook.id })
+          .from(monitoringHook)
+          .where(and(eq(monitoringHook.projectId, projectID), eq(monitoringHook.enabled, true)))
+          .limit(1),
+        database.db
+          .select({
+            id: projectAgent.id,
+            slug: projectAgent.slug,
+            name: projectAgent.name,
+            description: projectAgent.description,
+            mcpConnectionIds: projectAgent.mcpConnectionIds,
+            subAgentIds: projectAgent.subAgentIds,
+          })
+          .from(projectAgent)
+          .where(eq(projectAgent.projectId, projectID)),
+        database.db
+          .select({
+            id: projectAgentRun.id,
+            agentId: projectAgentRun.agentId,
+            entityName: projectAgentRun.entityName,
+            kind: projectAgentRun.kind,
+            status: projectAgentRun.status,
+            environment: projectAgentRun.environment,
+            promptVersion: projectAgentRun.promptVersion,
+            durationMs: projectAgentRun.durationMs,
+            feedbackScore: projectAgentRun.feedbackScore,
+          })
+          .from(projectAgentRun)
+          .where(
+            and(eq(projectAgentRun.projectId, projectID), eq(projectAgentRun.source, "production")),
+          )
+          .orderBy(desc(projectAgentRun.createdAt))
+          .limit(200),
+        database.db
+          .select({
+            id: monitoringIncident.id,
+            title: monitoringIncident.title,
+            status: monitoringIncident.state,
+            context: monitoringIncident.context,
+            ticketId: monitoringIncident.ticketId,
+            createdAt: monitoringIncident.lastSeenAt,
+          })
+          .from(monitoringIncident)
+          .where(eq(monitoringIncident.projectId, projectID))
+          .orderBy(desc(monitoringIncident.lastSeenAt))
+          .limit(60),
+        database.db
+          .select({
+            id: projectRelease.id,
+            version: projectRelease.version,
+            commitSha: projectRelease.commitSha,
+            publishedAt: projectRelease.publishedAt,
+            artifacts: projectRelease.artifacts,
+          })
+          .from(projectRelease)
+          .where(
+            and(eq(projectRelease.projectId, projectID), eq(projectRelease.state, "published")),
+          )
+          .orderBy(desc(projectRelease.publishedAt))
+          .limit(12),
+      ]);
 
       const mcps = await loadOptionalMcpConnections(userID, projectID);
       const scan = await scanProjectRepository(proj?.repositoryUrl);
@@ -289,12 +266,12 @@ export function createSystemTopologyController(dependencies: {
         }));
       const latestRelease = releaseSummaries[0] ?? null;
 
-      const rawLayout = (layoutRow?.payload ?? {}) as {
+      const rawLayout = (proj?.systemLayout ?? {}) as {
         positions?: Record<string, SystemNodePosition>;
       };
       const nodePositions =
         rawLayout.positions && typeof rawLayout.positions === "object" ? rawLayout.positions : {};
-      const rawOtelTopo = (otelTopoRow?.payload ?? {}) as {
+      const rawOtelTopo = (proj?.otelTopology ?? {}) as {
         services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
         edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
       };
@@ -349,39 +326,10 @@ export function createSystemTopologyController(dependencies: {
         }
       }
 
-      const now = new Date();
-      const [existing] = await database.db
-        .select({ id: operation.id })
-        .from(operation)
-        .where(
-          and(
-            eq(operation.kind, LAYOUT_KIND),
-            eq(operation.scopeType, "project"),
-            eq(operation.scopeId, projectID),
-          ),
-        )
-        .limit(1);
-
-      if (existing) {
-        await database.db
-          .update(operation)
-          .set({ payload: { positions: sanitized }, updatedAt: now })
-          .where(eq(operation.id, existing.id));
-      } else {
-        await database.db.insert(operation).values({
-          id: crypto.randomUUID(),
-          kind: LAYOUT_KIND,
-          scopeType: "project",
-          scopeId: projectID,
-          idempotencyKey: `${LAYOUT_KIND}:${projectID}`,
-          state: "active",
-          payload: { positions: sanitized },
-          result: {},
-          createdBy: userID,
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
+      await database.db
+        .update(project)
+        .set({ systemLayout: { positions: sanitized }, updatedAt: new Date() })
+        .where(eq(project.id, projectID));
 
       return { saved: true, positions: sanitized };
     },

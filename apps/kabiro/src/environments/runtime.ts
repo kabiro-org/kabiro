@@ -2,7 +2,12 @@ import { timingSafeEqual } from "node:crypto";
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation as operationTable, runtimeAttempt, substrateSource } from "#db/schema";
+import {
+  operation as operationTable,
+  projectEnvironment,
+  runtimeAttempt,
+  substrateSource,
+} from "#db/schema";
 import {
   type EnvironmentBundle,
   environmentManifest,
@@ -94,27 +99,19 @@ export async function freezeRuntimeEnvironment(
   const [current] = attempt.publication
     ? []
     : await db
-        .select({ payload: operationTable.payload })
-        .from(operationTable)
+        .select({
+          version: projectEnvironment.version,
+          secretKey: projectEnvironment.secretKey,
+        })
+        .from(projectEnvironment)
         .where(
           and(
-            eq(operationTable.kind, "environments.environment"),
-            eq(operationTable.scopeType, "project"),
-            eq(operationTable.scopeId, attempt.projectID),
-            eq(
-              operationTable.idempotencyKey,
-              `environments.environment:${attempt.projectID}:${attempt.environment}`,
-            ),
+            eq(projectEnvironment.projectId, attempt.projectID),
+            eq(projectEnvironment.environment, attempt.environment),
           ),
         );
-  const currentVersion =
-    current && current.payload["version"] !== undefined && current.payload["version"] !== null
-      ? Number(current.payload["version"])
-      : 0;
-  const currentSecretKey =
-    current && typeof current.payload["secretKey"] === "string"
-      ? current.payload["secretKey"]
-      : null;
+  const currentVersion = current ? Number(current.version) : 0;
+  const currentSecretKey = current?.secretKey ?? null;
   await db
     .insert(operationTable)
     .values({

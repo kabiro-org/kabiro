@@ -11,13 +11,12 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { claimAgentWriterIn } from "../../apps/kabiro/src/access/change-writer";
-import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
 import { createAgentCommitTransport } from "../../apps/kabiro/src/agent/commit-transport";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agent/stop";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createDeliveryCoordination } from "../../apps/kabiro/src/delivery/coordination";
 import { createChangeIntegration } from "../../apps/kabiro/src/delivery/integration";
-import { envForgejoClient } from "../fixtures/env-forge-client";
+import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createRuntimeController } from "../../apps/kabiro/src/runtime/controller";
 import { removeRuntimeRepository } from "../../apps/kabiro/src/runtime/git-http";
 import { substrateTemplateSHA256 } from "../../apps/kabiro/src/runtime/substrate";
@@ -36,10 +35,11 @@ import {
 import type { RuntimeAttemptView } from "../../apps/kabiro/src/runtime/types";
 import { objectDigest } from "../../apps/kabiro/src/storage/objects";
 import { computeAllocationIn } from "../../apps/kabiro/src/usage/api";
-import { admitInitialSourceSeedIn } from "../../apps/kabiro/src/runtime/api";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/workspace/source-controller";
 import { admitInitialSource } from "../../apps/kabiro/src/workspace/source-initialization";
 import { createSubstrateSources } from "../../apps/kabiro/src/workspace/substrate-source";
+import { createChangeWriterController } from "../../apps/kabiro/src/writer/writer-controller";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import {
   nativeProjectBootstrap,
   nativeProjectDefinition,
@@ -61,7 +61,7 @@ test("native Workspace bootstrap carries installation registry CA without changi
     await writeFile(registryCAFile, registryCA);
     process.env["KABIRO_REGISTRY_CA_FILE"] = registryCAFile;
     const environment = await f.database
-      .client`SELECT * FROM kabiro.operation WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${f.projectID}`;
+      .client`SELECT * FROM kabiro.project_environment WHERE project_id=${f.projectID}`;
     await writeFile(registryCAFile, `${registryCA}-----BEGIN PRIVATE KEY-----\nowned-invalid`);
     await expect(f.controller().start(f.projectID, f.userID)).rejects.toThrow(
       "public certificates only",
@@ -79,7 +79,7 @@ test("native Workspace bootstrap carries installation registry CA without changi
     expect(bootstrap.kabiroCA).toBe(`${kabiroCA.trimEnd()}\n${registryCA}`);
     expect(
       await f.database
-        .client`SELECT * FROM kabiro.operation WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${f.projectID}`,
+        .client`SELECT * FROM kabiro.project_environment WHERE project_id=${f.projectID}`,
     ).toEqual(environment);
     const originalTemplate = structuredClone(template);
     const creates = f.calls.filter((call) => call.method.startsWith("Create")).length;

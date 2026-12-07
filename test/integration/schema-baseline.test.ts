@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { eq, is, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import postgres from "postgres";
-import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { createDatabase, drizzleTransaction } from "#db/client";
 import { baselineDigest, readMigration, shippedMigrations } from "#db/migrations";
 import * as schema from "#db/schema";
+import { defaultExecutionPolicy } from "#domain/conversation/execution-policy";
 import { desktopBackgroundKeys } from "#domain/interface/background";
 import { runtimeIdentity } from "#domain/runtime/identity";
 import { createUIPreferenceController } from "../../apps/kabiro/src/preferences/controller";
@@ -217,10 +217,9 @@ for (const kind of ["staging", "publication", "verification"] as const)
           (id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by,completed_at)
           VALUES(${crypto.randomUUID()},'environments.write','project_environment',${`${projectID}:${environment}`},${`environments.write:${secretKey}`},'committed',
             ${tx.json({ projectID, environment, baseVersion: 6, fingerprint: "e".repeat(64), manifest, secretKey })},${actorID},now())`;
-        await tx`INSERT INTO kabiro.operation
-          (id,kind,scope_type,scope_id,idempotency_key,state,payload)
-          VALUES(${crypto.randomUUID()},'environments.environment','project',${projectID},${`environments.environment:${projectID}:${environment}`},'saved',
-            ${tx.json({ projectId: projectID, environment, version: 7, manifest, secretKey })})`;
+        await tx`INSERT INTO kabiro.project_environment
+          (project_id,environment,version,manifest,secret_key)
+          VALUES(${projectID},${environment},7,${tx.json(manifest)},${secretKey})`;
         if (kind === "staging") {
           await tx`INSERT INTO kabiro.operation
             (id,kind,scope_type,scope_id,idempotency_key,state,payload)

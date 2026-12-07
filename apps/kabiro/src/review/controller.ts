@@ -8,10 +8,10 @@ import {
   candidateReview,
   change,
   changeCommitOperation,
-  operation,
   reviewFeedback,
   reviewMedia,
   reviewMessage,
+  reviewScenario,
   runtimeAttempt,
 } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/conversation/browser-tools";
@@ -29,8 +29,6 @@ import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../access/aut
 import { assertMessageAttachmentsIn, freezeFeedbackAttachmentsIn } from "../attachments/api";
 import { CommandError } from "../command-error";
 import { createAgentTurnAuthority } from "../turn-authority/api";
-
-const REVIEW_SCENARIO_KIND = "review.scenario";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -511,8 +509,8 @@ export function createVisualReviewController(
             ),
           )
           .limit(1);
-        const scenario = alias(operation, "scenario");
-        const following = alias(operation, "following");
+        const scenario = alias(reviewScenario, "scenario");
+        const following = alias(reviewScenario, "following");
         const nextCase = db
           .select({
             nextMs: query<number | null>`(${following.payload}->>'mediaStartedMs')::bigint`.as(
@@ -522,27 +520,23 @@ export function createVisualReviewController(
           .from(following)
           .where(
             and(
-              eq(following.kind, REVIEW_SCENARIO_KIND),
-              eq(following.scopeType, "candidate_review"),
-              eq(following.scopeId, scenario.scopeId),
-              query`(${following.createdAt},${following.payload}->>'id')>(${scenario.createdAt},${scenario.payload}->>'id')`,
-              query`(${following.payload}->>'observationKind') IS DISTINCT FROM 'source'`,
+              eq(following.reviewId, scenario.reviewId),
+              query`(${following.createdAt},${following.scenarioKey})>(${scenario.createdAt},${scenario.scenarioKey})`,
+              query`${following.observationKind} IS DISTINCT FROM 'source'`,
               query`(${following.payload}->>'mediaStartedMs') IS NOT NULL`,
               query`(${following.payload}->>'mediaSessionId')::uuid IS NOT DISTINCT FROM ${reviewMedia.browserSessionId}`,
             ),
           )
-          .orderBy(following.createdAt, query`${following.payload}->>'id'`)
+          .orderBy(following.createdAt, following.scenarioKey)
           .limit(1)
           .as("next_case");
         const scenarios = recording
           ? await db
               .select({
-                id: query<string>`${scenario.payload}->>'id'`,
+                id: scenario.scenarioKey,
                 title: query<string>`${scenario.payload}->>'title'`,
-                category: query<"normal" | "error" | "boundary">`${scenario.payload}->>'category'`,
-                observationKind: query<
-                  "app" | "source" | null
-                >`${scenario.payload}->>'observationKind'`,
+                category: scenario.category,
+                observationKind: scenario.observationKind,
                 expected: query<string>`${scenario.payload}->>'expected'`,
                 observed: query<string | null>`${scenario.payload}->>'observed'`,
                 startedMs: query<number>`LEAST(COALESCE(${reviewMedia.durationMs},0),COALESCE((${scenario.payload}->>'mediaStartedMs')::bigint,0))::float8`,
@@ -550,50 +544,29 @@ export function createVisualReviewController(
                 COALESCE(${nextCase.nextMs},${reviewMedia.durationMs},0)))::float8`,
                 hasRecordingPosition: query<boolean>`((${scenario.payload}->>'mediaStartedMs') IS NOT NULL
                 AND (${scenario.payload}->>'mediaSessionId')::uuid IS NOT DISTINCT FROM ${reviewMedia.browserSessionId})`,
-                status: query<
-                  "passed" | "failed" | "unverified" | null
-                >`${scenario.payload}->>'status'`,
+                status: scenario.status,
               })
               .from(scenario)
-              .innerJoin(
-                reviewMedia,
-                and(
-                  eq(scenario.kind, REVIEW_SCENARIO_KIND),
-                  eq(scenario.scopeType, "candidate_review"),
-                  eq(scenario.scopeId, query<string>`${reviewMedia.reviewId}::text`),
-                ),
-              )
+              .innerJoin(reviewMedia, eq(scenario.reviewId, reviewMedia.reviewId))
               .leftJoinLateral(nextCase, query`true`)
               .where(eq(reviewMedia.id, recording.id))
-              .orderBy(scenario.createdAt, query`${scenario.payload}->>'id'`)
+              .orderBy(scenario.createdAt, scenario.scenarioKey)
           : review
             ? await db
                 .select({
-                  id: query<string>`${scenario.payload}->>'id'`,
+                  id: scenario.scenarioKey,
                   title: query<string>`${scenario.payload}->>'title'`,
-                  category: query<
-                    "normal" | "error" | "boundary"
-                  >`${scenario.payload}->>'category'`,
-                  observationKind: query<
-                    "app" | "source" | null
-                  >`${scenario.payload}->>'observationKind'`,
+                  category: scenario.category,
+                  observationKind: scenario.observationKind,
                   expected: query<string>`${scenario.payload}->>'expected'`,
                   observed: query<string | null>`${scenario.payload}->>'observed'`,
                   startedMs: query<number>`0::float8`,
                   endedMs: query<null>`NULL::float8`,
-                  status: query<
-                    "passed" | "failed" | "unverified" | null
-                  >`${scenario.payload}->>'status'`,
+                  status: scenario.status,
                 })
                 .from(scenario)
-                .where(
-                  and(
-                    eq(scenario.kind, REVIEW_SCENARIO_KIND),
-                    eq(scenario.scopeType, "candidate_review"),
-                    eq(scenario.scopeId, review.id),
-                  ),
-                )
-                .orderBy(scenario.createdAt, query`${scenario.payload}->>'id'`)
+                .where(eq(scenario.reviewId, review.id))
+                .orderBy(scenario.createdAt, scenario.scenarioKey)
             : [];
         const formattedRecording = recording
           ? {

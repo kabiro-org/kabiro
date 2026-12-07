@@ -182,10 +182,10 @@ test("review projections keep native microsecond ordering, finding lineage and r
         startedAt: "2050-01-01 00:00:00.000001+00",
       },
     ])
-      await f.database.client`INSERT INTO kabiro.operation(
-        id,kind,scope_type,scope_id,idempotency_key,state,payload,created_at,updated_at)
-        VALUES(${crypto.randomUUID()},'review.scenario','candidate_review',${item.reviewID},
-          ${`review.scenario:${item.reviewID}:${item.id}`},'active',
+      await f.database.client`INSERT INTO kabiro.review_scenario(
+        id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at,completed_at)
+        VALUES(${crypto.randomUUID()},${item.reviewID},${item.id},1,${item.category},'completed','passed',
+          ${item.observationKind},
           ${JSON.stringify({
             reviewId: item.reviewID,
             id: item.id,
@@ -194,14 +194,14 @@ test("review projections keep native microsecond ordering, finding lineage and r
             criterion: 1,
             expected: item.expected,
             startedAt: item.startedAt,
-            endedAt: null,
+            endedAt: item.startedAt,
             observed: null,
             mediaStartedMs: item.mediaStartedMs,
             mediaSessionId: null,
-            status: null,
+            status: "passed",
             observationKind: item.observationKind,
           })}::jsonb,
-          ${item.startedAt}::timestamptz,${item.startedAt}::timestamptz)`;
+          ${item.startedAt}::timestamptz,${item.startedAt}::timestamptz,${item.startedAt}::timestamptz)`;
     const fallback = await review.get(f.changeID, f.userID);
     expect(fallback.scenarios.map((item) => item.id)).toEqual(["z-first", "source-case", "a-next"]);
     expect(fallback.scenarios.every((item) => item.startedMs === 0 && item.endedMs === null)).toBe(
@@ -371,17 +371,11 @@ test("execution history uses only recorded implementation ancestry, bounded page
       VALUES(${commandID},'environments.write','project_environment',${`${context.projectID}:development`},${`environments.write:${key}`},'committed',
         ${JSON.stringify({ projectID: context.projectID, environment: "development", baseVersion: 0, fingerprint: value.fingerprint, manifest: manifestObject, secretKey: key })}::jsonb,
         ${context.userID},now())`;
-    await sql`INSERT INTO kabiro.operation(id,kind,scope_type,scope_id,idempotency_key,state,payload,created_by)
-      VALUES(${crypto.randomUUID()},'environments.environment','project',${context.projectID},
-        ${`environments.environment:${context.projectID}:development`},'saved',
-        ${JSON.stringify({
-          projectId: context.projectID,
-          environment: "development",
-          version: 1,
-          manifest: manifestObject,
-          secretKey: key,
-        })}::jsonb,${context.userID})
-      ON CONFLICT(idempotency_key) DO UPDATE SET payload=excluded.payload,updated_at=now()`;
+    await sql`INSERT INTO kabiro.project_environment(project_id,environment,version,manifest,secret_key,updated_by)
+      VALUES(${context.projectID},'development',1,${JSON.stringify(manifestObject)}::jsonb,${key},${context.userID})
+      ON CONFLICT(project_id,environment) DO UPDATE
+        SET version=excluded.version,manifest=excluded.manifest,secret_key=excluded.secret_key,
+          updated_by=excluded.updated_by,updated_at=now()`;
   });
   const [intent] = await f.database.client<{ sessionID: string }[]>`
     SELECT session_id AS "sessionID" FROM kabiro.change_agent_turn_intent WHERE turn_id=${f.initial.id}`;

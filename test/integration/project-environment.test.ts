@@ -115,10 +115,9 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
     await database.client`UPDATE kabiro.operation
       SET state='write-intended', active_key=${`environments.write:${projectID}:development`}, completed_at=NULL
       WHERE id=${winner.commandID} AND kind='environments.write'`;
-    await database.client`UPDATE kabiro.operation
-      SET payload=jsonb_set(payload,'{version}','1'::jsonb), updated_at=now()
-      WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${projectID}
-        AND idempotency_key=${`environments.environment:${projectID}:development`}`;
+    await database.client`UPDATE kabiro.project_environment
+      SET version=1, updated_at=now()
+      WHERE project_id=${projectID} AND environment='development'`;
     const recovered = createEnvironmentController(
       database,
       secrets,
@@ -185,10 +184,9 @@ test("environment writes persist intent, recover ambiguous outcomes, mask reads 
         await database.client`UPDATE kabiro.account_access SET disabled_at=now() WHERE user_id=${manager}`;
       await recovered.recover();
       const [environment] = await database.client<Array<{ version: number }>>`
-        SELECT (payload->>'version')::float8 AS version FROM kabiro.operation
-        WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${projectID}
-          AND idempotency_key=${`environments.environment:${projectID}:development`}`;
-      expect(environment?.version).toBe(2);
+        SELECT version FROM kabiro.project_environment
+        WHERE project_id=${projectID} AND environment='development'`;
+      expect(Number(environment?.version)).toBe(2);
       const [intent] = await database.client<Array<{ state: string }>>`
         SELECT state FROM kabiro.operation WHERE id=${commandID} AND kind='environments.write'`;
       expect(intent?.state).toBe("discarded");
@@ -273,11 +271,10 @@ test("environment retries preserve exact versions and manifests, and settlement 
     await controller.save(projectID, manager, "development", initial);
     const originalKey = `projects/${projectID}/development/${initial.commandID}`;
     const original = fixtureValue(stored.get(originalKey), "original stored environment");
-    const version = 4_294_967_299;
-    await database.client`UPDATE kabiro.operation
-      SET payload=jsonb_set(payload,'{version}',to_jsonb(${version}::bigint)), updated_at=now()
-      WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${projectID}
-        AND idempotency_key=${`environments.environment:${projectID}:development`}`;
+    const version = 2_147_483_640;
+    await database.client`UPDATE kabiro.project_environment
+      SET version=${version}, updated_at=now()
+      WHERE project_id=${projectID} AND environment='development'`;
     const active = await controller.get(projectID, manager, "development");
     expect(active.version).toBe(version);
     expect(active).not.toHaveProperty("preparation");
@@ -345,10 +342,10 @@ test("environment retries preserve exact versions and manifests, and settlement 
     expect(stored.get(nextKey)?.bundle).toEqual(original.bundle);
     const [unchanged] = await database.client<
       Array<{ version: number; secretKey: string; manifest: unknown }>
-    >`SELECT (payload->>'version')::float8 AS version, payload->>'secretKey' AS "secretKey", payload->'manifest' AS manifest
-      FROM kabiro.operation WHERE kind='environments.environment' AND scope_type='project'
-        AND scope_id=${projectID} AND idempotency_key=${`environments.environment:${projectID}:development`}`;
-    expect(unchanged?.version).toBe(version);
+    >`SELECT version, secret_key AS "secretKey", manifest
+      FROM kabiro.project_environment
+      WHERE project_id=${projectID} AND environment='development'`;
+    expect(Number(unchanged?.version)).toBe(version);
     expect(unchanged?.secretKey).toBe(originalKey);
     expect(environmentManifest.parse(unchanged?.manifest)).toEqual(
       environmentMetadata(original.bundle),

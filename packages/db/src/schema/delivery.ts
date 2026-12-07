@@ -18,11 +18,47 @@ import { authUser } from "./auth";
 import { changeCommitSource, changeCommitState, changeState, verificationState } from "./enums";
 import { monitoringIncident, monitoringPolicy } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
-import { operation } from "./operations";
 import { project } from "./projects";
 import { candidateReview } from "./review";
 import { runtimeAttempt } from "./runtime";
 import { requirementApproval, ticket } from "./tickets";
+
+export const deliveryPolicy = kabiroSchema.table(
+  "delivery_policy",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    projectId: uuid("project_id").notNull(),
+    version: integer("version").notNull(),
+    active: boolean("active").default(true).notNull(),
+    delegatedBy: uuid("delegated_by").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
+    createdBy: uuid("created_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    uniqueIndex("delivery_policy_one_active_per_project")
+      .using("btree", table.projectId.asc().nullsLast())
+      .where(sql`${table.active}`),
+    foreignKey({
+      columns: [table.projectId],
+      foreignColumns: [project.id],
+      name: "delivery_policy_project_id_fkey",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.delegatedBy],
+      foreignColumns: [authUser.id],
+      name: "delivery_policy_delegated_by_fkey",
+    }),
+    foreignKey({
+      columns: [table.createdBy],
+      foreignColumns: [authUser.id],
+      name: "delivery_policy_created_by_fkey",
+    }),
+    check("delivery_policy_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
+  ],
+);
 
 export const change = kabiroSchema.table(
   "change",
@@ -58,7 +94,7 @@ export const change = kabiroSchema.table(
     }),
     foreignKey({
       columns: [table.deliveryWaitingPolicyId],
-      foreignColumns: [operation.id],
+      foreignColumns: [deliveryPolicy.id],
       name: "change_delivery_waiting_policy_fk",
     }),
     foreignKey({
@@ -154,7 +190,7 @@ export const deliveryApproval = kabiroSchema.table(
     }),
     foreignKey({
       columns: [table.deliveryPolicyId],
-      foreignColumns: [operation.id],
+      foreignColumns: [deliveryPolicy.id],
       name: "delivery_policy_basis_fk",
     }),
     unique("delivery_approval_exact_basis_key")

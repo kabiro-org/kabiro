@@ -52,6 +52,9 @@ BEGIN
   IF TG_TABLE_NAME='review_message' THEN
     SELECT change_id INTO change FROM kabiro.review_feedback WHERE id=(record->>'feedback_id')::uuid;
   END IF;
+  IF TG_TABLE_NAME='review_scenario' THEN
+    SELECT change_id INTO change FROM kabiro.candidate_review WHERE id=(record->>'review_id')::uuid;
+  END IF;
   IF TG_TABLE_NAME='ticket_follower' THEN
     ticket := (record->>'ticket_id')::uuid;
     audience := record->>'user_id';
@@ -83,8 +86,6 @@ BEGIN
     ELSIF record->>'kind'='access.change_editing_request' AND record->>'scope_type'='change' THEN
       change := (record->>'scope_id')::uuid;
       audience := record->'payload'->>'ownerId';
-    ELSIF record->>'kind'='review.scenario' AND record->>'scope_type'='candidate_review' THEN
-      SELECT change_id INTO change FROM kabiro.candidate_review WHERE id=(record->>'scope_id')::uuid;
     ELSIF record->>'kind' IN ('project.delivery_queue','delivery.staging_preview','knowledge.generation') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
     ELSIF record->>'kind'='tickets.implementation_order' AND record->>'scope_type'='ticket' THEN
@@ -133,11 +134,16 @@ BEGIN
   IF TG_TABLE_NAME IN ('change','runtime_attempt','verification','candidate_review',
     'change_agent_session','change_writer',
     'delivery_approval',
-    'review_feedback','review_media','review_message')
+    'review_feedback','review_media','review_message','review_scenario')
     OR (TG_TABLE_NAME='agent_turn' AND change IS NOT NULL)
     OR (TG_TABLE_NAME='audit_event' AND record->>'kind'='access.change_editing_decision')
-    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','review.scenario','tickets.implementation_order','usage.coding_pause')) THEN
+    OR (TG_TABLE_NAME='operation' AND record->>'kind' IN ('delivery.merge','delivery.pull_request','delivery.promotion','delivery.staging_preview','project.delivery_queue','runtime.compute_wait','tickets.implementation_order','usage.coding_pause')) THEN
     PERFORM kabiro.touch_read_version(project,'lifecycle',project);
+  END IF;
+  IF TG_TABLE_NAME='project' THEN
+    IF TG_OP='UPDATE' AND OLD.otel_topology IS DISTINCT FROM NEW.otel_topology THEN
+      PERFORM kabiro.touch_read_version(project,'system',project);
+    END IF;
   END IF;
   IF TG_TABLE_NAME='knowledge_page' OR (TG_TABLE_NAME='operation' AND record->>'kind'='knowledge.generation') THEN
     PERFORM kabiro.touch_read_version(project,'knowledge',project);
@@ -213,9 +219,6 @@ BEGIN
       SELECT project_id INTO project FROM kabiro.project_release WHERE id=(record->>'scope_id')::uuid;
       IF project IS NULL THEN RETURN NULL; END IF;
       target_scope := 'releases';
-    ELSIF record->>'kind'='system.otel_topology' AND record->>'scope_type'='project' THEN
-      project := (record->>'scope_id')::uuid;
-      target_scope := 'system';
     ELSIF record->>'kind' IN ('project.setup_inspection','projects.setup_readiness') AND record->>'scope_type'='project' THEN
       project := (record->>'scope_id')::uuid;
       target_scope := 'lifecycle';

@@ -5,7 +5,7 @@ import {
   monitoringHook,
   monitoringIncident,
   monitoringPolicy,
-  operation,
+  project,
   projectAgent,
   projectAgentRun,
 } from "#db/schema";
@@ -240,42 +240,19 @@ async function upsertObservedOtelTopology(
 ) {
   if (serviceTelemetry.services.length === 0 && serviceTelemetry.edges.length === 0) return;
 
-  const [existingTopo] = await db
-    .select({ id: operation.id, payload: operation.payload })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, "system.otel_topology"),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectId),
-      ),
-    )
+  const [existingProject] = await db
+    .select({ otelTopology: project.otelTopology })
+    .from(project)
+    .where(eq(project.id, projectId))
     .limit(1);
   const mergedTopo = mergeObservedOtelTopology(
-    existingTopo?.payload as OtelServiceTopologyDelta | undefined,
+    (existingProject?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
     serviceTelemetry,
   );
-  const now = new Date();
-  if (existingTopo) {
-    await db
-      .update(operation)
-      .set({ payload: mergedTopo, updatedAt: now })
-      .where(eq(operation.id, existingTopo.id));
-  } else {
-    await db.insert(operation).values({
-      id: crypto.randomUUID(),
-      kind: "system.otel_topology",
-      scopeType: "project",
-      scopeId: projectId,
-      idempotencyKey: `system.otel_topology:${projectId}`,
-      state: "active",
-      payload: mergedTopo,
-      result: {},
-      createdBy: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-  }
+  await db
+    .update(project)
+    .set({ otelTopology: mergedTopo, updatedAt: new Date() })
+    .where(eq(project.id, projectId));
 }
 
 export async function receiveMonitoringSignals(

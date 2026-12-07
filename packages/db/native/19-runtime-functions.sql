@@ -397,11 +397,10 @@ BEGIN
       END IF;
       IF NEW.kind='staging' AND ((NEW.intent#>>'{environment,environment}') IS DISTINCT FROM 'main-preview'
         OR NOT EXISTS(SELECT 1 FROM kabiro.project project
-          LEFT JOIN kabiro.operation environment ON environment.kind='environments.environment'
-            AND environment.scope_type='project' AND environment.scope_id=project.id::text
-            AND environment.idempotency_key='environments.environment:'||project.id::text||':main-preview'
-          WHERE project.id=NEW.project_id AND NEW.intent#>>'{environment,version}'=COALESCE((environment.payload->>'version')::bigint,0)::text
-            AND (NEW.intent#>>'{environment,secretKey}') IS NOT DISTINCT FROM (environment.payload->>'secretKey')))
+          LEFT JOIN kabiro.project_environment environment
+            ON environment.project_id=project.id AND environment.environment='main-preview'
+          WHERE project.id=NEW.project_id AND NEW.intent#>>'{environment,version}'=COALESCE(environment.version,0)::text
+            AND (NEW.intent#>>'{environment,secretKey}') IS NOT DISTINCT FROM environment.secret_key))
         THEN RAISE EXCEPTION 'Native Staging requires its frozen main-preview environment'; END IF;
     END IF;
   ELSE

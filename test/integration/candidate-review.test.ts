@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import type { DatabaseTransaction } from "#db/client";
-import type { createForgejoClient } from "#forge/forge";
+import { candidateReviewPermissions } from "#domain/conversation/candidate-review";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { runtimeBuildBrowserToken } from "#domain/runtime/identity";
+import type { createForgejoClient } from "#forge/forge";
 import { createBuildBrowserEndpoint } from "../../apps/kabiro/src/agent/browser-endpoint";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
@@ -1085,11 +1085,11 @@ test("App scenarios retain compact recording positions independently of observat
     );
     const scenarios = await f.database.client<
       { id: string; position: number; session: string }[]
-    >`SELECT payload->>'id' AS id,(payload->>'mediaStartedMs')::float8 AS position,
+    >`SELECT scenario_key AS id,(payload->>'mediaStartedMs')::float8 AS position,
         payload->>'mediaSessionId' AS session
-      FROM kabiro.operation
-      WHERE kind='review.scenario' AND scope_type='candidate_review' AND scope_id=${f.reviewID}
-      ORDER BY created_at,payload->>'id'`;
+      FROM kabiro.review_scenario
+      WHERE review_id=${f.reviewID}
+      ORDER BY created_at,scenario_key`;
     expect([...scenarios]).toEqual([
       { id: "first-app", position: 0, session: grant.sessionID },
       { id: "second-app", position: 750, session: grant.sessionID },
@@ -1150,14 +1150,23 @@ test("a frontend review can cover protected checks with an observed source-only 
       "checks-start",
     );
     await expect(
-      (async () => {
-        await f.database.client`
-        UPDATE kabiro.operation
-        SET payload=jsonb_set(payload,'{observationKind}','"app"'::jsonb)
-        WHERE kind='review.scenario' AND scope_type='candidate_review'
-          AND idempotency_key=${`review.scenario:${f.reviewID}:protected-checks`}`;
-      })(),
-    ).rejects.toThrow("immutable");
+      controller.call(
+        turn.id,
+        turn.ownerToken,
+        {
+          name: "review_scenario",
+          arguments: {
+            id: "protected-checks",
+            title: "Protected source checks",
+            category: "normal",
+            observationKind: "app",
+            criterion: 2,
+            expected: "Cannot replace an active case with a different observation kind",
+          },
+        },
+        "checks-overwrite",
+      ),
+    ).rejects.toThrow("Finish the current case");
     await controller.call(
       turn.id,
       turn.ownerToken,
@@ -1188,13 +1197,27 @@ test("a frontend review can cover protected checks with an observed source-only 
       },
       "checks-result",
     );
+    await expect(
+      controller.call(
+        turn.id,
+        turn.ownerToken,
+        {
+          name: "review_scenario_result",
+          arguments: {
+            id: "protected-checks",
+            status: "failed",
+            observed: "Completed case cannot be mutated",
+          },
+        },
+        "checks-mutate",
+      ),
+    ).rejects.toThrow("Case is not currently active");
     const [sourceCase] = await f.database.client<
       { kind: string; position: string | null; session: string | null }[]
-    >`SELECT payload->>'observationKind' AS kind,payload->>'mediaStartedMs' AS position,
+    >`SELECT observation_kind AS kind,payload->>'mediaStartedMs' AS position,
         payload->>'mediaSessionId' AS session
-      FROM kabiro.operation
-      WHERE kind='review.scenario' AND scope_type='candidate_review'
-        AND idempotency_key=${`review.scenario:${f.reviewID}:protected-checks`}`;
+      FROM kabiro.review_scenario
+      WHERE review_id=${f.reviewID} AND scenario_key='protected-checks'`;
     expect(sourceCase).toEqual({ kind: "source", position: null, session: null });
     await controller.call(
       turn.id,
@@ -1217,6 +1240,24 @@ test("a frontend review can cover protected checks with an observed source-only 
       "mixed-report",
     );
     expect((await f.review())?.result).toMatchObject({ verdict: "passed" });
+    await expect(
+      controller.call(
+        turn.id,
+        turn.ownerToken,
+        {
+          name: "review_scenario",
+          arguments: {
+            id: "after-report",
+            title: "Late case",
+            category: "normal",
+            observationKind: "source",
+            criterion: 2,
+            expected: "Cannot add scenarios after review report is recorded",
+          },
+        },
+        "after-report",
+      ),
+    ).rejects.toThrow("Review report is already recorded");
   } finally {
     await f.dispose();
   }
@@ -1296,10 +1337,9 @@ test("an App case cannot be closed as passing before its own App observation", a
       ),
     ).rejects.toThrow("actual App observation");
     const [row] = await f.database.client<{ active: boolean; status: string | null }[]>`
-      SELECT completed_at IS NULL AS active,payload->>'status' AS status
-      FROM kabiro.operation
-      WHERE kind='review.scenario' AND scope_type='candidate_review'
-        AND idempotency_key=${`review.scenario:${f.reviewID}:app-case`}`;
+      SELECT completed_at IS NULL AS active,status
+      FROM kabiro.review_scenario
+      WHERE review_id=${f.reviewID} AND scenario_key='app-case'`;
     expect(row).toEqual({ active: true, status: null });
     await controller.observeBrowser(
       turn.id,
@@ -1335,10 +1375,9 @@ test("an App case cannot be closed as passing before its own App observation", a
       "observed-result",
     );
     const [completed] = await f.database.client<{ active: boolean; status: string }[]>`
-      SELECT completed_at IS NULL AS active,payload->>'status' AS status
-      FROM kabiro.operation
-      WHERE kind='review.scenario' AND scope_type='candidate_review'
-        AND idempotency_key=${`review.scenario:${f.reviewID}:app-case`}`;
+      SELECT completed_at IS NULL AS active,status
+      FROM kabiro.review_scenario
+      WHERE review_id=${f.reviewID} AND scenario_key='app-case'`;
     expect(completed).toEqual({ active: false, status: "passed" });
   } finally {
     await f.dispose();

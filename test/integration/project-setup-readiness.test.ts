@@ -283,7 +283,7 @@ test("native setup needs no image producer, separates protected environments and
       expect(password).toMatchObject({ runtime: true, verification: true });
     }
     const persisted =
-      await database.client`SELECT row_to_json(settings) FROM kabiro.operation settings WHERE kind='environments.environment' AND scope_type='project' AND scope_id=${projectID}`;
+      await database.client`SELECT row_to_json(settings) FROM kabiro.project_environment settings WHERE project_id=${projectID}`;
     for (const environment of stored.values())
       for (const variable of environment.bundle.variables)
         expect(JSON.stringify(persisted)).not.toContain(variable.value);

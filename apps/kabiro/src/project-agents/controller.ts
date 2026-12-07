@@ -1,10 +1,10 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import {
   monitoringHook,
-  operation,
   projectAgent,
   projectAgentEval,
   projectAgentRun,
+  projectEnvironment,
 } from "#db/schema";
 import type {
   ProjectAgentsStudioSnapshot,
@@ -35,20 +35,13 @@ async function listConfiguredEnvKeys(
   projectID: string,
 ): Promise<string[]> {
   const rows = await database.db
-    .select({ payload: operation.payload })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, "environments.environment"),
-        eq(operation.scopeType, "project"),
-        eq(operation.scopeId, projectID),
-      ),
-    )
+    .select({ manifest: projectEnvironment.manifest })
+    .from(projectEnvironment)
+    .where(eq(projectEnvironment.projectId, projectID))
     .limit(8);
   const keys = new Set<string>();
   for (const row of rows) {
-    const manifest = (row.payload as { manifest?: { variables?: Array<{ name?: unknown }> } })
-      ?.manifest;
+    const manifest = row.manifest as { variables?: Array<{ name?: unknown }> } | null;
     for (const variable of manifest?.variables ?? []) {
       if (typeof variable?.name === "string" && variable.name.trim()) {
         keys.add(variable.name.trim());

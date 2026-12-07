@@ -1,11 +1,10 @@
 import { and, eq, isNull, sql as query } from "drizzle-orm";
 import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { operation } from "#db/schema";
+import { candidateReview, reviewScenario } from "#db/schema";
 import { CommandError } from "../command-error";
 import {
   actualAppObservation,
   hasCaseObservation,
-  REVIEW_SCENARIO_KIND,
   type ReviewCall,
   type ReviewScenarioRow,
   type ReviewScope,
@@ -14,21 +13,34 @@ import {
 type ScenarioStartArgs = Extract<ReviewCall, { name: "review_scenario" }>["arguments"];
 type ScenarioResultArgs = Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"];
 
+async function assertReviewMutableForScenarioIn(
+  db: ReturnType<typeof drizzleTransaction>,
+  reviewID: string,
+) {
+  const [review] = await db
+    .select({
+      state: candidateReview.state,
+      result: candidateReview.result,
+    })
+    .from(candidateReview)
+    .where(eq(candidateReview.id, reviewID))
+    .for("update");
+  if (!review || review.result !== null || !["pending", "running"].includes(review.state)) {
+    throw new CommandError(
+      "conflict",
+      "Review scenario intent and completed outcome are immutable",
+    );
+  }
+}
+
 export async function readActiveReviewScenarioIn(
   db: ReturnType<typeof drizzleTransaction>,
   reviewID: string,
 ) {
   const [scenario] = await db
-    .select({ id: query<string>`${operation.payload}->>'id'` })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, REVIEW_SCENARIO_KIND),
-        eq(operation.scopeType, "candidate_review"),
-        eq(operation.scopeId, reviewID),
-        isNull(operation.completedAt),
-      ),
-    );
+    .select({ id: reviewScenario.scenarioKey })
+    .from(reviewScenario)
+    .where(and(eq(reviewScenario.reviewId, reviewID), isNull(reviewScenario.completedAt)));
   return scenario;
 }
 
@@ -38,20 +50,14 @@ export async function readReviewScenariosIn(
 ): Promise<ReviewScenarioRow[]> {
   return db
     .select({
-      id: query<string>`${operation.payload}->>'id'`,
-      criterion: query<number>`(${operation.payload}->>'criterion')::integer`,
-      category: query<"normal" | "error" | "boundary">`${operation.payload}->>'category'`,
-      status: query<"passed" | "failed" | "unverified" | null>`${operation.payload}->>'status'`,
-      observationKind: query<"app" | "source" | null>`${operation.payload}->>'observationKind'`,
+      id: reviewScenario.scenarioKey,
+      criterion: reviewScenario.criterion,
+      category: reviewScenario.category,
+      status: reviewScenario.status,
+      observationKind: reviewScenario.observationKind,
     })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, REVIEW_SCENARIO_KIND),
-        eq(operation.scopeType, "candidate_review"),
-        eq(operation.scopeId, reviewID),
-      ),
-    );
+    .from(reviewScenario)
+    .where(eq(reviewScenario.reviewId, reviewID));
 }
 
 export async function startReviewScenarioIn(
@@ -60,17 +66,12 @@ export async function startReviewScenarioIn(
   args: ScenarioStartArgs,
 ) {
   const db = drizzleTransaction(sql);
+  await assertReviewMutableForScenarioIn(db, current.id);
   const active = await readActiveReviewScenarioIn(db, current.id);
   const [count] = await db
     .select({ count: query<number>`count(*)::int` })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, REVIEW_SCENARIO_KIND),
-        eq(operation.scopeType, "candidate_review"),
-        eq(operation.scopeId, current.id),
-      ),
-    );
+    .from(reviewScenario)
+    .where(eq(reviewScenario.reviewId, current.id));
   if (active || (count?.count ?? 0) >= 64 || args.criterion > current.criteria) {
     throw new CommandError(
       "conflict",
@@ -78,10 +79,10 @@ export async function startReviewScenarioIn(
     );
   }
   await sql`WITH ts AS (SELECT clock_timestamp() AS started)
-    INSERT INTO kabiro.operation(
-      id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,created_at,updated_at)
-    SELECT ${crypto.randomUUID()},${REVIEW_SCENARIO_KIND},'candidate_review',${current.id},
-      ${`review.scenario:${current.id}:${args.id}`},NULL,'active',
+    INSERT INTO kabiro.review_scenario(
+      id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at)
+    SELECT ${crypto.randomUUID()},${current.id},${args.id},${args.criterion},${args.category},
+      'active',NULL,${args.observationKind},
       jsonb_build_object(
         'reviewId',${current.id}::text,
         'id',${args.id}::text,
@@ -139,23 +140,20 @@ export async function completeReviewScenarioIn(
   args: ScenarioResultArgs,
 ) {
   const db = drizzleTransaction(sql);
+  await assertReviewMutableForScenarioIn(db, current.id);
   const [scenario] = await db
     .select({
-      id: operation.id,
-      observationKind: query<"app" | "source" | null>`${operation.payload}->>'observationKind'`,
+      id: reviewScenario.id,
+      observationKind: reviewScenario.observationKind,
+      completedAt: reviewScenario.completedAt,
+      state: reviewScenario.state,
     })
-    .from(operation)
-    .where(
-      and(
-        eq(operation.kind, REVIEW_SCENARIO_KIND),
-        eq(operation.scopeType, "candidate_review"),
-        eq(operation.scopeId, current.id),
-        eq(operation.idempotencyKey, `review.scenario:${current.id}:${args.id}`),
-        isNull(operation.completedAt),
-      ),
-    )
+    .from(reviewScenario)
+    .where(and(eq(reviewScenario.reviewId, current.id), eq(reviewScenario.scenarioKey, args.id)))
     .for("update");
-  if (!scenario) throw new CommandError("conflict", "Case is not currently active");
+  if (!scenario || scenario.completedAt !== null || scenario.state !== "active") {
+    throw new CommandError("conflict", "Case is not currently active");
+  }
   const kind = scenario.observationKind ?? "app";
   if (args.status !== "unverified" && !hasCaseObservation(current.evidence, args.id, kind)) {
     throw new CommandError(
@@ -171,8 +169,9 @@ export async function completeReviewScenarioIn(
     kind,
   );
   const updated = await sql<{ id: string }[]>`WITH ts AS (SELECT clock_timestamp() AS ended)
-    UPDATE kabiro.operation
-    SET state=${args.status},
+    UPDATE kabiro.review_scenario
+    SET state='completed',
+      status=${args.status},
       completed_at=ts.ended,
       updated_at=now(),
       payload=payload || jsonb_build_object(
@@ -183,9 +182,8 @@ export async function completeReviewScenarioIn(
         'mediaSessionId',${mediaSessionId}::text
       )
     FROM ts
-    WHERE kabiro.operation.id=${scenario.id}
-      AND kabiro.operation.kind=${REVIEW_SCENARIO_KIND}
-      AND kabiro.operation.completed_at IS NULL
-    RETURNING kabiro.operation.payload->>'id' AS id`;
+    WHERE kabiro.review_scenario.id=${scenario.id}
+      AND kabiro.review_scenario.completed_at IS NULL
+    RETURNING kabiro.review_scenario.scenario_key AS id`;
   if (!updated.length) throw new CommandError("conflict", "Case is not currently active");
 }

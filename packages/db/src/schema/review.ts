@@ -299,3 +299,33 @@ export const reviewMessage = kabiroSchema.table(
     check("review_message_body_check", sql`length(btrim(${table.body})) >= 1`),
   ],
 );
+
+export const reviewScenario = kabiroSchema.table(
+  "review_scenario",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    reviewId: uuid("review_id").notNull(),
+    scenarioKey: text("scenario_key").notNull(),
+    criterion: integer("criterion").notNull(),
+    category: text("category").$type<"normal" | "error" | "boundary">().notNull(),
+    state: text("state").$type<"active" | "completed">().default("active").notNull(),
+    status: text("status").$type<"passed" | "failed" | "unverified">(),
+    observationKind: text("observation_kind").$type<"app" | "source">(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    uniqueIndex("review_scenario_one_active_uidx")
+      .using("btree", table.reviewId.asc().nullsLast())
+      .where(sql`${table.completedAt} IS NULL`),
+    foreignKey({
+      columns: [table.reviewId],
+      foreignColumns: [candidateReview.id],
+      name: "review_scenario_review_id_fkey",
+    }).onDelete("cascade"),
+    unique("review_scenario_review_id_key_key").on(table.reviewId, table.scenarioKey),
+    check("review_scenario_payload_check", sql`jsonb_typeof(${table.payload}) = 'object'::text`),
+  ],
+);

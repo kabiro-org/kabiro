@@ -438,10 +438,9 @@ test("compact chapters and saved frame context use presentation time, not wall d
       const startedAt = new Date(Date.UTC(2000 + index * 10, 0, 1)).toISOString();
       const endedAt = new Date(Date.UTC(2000 + index * 10, 0, 1, 0, 0, 1)).toISOString();
       await f.database.client`
-        INSERT INTO kabiro.operation(
-          id,kind,scope_type,scope_id,idempotency_key,state,payload,created_at,updated_at,completed_at)
-        VALUES(${crypto.randomUUID()},'review.scenario','candidate_review',${f.reviewID},
-          ${`review.scenario:${f.reviewID}:${item.id}`},'passed',
+        INSERT INTO kabiro.review_scenario(
+          id,review_id,scenario_key,criterion,category,state,status,observation_kind,payload,created_at,updated_at,completed_at)
+        VALUES(${crypto.randomUUID()},${f.reviewID},${item.id},1,'normal','completed','passed',${item.kind},
           ${JSON.stringify({
             reviewId: f.reviewID,
             id: item.id,
