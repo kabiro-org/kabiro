@@ -69,9 +69,6 @@ export function createChangeAdmission(
         modelId: policy.modelID,
         ...(policy.modelConnection ? { modelConnection: policy.modelConnection } : {}),
         ...(policy.codingReasoning ? { codingReasoning: policy.codingReasoning } : {}),
-        ...(policy.monitoringIncidentID
-          ? { monitoringIncidentId: policy.monitoringIncidentID }
-          : {}),
         skillRevisionIds: policy.assignedSkills.revisionIds,
         requiredSkillRevisionIds: policy.assignedSkills.requiredRevisionIds,
         requirementRevisionId: current.revisionID,

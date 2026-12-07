@@ -35,7 +35,6 @@ const selfContainedIntegrationExceptions = new Set([
   "workspace-commands.test.ts",
   "workspace-container-files.test.ts",
   "workspace-pause-command.test.ts",
-  "workspace-sharing.test.ts",
 ]);
 
 // `server-function-*.test.ts` proofs are self-contained with respect to PostgreSQL except these.

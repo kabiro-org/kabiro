@@ -86,7 +86,6 @@ async function ingestIncidentSignals(
     policyId: string;
     version: number;
     delegatedBy: string;
-    delegation: "prepare-ticket" | "application-fix-and-delivery";
     instructions: string | null;
     captureOtelPayloads: boolean;
     sourceIds: string[];
@@ -130,7 +129,7 @@ async function ingestIncidentSignals(
       .where(
         and(
           eq(monitoringIncident.hookId, hookId),
-          inArray(monitoringIncident.state, ["queued", "diagnosing", "implementing"]),
+          inArray(monitoringIncident.state, ["queued", "diagnosing"]),
         ),
       );
     if (Number(queued?.count) >= 50) {
@@ -150,7 +149,6 @@ async function ingestIncidentSignals(
       policyId: hook.policyId,
       policySnapshot: {
         delegatedBy: hook.delegatedBy,
-        delegation: hook.delegation,
         instructions: hook.instructions,
         captureOtelPayloads: hook.captureOtelPayloads,
         sourceIds: hook.sourceIds,
@@ -289,7 +287,6 @@ export async function receiveMonitoringSignals(
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
         delegatedBy: monitoringHook.delegatedBy,
-        delegation: monitoringHook.delegation,
         instructions: monitoringHook.instructions,
         captureOtelPayloads: monitoringHook.captureOtelPayloads,
         sourceIds: monitoringHook.sourceIds,
@@ -342,7 +339,6 @@ export async function receiveOtelPayload(
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
         delegatedBy: monitoringHook.delegatedBy,
-        delegation: monitoringHook.delegation,
         instructions: monitoringHook.instructions,
         captureOtelPayloads: monitoringHook.captureOtelPayloads,
         sourceIds: monitoringHook.sourceIds,

@@ -761,8 +761,8 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
     const hook = crypto.randomUUID(),
       policy = crypto.randomUUID(),
       incident = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions,source_assignments)
-      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket',${instructions},'[]'::jsonb)`;
+    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions,source_assignments)
+      VALUES(${hook},${owned.projectID},'Owned task',1,true,${"a".repeat(64)},${policy},${owned.userID},${instructions},'[]'::jsonb)`;
     await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,title,context,state)
       VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},'Owned event','Owned event','queued')`;
     const edit: LearningEdit = {
@@ -790,10 +790,9 @@ test("Input edits preserve the delegation, sources, key and enabled state and wa
       revisionId: string;
     };
     const [saved] =
-      await database.client`SELECT delegated_by,delegation,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
+      await database.client`SELECT delegated_by,source_assignments,enabled,secret_digest,version,policy_id,instructions FROM kabiro.monitoring_hook WHERE id=${hook}`;
     expect(saved).toMatchObject({
       delegated_by: owned.userID,
-      delegation: "prepare-ticket",
       source_assignments: [],
       enabled: true,
       secret_digest: "a".repeat(64),

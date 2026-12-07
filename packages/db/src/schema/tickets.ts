@@ -18,7 +18,6 @@ import { authUser } from "./auth";
 import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
 import { ticketState } from "./enums";
-import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
@@ -78,19 +77,12 @@ export const requirementApproval = kabiroSchema.table(
     technicalDesignRevisionId: uuid("technical_design_revision_id"),
     approvedBy: uuid("approved_by").notNull(),
     approvedAt: timestamp("approved_at", { withTimezone: true }).defaultNow().notNull(),
-    monitoringIncidentId: uuid("monitoring_incident_id"),
-    monitoringPolicyId: uuid("monitoring_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     foreignKey({
       columns: [table.approvedBy],
       foreignColumns: [authUser.id],
       name: "requirement_approval_approved_by_fkey",
-    }),
-    foreignKey({
-      columns: [table.monitoringIncidentId],
-      foreignColumns: [monitoringIncident.id],
-      name: "requirement_approval_monitoring_incident_id_fkey",
     }),
     foreignKey({
       columns: [table.requirementRevisionId, table.ticketId],
@@ -114,10 +106,6 @@ export const requirementApproval = kabiroSchema.table(
     unique("requirement_approval_id_ticket_id_key").on(table.id, table.ticketId),
     unique("requirement_approval_ticket_id_key").on(table.ticketId),
     unique("requirement_approval_requirement_revision_id_key").on(table.requirementRevisionId),
-    check(
-      "requirement_monitoring_basis",
-      sql`(${table.monitoringIncidentId} IS NULL) = (${table.monitoringPolicyId} IS NULL)`,
-    ),
   ],
 );
 

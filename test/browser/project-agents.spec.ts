@@ -187,7 +187,6 @@ test("Agents Studio Version Comparison Traces support Turn into test and Replay 
         connectionIds: [],
         enabled: true,
         captureOtelPayloads: true,
-        delegation: "prepare-ticket",
       },
     ]),
   );

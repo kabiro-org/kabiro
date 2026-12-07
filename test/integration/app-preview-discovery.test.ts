@@ -1,7 +1,7 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import type { SystemContract } from "#domain/system-contract/system-contract";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/access/previews";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
@@ -79,11 +79,16 @@ test.each(["ready", "paused", "unavailable"] as const)(
       await database.client`INSERT INTO kabiro.development_workspace(
         id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
         VALUES(${workspace},${project},'personal',${owner},'main',${revision},${owner})`;
-      async function declaredAttempt(workspaceID: string, createdBy: string, paused = false) {
+      async function declaredAttempt(
+        workspaceID: string,
+        createdBy: string,
+        paused = false,
+        generation = 1,
+      ) {
         const id = await recordUncreatedWorkspaceAttempt(database, {
           workspaceID,
           createdBy,
-          generation: 1,
+          generation,
           parentHash: "c".repeat(64),
           childHash: "d".repeat(64),
           connectorURL: "wss://owned-app-preview.invalid/internal/runtime-connect",
@@ -97,26 +102,33 @@ test.each(["ready", "paused", "unavailable"] as const)(
       const attempts: string[] = [attempt];
       if (state === "unavailable") {
         // More than one read batch must still share the same failed lookup.
+        const canonical = JSON.stringify({
+          summary: "Batch preview",
+          acceptanceCriteria: ["ok"],
+          nonGoals: [],
+        });
+        const digest = createHash("sha256").update(canonical).digest("hex");
         for (let index = 0; index < 5; index++) {
-          const other = crypto.randomUUID();
+          const ticketID = crypto.randomUUID();
+          const revID = crypto.randomUUID();
+          const approvalID = crypto.randomUUID();
+          const changeID = crypto.randomUUID();
           const otherWorkspace = crypto.randomUUID();
-          await database.client`INSERT INTO auth."user"(id,name,email)
-            VALUES(${other},'Mara',${`${other}@kabiro.local`})`;
-          await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-            VALUES(${project},${other},'developer',${owner})`;
+          const branch = `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
+          await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
+            VALUES(${ticketID},${project},'Mara',${owner})`;
+          await database.client`INSERT INTO kabiro.requirement_revision(id,ticket_id,ordinal,canonical_content,content_digest,created_by)
+            VALUES(${revID},${ticketID},1,${canonical},${digest},${owner})`;
+          await database.client`INSERT INTO kabiro.requirement_approval(id,ticket_id,requirement_revision_id,approved_by)
+            VALUES(${approvalID},${ticketID},${revID},${owner})`;
+          await database.client`INSERT INTO kabiro.change(id,project_id,ticket_id,requirement_approval_id,branch_name,base_sha,state,created_by)
+            VALUES(${changeID},${project},${ticketID},${approvalID},${branch},${revision},'active',${owner})`;
           await database.client`INSERT INTO kabiro.development_workspace(
-            id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
-            VALUES(${otherWorkspace},${project},'personal',${other},'main',${revision},${other})`;
-          const otherAttempt = await declaredAttempt(otherWorkspace, other);
+            id,project_id,kind,ticket_id,change_id,source_branch,source_revision,created_by)
+            VALUES(${otherWorkspace},${project},'ticket',${ticketID},${changeID},${branch},${revision},${owner})`;
+          const otherAttempt = await declaredAttempt(otherWorkspace, owner);
+          await database.client`UPDATE kabiro.change SET runtime_attempt_id=${otherAttempt} WHERE id=${changeID}`;
           attempts.push(otherAttempt);
-          // Personal Previews are private. This batch deliberately includes only invited readers.
-          await createWorkspaceSharing(database, () => {}).decide(other, {
-            commandID: crypto.randomUUID(),
-            workspaceID: otherWorkspace,
-            userID: owner,
-            permission: "observe",
-            expectedVersion: 0,
-          });
         }
       }
       const previews = createProjectAppPreviews(database, () => {
@@ -124,11 +136,13 @@ test.each(["ready", "paused", "unavailable"] as const)(
       });
       await expect(previews(project, stranger)).rejects.toThrow("Project not found");
       expect(calls).toEqual([]);
-      await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
-        VALUES(${project},${stranger},'developer',${owner})`;
-      await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
-      expect(await previews(project, stranger)).toEqual([]);
-      expect(calls).toEqual([]);
+      if (state !== "unavailable") {
+        await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
+          VALUES(${project},${stranger},'developer',${owner})`;
+        await database.client`UPDATE kabiro.account_access SET administrator_since=COALESCE(administrator_since,now()) WHERE user_id=${stranger}`;
+        expect(await previews(project, stranger)).toEqual([]);
+        expect(calls).toEqual([]);
+      }
       const first = await previews(project, owner);
       expect(first.map((app) => [app.channel, app.label])).toEqual(
         state === "unavailable"
@@ -160,24 +174,9 @@ test.each(["ready", "paused", "unavailable"] as const)(
         expect(calls).toHaveLength(2);
       }
       if (state !== "unavailable") {
-        const sharing = createWorkspaceSharing(database, () => {});
-        const decide = (permission: "observe" | null, expectedVersion: number) =>
-          sharing.decide(owner, {
-            commandID: crypto.randomUUID(),
-            workspaceID: workspace,
-            userID: stranger,
-            permission,
-            expectedVersion,
-          });
-        await decide("observe", 0);
-        expect(await previews(project, stranger)).toEqual(first);
         await database.client`UPDATE kabiro.account_access SET administrator_since=NULL WHERE user_id=${stranger}`;
         await database.client`UPDATE kabiro.project_membership SET role='product-contributor'
           WHERE project_id=${project} AND user_id=${stranger}`;
-        expect(await previews(project, stranger)).toEqual([]);
-        await database.client`UPDATE kabiro.project_membership SET role='developer'
-          WHERE project_id=${project} AND user_id=${stranger}`;
-        await decide(null, 1);
         expect(await previews(project, stranger)).toEqual([]);
         expect(calls).toHaveLength(1);
       }

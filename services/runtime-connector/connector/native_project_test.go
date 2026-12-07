@@ -137,8 +137,8 @@ func TestNativeWriterGateNeverReopensAfterUnconfirmedFreezeOrRevocation(t *testi
 	gate := &nativeProjectWriterGate{}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := gate.Freeze(ctx); err == nil {
-		t.Fatal("ordinary test process confirmed a native freeze")
+	if err := gate.Freeze(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled freeze returned %v", err)
 	}
 	started := false
 	if err := gate.Start(func() error { started = true; return nil }); err == nil || started {

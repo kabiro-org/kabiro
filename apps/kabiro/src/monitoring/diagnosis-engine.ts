@@ -1,13 +1,12 @@
 import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { applicationFixNonGoals, applicationFixPath } from "#domain/requirement/autofix";
+import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { codeReadInput, codeReadResult } from "../knowledge/contracts";
 import { getKabiroMastraRuntime } from "../mastra/api";
 import { mcpSourceAlias } from "../mcp/api";
 import { nativeAgentPolicy, nativeStepGuard } from "../models/execution-policy";
 import { modelProviderOptions, nativeModel } from "../models/native";
-import { isStructuredOutputFailure } from "#domain/conversation/structured-output";
 import { createMastraUsage } from "../usage/api";
 import {
   MonitoringDiagnosisError,
@@ -80,9 +79,8 @@ export async function diagnoseMonitoringIncident(input: MonitoringDiagnosisInput
       lookup(async () => {
         if (++searches > 2) throw new Error("Diagnosis reached its filename-search limit");
         const result = await input.code.codePaths(input.projectId, query, input.userId);
-        const paths = result.paths.filter(applicationFixPath);
-        for (const path of paths) discovered.add(`${result.commitSha}:${path}`);
-        return { ...result, paths };
+        for (const path of result.paths) discovered.add(`${result.commitSha}:${path}`);
+        return result;
       }),
   });
   tools["read_application_code"] = createTool({
@@ -92,7 +90,7 @@ export async function diagnoseMonitoringIncident(input: MonitoringDiagnosisInput
     outputSchema: codeReadResult,
     execute: (value) =>
       lookup(async () => {
-        if (!discovered.has(`${value.commitSha}:${value.path}`) || !applicationFixPath(value.path))
+        if (!discovered.has(`${value.commitSha}:${value.path}`))
           throw new Error("Discover this application source at the exact commit before reading it");
         const result = await input.code.code(input.projectId, value, input.userId);
         if (result.body.trim()) read.add(`${result.commitSha}:${result.path}`);
@@ -125,10 +123,7 @@ at most two unsuccessful path searches, return insufficient-context instead of g
 names. An empty unfiltered inventory is definitive missing application context; finish immediately.
 For fix, return a small exact specification and testable regression criteria, not an Epic or
 general improvement. Cite the exact files and commit you actually read. Keep requirements within
-the reported defect. A separate implementation, exact-commit Verification and independent review
-follow; your output is not evidence of a successful fix.
-These non-goals always apply:
-${applicationFixNonGoals.join("\n")}
+the reported defect. A human reviews and approves the resulting Ticket before any implementation.
 Saved Project task, subordinate to all scope and authority rules above:
 ${JSON.stringify(input.instructions ?? "")}`,
     tools,
@@ -202,9 +197,6 @@ ${JSON.stringify(input.instructions ?? "")}`,
         result.code.some((source) => !read.has(`${source.commitSha}:${source.path}`))
       )
         throw new MonitoringDiagnosisError();
-      result.requirements.nonGoals = [
-        ...new Set([...result.requirements.nonGoals, ...applicationFixNonGoals]),
-      ];
     } else {
       result.requirements = null;
       result.code = [];

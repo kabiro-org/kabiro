@@ -11,7 +11,6 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admiss
 import { createReviewAdmission } from "../../apps/kabiro/src/agent/review-admission";
 import { createDeliveryController } from "../../apps/kabiro/src/delivery/controller";
 import { createDeliveryService } from "../../apps/kabiro/src/delivery/service";
-import { createMonitoringController } from "../../apps/kabiro/src/monitoring/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/review/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/server-functions/context";
 import { type ServerResult, serverCall } from "../../apps/kabiro/src/server-functions/result";
@@ -25,8 +24,8 @@ import {
 } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 
-async function setup(autofix = false) {
-  const f = await candidateReviewFixture(undefined, undefined, autofix);
+async function setup() {
+  const f = await candidateReviewFixture();
   await f.database.client`INSERT INTO kabiro.operation(
     id,kind,scope_type,scope_id,idempotency_key,active_key,state,payload,result,created_by,completed_at)
     SELECT ${crypto.randomUUID()},'delivery.pull_request','change',id::text,
@@ -225,165 +224,6 @@ const passed = candidateReviewResultInput.parse({
   ],
   findings: [],
   ui: "not-applicable",
-});
-
-test("Autofix records delegated Delivery provenance and merges only the exact independently reviewed application candidate", async () => {
-  const f = await setup(true);
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("eligible");
-    await f.complete(passed);
-    const review = await f.turns.getByCommand(f.reviewID);
-    expect(review?.authority).toMatchObject({
-      mode: "build",
-      monitoringIncidentId: f.monitoring.incidentID,
-    });
-    expect(
-      await f.database
-        .client`SELECT id FROM kabiro.agent_turn WHERE id=${review?.id ?? null} AND admitted_mcp <> '{}'::jsonb`,
-    ).toHaveLength(0);
-    await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "succeeded",
-    );
-    expect(f.merges()).toBe(1);
-    expect(f.base()).toBe(f.commit);
-    const [approval] = await f.database.client<
-      { incident: string; policy: string; commit: string; review: string }[]
-    >`
-      SELECT monitoring_incident_id AS incident,monitoring_policy_id AS policy,commit_sha AS commit,candidate_review_id AS review
-      FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(approval).toEqual({
-      incident: f.monitoring.incidentID,
-      policy: f.monitoring.policyID,
-      commit: f.commit,
-      review: f.reviewID,
-    });
-    expect(
-      await f.database.client`SELECT id FROM kabiro.audit_event
-      WHERE kind='monitoring.evidence' AND scope_type='incident' AND scope_id=${f.monitoring.incidentID}
-        AND payload->>'kind'='delivery-candidate' AND payload->>'commitSha'=${f.commit}`,
-    ).toHaveLength(1);
-  } finally {
-    await f.dispose();
-  }
-});
-
-test.each(["package.json", ".forgejo/workflows/check.yml", "infra/runtime.ts"])(
-  "Autofix cannot approve operational or dependency changes in %s",
-  async (path) => {
-    const f = await setup(true);
-    try {
-      if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-      await f.complete(passed);
-      f.setFiles([path]);
-      await expect(
-        f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-      ).rejects.toThrow("application-code");
-      expect(f.merges()).toBe(0);
-      expect(
-        await f.database
-          .client`SELECT id FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`,
-      ).toHaveLength(0);
-    } finally {
-      await f.dispose();
-    }
-  },
-);
-
-test("Autofix cannot approve an open human Thread or stale candidate", async () => {
-  const f = await setup(true);
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await f.complete(passed);
-    const human = createVisualReviewController(f.database);
-    const feedback = await human.create(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
-      kind: "thread",
-      body: "The observed edge case still needs checking.",
-    });
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("open review Threads");
-    await human.update(f.changeID, f.userID, {
-      commandId: crypto.randomUUID(),
-      feedbackId: feedback.feedbackId,
-      expectedVersion: 1,
-      action: "resolve",
-    });
-    f.setHead("e".repeat(40));
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow("eligible");
-    expect(f.merges()).toBe(0);
-  } finally {
-    await f.dispose();
-  }
-});
-
-test("disabling Autofix after approval but before merge fences the irreversible command", async () => {
-  const f = await setup(true);
-  const reached = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await f.complete(passed);
-    f.beforeMergeRead(async () => {
-      reached.resolve();
-      await release.promise;
-    });
-    await f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID);
-    await reached.promise;
-    await createMonitoringController(
-      f.database,
-      "owned-key",
-      "https://kabiro.example",
-      () => {},
-    ).change(f.projectID, f.monitoring.hookID, f.userID, "disable", {
-      commandId: crypto.randomUUID(),
-      expectedVersion: 1,
-    });
-    release.resolve();
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "failed",
-    );
-    expect(f.merges()).toBe(0);
-    expect(f.base()).toBe("a".repeat(40));
-  } finally {
-    release.resolve();
-    await f.dispose();
-  }
-});
-
-test("human source takeover disables delegated Delivery without removing explicit human approval", async () => {
-  const f = await setup(true);
-  try {
-    if (!f.monitoring) throw new Error("Missing owned monitoring delegation");
-    await f.complete(passed);
-    const writer = await f.writers.takeOver(f.changeID, f.userID, crypto.randomUUID());
-    expect(writer.canWrite).toBe(true);
-    const details = await f.controller.get(f.changeID);
-    expect(details?.["monitoringState"]).toBe("blocked");
-    expect(details?.["monitoringReason"]).toContain("source editing");
-    await expect(
-      f.controller.approve(f.changeID, f.userID, f.monitoring.incidentID),
-    ).rejects.toThrow();
-    expect(f.merges()).toBe(0);
-    await f.controller.approve(f.changeID, f.userID);
-    await observe(
-      () => f.controller.get(f.changeID),
-      (value) => value?.["mergeState"] === "succeeded",
-    );
-    const [approval] = await f.database.client<{ policy: string | null }[]>`
-      SELECT monitoring_policy_id AS policy FROM kabiro.delivery_approval WHERE change_id=${f.changeID}`;
-    expect(approval?.policy).toBeNull();
-  } finally {
-    await f.dispose();
-  }
 });
 
 test("ordinary comments do not block Delivery, but open and implemented Threads do", async () => {

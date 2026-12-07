@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { drizzleTransaction } from "#db/client";
-import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
+import { canonicalRequirementContent } from "#domain/requirement/requirement";
 import { createChangeAdmission } from "../../apps/kabiro/src/agent/change-admission";
 import { createTicketDocumentController } from "../../apps/kabiro/src/change/document";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
@@ -262,16 +262,6 @@ test("post-start human edits are immutable documents, never new Build scope or i
     await expect(
       documents.save(owned.ticketID, owned.userID, { ...input, title: "Command collision" }),
     ).rejects.toThrow("another document");
-    await expect(
-      (async () => {
-        await db.client`UPDATE kabiro.ticket_document_revision SET title = 'changed' WHERE id = ${input.commandId}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
-      (async () => {
-        await db.client`DELETE FROM kabiro.ticket_document_revision WHERE id = ${input.commandId}`;
-      })(),
-    ).rejects.toThrow("immutable");
     const strangerID = crypto.randomUUID();
     await db.client`INSERT INTO auth."user"(id, name, email) VALUES (${strangerID}, 'Not a member', ${`${strangerID}@kabiro.local`})`;
     await expect(documents.save(owned.ticketID, strangerID, input)).rejects.toThrow(

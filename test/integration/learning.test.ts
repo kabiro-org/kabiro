@@ -29,8 +29,8 @@ test("Input learning uses published outcomes and saved instructions, never raw w
     while (!sampleLearningCase(`monitoring:${incident}`, "completed"))
       incident = crypto.randomUUID();
     await database.client.begin(async (sql) => {
-      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
-        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${owned.userID},'prepare-ticket','Inspect the connected source and prepare requirements.')`;
+      await sql`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
+        VALUES(${hook},${owned.projectID},'Owned Input privacy',1,false,${"a".repeat(64)},${policy},${owned.userID},'Inspect the connected source and prepare requirements.')`;
       await sql`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,
         title,context,state,reason,diagnosis,skill_assignment,settled_at)
         VALUES(${incident},${hook},${owned.projectID},${policy},1,${"b".repeat(64)},${"c".repeat(64)},

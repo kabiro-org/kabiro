@@ -32,7 +32,6 @@ type LifecycleServices = Pick<
   | "accessRevocation"
   | "workspaceCommands"
   | "workspaceFiles"
-  | "workspaceCollaboration"
   | "workspaceSubmission"
 > &
   Partial<
@@ -230,7 +229,6 @@ export function startKabiroLifecycle(
         application.workspaceCommands.close(),
         application.workspaceFiles.close(),
         application.workspaceSSHGateway?.close(),
-        application.workspaceCollaboration.close(),
         application.workspaceSubmission.close(),
         monitoringWorker.close(),
         deliveryController.close(),

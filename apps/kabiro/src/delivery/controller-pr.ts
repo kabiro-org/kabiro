@@ -9,11 +9,7 @@ import {
   notInArray,
   sql as query,
 } from "drizzle-orm";
-import {
-  type DatabaseTransaction,
-  drizzleTransaction,
-  withCoordinationConnection,
-} from "#db/client";
+import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   change as changeTable,
   deliveryApproval,
@@ -24,8 +20,6 @@ import {
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { CommandError } from "../command-error";
-import { monitoringChangeAuthorityIn } from "../monitoring/authority";
 import type { DeliveryChangeRow } from "./controller-projection";
 import {
   bounded,
@@ -220,7 +214,6 @@ export async function reconcileMerge(
       commitSHA: query<string>`${operationTable.payload}->>'commitSha'`,
       baseSHA: query<string>`${operationTable.payload}->>'baseSha'`,
       pullRequestNumber: query<string>`${operationTable.payload}->>'pullRequestNumber'`,
-      monitoringIncidentID: deliveryApproval.monitoringIncidentId,
     })
     .from(operationTable)
     .innerJoin(
@@ -394,39 +387,15 @@ export async function reconcileMerge(
       ),
     );
   try {
-    const pullRequestNumber = operation.pullRequestNumber;
-    const commitSHA = operation.commitSHA;
-    const monitoringIncidentID = operation.monitoringIncidentID;
-    async function performMerge() {
-      return forge.mergeFastForward(
-        repository,
-        Number(pullRequestNumber),
-        commitSHA,
-        change.defaultBranch,
-      );
-    }
-    async function delegatedMerge() {
-      return withCoordinationConnection(database, (coordination) =>
-        coordination.begin(async (sql) => {
-          // Revocation and this irreversible command serialize on the
-          // same authority rows, without holding the application pool.
-          await drizzleTransaction(sql)
-            .select({ id: changeTable.id })
-            .from(changeTable)
-            .where(eq(changeTable.id, change.id))
-            .for("update");
-          if (monitoringIncidentID)
-            await monitoringChangeAuthorityIn(database, sql, change.id, monitoringIncidentID);
-          return performMerge();
-        }),
-      );
-    }
     const merged =
       base.headSha === operation.commitSHA
         ? { headSha: base.headSha }
-        : operation.monitoringIncidentID
-          ? await delegatedMerge()
-          : await performMerge();
+        : await forge.mergeFastForward(
+            repository,
+            Number(operation.pullRequestNumber),
+            operation.commitSHA,
+            change.defaultBranch,
+          );
     await database.client.begin(async (transaction) => {
       const tx = drizzleTransaction(transaction);
       await tx
@@ -454,29 +423,6 @@ export async function reconcileMerge(
     });
   } catch (cause) {
     const message = failureMessage(cause, "Merge failed");
-    if (cause instanceof CommandError && operation.monitoringIncidentID && !outcomeUnknown) {
-      await db
-        .update(operationTable)
-        .set({
-          state: "failed",
-          activeKey: null,
-          error: message,
-          completedAt: query`now()`,
-          updatedAt: query`now()`,
-        })
-        .where(
-          and(
-            eq(operationTable.id, operation.id),
-            eq(operationTable.kind, DELIVERY_MERGE_KIND),
-            eq(operationTable.state, "executing"),
-          ),
-        );
-      await db
-        .update(changeTable)
-        .set({ state: "active", failure: message, version: query`${changeTable.version}+1` })
-        .where(and(eq(changeTable.id, change.id), eq(changeTable.state, "delivering")));
-      return;
-    }
     await db
       .update(operationTable)
       .set({

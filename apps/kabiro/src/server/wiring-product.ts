@@ -215,9 +215,6 @@ export async function wireProduct({
   const monitoringWorker = createMonitoringWorker(database, {
     mcp: mcpConnections,
     code: knowledgeController,
-    changes: changeController,
-    agent: agentController,
-    delivery: deliveryController,
     signingKey: runtimeSecret,
     modelSettings: modelSettingsController,
     modelConnections,

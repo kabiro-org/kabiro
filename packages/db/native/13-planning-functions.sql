@@ -1,10 +1,7 @@
 -- Planning routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.guard_tree_hierarchy() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-DECLARE
-  has_cycle boolean;
+CREATE FUNCTION kabiro.guard_tree_hierarchy() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE has_cycle boolean;
 BEGIN
   IF TG_OP = 'UPDATE' AND (NEW.id <> OLD.id OR NEW.project_id <> OLD.project_id) THEN
     RAISE EXCEPTION '% identity and Project are immutable', TG_ARGV[0] USING ERRCODE = '23514';
@@ -32,16 +29,12 @@ BEGIN
       SELECT 1 FROM ancestors WHERE id = NEW.id OR parent_id = NEW.id
     ) INTO has_cycle;
   END IF;
-  IF has_cycle THEN
-    RAISE EXCEPTION '% cannot contain a cycle', TG_ARGV[1] USING ERRCODE = '23514';
-  END IF;
+  IF has_cycle THEN RAISE EXCEPTION '% cannot contain a cycle', TG_ARGV[1] USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END;
 $$;
 
-CREATE FUNCTION kabiro.guard_ticket_dependency() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
+CREATE FUNCTION kabiro.guard_ticket_dependency() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP = 'UPDATE' THEN
     RAISE EXCEPTION 'Remove and add a dependency explicitly; its identity is immutable' USING ERRCODE = '23514';
@@ -69,23 +62,18 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector
-    LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$
-    SELECT setweight(to_tsvector('simple',coalesce(title,'')),'A') ||
-      setweight(to_tsvector('simple',coalesce(body,'')),'B');
-  $$;
+CREATE FUNCTION kabiro.research_vector(title text, body text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT setweight(to_tsvector('simple',coalesce(title,'')),'A') ||
+    setweight(to_tsvector('simple',coalesce(body,'')),'B');
+$$;
 
-CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURNS TABLE(prerequisite_id uuid, title text, state kabiro.ticket_state, delivered boolean)
-    LANGUAGE sql STABLE
-    AS $$
+CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURNS TABLE(prerequisite_id uuid, title text, state kabiro.ticket_state, delivered boolean) LANGUAGE sql STABLE AS $$
   SELECT prerequisite.id, prerequisite.title, prerequisite.state,
     prerequisite.state = 'done' AND EXISTS (
       SELECT 1 FROM kabiro.change change
       JOIN kabiro.operation merge ON merge.kind = 'delivery.merge'
         AND merge.scope_type = 'change' AND merge.scope_id = change.id::text
-        AND merge.state = 'succeeded'
-        AND merge.result->>'mergeSha' = merge.payload->>'commitSha'
+        AND merge.state = 'succeeded' AND merge.result->>'mergeSha' = merge.payload->>'commitSha'
       JOIN kabiro.delivery_approval approval ON approval.id::text = merge.payload->>'approvalId'
         AND approval.change_id = change.id AND approval.commit_sha = merge.payload->>'commitSha'
       JOIN kabiro.verification verification ON verification.id = approval.verification_id
@@ -93,8 +81,7 @@ CREATE FUNCTION kabiro.ticket_prerequisites(project uuid, dependent uuid) RETURN
         AND verification.state = 'succeeded'
       JOIN kabiro.staging_promotion promotion ON promotion.change_id = change.id
         AND promotion.project_id = edge.project_id
-        AND promotion.commit_sha = merge.payload->>'commitSha'
-        AND promotion.state = 'succeeded'
+        AND promotion.commit_sha = merge.payload->>'commitSha' AND promotion.state = 'succeeded'
       WHERE change.ticket_id = prerequisite.id AND change.project_id = edge.project_id
         AND change.state = 'delivered'
     ) AS delivered

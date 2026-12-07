@@ -14,7 +14,6 @@ import { projectDevelopmentAuthorityIn } from "../access/authority";
 import { CommandError } from "../command-error";
 import {
   CHANGE_EDITING_DECISION_KIND,
-  hasCollaborativeWorkspace,
   type WriterDatabase,
   type WriterView,
 } from "./writer-decisions";
@@ -42,12 +41,11 @@ export async function readWriterView(
     const writer = await lockChangeWriterIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
     const db = drizzleTransaction(sql);
-    const shared = await hasCollaborativeWorkspace(db, changeID);
     const [actor] = await db
       .select({
         id: authUser.id,
         name: query<string>`left(${authUser.name},160)`,
-        delegated: query<boolean>`COALESCE(${agentTurn.authority} ? 'monitoringIncidentId',false)`,
+        delegated: query<boolean>`false`,
         workState: query<string | null>`${agentTurn.state}::text`,
       })
       .from(authUser)
@@ -73,10 +71,7 @@ export async function readWriterView(
       state: writer.state,
       epoch: Number(writer.epoch),
       canWrite:
-        writer.available &&
-        !stopPending &&
-        writer.state === "human" &&
-        (writer.userID === userID || shared),
+        writer.available && !stopPending && writer.state === "human" && writer.userID === userID,
       stopPending,
       yours: writer.userID === userID || writer.requestedBy === userID,
       commandID: writer.requestedBy === userID ? writer.requestID : null,
@@ -99,18 +94,17 @@ export async function recordWriterActivity(
   await database.client.begin(async (sql) => {
     const writer = await lockChangeWriterIn(sql, changeID);
     await projectDevelopmentAuthorityIn(sql, userID, writer.projectID);
-    const shared = await hasCollaborativeWorkspace(drizzleTransaction(sql), changeID);
     if (
       !writer.available ||
       writer.state !== "human" ||
-      (writer.userID !== userID && !shared) ||
+      writer.userID !== userID ||
       writer.epoch !== String(expectedEpoch)
     )
       throw new CommandError(
         "conflict",
         "Editing context changed. Keep your draft and check the current writer.",
       );
-    activity.observe(changeID, shared ? (writer.userID ?? userID) : userID, writer.epoch, kind);
+    activity.observe(changeID, userID, writer.epoch, kind);
   });
 }
 

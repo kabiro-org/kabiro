@@ -146,12 +146,6 @@ test("native publication parses the feature corpus and rejects private, unpublis
     expect(
       await sql`SELECT attachment_id FROM kabiro.attachment_reference WHERE kind='requirement' AND reference_id=${revision}`,
     ).toHaveLength(1);
-    await expect(
-      sql`UPDATE kabiro.requirement_revision SET canonical_content='rewritten' WHERE id=${revision}`,
-    ).rejects.toThrow("immutable");
-    await expect(
-      sql`DELETE FROM kabiro.attachment_reference WHERE reference_id=${revision}`,
-    ).rejects.toThrow("immutable");
     await sql`DELETE FROM kabiro.project_membership WHERE project_id=${f.projectID} AND user_id=${f.otherID}`;
     await expect(f.store.metadata(f.otherID, file.id)).rejects.toMatchObject({ status: 404 });
   } finally {

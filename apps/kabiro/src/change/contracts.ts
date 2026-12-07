@@ -57,7 +57,6 @@ const requirementRevisionSchema = z.object({
   createdAt: z.string().optional(),
   approvalId: optionalString,
   approvedAt: optionalString,
-  monitoringIncidentId: optionalString,
   author: optionalString,
   authorKind: z.enum(["human", "ai"]).optional(),
 });

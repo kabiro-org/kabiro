@@ -4,7 +4,6 @@ import { createRuntimeAccess } from "../../apps/kabiro/src/access/runtime";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/mcp/external";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/workspace/developer-ide-runtime";
 import { createWorkspaceLifecycle } from "../../apps/kabiro/src/workspace/lifecycle";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { substrateFixture } from "../fixtures/substrate";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/uncreated-workspace-attempt";
 
@@ -297,7 +296,7 @@ test("Ticket Pause controls compute without acquiring source writing, targeting 
   }
 }, 60_000);
 
-test("a personal Workspace observer cannot pause; a current collaborator can", async () => {
+test("another developer cannot pause someone else's personal Workspace", async () => {
   const f = await pauseFixture();
   const guest = crypto.randomUUID();
   try {
@@ -306,24 +305,9 @@ test("a personal Workspace observer cannot pause; a current collaborator can", a
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${guest},'developer',${f.userID})`;
-    const sharing = createWorkspaceSharing(f.database, () => {});
-    await sharing.decide(f.userID, {
-      commandID: crypto.randomUUID(),
-      workspaceID: f.workspaceID,
-      userID: guest,
-      permission: "observe",
-      expectedVersion: 0,
-    });
-    await expect(f.route(crypto.randomUUID(), guest)).rejects.toThrow("observation only");
+    await expect(f.route(crypto.randomUUID(), guest)).rejects.toThrow("Workspace not found");
     expect(f.pauses).toHaveLength(0);
-    await sharing.decide(f.userID, {
-      commandID: crypto.randomUUID(),
-      workspaceID: f.workspaceID,
-      userID: guest,
-      permission: "collaborate",
-      expectedVersion: 1,
-    });
-    await f.route(crypto.randomUUID(), guest);
+    await f.route(crypto.randomUUID(), f.userID);
     expect(f.pauses).toEqual([f.attemptID]);
   } finally {
     await f.dispose();

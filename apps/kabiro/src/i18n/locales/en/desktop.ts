@@ -37,9 +37,6 @@ export const desktopEn = {
   myWorkspaceDev: "My Workspace (dev)",
   liveApp: "Live App",
   liveAppMain: "Live App (main)",
-  sharedWorkspaceOf: "{{ name }}'s workspace",
-  badgeShared: "shared",
-  sharedSource: "Shared source",
   appCount: "{{ count }} apps",
 
   // Top dock

@@ -48,22 +48,6 @@ test("Monitoring sweeps reach the tail and wrap to new arrivals while the first 
         throw new Error("The sweep fixture has no source reads");
       },
     },
-    changes: {
-      start: async () => {
-        throw new Error("The sweep fixture cannot implement");
-      },
-    },
-    agent: {
-      admitStartIn: async () => {
-        throw new Error("The sweep fixture cannot admit Build");
-      },
-    },
-    delivery: {
-      get: async () => null,
-      approve: async () => {
-        throw new Error("The sweep fixture cannot deliver");
-      },
-    },
     signingKey: "owned-sweep-key",
     prepare: async (input) => {
       starts.push(input.projectId);
@@ -91,7 +75,6 @@ test("Monitoring sweeps reach the tail and wrap to new arrivals while the first 
       expectedVersion: 0,
       name: "Owned sweep Input",
       enabled: true,
-      delegation: "prepare-ticket",
     });
     // A second queued incident keeps busy projects eligible for later sweeps.
     for (const event of [1, 2])

@@ -38,7 +38,6 @@ import { createIdleCompute } from "../runtime/idle";
 import { createSubstrateCapacity } from "../runtime/substrate-capacity";
 import type { SubstrateInstallationConfiguration } from "../runtime/substrate-workspaces";
 import { createRecordedOpenCodeUsage } from "../usage/record-opencode";
-import { createWorkspaceCollaboration } from "../workspace/collaboration";
 import { createWorkspaceCommands } from "../workspace/commands";
 import { createWorkspaceComputeAccess } from "../workspace/compute-access";
 import { createWorkspaceContainerFiles } from "../workspace/container-files";
@@ -46,7 +45,6 @@ import { createDeveloperIDEController } from "../workspace/developer-ide-control
 import { createDeveloperIDEEdge } from "../workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../workspace/personal-coding";
-import { createWorkspaceSharing } from "../workspace/sharing";
 import { createWorkspaceSourceController } from "../workspace/source-controller";
 import { createWorkspaceSourceProtocol } from "../workspace/source-protocol";
 import { createWorkspaceSSHGateway } from "../workspace/ssh-gateway";
@@ -184,13 +182,6 @@ export async function wireRuntime({
     wakeForAccess: (workspaceID, userID, signal, write = true) =>
       hooks.wakeForAccess(workspaceID, userID, signal, write),
   });
-  const workspaceCollaboration = createWorkspaceCollaboration(database, workspaceSources);
-  const workspaceSharing = createWorkspaceSharing(database, async (workspaceID, userID) => {
-    workspaceCollaboration.revoke(workspaceID, userID);
-    workspaceSources.revokeSharedMember(workspaceID, userID);
-    await runtimeAccess.revokeWorkspaceMember(workspaceID, userID);
-  });
-  await workspaceSharing.recover().catch(reportFailure("Workspace access recovery is unavailable"));
 
   const nativeCapacity =
     nativeSetup.deployment === "fresh-workspaces"
@@ -243,7 +234,6 @@ export async function wireRuntime({
   const workspaceSubmission = createWorkspaceSubmission(
     database,
     runtimeHub,
-    workspaceCollaboration,
     forgeClient,
     { username: forgeOwner, password: forgeToken },
     {
@@ -325,7 +315,6 @@ export async function wireRuntime({
       runtimeAccess,
       hooks.writerAccess,
     ),
-    workspaceCollaboration,
   );
 
   const revokeAccountAccess = createAccountRevocation({
@@ -407,8 +396,6 @@ export async function wireRuntime({
     buildBrowserEndpoint,
     runtimeAccess,
     workspaceSources,
-    workspaceCollaboration,
-    workspaceSharing,
     runtimeController,
     workspaceCommands,
     workspaceFiles,

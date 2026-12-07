@@ -3,5 +3,4 @@
 -- The composer owns BEGIN/COMMIT, search_path and the final schema_migration digest.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA kabiro;
-
 CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA kabiro;

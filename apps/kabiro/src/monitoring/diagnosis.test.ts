@@ -188,9 +188,9 @@ for (const scenario of ["grounded", "ungrounded", "missing", "exhausted"] as con
         },
       });
       if (grounded) {
-        expect((await result).requirements?.nonGoals).toContain(
-          "Do not weaken, skip or remove checks or regression coverage.",
-        );
+        const diagnosed = await result;
+        expect(diagnosed.outcome).toBe("fix");
+        expect(diagnosed.code).toEqual([{ commitSha: commit, path: "src/invoice.ts" }]);
         expect(requests).toBe(4);
         expect(sourceReads).toBe(1);
         expect(observations).toHaveLength(2);

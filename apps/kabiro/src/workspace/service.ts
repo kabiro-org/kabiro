@@ -1,12 +1,5 @@
-import { and, asc, eq, exists, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { createDatabase } from "#db/client";
-import { authUser, developmentWorkspace, ticket, workspaceShare } from "#db/schema";
-import type { WorkspaceShareInput } from "#domain/workspace/sharing";
-import { projectDevelopmentAuthorityIn } from "../access/authority";
-import { workspaceAuthorityIn } from "../access/workspace";
 import { CommandError } from "../command-error";
-import type { createWorkspaceCollaboration } from "./collaboration";
 import type { createDeveloperIDEController } from "./developer-ide-controller";
 import type {
   createPersonalCoding,
@@ -14,7 +7,6 @@ import type {
   personalCodingShipInput,
   personalCodingViewInput,
 } from "./personal-coding";
-import type { createWorkspaceSharing } from "./sharing";
 import type { createWorkspaceSourceController } from "./source-controller";
 import type { createWorkspaceSubmission, workspaceSubmissionInput } from "./submission";
 
@@ -25,9 +17,6 @@ export function createWorkspaceService(options: {
   >;
   editors: Pick<ReturnType<typeof createDeveloperIDEController>, "get" | "ensure" | "stop">;
   revokeEditor(userID: string): void | Promise<void>;
-  sharing?: ReturnType<typeof createWorkspaceSharing>;
-  collaboration?: ReturnType<typeof createWorkspaceCollaboration>;
-  database?: ReturnType<typeof createDatabase>;
   submission?: ReturnType<typeof createWorkspaceSubmission>;
   personalCoding?: ReturnType<typeof createPersonalCoding>;
 }) {
@@ -108,74 +97,6 @@ export function createWorkspaceService(options: {
     submit(userID: string, input: z.infer<typeof workspaceSubmissionInput>) {
       if (!options.submission) throw new CommandError("unavailable", "Submission is unavailable");
       return options.submission.submit(userID, input);
-    },
-    async available(userID: string, projectID: string) {
-      const database = options.database;
-      if (!database) throw new CommandError("unavailable", "Workspace listing is unavailable");
-      await database.client.begin((sql) => projectDevelopmentAuthorityIn(sql, userID, projectID));
-      return database.db
-        .select({
-          workspaceID: developmentWorkspace.id,
-          ownerID: developmentWorkspace.ownerUserId,
-          name: sql<string>`COALESCE(${authUser.name},${ticket.title},'Ticket')`,
-          kind: developmentWorkspace.kind,
-          collaborative: developmentWorkspace.collaborationEnabled,
-        })
-        .from(developmentWorkspace)
-        .leftJoin(authUser, eq(authUser.id, developmentWorkspace.ownerUserId))
-        .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
-        .where(
-          and(
-            eq(developmentWorkspace.projectId, projectID),
-            or(
-              eq(developmentWorkspace.kind, "ticket"),
-              eq(developmentWorkspace.ownerUserId, userID),
-              exists(
-                database.db
-                  .select({ workspaceID: workspaceShare.workspaceId })
-                  .from(workspaceShare)
-                  .where(
-                    and(
-                      eq(workspaceShare.workspaceId, developmentWorkspace.id),
-                      eq(workspaceShare.userId, userID),
-                      isNull(workspaceShare.revokedAt),
-                    ),
-                  ),
-              ),
-            ),
-          ),
-        )
-        .orderBy(asc(developmentWorkspace.createdAt), asc(developmentWorkspace.id));
-    },
-    async collaboration(userID: string, workspaceID: string) {
-      if (!options.database || !options.collaboration)
-        throw new CommandError("unavailable", "Shared editing is unavailable");
-      const access = await options.database.client.begin((sql) =>
-        workspaceAuthorityIn(sql, workspaceID, userID),
-      );
-      return {
-        workspaceID,
-        ownerID: access.ownerID,
-        kind: access.kind,
-        collaborative: access.collaborative,
-        permission: access.permission,
-        participants: await options.collaboration.participants(workspaceID, userID),
-      };
-    },
-    enableCollaboration(userID: string, workspaceID: string, commandID: string) {
-      if (!options.collaboration)
-        throw new CommandError("unavailable", "Shared editing is unavailable");
-      return options.collaboration.enable(userID, workspaceID, commandID);
-    },
-    getSharing(userID: string, workspaceID: string) {
-      if (!options.sharing)
-        throw new CommandError("unavailable", "Workspace sharing is unavailable");
-      return options.sharing.view(userID, workspaceID);
-    },
-    share(userID: string, input: WorkspaceShareInput) {
-      if (!options.sharing)
-        throw new CommandError("unavailable", "Workspace sharing is unavailable");
-      return options.sharing.decide(userID, input);
     },
     getSource: (userID: string, workspaceID: string) => options.sources.get(workspaceID, userID),
     ensureSource: (userID: string, workspaceID: string) =>

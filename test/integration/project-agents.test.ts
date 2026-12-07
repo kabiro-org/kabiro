@@ -158,7 +158,6 @@ test("Project Agents Studio controller supports CRUD, knowledge conversion, eval
       connectionIds: [],
       enabled: true,
       captureOtelPayloads: true,
-      delegation: "prepare-ticket",
     });
     expect(savedHook.url).toBeTruthy();
 

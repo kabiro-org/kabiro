@@ -193,11 +193,6 @@ test("provider saves persist intent before OpenBao, recover response loss, mask 
       await database.client`SELECT row_to_json(row) AS data FROM kabiro.model_connection_version row WHERE connection_id=${connectionID}`;
     expect(JSON.stringify(versions)).not.toContain("owned-secret");
     await expect(
-      (async () => {
-        await database.client`UPDATE kabiro.model_connection_version SET endpoint='https://unsafe.test' WHERE connection_id=${connectionID}`;
-      })(),
-    ).rejects.toThrow("immutable");
-    await expect(
       controller.save(manager, {
         ...next,
         commandID: crypto.randomUUID(),

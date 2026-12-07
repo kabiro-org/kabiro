@@ -40,9 +40,6 @@ export const desktopDe: MatchingTranslations<typeof desktopEn> = {
   myWorkspaceDev: "Mein Workspace (dev)",
   liveApp: "Live-App",
   liveAppMain: "Live-App (main)",
-  sharedWorkspaceOf: "Workspace von {{ name }}",
-  badgeShared: "geteilt",
-  sharedSource: "Geteilter Quellcode",
   appCount: "{{ count }} Apps",
 
   // Top dock

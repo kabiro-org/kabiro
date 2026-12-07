@@ -27,7 +27,6 @@ test("Agent recovery leaves an unconfirmed Workspace candidate to its original s
         return { commitSHA: commit, remoteSHA: remote };
       },
     },
-    { assertSaved: async () => {} },
     { getBranch: async () => ({ name: "branch", headSha: remote }) },
     { username: "fixture", password: "fixture" },
     writing,
@@ -91,7 +90,6 @@ test.each([
           throw Error(error);
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: base }) },
       { username: "fixture", password: "fixture" },
       writing,
@@ -152,7 +150,6 @@ test("shared submission fences human Source and confirms Kabiro branch writer be
         return { commitSHA: commit, remoteSHA: remote };
       },
     },
-    { assertSaved: async () => {} },
     { getBranch: async () => ({ name: "branch", headSha: remote }) },
     { username: "kabiro-control", password: "fixture" },
     {
@@ -223,7 +220,6 @@ test.each(["Source fence", "branch protection"])(
           return { commitSHA: commit, remoteSHA: remote };
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: remote }) },
       { username: "kabiro-control", password: "fixture" },
       {
@@ -293,7 +289,6 @@ test.each(["writer epoch", "Project access"])(
           return { commitSHA: "d".repeat(40) };
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: "a".repeat(40) }) },
       { username: "kabiro-control", password: "fixture" },
       {
@@ -350,9 +345,7 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
   await f.database
     .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)VALUES(${f.projectID},${peer},'developer',${f.userID})`;
   await f.database
-    .client`UPDATE kabiro.development_workspace SET collaboration_enabled=true WHERE id=${f.workspaceID}`;
-  await f.database
-    .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1 WHERE change_id=${f.changeID}`;
+    .client`UPDATE kabiro.change_writer SET state='human',user_id=${peer},epoch=epoch+1 WHERE change_id=${f.changeID}`;
   const hub = {
     connected: () => connected,
     parentOperation: async (
@@ -381,7 +374,6 @@ test("a collaborator submits the saved shared Ticket checkout once without grant
   const service = createWorkspaceSubmission(
     f.database,
     hub,
-    { assertSaved: async () => {} },
     { getBranch: async () => ({ name: "branch", headSha: remote }) },
     { username: "fixture", password: "fixture-not-retained" },
     writing,
@@ -460,7 +452,6 @@ test.each([
           return { commitSHA: "d".repeat(40) };
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: "a".repeat(40) }) },
       { username: "fixture", password: "must-not-be-forwarded" },
       writing,
@@ -539,7 +530,6 @@ test.each([
           return { commitSHA: commit, remoteSHA: remote };
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: remote }) },
       { username: "fixture", password: "must-not-be-forwarded" },
       writing,
@@ -617,7 +607,6 @@ test.each([
           return { commitSHA: commit, remoteSHA: remote };
         },
       },
-      { assertSaved: async () => {} },
       { getBranch: async () => ({ name: "branch", headSha: remote }) },
       { username: "fixture", password: "fixture" },
       writing,
@@ -801,7 +790,6 @@ test("a lost native push retains its original repository and cannot be retargete
         return { commitSHA: commit };
       },
     },
-    { assertSaved: async () => {} },
     {
       getBranch: async (repository) => {
         observed.push(`${repository.owner}/${repository.name}`);
@@ -844,8 +832,7 @@ test("shared submission refuses unsaved buffers and recovers a lost push by obse
   const f = await fixture();
   const base = "a".repeat(40),
     commit = "e".repeat(40);
-  let dirty = true,
-    remote = base,
+  let remote = base,
     pushes = 0;
   await f.database
     .client`UPDATE kabiro.change_writer SET state='human',user_id=${f.userID},epoch=epoch+1 WHERE change_id=${f.changeID}`;
@@ -863,11 +850,6 @@ test("shared submission refuses unsaved buffers and recovers a lost push by obse
         return { commitSHA: commit };
       },
     },
-    {
-      assertSaved: async () => {
-        if (dirty) throw new Error("Save shared buffers first");
-      },
-    },
     { getBranch: async () => ({ name: "branch", headSha: remote }) },
     { username: "fixture", password: "fixture" },
     writing,
@@ -880,11 +862,6 @@ test("shared submission refuses unsaved buffers and recovers a lost push by obse
     message: "Submit saved checkout",
   };
   try {
-    await expect(service.submit(f.userID, input)).rejects.toThrow("Save shared buffers");
-    expect(
-      await f.database.client`SELECT id FROM kabiro.operation WHERE kind='workspace.submission'`,
-    ).toHaveLength(0);
-    dirty = false;
     await expect(service.submit(f.userID, input)).rejects.toThrow("lost push");
     await f.database
       .client`UPDATE kabiro.change SET state='failed',failure='A newer human decision' WHERE id=${f.changeID}`;

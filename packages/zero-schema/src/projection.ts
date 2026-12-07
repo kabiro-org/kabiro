@@ -204,7 +204,6 @@ const tables = drizzleZeroConfig(
         createdBy: true,
         createdAt: number().from("created_at"),
         updatedAt: number().from("updated_at"),
-        collaborationEnabled: boolean().from("collaboration_enabled"),
       },
       runtimeAttempt: {
         id: true,

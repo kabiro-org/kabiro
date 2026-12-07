@@ -16,7 +16,6 @@ import {
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
 import { changeCommitSource, changeCommitState, changeState, verificationState } from "./enums";
-import { monitoringIncident } from "./monitoring";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 import { candidateReview } from "./review";
@@ -104,8 +103,6 @@ export const deliveryApproval = kabiroSchema.table(
     approvedBy: uuid("approved_by").notNull(),
     approvedAt: timestamp("approved_at", { withTimezone: true }).defaultNow().notNull(),
     candidateReviewId: uuid("candidate_review_id"),
-    monitoringIncidentId: uuid("monitoring_incident_id"),
-    monitoringPolicyId: uuid("monitoring_policy_id"),
   },
   (table): PgTableExtraConfigValue[] => [
     index("delivery_approval_change_id_idx").using("btree", table.changeId.asc().nullsLast()),
@@ -130,25 +127,16 @@ export const deliveryApproval = kabiroSchema.table(
       name: "delivery_approval_change_id_fkey",
     }),
     foreignKey({
-      columns: [table.monitoringIncidentId],
-      foreignColumns: [monitoringIncident.id],
-      name: "delivery_approval_monitoring_incident_id_fkey",
-    }),
-    foreignKey({
       columns: [table.verificationId, table.changeId, table.commitSha],
       foreignColumns: [verification.id, verification.changeId, verification.commitSha],
       name: "delivery_approval_verification_id_change_id_commit_sha_fkey",
     }),
     unique("delivery_approval_exact_basis_key")
-      .on(table.verificationId, table.candidateReviewId, table.approvedBy, table.monitoringPolicyId)
+      .on(table.verificationId, table.candidateReviewId, table.approvedBy)
       .nullsNotDistinct(),
     check(
       "delivery_approval_commit_sha_check",
       sql`${table.commitSha} ~ '^[0-9a-f]{40}$|^[0-9a-f]{64}$'::text`,
-    ),
-    check(
-      "delivery_monitoring_basis",
-      sql`(${table.monitoringIncidentId} IS NULL) = (${table.monitoringPolicyId} IS NULL)`,
     ),
   ],
 );

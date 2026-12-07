@@ -19,7 +19,6 @@ test("a human-approved Build retains the prepared Input's exact shared sources i
         userID: f.userID,
         projectID: f.projectID,
         ticketID: f.ticketID,
-        delegation: "prepare-ticket",
       }),
     );
     await f.database
@@ -46,8 +45,6 @@ test("a human-approved Build retains the prepared Input's exact shared sources i
     const assignments = await library.assignments(first.turn.id);
     expect(assignments.map((source) => source.connectionId)).toEqual([seeded.connectionID]);
     expect(first.turn.authority.mode).toBe("build");
-    if (first.turn.authority.mode === "build")
-      expect(first.turn.authority.monitoringIncidentId).toBeUndefined();
   } finally {
     await f.dispose();
   }

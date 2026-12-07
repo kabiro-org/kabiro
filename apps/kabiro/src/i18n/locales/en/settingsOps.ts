@@ -342,8 +342,6 @@ export const settingsOpsEn = {
   monitoringIncidentPrepared: "Ticket prepared",
   monitoringIncidentInsufficientContext: "More context needed",
   monitoringIncidentNotAppDefect: "No application fix",
-  monitoringIncidentImplementing: "Fix in progress",
-  monitoringIncidentDelivered: "Delivered",
   monitoringIncidentBlocked: "Needs attention",
   monitoringIncidentUncertain: "Outcome unknown",
   monitoringNoticeReenabled: "Input enabled for new requests. Earlier work is not resumed.",
@@ -397,16 +395,6 @@ export const settingsOpsEn = {
     "Following shared Project defaults. No external sources are enabled; the payload and Project knowledge supply context.",
   monitoringSourceUnavailableError:
     "A selected source is unavailable. Reconnect it or remove its chip before saving.",
-  monitoringAutoImplAria: "Automatic implementation",
-  monitoringEnableAutofix: "Enable application Autofix and Delivery",
-  monitoringAutofixDesc:
-    "By default, prepared Tickets wait for human approval. You can explicitly delegate bounded application fixes and Delivery.",
-  monitoringAutofixEligibility:
-    "Only source-grounded application defects are eligible. Verification and independent review remain required. Delivery merges into the configured default branch; it does not deploy to production.",
-  monitoringAutofixNeedSource: "Connect a read-only source before enabling Autofix.",
-  monitoringAutofixAuthorize:
-    "I authorize Kabiro to build eligible fixes and publish them automatically after checks and auto-review.",
-  monitoringAutofixRequiresAccess: "Autofix requires Project management and Developer access.",
   monitoringSaveAndEnableBtn: "Save & enable",
   monitoringCreateInputBtn: "Create input",
   monitoringRowActionsAria: "Actions for {{ name }}",
@@ -417,11 +405,10 @@ export const settingsOpsEn = {
   monitoringConfiguredListAria: "Configured inputs",
   monitoringEmptyTitle: "Give external requests a place to land",
   monitoringEmptyBody:
-    "Create a named webhook for feedback, monitoring alerts, or your own agent. Kabiro prepares specs from incoming requests; building still requires approval unless explicitly delegated.",
+    "Create a named webhook for feedback, monitoring alerts, or your own agent. Kabiro prepares specs from incoming requests; building always requires human approval.",
   monitoringRowAria: "{{ name }} input",
   monitoringProjectContext: "Project context",
   monitoringDelegationHuman: "Human approval to implement",
-  monitoringDelegationAutofix: "Autofix & Delivery delegated",
   monitoringDisableInput: "Disable input",
   monitoringRotateKeyMenu: "Rotate key…",
   monitoringNeedsAttentionError:
@@ -434,7 +421,6 @@ export const settingsOpsEn = {
   monitoringDetailsFallbackTitle: "Input details",
   monitoringDetailsSubtitle: "Task & webhook details",
   monitoringDetailDelegationHuman: "Prepared Tickets require human implementation approval.",
-  monitoringDetailDelegationAutofix: "Bounded Autofix and Delivery are explicitly delegated.",
   monitoringWhatToSend: "What to send",
   monitoringPayloadHelp1:
     "POST a JSON object to the private URL. Use a stable id or fingerprint for repeated deliveries. Remove secrets and personal data before sending.",

@@ -348,27 +348,13 @@ test("native template Start needs no setup confirmation; lost replies keep the s
     await f.database
       .client`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by)
       VALUES(${f.projectID},${collaborator},'developer',${f.userID})`;
-    await f.database
-      .client`INSERT INTO kabiro.workspace_share(workspace_id,user_id,permission,granted_by)
-      VALUES(${f.workspaceID},${collaborator},'observe',${f.userID})`;
-    await expect(controller().start(f.projectID, collaborator, f.workspaceID)).rejects.toThrow(
-      "observation",
-    );
-    await f.database
-      .client`UPDATE kabiro.workspace_share SET permission='collaborate',version=version+1
-      WHERE workspace_id=${f.workspaceID} AND user_id=${collaborator}`;
-    expect((await controller().start(f.projectID, collaborator, f.workspaceID))?.id).toBe(
-      f.attemptID,
-    );
+    await expect(controller().start(f.projectID, collaborator, f.workspaceID)).rejects.toThrow();
     expect(creates.get("Actor")).toBe(1);
-    const [shared] = await f.database
+    const [owned] = await f.database
       .client`SELECT workspace.owner_user_id AS owner,attempt.created_by AS creator
       FROM kabiro.development_workspace workspace JOIN kabiro.runtime_attempt attempt ON attempt.workspace_id=workspace.id
       WHERE attempt.id=${f.attemptID}`;
-    expect(shared).toEqual({ owner: f.userID, creator: f.userID });
-    await f.database.client`UPDATE kabiro.workspace_share SET revoked_at=now(),version=version+1
-      WHERE workspace_id=${f.workspaceID} AND user_id=${collaborator}`;
-    await expect(controller().start(f.projectID, collaborator, f.workspaceID)).rejects.toThrow();
+    expect(owned).toEqual({ owner: f.userID, creator: f.userID });
     expect([
       ...(await f.database.client`SELECT to_regclass('kabiro.workspace_source') AS source,
         to_regclass('kabiro.kabirobox_worker') AS worker`),

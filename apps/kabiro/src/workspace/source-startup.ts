@@ -1,9 +1,9 @@
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { dirname } from "node:path/posix";
-import { and, desc, eq, inArray, ne, sql as query } from "drizzle-orm";
+import { and, desc, eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { auditEvent, operation, workspaceSharedDocument } from "#db/schema";
+import { auditEvent, operation } from "#db/schema";
 import { setupInspectionOutput } from "#domain/project/setup";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract/system-contract";
 import { CommandError } from "../command-error";
@@ -141,27 +141,6 @@ async function publishConfirmedSetupFiles(
   const approved = setupInspectionOutput.parse(setup.payload["output"] ?? null);
   if (approved.questions.length)
     throw new CommandError("conflict", "Confirmed setup still has unanswered questions");
-  if (approved.files.length) {
-    const [unsaved] = await db
-      .select({ path: workspaceSharedDocument.path })
-      .from(workspaceSharedDocument)
-      .where(
-        and(
-          eq(workspaceSharedDocument.workspaceId, lease.workspaceID),
-          inArray(
-            workspaceSharedDocument.path,
-            approved.files.map((file) => file.path),
-          ),
-          ne(workspaceSharedDocument.syncState, "clean"),
-        ),
-      )
-      .limit(1);
-    if (unsaved)
-      throw new CommandError(
-        "conflict",
-        "Save or resolve shared setup edits before Workspace Start",
-      );
-  }
   const missing: typeof approved.files = [];
   // Check every existing file before the first write. No approved path may
   // replace newer local content, even after an interrupted partial copy.

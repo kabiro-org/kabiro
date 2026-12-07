@@ -426,7 +426,6 @@ test("database-only feature checks skip the application build while endpoint che
     "usage-journal",
     "usage-policy",
     "coding-budget",
-    "workspace-sharing",
     "workspace-commands",
     "workspace-container-files",
     "substrate-source",

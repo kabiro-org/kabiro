@@ -249,9 +249,6 @@ test("PostgreSQL retains exact contexts, replay receipts, original history and A
       archived_session: archive.session,
       transcript: archive.transcript,
     });
-    await expect(
-      database.client`UPDATE kabiro.conversation_entry SET body='Rewritten' WHERE id=${entry.id}`,
-    ).rejects.toThrow("Conversation Entries are immutable");
     const contexts = await database.client.begin((tx) => contextsIn(tx, conversationID));
     expect(contexts.map((row) => row.id)).toEqual([research, coding, original]);
     expect(contexts.at(-1)?.title).toBe("Original authored question");

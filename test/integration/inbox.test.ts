@@ -318,8 +318,8 @@ test("Delivery, review supersession and blocked Inputs use the actual decision c
     const hookID = crypto.randomUUID(),
       policyID = crypto.randomUUID(),
       incidentID = crypto.randomUUID();
-    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,delegation,instructions)
-      VALUES(${hookID},${owned.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${managerID},'prepare-ticket','Clarify the received product request.')`;
+    await database.client`INSERT INTO kabiro.monitoring_hook(id,project_id,name,version,enabled,secret_digest,policy_id,delegated_by,instructions)
+      VALUES(${hookID},${owned.projectID},'Owned Input',1,false,${"c".repeat(64)},${policyID},${managerID},'Clarify the received product request.')`;
     await database.client`INSERT INTO kabiro.monitoring_incident(id,hook_id,project_id,policy_id,hook_version,fingerprint,payload_digest,
       title,context,state,reason)
       VALUES(${incidentID},${hookID},${owned.projectID},${policyID},1,${"d".repeat(64)},${"e".repeat(64)},

@@ -63,9 +63,6 @@ func RunSubstrateProject(ctx context.Context) error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errors.New("native Project privileges could not be bounded")
 	}
-	if _, err := nativeWriterCallerIdentity(); err != nil {
-		return err
-	}
 	uid, err := os.ReadFile("/run/ate/identity/uid")
 	actorUID := strings.TrimSpace(string(uid))
 	if err != nil || !sourceRestoreUUID.MatchString(actorUID) {

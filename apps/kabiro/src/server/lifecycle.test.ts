@@ -51,7 +51,6 @@ function startupFixture() {
           "accessRevocation",
           "workspaceCommands",
           "workspaceFiles",
-          "workspaceCollaboration",
           "workspaceSubmission",
         ].map((name) => [name, observer]),
       ),
@@ -200,7 +199,6 @@ test("the process owns Delivery and Monitoring observations and drains them befo
       },
     },
     workspaceFiles: { close: idle },
-    workspaceCollaboration: { close: idle },
     workspaceSubmission: { close: idle, recover: idle },
   } as unknown as Parameters<typeof startKabiroLifecycle>[0];
   const close = startKabiroLifecycle(application);

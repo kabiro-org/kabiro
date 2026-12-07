@@ -41,7 +41,6 @@ interface TicketCommandsDependencies {
         createdAt?: string | undefined;
         approvalId?: string | undefined;
         approvedAt?: string | undefined;
-        monitoringIncidentId?: string | undefined;
         author?: string | undefined;
         authorKind?: "human" | "ai" | undefined;
       }

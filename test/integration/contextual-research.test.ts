@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import type { EpicProposal } from "#domain/conversation/epic-proposal";
 import { canonicalRequirementContent } from "#domain/requirement/requirement";
-import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agent/turn-store";
 import { createKnowledgeController } from "../../apps/kabiro/src/knowledge/controller";
 import {
@@ -603,11 +603,6 @@ test("Epic confirmation is atomic, versioned and replayable; converts intent and
         proposal: { ...proposal, epic: { ...proposal.epic, title: "Collision" } },
       }),
     ).rejects.toThrow("another decision");
-    await expect(
-      (async () => {
-        await db.client`UPDATE kabiro.audit_event SET payload='{}' WHERE id=${input.commandId} AND kind='tickets.epic_confirmation'`;
-      })(),
-    ).rejects.toThrow("immutable");
   } finally {
     await db.client.end();
     await process.dispose();

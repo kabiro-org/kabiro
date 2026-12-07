@@ -118,7 +118,6 @@ export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
       modelId: z.string().trim().min(1).max(200),
       modelConnection: modelConnectionReference.optional(),
       codingReasoning: codingReasoningInput.optional(),
-      monitoringIncidentId: z.uuid().optional(),
       skillRevisionIds: skillRevisionIDsInput.default([]),
       requiredSkillRevisionIds: skillRevisionIDsInput.default([]),
       review: z

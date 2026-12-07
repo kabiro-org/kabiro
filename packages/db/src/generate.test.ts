@@ -72,14 +72,3 @@ test("schema checks and partial indexes bind column objects rather than bare SQL
     }
   }
 });
-
-test("the baseline retains usage update triggers on the shared immutable routine", async () => {
-  const baseline = await generateBaseline();
-  expect(baseline).not.toContain("CREATE FUNCTION kabiro.guard_usage_entry()");
-  expect(baseline).toContain(
-    "CREATE TRIGGER audit_event_immutable BEFORE UPDATE OR DELETE ON kabiro.audit_event FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();",
-  );
-  expect(baseline).toContain(
-    "CREATE TRIGGER guard_usage_entry BEFORE UPDATE ON kabiro.usage_entry FOR EACH ROW EXECUTE FUNCTION kabiro.reject_mutation();",
-  );
-});

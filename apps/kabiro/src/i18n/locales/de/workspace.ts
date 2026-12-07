@@ -18,73 +18,8 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   ideOpeningEditor: "Editor wird geöffnet…",
   ideReconnectingShort: "Verbindung wird wiederhergestellt…",
 
-  // Workspace Sharing
-  sharingBarLabel: "Workspace-Zusammenarbeit",
-  sharingWorkspaceLabel: "Workspace",
-  sharingChooseAria: "Geteilten Workspace wählen",
-  sharingChoosePlaceholder: "Workspace wählen",
-  sharingMyWorkspace: "Mein Workspace",
-  sharingOwnersWorkspace: "Workspace von {{ name }}",
-  sharingShareWorkspace: "Workspace teilen",
-  sharingEnableSharedEditing: "Gemeinsames Bearbeiten aktivieren",
-  sharingSubmitSavedCheckout: "Gespeicherten Stand einreichen",
-  sharingActionAvailabilityAria: "Verfügbarkeit der Workspace-Aktionen",
-  sharingPersonalWorkspaceEyebrow: "Persönlicher Workspace",
-  sharingCloseDialogAria: "Workspace teilen schließen",
-  sharingInviteBody:
-    "Lade Entwickler aus diesem Projekt zum Zuschauen oder Mitarbeiten ein. Ihr teilt denselben Workspace, Dateien, Prozesse und Umgebung.",
-  sharingRemoveWarning:
-    "Das Entfernen des Zugriffs stoppt keine laufenden Befehle. Brich einzelne Befehle bei Bedarf separat ab oder pausiere den Workspace.",
-  sharingNoDevelopers: "Keine weiteren Entwickler in diesem Projekt verfügbar.",
-  sharingAccessForMember: "Zugriff für {{ name }}",
-  sharingPermissionNone: "Kein Zugriff",
-  sharingPermissionObserve: "Zuschauen",
-  sharingPermissionCollaborate: "Mitarbeiten",
-  sharingAccessUnavailable: "Workspace-Zugriff ist nicht verfügbar",
-  sharingCouldNotOpen: "Freigabe konnte nicht geöffnet werden",
-  sharingOutcomeUnconfirmed:
-    "Das Ergebnis der Freigabe konnte nicht bestätigt werden. Öffne den Dialog erneut, um den aktuellen Stand zu sehen.",
-  sharingSubmitConfirmTitle: "Gespeicherten Stand einreichen?",
-  sharingSubmitConfirm:
-    "Gespeicherten Stand mit {{ count }} geänderten Dateien zur Prüfung und zum Auto-Review einreichen? Ungespeicherte Änderungen im Editor bleiben lokal und es wird noch nichts veröffentlicht.",
-  sharingSubmittedSuccess: "Gespeicherter Stand wurde zur Prüfung und zum Auto-Review eingereicht.",
-  sharingSubmittedState:
-    "Einreichung als {{ state }} gespeichert. Es wurde noch nichts veröffentlicht.",
-  sharingSubmissionUnconfirmed:
-    "Das Ergebnis der Einreichung konnte noch nicht bestätigt werden. Beobachte kurz den Status.",
-  sharingShareTip: "Diesen Workspace teilen",
-  sharingShareShort: "Teilen",
-  sharingShareEditingShort: "Bearbeiten teilen",
-  sharingSubmitCheckoutShort: "Stand einreichen",
-  sharingCheckingAccess: "Workspace-Zugriff wird geprüft…",
-  sharingEditingStatusUnavailable: "Bearbeitungsstatus nicht verfügbar",
-  sharingSharedEditingEnabled: "Gemeinsames Bearbeiten aktiv",
-  sharingPrivateEditing: "Privates Bearbeiten",
-  sharingReasonChooseWorkspace: "Wähle einen Workspace aus, um den Dateizugriff zu prüfen.",
-  sharingReasonAccessUnconfirmed:
-    "Workspace-Zugriff konnte nicht bestätigt werden. Die Schreibrechte bleiben unverändert.",
-  sharingReasonStopPending: "Agent-Stopp noch unbestätigt. Prüfe den Status in diesem Ticket.",
-  sharingReasonNeedsHumanWriter:
-    "{{ status }}. Für gemeinsames Bearbeiten oder Einreichen brauchst du aktive Schreibrechte.",
-  sharingReasonHandoffUnconfirmed:
-    "Die Übergabe ist noch unbestätigt. Die Schreibrechte bleiben unverändert.",
-  sharingReasonTakeOverFirst:
-    "Übernimm zuerst die Bearbeitung in diesem Ticket, bevor du gemeinsames Bearbeiten aktivierst oder Code einreichst.",
-  sharingReasonFileAccessUnavailable:
-    "Dateizugriff ist nicht verfügbar. Deine offenen Änderungen im Editor bleiben erhalten — versuche es gleich noch einmal.",
-  sharingReasonPausedCompute:
-    "Der Workspace ist pausiert. Öffne eine Datei, um ihn aufzuwecken, bevor du ihn teilst oder Code einreichst. Offene Editor-Änderungen bleiben erhalten.",
-  sharingReasonComputeStarting:
-    "Workspace startet gerade. Der Dateizugriff ist gleich bereit — offene Änderungen im Editor bleiben erhalten.",
-  sharingReasonFileAccessNotReady:
-    "Dateizugriff ist noch nicht bereit. Der Workspace startet möglicherweise noch — offene Änderungen im Editor bleiben erhalten.",
-  sharingReasonWorkspaceMustRun:
-    "Der Ticket-Workspace muss laufen, bevor Code eingereicht werden kann.",
-
   // Local Coding Agent (MCP)
-  localAgentShortButton: "MCP",
   localAgentMenuAction: "Lokalen Agent verbinden",
-  localAgentTip: "Externen Coding-Agent per MCP verbinden",
   localAgentTitle: "Lokalen Agent verbinden",
   localAgentPromptLabel: "Prompt für deinen Coding-Agent",
   localAgentCopyPrompt: "Prompt kopieren",
@@ -417,12 +352,7 @@ export const workspaceDe: MatchingTranslations<typeof workspaceEn> = {
   runtimeRemoteDesktopTitle:
     "Zwischen eingebetteter Browser-Vorschau und interaktivem Remote-Desktop (VNC) wechseln",
 
-  // Additional workspace sharing & IDE source checks
-  sharingReasonEditingStatusUnavailable:
-    "Bearbeitungsstatus nicht verfügbar. Die Schreibrechte bleiben unverändert.",
-  sharingListingUnavailable: "Workspace-Liste ist nicht verfügbar.",
-  sharingAccessChanged:
-    "Workspace-Zugriff hat sich geändert. Prüfe den ausgewählten Workspace erneut.",
+  // IDE source checks
   ideSourceCheckRunning: "Dateizugriff-Prüfung {{ check }}: Workspace-Dateien werden geprüft…",
   ideSourceStopped:
     "Workspace-Dateien sind gestoppt. Öffne diesen Workspace erneut, um sie vorzubereiten.",

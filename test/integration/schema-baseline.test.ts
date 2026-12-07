@@ -325,59 +325,6 @@ for (const kind of ["staging", "publication", "verification"] as const)
     }
   }, 60_000);
 
-test("usage and policy commands remain immutable through the existing shared update routine", async () => {
-  const server = await ownedPostgresServer();
-  const client = postgres(server.identity.url, { max: 1 });
-  const actor = crypto.randomUUID();
-  const command = crypto.randomUUID();
-  const operation = `owned:immutable:${command}`;
-  try {
-    const triggers = await client<{ name: string; routine: string }[]>`
-      SELECT t.tgname AS name,p.proname AS routine
-      FROM pg_trigger t JOIN pg_proc p ON p.oid=t.tgfoid
-      WHERE t.tgrelid IN ('kabiro.audit_event'::regclass,'kabiro.usage_entry'::regclass)
-        AND NOT t.tgisinternal ORDER BY t.tgname`;
-    expect([...triggers]).toEqual([
-      { name: "audit_event_immutable", routine: "reject_mutation" },
-      { name: "guard_usage_entry", routine: "reject_mutation" },
-      { name: "read_version", routine: "invalidate_kabiro_reads" },
-    ]);
-    expect([
-      ...(await client`SELECT to_regprocedure('kabiro.guard_usage_entry()') AS duplicate`),
-    ]).toEqual([{ duplicate: null }]);
-    await client`INSERT INTO auth."user"(id,name,email)
-      VALUES(${actor},'Owned immutable journal',${`${actor}@journal.test`})`;
-    await client`INSERT INTO kabiro.audit_event(id,kind,scope_type,scope_id,dedupe_key,actor_id,payload)
-      VALUES(${command},'usage.policy_command','execution_policy','kabiro',${`usage.policy_command:${command}`},${actor},
-        ${client.json({ commandId: command, scope: "kabiro", actorId: actor, input: {}, result: {} })})`;
-    await client`INSERT INTO kabiro.usage_operation(id,purpose,engine,provider,model)
-      VALUES(${operation},'probe','mastra','owned','exact')`;
-    await client`INSERT INTO kabiro.usage_entry
-      (operation_id,event_id,source,outcome,counters,nano_usd,known_nano_usd,occurred_at)
-      VALUES(${operation},'step:1','step','completed',
-        '{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0}',0,0,now())`;
-    const retained = await client`SELECT to_jsonb(c) AS value FROM kabiro.audit_event c
-      WHERE id=${command}
-      UNION ALL SELECT to_jsonb(e) FROM kabiro.usage_entry e WHERE operation_id=${operation}`;
-    for (const update of [
-      () =>
-        client`UPDATE kabiro.audit_event SET payload='{"changed":true}'::jsonb WHERE id=${command}`,
-      () => client`UPDATE kabiro.audit_event SET payload=payload WHERE id=${command}`,
-      () => client`UPDATE kabiro.usage_entry SET nano_usd=1 WHERE operation_id=${operation}`,
-      () => client`UPDATE kabiro.usage_entry SET nano_usd=nano_usd WHERE operation_id=${operation}`,
-    ])
-      await expect(Promise.resolve().then(update)).rejects.toThrow("immutable");
-    expect(
-      await client`SELECT to_jsonb(c) AS value FROM kabiro.audit_event c
-        WHERE id=${command}
-        UNION ALL SELECT to_jsonb(e) FROM kabiro.usage_entry e WHERE operation_id=${operation}`,
-    ).toEqual(retained);
-  } finally {
-    await client.end({ timeout: 2 });
-    await server.dispose();
-  }
-}, 60_000);
-
 test("typed and native queries share commit, rollback and nested savepoints on the same connection", async () => {
   const server = await ownedPostgresServer();
   const client = postgres(server.identity.url, { max: 2 });

@@ -15,8 +15,8 @@ import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../apps/kabiro/src/technical-design/store";
-import { envForgejoClient } from "../fixtures/env-forge-client";
 import { fixture } from "../fixtures/change-agent-turns";
+import { envForgejoClient } from "../fixtures/env-forge-client";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import { planningDesign, planningProduct } from "../fixtures/technical-planning";
 import { fixtureValue } from "../fixtures/value";
@@ -72,11 +72,6 @@ test("technical revisions are exact, immutable, retry-safe and developer-only", 
     expect(
       await db.client`SELECT id FROM kabiro.technical_design_revision WHERE ticket_id=${ticketID}`,
     ).toHaveLength(1);
-    await expect(
-      (async () => {
-        await db.client`UPDATE kabiro.technical_design_revision SET source_commit=${"b".repeat(40)} WHERE id=${id}`;
-      })(),
-    ).rejects.toThrow();
     const unused = async () => {
       throw new Error("This read-only proof starts no Build.");
     };

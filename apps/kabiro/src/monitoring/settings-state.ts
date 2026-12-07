@@ -129,22 +129,13 @@ export function createMonitoringSettingsState(props: {
     selectedIds().length
       ? available().filter((source) => selectedIds().includes(source.id))
       : inherited();
-  const automatic = () => draft()?.input.delegation === "application-fix-and-delivery";
-  const basis = () =>
-    JSON.stringify({
-      project: draft()?.projectId,
-      input: draft()?.input,
-      sources: selected().map((source) => [source.id, source.connection?.version]),
-    });
   const draftHere = () => draft()?.projectId === props.project?.id;
   const editable = () => Boolean(view()?.canManage && !blocked() && draftHere());
   const canSave = () =>
     editable() &&
     Boolean(draft()?.input.name.trim()) &&
     Boolean(draft()?.input.instructions.trim()) &&
-    selectedIds().every((id) => available().some((source) => source.id === id)) &&
-    (!automatic() ||
-      Boolean(view()?.canDelegate && selected().length && editState()?.confirmedBasis === basis()));
+    selectedIds().every((id) => available().some((source) => source.id === id));
   const sourceName = (id: string) => resolveMonitoringSourceName(sources(), id);
 
   createEffect(
@@ -201,7 +192,6 @@ export function createMonitoringSettingsState(props: {
     setCommand({ kind: "idle" });
     setScreen({
       kind: "edit",
-      confirmedBasis: "",
       sourcePickerOpen: false,
       draft: createMonitoringDraft(project, hook, connectionId),
     });
@@ -214,7 +204,6 @@ export function createMonitoringSettingsState(props: {
       current.kind === "edit"
         ? {
             ...current,
-            confirmedBasis: "",
             draft: {
               ...current.draft,
               input: { ...current.draft.input, ...patch, commandId: crypto.randomUUID() },
@@ -235,12 +224,6 @@ export function createMonitoringSettingsState(props: {
   function setSourcePickerOpen(open: boolean) {
     setScreen((current) =>
       current.kind === "edit" ? { ...current, sourcePickerOpen: open } : current,
-    );
-  }
-
-  function setConfirmedBasis(value: string) {
-    setScreen((current) =>
-      current.kind === "edit" ? { ...current, confirmedBasis: value } : current,
     );
   }
 
@@ -363,8 +346,6 @@ export function createMonitoringSettingsState(props: {
     inherited,
     selectedIds,
     selected,
-    automatic,
-    basis,
     draftHere,
     editable,
     canSave,
@@ -373,7 +354,6 @@ export function createMonitoringSettingsState(props: {
     change,
     toggleSource,
     setSourcePickerOpen,
-    setConfirmedBasis,
     cancelEdit,
     openRotation,
     closeRotation,

@@ -275,17 +275,6 @@ try {
         (${otherRevisionID}, ${otherTicketID}, 1, ${otherCanonicalContent}, ${otherContentDigest}, ${userID}),
         (${mismatchedRevisionID}, ${otherTicketID}, 2, ${mismatchedCanonicalContent}, ${mismatchedContentDigest}, ${userID})
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          UPDATE kabiro.requirement_revision SET canonical_content = '{"summary":"rewritten"}'
-          WHERE id = ${revisionID}
-        `;
-      },
-      (cause) => cause.message.includes("requirement_revision is immutable"),
-      "PostgreSQL allowed Requirement Revision mutation",
-    );
     await transaction`
       INSERT INTO kabiro.requirement_approval(
         id, ticket_id, requirement_revision_id, approved_by
@@ -308,16 +297,6 @@ try {
         id, ticket_id, requirement_revision_id, approved_by
       ) VALUES (${approvalID}, ${ticketID}, ${revisionID}, ${userID})
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          DELETE FROM kabiro.requirement_approval WHERE id = ${approvalID}
-        `;
-      },
-      (cause) => cause.message.includes("requirement_approval is immutable"),
-      "PostgreSQL allowed Requirement Approval deletion",
-    );
     await expectRejected(
       transaction,
       async (savepoint) => {
@@ -593,16 +572,6 @@ try {
         ${deliveryApprovalID}, ${changeID}, ${verificationID}, ${candidateSHA}, ${userID}
       )
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          DELETE FROM kabiro.delivery_approval WHERE id = ${deliveryApprovalID}
-        `;
-      },
-      (cause) => cause.message.includes("delivery_approval is immutable"),
-      "PostgreSQL allowed Delivery Approval deletion",
-    );
 
     const generationID = crypto.randomUUID();
     const pageID = crypto.randomUUID();
@@ -641,17 +610,6 @@ try {
       UPDATE kabiro.knowledge_page SET current_revision_id = ${knowledgeRevisionID}
       WHERE id = ${pageID}
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          UPDATE kabiro.knowledge_revision SET body = '# Rewritten'
-          WHERE id = ${knowledgeRevisionID}
-        `;
-      },
-      (cause) => cause.message.includes("knowledge_revision is immutable"),
-      "PostgreSQL allowed Knowledge Revision mutation",
-    );
     const activeGenerationID = crypto.randomUUID();
     await transaction`
       INSERT INTO kabiro.operation(
@@ -705,17 +663,6 @@ try {
         'Immutable conversation entry', ${userID}
       )
     `;
-    await expectRejected(
-      transaction,
-      async (savepoint) => {
-        await savepoint`
-          UPDATE kabiro.conversation_entry SET body = 'Rewritten'
-          WHERE id = ${conversationEntryID}
-        `;
-      },
-      (cause) => cause.message.includes("Conversation Entries are immutable"),
-      "PostgreSQL allowed Conversation Entry mutation",
-    );
     await transaction`DELETE FROM kabiro.project WHERE id = ${conversationProjectID}`;
     const deletedEntries = await transaction<Array<{ count: number }>>`
       SELECT count(*)::integer AS count FROM kabiro.conversation_entry

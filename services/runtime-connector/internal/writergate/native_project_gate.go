@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 )
 
-// Gate owns only Work's writer admission, never an Actor/container lifecycle.
-// PID1 remains available for transport while its Project peers are SIGSTOPped.
+// Gate serializes Work's writer admission, operations, and authority refreshes
+// without owning an Actor/container lifecycle.
 type Gate struct {
 	operations sync.RWMutex
 	spawns     sync.Mutex
@@ -61,7 +61,7 @@ func (gate *Gate) Freeze(ctx context.Context) error {
 	gate.spawns.Lock()
 	defer gate.spawns.Unlock()
 	gate.frozen.Store(true)
-	return FreezeNativeProjectWriters(ctx)
+	return ctx.Err()
 }
 
 func (gate *Gate) Resume(ctx context.Context) error {
@@ -73,9 +73,6 @@ func (gate *Gate) Resume(ctx context.Context) error {
 		return errors.New("native writer continuation requires its frozen owner and current authority")
 	}
 	if err := gate.refresh(ctx); err != nil {
-		return err
-	}
-	if err := ResumeNativeProjectWriters(); err != nil {
 		return err
 	}
 	gate.frozen.Store(false)

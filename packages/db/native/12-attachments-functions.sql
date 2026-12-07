@@ -1,8 +1,6 @@
 -- Attachments routines. Run before Drizzle tables, with check_function_bodies disabled.
 
-CREATE FUNCTION kabiro.bind_attachment_references(project uuid, actor uuid, reference_kind text, target uuid, content text, is_shared boolean) RETURNS void
-    LANGUAGE plpgsql
-    AS $_$
+CREATE FUNCTION kabiro.bind_attachment_references(project uuid, actor uuid, reference_kind text, target uuid, content text, is_shared boolean) RETURNS void LANGUAGE plpgsql AS $_$
 DECLARE matched text[]; asset kabiro.attachment; authored text;
 BEGIN
   authored := regexp_replace(COALESCE(content,''),'```.*?```|~~~.*?~~~','','gs');
@@ -20,9 +18,7 @@ BEGIN
   END LOOP;
 END $_$;
 
-CREATE FUNCTION kabiro.bind_authored_attachments() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
+CREATE FUNCTION kabiro.bind_authored_attachments() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE project uuid; actor uuid; target uuid; reference_kind text; content text; shared boolean := true;
 BEGIN
   actor := (to_jsonb(NEW)->>'created_by')::uuid;
@@ -31,19 +27,15 @@ BEGIN
     reference_kind := 'knowledge'; target := NEW.id; content := NEW.body;
   ELSIF TG_TABLE_NAME='ticket_document_revision' THEN
     SELECT project_id INTO project FROM kabiro.ticket WHERE id=NEW.ticket_id;
-    reference_kind := 'ticket'; target := NEW.id;
-    content := NEW.description || COALESCE(NEW.canonical_content,'');
+    reference_kind := 'ticket'; target := NEW.id; content := NEW.description || COALESCE(NEW.canonical_content,'');
   ELSIF TG_TABLE_NAME='requirement_revision' THEN
     SELECT project_id INTO project FROM kabiro.ticket WHERE id=NEW.ticket_id;
     reference_kind := 'requirement'; target := NEW.id; content := NEW.canonical_content;
   ELSIF TG_TABLE_NAME='ticket' THEN
     project := NEW.project_id; reference_kind := 'ticket'; target := NEW.id; content := NEW.description;
   ELSIF TG_TABLE_NAME='conversation_entry' THEN
-    SELECT project_id,(ticket_id IS NOT NULL) INTO project,shared
-      FROM kabiro.ticket_conversation WHERE id=NEW.conversation_id;
-    IF actor IS NULL THEN
-      SELECT created_by INTO actor FROM kabiro.ticket_conversation WHERE id=NEW.conversation_id;
-    END IF;
+    SELECT project_id,(ticket_id IS NOT NULL) INTO project,shared FROM kabiro.ticket_conversation WHERE id=NEW.conversation_id;
+    IF actor IS NULL THEN SELECT created_by INTO actor FROM kabiro.ticket_conversation WHERE id=NEW.conversation_id; END IF;
     reference_kind := 'conversation'; target := NEW.conversation_id; content := NEW.body;
   ELSE
     SELECT c.project_id INTO project FROM kabiro.review_feedback f

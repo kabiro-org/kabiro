@@ -1,6 +1,6 @@
-import { and, eq, sql as query } from "drizzle-orm";
+import { eq, sql as query } from "drizzle-orm";
 import { type createDatabase, type drizzleTransaction, withAdvisoryLock } from "#db/client";
-import { auditEvent, change, changeWriter, developmentWorkspace } from "#db/schema";
+import { auditEvent, change, changeWriter } from "#db/schema";
 import type { SourceRoleFence, WriterActivity } from "../access/api";
 import type { PendingWriterHandoff } from "../agent/api";
 import type { RuntimeAttemptView } from "../runtime/types";
@@ -78,16 +78,6 @@ export async function withExclusiveWriter<T>(
   work: () => Promise<T>,
 ): Promise<T> {
   return withAdvisoryLock(database, `change-writer-operation:${changeID}`, () => work());
-}
-
-export async function hasCollaborativeWorkspace(db: WriterTransactionDB, changeID: string) {
-  const [shared] = await db
-    .select({ id: developmentWorkspace.id })
-    .from(developmentWorkspace)
-    .where(
-      and(eq(developmentWorkspace.changeId, changeID), developmentWorkspace.collaborationEnabled),
-    );
-  return Boolean(shared);
 }
 
 export async function recordEditingDecision(

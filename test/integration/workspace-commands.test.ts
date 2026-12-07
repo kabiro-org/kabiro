@@ -3,7 +3,6 @@ import type { ServerWebSocket } from "bun";
 import type { RuntimeSocketData } from "../../apps/kabiro/src/runtime/hub";
 import { createWorkspaceCommands } from "../../apps/kabiro/src/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../apps/kabiro/src/workspace/compute-access";
-import { createWorkspaceSharing } from "../../apps/kabiro/src/workspace/sharing";
 import { eventually } from "../fixtures/kabiro-process";
 import { startSubstrateFixtureWorkspace, substrateFixture } from "../fixtures/substrate";
 
@@ -96,7 +95,6 @@ async function commandFixture(loseStartReply = false) {
     }),
   );
   const commands = createWorkspaceCommands(database, hub, runtime, "command-fixture-key");
-  const sharing = createWorkspaceSharing(database, () => {});
   return {
     database,
     owner,
@@ -108,7 +106,6 @@ async function commandFixture(loseStartReply = false) {
     hub,
     runtime,
     child,
-    sharing,
     starts: () => starts,
     terminalInputs: () => terminalInputs,
     async dispose() {
@@ -436,7 +433,7 @@ test("compute demand refuses stopped, failed and foreign handles without dispatc
   }
 }, 30000);
 
-test("current-file wake never grants personal observation shares compute authority", async () => {
+test("current-file wake never grants another developer compute authority on a personal Workspace", async () => {
   const f = await commandFixture();
   let resumes = 0;
   const demand = createWorkspaceComputeAccess(
@@ -446,24 +443,17 @@ test("current-file wake never grants personal observation shares compute authori
       ...f.runtime,
       resumeForSource: async () => {
         resumes++;
-        throw Error("Personal observer must not wake compute");
+        throw Error("Non-owner must not wake compute");
       },
     },
     () => false,
   );
   try {
-    await f.sharing.decide(f.owner, {
-      commandID: crypto.randomUUID(),
-      workspaceID: f.workspaceID,
-      userID: f.guest,
-      permission: "observe",
-      expectedVersion: 0,
-    });
     await f.database
       .client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${f.attemptID}`;
     await expect(
       demand(f.workspaceID, f.guest, false, f.attemptID, undefined, true),
-    ).rejects.toThrow("shared for observation only");
+    ).rejects.toThrow("Workspace not found");
     expect(resumes).toBe(0);
     expect(f.starts()).toBe(0);
     expect(
@@ -627,31 +617,10 @@ test("unconfirmed dispatch stays uncertain after a same-input retry", async () =
   }
 }, 30000);
 
-test("kicking a collaborator blocks further commands but does not cancel their admitted work", async () => {
+test("another developer cannot start commands in someone else's personal Workspace", async () => {
   const f = await commandFixture();
   const id = crypto.randomUUID();
   try {
-    await f.sharing.decide(f.owner, {
-      commandID: crypto.randomUUID(),
-      workspaceID: f.workspaceID,
-      userID: f.guest,
-      permission: "collaborate",
-      expectedVersion: 0,
-    });
-    await f.commands.start(f.guest, {
-      requestID: id,
-      workspaceID: f.workspaceID,
-      command: "printf shared-work",
-      env: {},
-    });
-    await f.sharing.decide(f.owner, {
-      commandID: crypto.randomUUID(),
-      workspaceID: f.workspaceID,
-      userID: f.guest,
-      permission: null,
-      expectedVersion: 1,
-    });
-    await expect(f.commands.status(f.guest, id)).rejects.toThrow("Workspace not found");
     await expect(
       f.commands.start(f.guest, {
         requestID: crypto.randomUUID(),
@@ -660,11 +629,19 @@ test("kicking a collaborator blocks further commands but does not cancel their a
         env: {},
       }),
     ).rejects.toThrow("Workspace not found");
+    expect(f.starts()).toBe(0);
+    await f.commands.start(f.owner, {
+      requestID: id,
+      workspaceID: f.workspaceID,
+      command: "printf owned-work",
+      env: {},
+    });
+    await expect(f.commands.status(f.guest, id)).rejects.toThrow("Workspace not found");
     expect(f.starts()).toBe(1);
     expect(f.native.get(id)?.state).toBe("running");
     expect((await f.commands.list(f.owner, f.workspaceID)).commands).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ commandID: id, actorID: f.guest, state: "running" }),
+        expect.objectContaining({ commandID: id, actorID: f.owner, state: "running" }),
       ]),
     );
     expect((await f.commands.status(f.owner, id)).state).toBe("running");
